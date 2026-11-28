@@ -260,7 +260,7 @@
                                     value-class="preview-viewport-elapsed"
                                     aria-hidden="true"
                                     :text="liveStageStatus.elapsed"
-                                    :widest="liveStageStatus.elapsedWidest"
+                                    widest="8:88:88"
                                 />
                                 <ScanCleanupStableWidthText
                                     class="preview-viewport-stage-slot"
@@ -381,7 +381,7 @@
                                     value-class="preview-viewport-elapsed"
                                     aria-hidden="true"
                                     :text="skeletonLiveStageStatus.elapsed"
-                                    :widest="skeletonLiveStageStatus.elapsedWidest"
+                                    widest="8:88:88"
                                 />
                                 <ScanCleanupStableWidthText
                                     class="preview-viewport-stage-slot"
@@ -1065,12 +1065,10 @@ const liveStageStatus = computed(() => {
     const startedAtMs = activityTimeline?.steps[currentActivity.step]?.startedAtMs ?? activityTimeline?.startedAtMs;
     const elapsedMs = startedAtMs === undefined ? null : Math.max(0, liveClock.value.getTime() - startedAtMs);
     const elapsed = elapsedMs === null ? '' : formatScanCleanupDuration(elapsedMs);
-    const elapsedWidest = elapsedMs === null ? '' : elapsedMs >= 3_600_000 ? '8:88:88' : '88:88';
     return {
         stage,
         label,
         elapsed,
-        elapsedWidest,
     };
 });
 // Keep the initial preview skeleton's "Building cleanup preview…" caption during

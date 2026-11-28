@@ -4612,7 +4612,7 @@ describe('Scan cleanup components', () => {
             expect(caption?.dataset.processingStage).toBe('deskew');
             expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Straightening page');
             expect(caption?.querySelector('.preview-viewport-elapsed')?.textContent).toBe('0:00');
-            expect(caption?.querySelector('.preview-viewport-elapsed-slot .scan-cleanup-stable-width-sizer')?.textContent).toBe('88:88');
+            expect(caption?.querySelector('.preview-viewport-elapsed-slot .scan-cleanup-stable-width-sizer')?.textContent).toBe('8:88:88');
             expect(
                 caption?.querySelector('.preview-viewport-stage-slot .scan-cleanup-stable-width-sizer')?.textContent?.length,
             ).toBeGreaterThanOrEqual('Normalizing background'.length);
@@ -4620,6 +4620,11 @@ describe('Scan cleanup components', () => {
             await vi.advanceTimersByTimeAsync(5_000);
             await nextTick();
             expect(caption?.querySelector('.preview-viewport-elapsed')?.textContent).toBe('0:05');
+
+            await vi.advanceTimersByTimeAsync(3_595_000);
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-elapsed')?.textContent).toBe('1:00:00');
+            expect(caption?.querySelector('.preview-viewport-elapsed-slot .scan-cleanup-stable-width-sizer')?.textContent).toBe('8:88:88');
 
             // Keep the provisional notice separated in its own element while cleaning during detection.
             activity.value = resolveScanCleanupActivity({
