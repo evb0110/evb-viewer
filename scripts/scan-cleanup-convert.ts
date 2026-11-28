@@ -205,10 +205,9 @@ function parseMargins(value: string) {
 }
 
 function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
-    const {firstRunGuidanceDismissed: _firstRunGuidanceDismissed, ...preferences} = DEFAULT_SCAN_CLEANUP_PREFERENCES;
     const options: IScanCleanupOptions = {
-        ...preferences,
-        marginsMm: {...preferences.marginsMm},
+        ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+        marginsMm: {...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm},
         outputMode: 'auto',
         pageOverrides: {},
     };

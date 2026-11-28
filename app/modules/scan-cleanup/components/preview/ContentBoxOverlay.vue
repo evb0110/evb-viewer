@@ -10,21 +10,30 @@
         :aria-label="groupLabels[output.metadata.half]"
         @dblclick.stop="emit('reset', output.metadata.half)"
     >
-        <button
+        <!-- Pointer down, hover move and up bubble to the tooltip trigger:
+             hovering opens the hint, pointer down cancels a pending hover open,
+             and pointer up reaches its cleanup. Moves with a button held stop
+             here so a drag never opens the hint. The preview pan ignores buttons. -->
+        <AppTooltip
             v-for="handle in handles"
             :key="handle"
-            type="button"
-            class="content-handle"
-            :class="`is-${handle}`"
-            :aria-label="handleLabels[output.metadata.half]?.[handle]"
-            @pointerdown.stop="emit('start', $event, output, handle)"
-            @pointermove.stop="emit('move', $event)"
-            @pointerup.stop="emit('finish', $event)"
-            @pointercancel.stop="emit('abort', $event)"
-            @lostpointercapture.stop="emit('lost-pointer-capture', $event)"
-            @keydown.esc.stop.prevent="emit('cancel')"
-            @keydown="emit('nudge', $event, output, handle)"
-        />
+            :text="handleLabels[output.metadata.half]?.[handle] ?? ''"
+            usefulness="always"
+        >
+            <button
+                type="button"
+                class="content-handle"
+                :class="`is-${handle}`"
+                :aria-label="handleLabels[output.metadata.half]?.[handle]"
+                @pointerdown="emit('start', $event, output, handle)"
+                @pointermove="handlePointerMove($event)"
+                @pointerup="emit('finish', $event)"
+                @pointercancel.stop="emit('abort', $event)"
+                @lostpointercapture.stop="emit('lost-pointer-capture', $event)"
+                @keydown.esc.stop.prevent="emit('cancel')"
+                @keydown="emit('nudge', $event, output, handle)"
+            />
+        </AppTooltip>
     </div>
 </template>
 
@@ -53,4 +62,11 @@ const emit = defineEmits<{
     reset: [half: TScanCleanupOutputHalf];
     start: [event: PointerEvent, output: IScanCleanupContentOverlayOutput, handle: TScanCleanupContentHandle];
 }>();
+
+function handlePointerMove(event: PointerEvent) {
+    if (event.buttons !== 0) {
+        event.stopPropagation();
+    }
+    emit('move', event);
+}
 </script>

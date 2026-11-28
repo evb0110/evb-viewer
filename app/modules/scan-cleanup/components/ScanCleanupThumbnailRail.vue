@@ -90,6 +90,7 @@
             item-tag="div"
             role="listbox"
             aria-multiselectable="true"
+            data-compare-hold-allowed
             :aria-disabled="disabled"
             :aria-label="t('scanCleanup.pages.title')"
             :tabindex="disabled ? -1 : 0"

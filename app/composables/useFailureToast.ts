@@ -57,7 +57,7 @@ export interface IFailureToastTarget {
 const FAILURE_ERROR_ID_SHORT_LENGTH = 8;
 // A failure carries an action and an Error ID, so it stays longer than the
 // library's five seconds; hovering the stack pauses it either way.
-const FAILURE_TOAST_DURATION_MS = 10_000;
+export const FAILURE_TOAST_DURATION_MS = 10_000;
 const TOAST_ICONS = {
     error: 'i-ph-warning-circle',
     warning: 'i-ph-warning',

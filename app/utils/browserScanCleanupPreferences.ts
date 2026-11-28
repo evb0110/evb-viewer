@@ -229,10 +229,6 @@ export function saveScanCleanupPreferencesPatch(
     });
 }
 
-export function dismissScanCleanupFirstRunGuidance(storage: IScanCleanupPreferenceStorage = browserStorage) {
-    return saveScanCleanupPreferencesPatch({firstRunGuidanceDismissed: true}, storage);
-}
-
 export function loadScanCleanupDocumentOverrides(
     documentKey: string | null | undefined,
     storage: IScanCleanupPreferenceStorage = browserStorage,

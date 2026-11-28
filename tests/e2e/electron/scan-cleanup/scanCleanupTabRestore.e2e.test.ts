@@ -6,7 +6,6 @@ import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/creat
 import {createLargeScannedFixturePdf, createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {
     clickVisibleToolbarButton,
-    dismissScanCleanupFirstRunGuidance,
     openPdfInApp,
     setTabMemoryPolicyForE2E,
     waitForPdfLoaded,
@@ -34,7 +33,7 @@ async function openScanCleanup(page: Page, source: string) {
     await openPdfInApp(page, source);
     await clickVisibleToolbarButton(page, 'Scan cleanup');
     await page.waitForSelector('.scan-cleanup-surface', {visible: true});
-    await dismissScanCleanupFirstRunGuidance(page);
+
     await waitForScanCleanupReady(page);
 }
 
@@ -89,7 +88,7 @@ describe('scan cleanup tab restore', () => {
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface[data-detection-status="pending"]', {visible: true});
-        await dismissScanCleanupFirstRunGuidance(page);
+
         // Observe painted toast text throughout the transition, including a
         // failure that could disappear before the workspace is reopened.
         const toasts = await page.evaluateHandle(() => {
@@ -138,7 +137,7 @@ describe('scan cleanup tab restore', () => {
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {visible: true});
-        await dismissScanCleanupFirstRunGuidance(page);
+
         await page.waitForSelector('.scan-cleanup-surface[data-detection-status="completed"]', {timeout: 120_000});
         await clickAsUser(
             page,
@@ -195,7 +194,7 @@ describe('scan cleanup tab restore', () => {
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {visible: true});
-        await dismissScanCleanupFirstRunGuidance(page);
+
         await page.waitForFunction(
             () => {
                 const surface = document.querySelector('.scan-cleanup-surface');

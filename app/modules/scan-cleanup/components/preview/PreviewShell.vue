@@ -7,35 +7,11 @@
         @keydown="handlePaneKeydown"
     >
         <header class="preview-header">
-            <div class="page-navigation">
-                <UButton
-                    type="button"
-                    color="neutral"
-                    variant="ghost"
-                    size="sm"
-                    square
-                    icon="i-ph-caret-left"
-                    :aria-label="t('scanCleanup.preview.previous')"
-                    :disabled="disabled || pageNumber <= 1"
-                    @click="emit('previous')"
-                />
-                <ScanCleanupStableWidthText
-                    class="page-label"
-                    :text="t('scanCleanup.preview.page', {page: pageNumber, total: totalPages})"
-                    :widest="t('scanCleanup.preview.page', {page: totalPages, total: totalPages})"
-                />
-                <UButton
-                    type="button"
-                    color="neutral"
-                    variant="ghost"
-                    size="sm"
-                    square
-                    icon="i-ph-caret-right"
-                    :aria-label="t('scanCleanup.preview.next')"
-                    :disabled="disabled || pageNumber >= totalPages"
-                    @click="emit('next')"
-                />
-            </div>
+            <ScanCleanupStableWidthText
+                class="page-label"
+                :text="t('scanCleanup.preview.page', {page: pageNumber, total: totalPages})"
+                :widest="t('scanCleanup.preview.page', {page: totalPages, total: totalPages})"
+            />
             <div class="preview-controls">
                 <AppTooltip
                     :disabled="disabled"
@@ -112,67 +88,44 @@
                             />
                         </button>
                     </AppTooltip>
+                </div>
+                <template v-if="!lossless">
                     <AppTooltip
                         :disabled="disabled"
-                        :text="t('scanCleanup.preview.fitPage')"
+                        :text="t('scanCleanup.preview.comparisonHint')"
                         usefulness="always"
                     >
-                        <button
-                            type="button"
-                            class="preview-zoom-button is-fit-page"
-                            :class="{'is-active': previewZoomMode === 'fit'}"
-                            :aria-label="t('scanCleanup.preview.fitPage')"
-                            :aria-pressed="previewZoomMode === 'fit'"
-                            :disabled="zoomControlsDisabled"
-                            @click="fitPreview"
-                        >
-                            <UIcon
-                                name="i-ph-frame-corners"
-                                class="preview-zoom-icon"
-                            />
-                        </button>
+                        <ScanCleanupSegmented
+                            :aria-describedby="comparisonHintId"
+                            :model-value="effectiveViewMode"
+                            :items="viewModes"
+                            :disabled="disabled"
+                            :group-label="t('scanCleanup.preview.comparison')"
+                            @update:model-value="emit('update:viewMode', $event as 'original' | 'cleaned')"
+                        />
                     </AppTooltip>
-                </div>
-                <AppTooltip
-                    :disabled="disabled"
-                    usefulness="always"
-                    :delay-duration="150"
-                    class="preview-overlay-help"
-                >
-                    <UButton
-                        type="button"
-                        class="preview-overlay-help-trigger"
-                        color="neutral"
-                        variant="ghost"
-                        size="sm"
-                        square
-                        icon="i-ph-info"
-                        :aria-label="t('scanCleanup.preview.legend')"
-                        :disabled="disabled"
-                        @click.stop.prevent
-                    />
-
-                    <template #content>
-                        <div
-                            class="preview-overlay-tooltip"
-                            :aria-label="t('scanCleanup.preview.legend')"
-                        >
-                            <span><i class="legend-swatch is-content" />{{ t('scanCleanup.preview.contentBox') }}</span>
-                            <span><i class="legend-swatch is-margin" />{{ t('scanCleanup.preview.marginBox') }}</span>
-                            <span v-if="matchPageSize"><i class="legend-swatch is-canvas" />{{ t('scanCleanup.preview.canvas') }}</span>
-                        </div>
-                    </template>
-                </AppTooltip>
-                <ScanCleanupSegmented
-                    v-if="!lossless"
-                    :model-value="effectiveViewMode"
-                    :items="viewModes"
-                    :disabled="disabled"
-                    :group-label="t('scanCleanup.preview.comparison')"
-                    @update:model-value="emit('update:viewMode', $event as 'original' | 'cleaned')"
-                />
+                    <!-- Focus on a radio does not reach the tooltip trigger, so
+                         the group and each radio name the hold-C hint as their
+                         description. -->
+                    <span
+                        :id="comparisonHintId"
+                        class="sr-only"
+                        >{{ t('scanCleanup.preview.comparisonHint') }}</span
+                    >
+                </template>
             </div>
         </header>
+        <ZoneEditorControls
+            v-if="zoneEditing"
+            :inert="!previewEditsEnabled"
+            :output-mode="outputMode"
+            :selected-layer="selectedPictureLayer"
+            :zone-count="zoneCount"
+            :zone-kind="zoneKind"
+            @update:selected-layer="updateSelectedPictureLayer"
+            @update:zone-kind="zoneKind = $event"
+            @use-mixed-output="emit('useMixedOutput')"
+        />
 
         <div
             ref="previewSurface"
@@ -494,37 +447,6 @@
                     @update:selected="selectedZone = $event"
                 />
             </div>
-            <ZoneEditorControls
-                v-if="previewEditsShown && zoneEditing && outputMode !== undefined"
-                :inert="!previewEditsEnabled"
-                :output-mode="outputMode"
-                :selected-layer="selectedPictureLayer"
-                :zone-count="zoneCount"
-                :zone-kind="zoneKind"
-                @update:selected-layer="updateSelectedPictureLayer"
-                @update:zone-kind="zoneKind = $event"
-                @use-mixed-output="emit('useMixedOutput')"
-            />
-            <aside
-                v-if="showFirstRunGuidance && !zoneEditing"
-                class="scan-cleanup-first-run-guidance"
-                :aria-label="t('scanCleanup.firstRun.title')"
-            >
-                <strong>{{ t('scanCleanup.firstRun.title') }}</strong>
-                <ol>
-                    <li>{{ t('scanCleanup.firstRun.detect') }}</li>
-                    <li>{{ t('scanCleanup.firstRun.review') }}</li>
-                    <li>{{ t('scanCleanup.firstRun.cleanUp') }}</li>
-                </ol>
-                <UButton
-                    type="button"
-                    color="primary"
-                    size="sm"
-                    :label="t('scanCleanup.firstRun.dismiss')"
-                    :disabled="disabled"
-                    @click="emit('dismiss-first-run-guidance')"
-                />
-            </aside>
         </div>
 
         <img
@@ -747,7 +669,6 @@ const {
     pageNumber,
     totalPages,
     showMarginBoundary,
-    showFirstRunGuidance,
     manualSplit,
     readingOrder,
     manualContentBoxes,
@@ -755,6 +676,7 @@ const {
     placementOverrides,
     outputMode,
     zoneEditing,
+    compareOriginalHeld,
     disabled,
     lossless,
     source,
@@ -777,7 +699,6 @@ const {
     pageNumber: number;
     totalPages: number;
     showMarginBoundary?: boolean;
-    showFirstRunGuidance?: boolean;
     manualSplit: IScanCleanupNormalizedSplit | null;
     readingOrder: 'ltr' | 'rtl';
     manualContentBoxes?: Partial<Record<TScanCleanupOutputHalf, IScanCleanupNormalizedRect>>;
@@ -785,6 +706,8 @@ const {
     placementOverrides?: Partial<Record<TScanCleanupOutputHalf, TScanCleanupPageAlignment>>;
     outputMode?: TScanCleanupOutputMode | undefined;
     zoneEditing?: boolean;
+    /** Hold-to-compare shows the original without changing the chosen view mode. */
+    compareOriginalHeld?: boolean;
     disabled?: boolean;
     lossless?: boolean;
     source?: IDocumentPageSource | null;
@@ -795,7 +718,6 @@ const {
     activityTimeline?: IScanCleanupActivityTimeline | null;
 }>();
 const emit = defineEmits<{
-    'dismiss-first-run-guidance': [];
     previous: [];
     next: [];
     retry: [];
@@ -903,7 +825,6 @@ const {
     canZoomOut,
     clampPreviewPan,
     finishPreviewPan,
-    fitPreview,
     handlePreviewDoubleClick,
     handlePreviewWheel,
     movePreviewPan,
@@ -948,16 +869,31 @@ const {
     result: () => presentationResult.value,
     transformScale: previewTransformScale,
 });
-const effectiveViewMode = computed(() => (lossless ? 'original' : (viewMode ?? 'cleaned')));
+// A drag keeps the view it started in: pointer-down and pointer-up must read
+// the same frame and axis, so the C hold only takes effect between gestures.
+const compareHoldApplied = ref(compareOriginalHeld === true);
+watch(
+    [() => compareOriginalHeld === true, () => dragTransaction.active.value],
+    ([held, dragging]) => {
+        if (!dragging) {
+            compareHoldApplied.value = held;
+        }
+    },
+    {flush: 'sync'},
+);
+const chosenViewMode = computed(() => (lossless ? 'original' : (viewMode ?? 'cleaned')));
+const effectiveViewMode = computed(() => (compareHoldApplied.value ? 'original' : chosenViewMode.value));
 const zoomControlsDisabled = computed(() => disabled === true || (presentationResult.value ?? rawResult ?? null) === null);
 const devicePixelScale = useWindowDevicePixelRatio();
 // Detail rendering starts as soon as the fixed-DPI base raster is stretched
 // past one device pixel per raster pixel; the display density (not a zoom
 // percentage) decides when the base bitmap runs out of resolution.
 const detailDensityExceeded = computed(() => previewEffectiveZoom.value * devicePixelScale.value > 1.001);
+// The C hold only hides the cleaned layer, so its detail tiles stay mounted
+// and appear crisp again the moment the hold ends.
 const detailLayerEligible = computed(
     () =>
-        effectiveViewMode.value === 'cleaned' &&
+        chosenViewMode.value === 'cleaned' &&
         lossless !== true &&
         // Deliberate degradation while pinned: detail tiles describe the live
         // generation and must not be composited onto a different displayed base.
@@ -1117,14 +1053,17 @@ const skeletonLiveStageStatus = computed(() => (activity?.run === true ? liveSta
 const viewportCaptionHidden = computed(() => liveStageStatus.value === null && canvasNotice.value === '');
 const viewportCaptionNoticeKind = computed(() => (liveStageStatus.value !== null ? 'cleaning' : canvasNoticeKind.value));
 // Original images output is the source itself, so it has nothing to compare.
+const comparisonHintId = useId();
 const viewModes = computed(() => [
     {
         value: 'original' as const,
         label: t('scanCleanup.preview.original'),
+        attrs: {'aria-describedby': comparisonHintId},
     },
     {
         value: 'cleaned' as const,
         label: t('scanCleanup.preview.cleaned'),
+        attrs: {'aria-describedby': comparisonHintId},
     },
 ]);
 const dragOutputSnapshot = ref<IRenderedScanCleanupOutput[] | null>(null);
@@ -1804,9 +1743,20 @@ const detailRequest = useTimeoutFn(
     {immediate: false},
 );
 
+// Demand that arose while C was held runs when the hold ends.
+let detailDeferredByHold = false;
+
 function scheduleDetailRequest() {
     emit('invalidateDetail');
+    requestDetailIfEligible();
+}
+
+function requestDetailIfEligible() {
     detailRequest.stop();
+    if (compareHoldApplied.value) {
+        detailDeferredByHold = true;
+        return;
+    }
     if (
         effectiveViewMode.value !== 'cleaned' ||
         lossless === true ||
@@ -1827,9 +1777,24 @@ function scheduleDetailRequest() {
     detailRequest.start();
 }
 
+// The C hold is transient: it neither invalidates detail tiles nor requests
+// new ones, and only replays a request it deferred.
+watch(compareHoldApplied, (held) => {
+    if (held) {
+        if (detailRequest.isPending.value) {
+            detailRequest.stop();
+            detailDeferredByHold = true;
+        }
+        return;
+    }
+    if (detailDeferredByHold) {
+        detailDeferredByHold = false;
+        requestDetailIfEligible();
+    }
+});
 watch(
     [
-        effectiveViewMode,
+        chosenViewMode,
         isStalePage,
         previewEffectiveZoom,
         devicePixelScale,

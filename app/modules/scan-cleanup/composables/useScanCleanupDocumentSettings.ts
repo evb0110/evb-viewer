@@ -162,7 +162,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         documentLoadGeneration += 1;
         void flushPersistence().catch(() => undefined);
     });
-    const firstRunGuidanceDismissed = toRef(preferences, 'firstRunGuidanceDismissed');
     const marginsLinked = ref(true);
     // Global controls are views of the shared preference owner. An edit made
     // while document settings are still loading therefore reaches that owner.
@@ -239,12 +238,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         })),
     );
     const thicknessLabel = computed(() => (values.thickness > 0 ? `+${values.thickness}` : String(values.thickness)));
-    const showFirstRunGuidance = computed(() => !firstRunGuidanceDismissed.value);
-
-    function dismissFirstRunGuidance() {
-        firstRunGuidanceDismissed.value = true;
-    }
-
     function handleThicknessInput(value: number | number[]) {
         values.thickness = Array.isArray(value) ? (value[0] ?? 0) : value;
     }
@@ -601,7 +594,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
     return {
         alignmentItems,
         applyLoadedSnapshot,
-        dismissFirstRunGuidance,
         editDocumentSettings,
         documentSettingsReady,
         documentSettingsLoadFailure,
@@ -613,7 +605,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         readingOrderItems,
         resetPageOverrides,
         setMarginsLinked,
-        showFirstRunGuidance,
         thicknessLabel,
         updateMargin,
         values,

@@ -859,10 +859,6 @@ export async function flushScanCleanupDocumentPreferencesStore() {
     }
 }
 
-export function dismissScanCleanupFirstRunGuidanceInStore() {
-    getScanCleanupPreferencesStore().firstRunGuidanceDismissed = true;
-}
-
 /** Re-loads the singleton on its next access. Primarily useful for isolated tests. */
 export function resetScanCleanupPreferencesStore() {
     pendingPreferences = null;

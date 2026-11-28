@@ -37,6 +37,7 @@ import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
 import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
 import CleanedCanvas from '@app/modules/scan-cleanup/components/preview/CleanedCanvas.vue';
+import ZoneEditorControls from '@app/modules/scan-cleanup/components/preview/ZoneEditorControls.vue';
 import ZoneEditorOverlay from '@app/modules/scan-cleanup/components/preview/ZoneEditorOverlay.vue';
 import ScanCleanupActivityMeter from '@app/modules/scan-cleanup/components/ScanCleanupActivityMeter.vue';
 import ScanCleanupPageFindings from '@app/modules/scan-cleanup/components/settings/ScanCleanupPageFindings.vue';
@@ -106,7 +107,6 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
             settings: {
                 alignmentItems: session.alignmentItems,
                 documentSettingsLoadFailure: session.documentSettingsLoadFailure ?? ref(null),
-                dismissFirstRunGuidance: session.dismissFirstRunGuidance,
                 handleThicknessInput: session.handleThicknessInput,
                 layoutItems: session.layoutItems,
                 marginsLinked: session.documentMarginsLinked ?? ref(true),
@@ -114,7 +114,6 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                 outputItems: session.outputItems,
                 readingOrderItems: session.readingOrderItems,
                 resetPageOverrides: session.resetPageOverrides,
-                showFirstRunGuidance: session.showFirstRunGuidance,
                 thicknessLabel: session.thicknessLabel,
                 updateMargin: session.updateDocumentMargin ?? vi.fn(),
                 values: session.settings,
@@ -253,6 +252,8 @@ const translations: Record<string, string> = {
     'scanCleanup.pages.includeInOutput': 'Include in output',
     'scanCleanup.pages.excludedFromOutput': 'Excluded from output',
     'scanCleanup.pages.excludedBadge': 'Excluded',
+    'scanCleanup.preview.comparison': 'Preview comparison',
+    'scanCleanup.preview.comparisonHint': 'Compare original and cleaned (hold C)',
     'scanCleanup.preview.unavailable': "Preview isn't available. You can still run cleanup.",
     'scanCleanup.preview.detailUnavailable': "Sharper detail for this area couldn't be rendered.",
     'scanCleanup.preview.retry': 'Retry',
@@ -273,8 +274,6 @@ const translations: Record<string, string> = {
     'scanCleanup.preview.zoomOut': 'Zoom out',
     'scanCleanup.preview.zoomFit': 'Fit',
     'scanCleanup.preview.zoomValue': '{zoom}%',
-    'scanCleanup.preview.fitPage': 'Fit whole page in view',
-    'scanCleanup.preview.legend': 'Preview overlay legend',
     'scanCleanup.preview.toggleZoom': 'Zoom {zoom}, toggle fit and 100%',
     'scanCleanup.output.label': 'Output mode',
     'scanCleanup.output.pageLabel': 'Output mode for pages',
@@ -292,10 +291,10 @@ const translations: Record<string, string> = {
     'scanCleanup.imageOnly': EN_MESSAGES.scanCleanup.imageOnly,
     'scanCleanup.rasterNotice': EN_MESSAGES.scanCleanup.rasterNotice,
     'scanCleanup.lossNotice': EN_MESSAGES.scanCleanup.lossNotice,
+    'common.back': 'Back',
     'scanCleanup.workspaceTitle': 'Scan cleanup',
     'scanCleanup.button': 'Scan cleanup',
     'scanCleanup.description': 'Clean scanned pages.',
-    'scanCleanup.done': 'Done',
     'scanCleanup.settings.title': 'Settings',
     'scanCleanup.settings.scope.label': 'Settings scope',
     'scanCleanup.settings.scope.all': 'All pages',
@@ -378,11 +377,6 @@ const translations: Record<string, string> = {
     'scanCleanup.finishing': 'Finishing…',
     'scanCleanup.cancelFinishing': 'Cleanup is finishing and can no longer be canceled.',
     'scanCleanup.cancelRefused': 'Cleanup could not be canceled. Try again.',
-    'scanCleanup.firstRun.title': 'How scan cleanup works',
-    'scanCleanup.firstRun.detect': 'Pages are detected automatically.',
-    'scanCleanup.firstRun.review': 'Review pages — drag the cutter or boxes, and adjust per-page settings.',
-    'scanCleanup.firstRun.cleanUp': 'Clean up creates a new PDF; the original is untouched.',
-    'scanCleanup.firstRun.dismiss': 'Got it',
     'scanCleanup.zones.toggle': 'Edit picture and fill zones',
     'scanCleanup.zones.useMixedOutput': 'Use mixed output',
     'scanCleanup.runCount': '{completed} of {total} pages',
@@ -1007,6 +1001,8 @@ function settingsPanelProps(
 
 function mountPreviewZoomHarness(
     options: {
+        compareOriginalHeldRef?: Ref<boolean>;
+        onInvalidateDetail?: () => void;
         canvasRect?: (index: number, scale: number, panX: number, panY: number) => DOMRect;
         detailResult?: IScanCleanupPreviewResult | null;
         detailResultRef?: Ref<IScanCleanupPreviewResult | null>;
@@ -1038,6 +1034,8 @@ function mountPreviewZoomHarness(
                     loading: false,
                     error: '',
                     viewMode: viewMode.value,
+                    compareOriginalHeld: options.compareOriginalHeldRef?.value,
+                    onInvalidateDetail: options.onInvalidateDetail,
                     matchPageSize: true,
                     alignment: 'top-center',
                     pageNumber: 1,
@@ -1279,7 +1277,6 @@ function createWorkspaceEntrySession(overrides: Record<string, unknown> = {}) {
             completedUnits: 0,
             totalUnits: 2,
         }),
-        dismissFirstRunGuidance: vi.fn(),
         handleThicknessInput: vi.fn(),
         inlineError: ref(''),
         isRunning: ref(false),
@@ -1356,7 +1353,6 @@ function createWorkspaceEntrySession(overrides: Record<string, unknown> = {}) {
             skipBlankPages: false,
             pageOverrides: {},
         }),
-        showFirstRunGuidance: ref(false),
         thicknessLabel: ref('0'),
         updateCurrentManualContentBox: vi.fn(),
         updateCurrentManualSplit: vi.fn(),
@@ -2183,6 +2179,106 @@ describe('Scan cleanup components', () => {
         }
     });
 
+    it('holds C for original preview and clears the hold on release, blur, and deactivation', async () => {
+        const active = ref(true);
+        const session = createWorkspaceEntrySession();
+        workspaceSession.value = session;
+        const harness = mount(
+            defineComponent(
+                () => () =>
+                    h(ScanCleanupWorkspace, {
+                        sourcePath: requireDocumentRef('/docs/compare.pdf'),
+                        toolbarActive: active.value,
+                    }),
+            ),
+        );
+        const original = () => harness.host.querySelector('[role="radio"][aria-label="scanCleanup.preview.original"]');
+        const press = (options: KeyboardEventInit = {}, target: EventTarget = window) =>
+            target.dispatchEvent(new KeyboardEvent('keydown', {code: 'KeyC', bubbles: true, ...options}));
+        const checked = () => original()?.getAttribute('aria-checked');
+        expect(checked()).toBe('false');
+        for (const options of [{ctrlKey: true}, {metaKey: true}, {altKey: true}, {shiftKey: true}, {repeat: true}, {isComposing: true}]) {
+            press(options);
+            await nextTick();
+            expect(checked()).toBe('false');
+        }
+        for (const tag of ['input', 'textarea', 'select']) {
+            const target = document.createElement(tag);
+            harness.host.append(target);
+            press({}, target);
+            await nextTick();
+            expect(checked()).toBe('false');
+        }
+        for (const role of ['listbox', 'menu', 'combobox', 'dialog']) {
+            const container = document.createElement('div');
+            container.setAttribute('role', role);
+            const target = document.createElement('span');
+            container.append(target);
+            harness.host.append(container);
+            press({}, target);
+            await nextTick();
+            expect(checked()).toBe('false');
+            container.remove();
+        }
+        press();
+        await nextTick();
+        expect(checked()).toBe('true');
+        expect(session.previewViewMode.value).toBe('cleaned');
+        window.dispatchEvent(new KeyboardEvent('keyup', {code: 'KeyC'}));
+        await nextTick();
+        expect(checked()).toBe('false');
+        press();
+        window.dispatchEvent(new Event('blur'));
+        await nextTick();
+        expect(checked()).toBe('false');
+        press();
+        await nextTick();
+        active.value = false;
+        await nextTick();
+        expect(checked()).toBe('false');
+        active.value = true;
+        session.settings.preserveOriginalQuality = true;
+        await nextTick();
+        expect(original()).toBeNull();
+        press();
+        await nextTick();
+        session.settings.preserveOriginalQuality = false;
+        await nextTick();
+        expect(checked()).toBe('false');
+    });
+
+    it('places zone controls outside the surface only while editing', () => {
+        const inactive = mountPreviewZoomHarness();
+        expect(inactive.host.querySelector('.zone-editor-controls')).toBeNull();
+        const active = mountPreviewZoomHarness({zoneEditing: true});
+        const controls = active.host.querySelector('.zone-editor-controls');
+        expect(controls).not.toBeNull();
+        expect(controls?.closest('.preview-surface')).toBeNull();
+    });
+
+    it('prioritizes the mixed-output notice and shows the selected layer inline', async () => {
+        const outputMode = ref<'color' | 'mixed'>('color');
+        const layer = ref<'painter2' | null>(null);
+        const harness = mount(
+            defineComponent(
+                () => () =>
+                    h(ZoneEditorControls, {
+                        outputMode: outputMode.value,
+                        selectedLayer: layer.value,
+                        zoneCount: 0,
+                        zoneKind: 'picture',
+                    }),
+            ),
+        );
+        expect(harness.host.textContent).toContain('scanCleanup.zones.mixedNote');
+        expect(harness.host.textContent).not.toContain('scanCleanup.zones.emptyHint');
+        outputMode.value = 'mixed';
+        layer.value = 'painter2';
+        await nextTick();
+        expect(harness.host.textContent).toContain('scanCleanup.zones.emptyHint');
+        expect(harness.host.querySelector('.zone-editor-controls .zone-editor-layer')).not.toBeNull();
+    });
+
     it('drives workspace activity from tab visibility without changing source identity', async () => {
         const toolbarActive = ref(true);
         const sourceSha256 = 'a'.repeat(64);
@@ -2749,8 +2845,6 @@ describe('Scan cleanup components', () => {
             retryPreview: vi.fn(),
             run: vi.fn(),
             runLabel: ref('Clean up'),
-            showFirstRunGuidance: ref(false),
-            dismissFirstRunGuidance: vi.fn(),
             selectedPages,
             selectionLeader: previewPage,
             selectPage: vi.fn(),
@@ -2844,16 +2938,15 @@ describe('Scan cleanup components', () => {
             viewMode: 'original',
         });
 
-        const nextPage = harness.host.querySelector<HTMLButtonElement>('[aria-label="scanCleanup.preview.next"]');
-        expect(nextPage?.disabled).toBe(false);
-        nextPage!.click();
+        const nextPage = harness.host.querySelector<HTMLElement>('.preview-pane')!;
+        nextPage.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
         await nextTick();
         expect(cleanupSession.value).toEqual({
             ownerId: 'component-test-owner',
             previewPage: 8,
             previewViewMode: 'cleaned',
         });
-        nextPage!.click();
+        nextPage.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
         previewViewMode.value = 'original';
         await nextTick();
         expect(cleanupSession.value).toEqual({
@@ -2899,7 +2992,7 @@ describe('Scan cleanup components', () => {
         expect(harness.host.querySelector('.scan-cleanup-progress-overlay')).toBeNull();
         expect(harness.host.querySelector('.scan-cleanup-preview-hero')).not.toBeNull();
 
-        const doneButton = Array.from(harness.host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'Done');
+        const doneButton = Array.from(harness.host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'Back');
         doneButton?.click();
         await nextTick();
         expect(readerState.surfaceMode.value).toBe('reader');
@@ -2932,7 +3025,7 @@ describe('Scan cleanup components', () => {
         expect(readerState.viewport).toBe(retainedViewport);
 
         const reopenedDoneButton = Array.from(harness.host.querySelectorAll('button')).find(
-            (button) => button.textContent?.trim() === 'Done',
+            (button) => button.textContent?.trim() === 'Back',
         );
         reopenedDoneButton?.click();
         await nextTick();
@@ -3203,8 +3296,6 @@ describe('Scan cleanup components', () => {
             retryPreview: vi.fn(),
             run: vi.fn(),
             runLabel: ref('Clean up'),
-            showFirstRunGuidance: ref(false),
-            dismissFirstRunGuidance: vi.fn(),
             selectedPages: selection.selectedPages,
             selectionLeader: selection.leader,
             selectPage: selection.selectPage,
@@ -3579,47 +3670,12 @@ describe('Scan cleanup components', () => {
 
         expect(harness.host.querySelector('[data-testid="scan-cleanup-original-only"]')).not.toBeNull();
         expect(harness.host.querySelector('[role="alert"]')).toBeNull();
-        const overlayHelp = harness.host.querySelector('.preview-overlay-help-trigger');
-        expect(overlayHelp).not.toBeNull();
-        expect(harness.host.querySelector('.overlay-legend')).toBeNull();
 
         viewMode.value = 'cleaned';
         await nextTick();
 
         expect(harness.host.querySelector('[data-testid="scan-cleanup-original-only"]')).toBeNull();
         expect(harness.host.querySelector('[role="alert"]')?.textContent).toContain("Preview isn't available. You can still run cleanup.");
-        expect(harness.host.querySelector('.preview-overlay-help-trigger')).toBe(overlayHelp);
-    });
-
-    it('shows dismissible first-run guidance inline over the reserved preview surface', () => {
-        const dismiss = vi.fn();
-        const harness = mount(
-            defineComponent({
-                setup: () => () =>
-                    h(ScanCleanupPreviewPane, {
-                        result: null,
-                        loading: true,
-                        error: '',
-                        viewMode: 'cleaned',
-                        matchPageSize: true,
-                        alignment: 'top-center',
-                        pageNumber: 1,
-                        totalPages: 3,
-                        manualSplit: null,
-                        readingOrder: 'ltr',
-                        showFirstRunGuidance: true,
-                        onDismissFirstRunGuidance: dismiss,
-                    }),
-            }),
-        );
-
-        const guidance = harness.host.querySelector('.scan-cleanup-first-run-guidance');
-        expect(guidance?.closest('.preview-surface')).not.toBeNull();
-        expect(guidance?.textContent).toContain('Pages are detected automatically.');
-        expect(guidance?.textContent).toContain('Review pages');
-        expect(guidance?.textContent).toContain('the original is untouched');
-        guidance?.querySelector<HTMLButtonElement>('button')?.click();
-        expect(dismiss).toHaveBeenCalledOnce();
     });
 
     it('replaces a previous page with the requested page topology while navigating', () => {
@@ -5361,6 +5417,57 @@ describe('Scan cleanup components', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('preserves zoomed detail while holding C and invalidates it when the presentation changes', async () => {
+        const held = ref(false);
+        const presentationKey = ref('page-1:settings-1');
+        const detail = ref<IScanCleanupPreviewResult | null>(rotatedSinglePreviewResult());
+        const invalidateDetail = vi.fn(() => {
+            detail.value = null;
+        });
+        const harness = mountPreviewZoomHarness({
+            compareOriginalHeldRef: held,
+            detailResultRef: detail,
+            result: rotatedSinglePreviewResult(),
+            resultPresentationKeyRef: presentationKey,
+            onInvalidateDetail: invalidateDetail,
+            viewMode: 'cleaned',
+        });
+        harness.surface.dispatchEvent(
+            previewZoomWheel({
+                bubbles: true,
+                cancelable: true,
+                clientX: 250,
+                clientY: 200,
+                deltaY: -1200,
+                metaKey: true,
+            }),
+        );
+        await nextTick();
+        detail.value = rotatedSinglePreviewResult();
+        await nextTick();
+        expect(harness.host.querySelector('.preview-detail-pixel')).not.toBeNull();
+        invalidateDetail.mockClear();
+        held.value = true;
+        await nextTick();
+        held.value = false;
+        await nextTick();
+        expect(invalidateDetail).not.toHaveBeenCalled();
+        expect(harness.host.querySelector('.preview-detail-pixel')).not.toBeNull();
+        presentationKey.value = 'page-1:settings-2';
+        await nextTick();
+        expect(invalidateDetail).toHaveBeenCalled();
+        expect(harness.host.querySelector('.preview-detail-pixel')).toBeNull();
+    });
+
+    it('describes the comparison switch with its hold C shortcut', () => {
+        const harness = mountPreviewZoomHarness({viewMode: 'cleaned'});
+        const group = harness.host.querySelector('[role="radiogroup"][aria-label="Preview comparison"]');
+        expect(group).not.toBeNull();
+        const descriptionId = group?.getAttribute('aria-describedby');
+        expect(descriptionId).toBeTruthy();
+        expect(document.getElementById(descriptionId!)?.textContent?.trim()).toBe('Compare original and cleaned (hold C)');
     });
 
     it('positions a cropped high-detail tile over its intrinsic output region', async () => {
@@ -7822,19 +7929,7 @@ describe('Scan cleanup components', () => {
         expect(harness.host.querySelector<HTMLElement>('.preview-viewport-caption')?.dataset.canvasNotice).toBe('updating');
     });
 
-    it('names the preview fit control after fitting the whole page and marks it pressed', async () => {
-        const harness = mountPreviewZoomHarness();
-        await nextTick();
-        const fit = harness.host.querySelector<HTMLButtonElement>('[aria-label="Fit whole page in view"]');
-        expect(fit).not.toBeNull();
-        expect(fit?.querySelector('[data-ui-icon]')?.getAttribute('name')).toBe('i-ph-frame-corners');
-        expect(fit?.getAttribute('aria-pressed')).toBe('true');
-        expect(fit?.classList).toContain('is-fit-page');
-        expect(harness.host.querySelector('[aria-label="Fit preview"]')).toBeNull();
-        expect(harness.host.querySelector('[name="i-ph-arrows-out"]')).toBeNull();
-    });
-
-    it('keeps overlay help in the header without reserving a full legend row', async () => {
+    it('keeps zoom available when a preview is present', async () => {
         const viewMode = ref<'original' | 'cleaned'>('cleaned');
         const matchPageSize = ref(true);
         const result = ref<IScanCleanupPreviewResult | null>(null);
@@ -7858,15 +7953,11 @@ describe('Scan cleanup components', () => {
         );
 
         const zoomGroup = () => harness.host.querySelector('.preview-zoom-controls');
-        const overlayHelp = () => harness.host.querySelector('.preview-overlay-help-trigger');
 
         // No result at all: controls retain their place, while the old full
         // width legend row is absent.
         expect(zoomGroup()).not.toBeNull();
         expect(harness.host.querySelector<HTMLButtonElement>('.preview-zoom-value')?.disabled).toBe(true);
-        expect(overlayHelp()).not.toBeNull();
-        expect(overlayHelp()?.getAttribute('aria-label')).toBe('Preview overlay legend');
-        expect(harness.host.querySelector('.overlay-legend')).toBeNull();
 
         result.value = spreadPreviewResult();
         await nextTick();
@@ -7876,13 +7967,10 @@ describe('Scan cleanup components', () => {
         // trigger or bring the removed row back.
         viewMode.value = 'original';
         await nextTick();
-        expect(overlayHelp()).not.toBeNull();
 
         matchPageSize.value = false;
         viewMode.value = 'cleaned';
         await nextTick();
-        expect(overlayHelp()).not.toBeNull();
-        expect(harness.host.querySelector('.overlay-legend')).toBeNull();
     });
 
     it('reserves the widest page counter and detection counter so their neighbours never move', async () => {

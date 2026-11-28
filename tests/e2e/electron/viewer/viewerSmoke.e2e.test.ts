@@ -32,7 +32,6 @@ import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {
     clickToolbarButtonWhenEnabled,
     clickVisibleToolbarButton,
-    dismissScanCleanupFirstRunGuidance,
     ensureSidebarOpen,
     goToPageViaToolbar,
     openDjvuInApp,
@@ -2232,7 +2231,7 @@ describe('Electron E2E - Viewer Smoke', () => {
             timeout: 10_000,
             visible: true,
         });
-        await dismissScanCleanupFirstRunGuidance(session.page);
+
         expect(await session.page.$eval('[data-settings-tab="document"]', (tab) => tab.getAttribute('aria-checked'))).toBe('true');
         expect(await session.page.$('[role="combobox"][aria-label="Output mode"]')).toBeNull();
         await clickAsUser(session.page, '[data-settings-tab="pages"]');
@@ -2589,7 +2588,7 @@ describe('Electron E2E - Viewer Smoke', () => {
             timeout: 10_000,
             visible: true,
         });
-        await dismissScanCleanupFirstRunGuidance(session.page);
+
         await clickAsUser(session.page, '[data-document-output]');
         await clickFoundAsUser(
             session.page,

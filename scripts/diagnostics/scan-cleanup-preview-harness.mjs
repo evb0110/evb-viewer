@@ -28,7 +28,6 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {tsImport} from 'tsx/esm/api';
-import {omit} from 'es-toolkit';
 import {createScanCleanupDiagnosticsManifestScope} from './scan-cleanup-diagnostics-manifest.mjs';
 import {loadGrayscaleImage} from './load-grayscale-image.mjs';
 import {composePreviewTransition, measurePreviewPresentationStability} from './scan-cleanup-preview-presentation.mjs';
@@ -211,7 +210,7 @@ function parseArgs(argv) {
 }
 
 const defaultOptions = {
-    ...omit(DEFAULT_SCAN_CLEANUP_PREFERENCES, ['firstRunGuidanceDismissed']),
+    ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
     outputMode: 'auto',
     pageOverrides: {},
 };

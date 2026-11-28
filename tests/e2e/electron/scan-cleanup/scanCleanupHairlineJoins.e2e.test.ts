@@ -11,12 +11,7 @@ import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {
-    dismissScanCleanupFirstRunGuidance,
-    openPdfInApp,
-    waitForPdfLoaded,
-    waitForViewerInteractive,
-} from '@tests/e2e/electron/helpers/viewerCore';
+import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const execFileAsync = promisify(execFile);
@@ -345,7 +340,7 @@ async function cleanScan(sourcePath: string, options: {blackAndWhite: boolean}) 
         visible: true,
         timeout: 20_000,
     });
-    await dismissScanCleanupFirstRunGuidance(session.page);
+
     await waitForFunctionInPage(
         session.page,
         () => document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed',

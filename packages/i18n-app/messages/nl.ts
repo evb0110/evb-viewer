@@ -5,15 +5,7 @@ export default {
         button: 'Scanopschoning',
         noDocument: 'Open een PDF om scanopschoning te gebruiken',
         workspaceTitle: 'Scanopschoning',
-        done: 'Klaar',
         description: "Gescande PDF-pagina's splitsen, rechttrekken, bijsnijden en opschonen tot een nieuwe PDF.",
-        firstRun: {
-            title: 'Zo werkt scanopschoning',
-            detect: "Pagina's worden automatisch gedetecteerd.",
-            review: "Controleer de pagina's: versleep de scheidingslijn of de vakken en pas de instellingen per pagina aan.",
-            cleanUp: 'Bij het opschonen wordt een nieuwe PDF gemaakt; het origineel blijft ongewijzigd.',
-            dismiss: 'Begrepen',
-        },
         settingsBadges: {
             reset: 'Standaardwaarden herstellen',
             values: {
@@ -119,7 +111,6 @@ export default {
         zones: {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
-            title: 'Handmatige zones',
             controlsLabel: 'Gereedschap voor handmatige zones',
             editorLabel: 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen.',
             kindLabel: 'Type nieuwe zone',
@@ -139,10 +130,7 @@ export default {
                 sw: 'linkeronderhoek',
             },
             advanced: {
-                title: 'Geavanceerd zonegedrag',
                 layerLabel: 'Verwerkingsstap',
-                layerHint:
-                    'De standaard afbeeldingsstap is geschikt voor de meeste zones. De stappen ervoor en erna dwingen het geselecteerde gebied in die fase terug naar tekst of achtergrond.',
                 layers: {
                     eraser1: 'Vóór afbeeldingen — tekst of achtergrond',
                     painter2: 'Afbeeldingsstap — afbeelding behouden (standaard)',
@@ -313,9 +301,8 @@ export default {
             cleanedImageDecodeFailed: 'De opgeschoonde voorbeeldafbeelding kon niet worden gedecodeerd.',
             title: 'Live opschoonvoorbeeld',
             page: 'Pagina {page} van {total}',
-            previous: 'Voorbeeld vorige pagina',
-            next: 'Voorbeeld volgende pagina',
             comparison: 'Voorbeeldvergelijking',
+            comparisonHint: 'Origineel en opgeschoonde pagina vergelijken (houd C ingedrukt)',
             original: 'Origineel',
             cleaned: 'Opgeschoond',
             zoomControls: 'Voorbeeldzoom',
@@ -323,7 +310,6 @@ export default {
             zoomOut: 'Uitzoomen',
             zoomFit: 'Passend',
             zoomValue: '{zoom}%',
-            fitPage: 'Hele pagina passend maken',
             toggleZoom: 'Zoom {zoom}, wisselen tussen passend en 100%',
             loading: 'Opschoonvoorbeeld maken…',
             loadingPage: 'Pagina {page} laden…',
@@ -339,10 +325,6 @@ export default {
                 right: 'rechter helft',
                 full: 'volledige pagina',
             },
-            legend: 'Legenda van de voorbeeldoverlay',
-            contentBox: 'Gedetecteerde inhoud',
-            marginBox: 'Bijsnijden en marges',
-            canvas: 'Aangepast paginavlak',
             excluded: 'Deze pagina is uitgesloten van de uitvoer.',
             blankSkipped: 'Deze pagina is leeg en wordt overgeslagen.',
             matchedCanvasUnavailable:

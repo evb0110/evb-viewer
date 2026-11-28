@@ -224,6 +224,20 @@ describe('scan cleanup renderer preference store', () => {
         expect((await loadScanCleanupDocumentSettings(hash, '/documents/shared.pdf')).outputMode).toBe('color');
     });
 
+    it.each([true, false])('loads retired browser guidance value %s and drops it on the next edit', async (dismissed) => {
+        platform.desktop = false;
+        const key = 'evb.scanCleanup.settings.v1';
+        localStorage.setItem(key, JSON.stringify({readingOrder: 'rtl', firstRunGuidanceDismissed: dismissed}));
+        const preferences = getScanCleanupPreferencesStore();
+        await whenScanCleanupPreferencesReady();
+        expect(preferences.readingOrder).toBe('rtl');
+        expect(preferences).not.toHaveProperty('firstRunGuidanceDismissed');
+        preferences.skipBlankPages = true;
+        await flushScanCleanupPreferencesStore();
+        expect(JSON.parse(localStorage.getItem(key) ?? '{}')).toMatchObject({readingOrder: 'rtl', skipBlankPages: true});
+        expect(JSON.parse(localStorage.getItem(key) ?? '{}')).not.toHaveProperty('firstRunGuidanceDismissed');
+    });
+
     it('persists later global and document edits when settings events are dropped', async () => {
         const {filePath, store} = await createDurableSettingsStore(() => undefined);
         connectMainProcessSettings(store);

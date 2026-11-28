@@ -376,7 +376,7 @@ describe('browser document lifecycle UI', () => {
                             if (armed) {
                                 armed = false;
                                 nested = Promise.resolve(kind === 'global'
-                                    ? preferences.saveScanCleanupPreferencesPatch({firstRunGuidanceDismissed: true})
+                                    ? preferences.saveScanCleanupPreferencesPatch({skipBlankPages: true})
                                     : kind === 'override-edits'
                                         ? preferences.saveScanCleanupDocumentPreferences('book', {overrideEdits: {'2': override}})
                                         : preferences.saveScanCleanupDocumentPreferences(kind === 'adopt' ? hash : ['other-document', 'copy', 'reset'].includes(kind) ? 'peer' : 'book', {outputMode: 'color'}));
@@ -453,7 +453,7 @@ describe('browser document lifecycle UI', () => {
                                 : saved[kind === 'adopt' ? 'a'.repeat(64) : kind === 'copy' ? 'copy' : 'book']?.marginsMm?.leftMm) ?? null,
                         peer:
                             kind === 'global'
-                                ? saved.firstRunGuidanceDismissed
+                                ? saved.skipBlankPages
                                 : kind === 'override-edits'
                                   ? Boolean(saved.book?.overrides?.['1'] && saved.book?.overrides?.['2'])
                                   : saved[
