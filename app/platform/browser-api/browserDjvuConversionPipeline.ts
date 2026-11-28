@@ -255,12 +255,17 @@ class BrowserHandlePdfSink implements IFinalizablePdfSink {
 
     public async finish() {
         await this.writable.close();
-        await browserDocumentStore.replaceWithHandleBackedDocument(this.outputPath, {
-            fileSize: this.fileSize,
-            saveHandle: this.saveHandle,
-            saveName: this.saveName,
-        });
         await browserDocumentStore.setRetention(this.outputPath, 'durable');
+        try {
+            await browserDocumentStore.replaceWithHandleBackedDocument(this.outputPath, {
+                fileSize: this.fileSize,
+                saveHandle: this.saveHandle,
+                saveName: this.saveName,
+            });
+        } catch (error) {
+            await browserDocumentStore.setRetention(this.outputPath, 'transient').catch(() => undefined);
+            throw error;
+        }
         browserDocumentStore.unload(this.outputPath);
         return this.outputPath;
     }

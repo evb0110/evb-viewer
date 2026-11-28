@@ -656,21 +656,16 @@ export class BrowserDocumentStore {
             throw new Error(`No file to back browser document ${ref}`);
         }
         const previous = this.tokenOf(entry);
+        const file = await handle.getFile();
         await this.closeEntry(entry, true);
-        Object.assign(entry, {
-            doc: null,
-            session: null,
-            store: null,
-            file: await handle.getFile(),
-            saveHandle: handle,
-            updatedAt: Date.now(),
-            closed: false,
-            instance: Symbol('browser-document-entry'),
-            ...(options.saveName ? {saveName: options.saveName, fileName: options.saveName} : {}),
-        });
-        await this.persistHandle(entry);
-        this.attach(entry);
-        this.emitRevision(entry, previous, 'replace-working-copy');
+        const saveName = options.saveName ?? entry.saveName;
+        const next = await this.attachHandleSource(
+            entry.ref,
+            handle,
+            file,
+            entryMeta(entry, {fileName: saveName, saveName, mimeType: entry.mimeType}),
+        );
+        this.emitRevision(next, previous, 'replace-working-copy');
     }
 
     public async replaceContent(ref: string, fromRef: string) {
@@ -974,7 +969,7 @@ export class BrowserDocumentStore {
             this.baseEntry(
                 ref,
                 {fileName: handle.name, ...meta},
-                {saveHandle: handle, saveName: handle.name, file: current, fileSize: current?.size ?? 0},
+                {saveHandle: handle, saveName: meta.saveName ?? handle.name, file: current, fileSize: current?.size ?? 0},
             ),
         );
         await this.persistHandle(entry);
