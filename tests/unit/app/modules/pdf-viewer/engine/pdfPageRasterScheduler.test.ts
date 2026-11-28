@@ -1,4 +1,4 @@
-import type {IPdfPage, IPdfRenderTask} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage, IPdfRenderTask} from '@app/types/pdfDocument';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     createPdfPageRasterScheduler,

@@ -1,4 +1,4 @@
-import type {IPdfDocument, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {range} from 'es-toolkit/math';
 import pdfjsLib, {createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
 import {BrowserLogger} from '@app/utils/browserLogger';

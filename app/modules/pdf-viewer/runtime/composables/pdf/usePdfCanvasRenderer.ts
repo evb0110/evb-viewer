@@ -1,4 +1,4 @@
-import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage} from '@app/types/pdfDocument';
 import type {
     ICancelableRenderTask,
     IPdfAnnotationRenderInput,

@@ -3,7 +3,7 @@ import type {TPdfViewMode} from '@app/types/pdfContracts';
 import type {IPageRange} from '@app/types/pdfUi';
 import type {IPdfRasterSchedulerSnapshot} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {logPdfNav} from '@app/utils/logPdfNav';
+import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 
 interface IUsePdfViewerNavigationDiagnosticsOptions {

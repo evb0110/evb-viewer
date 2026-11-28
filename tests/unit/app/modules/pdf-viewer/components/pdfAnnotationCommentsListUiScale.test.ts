@@ -4,7 +4,7 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {defineComponent, h, nextTick} from 'vue';
-import {resolveAnnotationCommentRowMetrics} from '@app/utils/pdfAnnotationCommentRowMetrics';
+import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
 import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
 import {

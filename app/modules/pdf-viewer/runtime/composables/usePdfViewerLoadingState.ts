@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {ComputedRef, Ref} from 'vue';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';

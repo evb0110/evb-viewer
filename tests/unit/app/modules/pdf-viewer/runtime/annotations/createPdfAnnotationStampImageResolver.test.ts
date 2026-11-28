@@ -2,7 +2,7 @@ import {computed, ref, shallowRef} from 'vue';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {createPdfAnnotationStampImageResolver} from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationStampImageResolver';
-import type {IPdfDocument, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import pdfjsRuntime from '@app/services/pdfjs/runtimeLib';
 
 const {mockResolveStampImageDataUrl} = vi.hoisted(() => ({

@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {ComputedRef, ShallowRef} from 'vue';
 import type {IShapeAnnotation} from '@app/types/annotations';
 import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';

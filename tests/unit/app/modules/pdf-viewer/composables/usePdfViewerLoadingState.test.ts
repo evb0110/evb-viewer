@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it} from 'vitest';
 import {computed, effectScope, ref, shallowRef} from 'vue';
 import {usePdfViewerLoadingState} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';

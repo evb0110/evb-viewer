@@ -1,13 +1,8 @@
 import pdfjsRuntime, {AnnotationLayer, TextLayer} from '@app/services/pdfjs/runtimeLib';
 import type {AnnotationLayer as TAnnotationLayer} from 'pdfjs-dist/types/src/display/annotation_layer';
 import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
-import {getPdfjsAssetDir} from '@app/utils/viewerAssets';
-import type {
-    IPdfAnnotation,
-    IPdfPage,
-    IPdfTextContent,
-    IPdfViewport,
-} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import {getPdfjsAssetDir} from '@app/services/pdfjs/viewerAssets';
+import type {IPdfAnnotation, IPdfPage, IPdfTextContent, IPdfViewport} from '@app/types/pdfDocument';
 
 export interface ICreatePdfjsAnnotationLayerOptions {
     div: HTMLDivElement;

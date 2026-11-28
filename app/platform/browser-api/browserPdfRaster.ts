@@ -1,4 +1,4 @@
-import type {IPdfPage, IPdfViewport} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
 import {BROWSER_PDF_RENDER_TILE_PX as RENDER_TILE_PX, type IBrowserPdfRasterTiles} from '@contracts/browserPdfRaster';

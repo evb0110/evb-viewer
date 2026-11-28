@@ -1,4 +1,4 @@
-import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage} from '@app/types/pdfDocument';
 import type {TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
 import {preprocessBrowserOcrRaster, resolveBrowserOcrLanes, runBrowserOcrEngine} from '@app/platform/browser-api/browserOcrEngineClient';

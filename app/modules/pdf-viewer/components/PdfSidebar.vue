@@ -110,7 +110,7 @@
 
 <script setup lang="ts">
 import {whenever} from '@vueuse/core';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IResolvedSearchMatchOptions} from '@contracts/search';

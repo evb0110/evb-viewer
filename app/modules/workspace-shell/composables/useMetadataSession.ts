@@ -1,4 +1,5 @@
-import {type IPdfDocument, useBookmarkState, usePageLabelState, type createPdfReloadWaiter} from '@app/modules/pdf-viewer/public';
+import {useBookmarkState, usePageLabelState, type createPdfReloadWaiter} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {Ref} from 'vue';
 import {isEqual} from 'es-toolkit/predicate';
 import {useWorkspaceMetadataHistory} from '@app/modules/workspace-shell/composables/useWorkspaceMetadataHistory';

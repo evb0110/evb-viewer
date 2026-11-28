@@ -1,5 +1,5 @@
 import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfViewport} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfViewport} from '@app/types/pdfDocument';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IPdfRawDims} from '@app/types/pdfUi';

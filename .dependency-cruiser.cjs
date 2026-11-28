@@ -232,10 +232,20 @@ boundaryRules.push(
         from: {
             path: '^(app|electron|landing|packages|scripts|server)/',
             // This corpus oracle imports pdfjs-dist-codex-preview, outside the former canonical-package restriction.
+            // The shared PDF.js structural types borrow PDF.js's render-parameter type and load no runtime code.
             pathNot:
-                '^(app/modules/pdf-viewer/|app/services/pdfjs/|app/modules/document-viewer/source/|electron/features/search/|app/platform/browser-api/browserPdfjsDocumentInit\\.ts$|scripts/generate-interop-corpus\\.mjs$)',
+                '^(app/modules/pdf-viewer/|app/services/pdfjs/|app/modules/document-viewer/source/|electron/features/search/|app/platform/browser-api/browserPdfjsDocumentInit\\.ts$|app/types/pdfDocument\\.ts$|scripts/generate-interop-corpus\\.mjs$)',
         },
         to: {path: '(^|/)node_modules/pdfjs-dist(/|$)'},
+    },
+    {
+        name: 'pdfjs-types-no-runtime',
+        severity: 'error',
+        from: {path: '^app/types/pdfDocument\\.ts$'},
+        to: {
+            path: '(^|/)node_modules/pdfjs-dist(/|$)',
+            pathNot: '(^|/)node_modules/pdfjs-dist/types/.*\\.d\\.ts$',
+        },
     },
     {
         name: 'contracts-no-node-runtime',

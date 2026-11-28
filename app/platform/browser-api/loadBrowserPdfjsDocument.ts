@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 
 /**
  * Opens a stored browser document, by path or as one revision's Blob, with PDF.js. The runtime of the current

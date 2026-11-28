@@ -1,5 +1,5 @@
 import {ensurePdfjsSsrGlobals} from '@app/services/pdfjs/ensurePdfjsSsrGlobals';
-import {getPdfjsAssetDir, getViewerAssetResolver} from '@app/utils/viewerAssets';
+import {getPdfjsAssetDir, getViewerAssetResolver} from '@app/services/pdfjs/viewerAssets';
 
 ensurePdfjsSsrGlobals();
 

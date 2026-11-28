@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it, vi} from 'vitest';
 import {createPdfPageSource} from '@app/modules/document-viewer/source/createPdfPageSource';
 import {requireDocumentRef} from '@contracts/documentRef';

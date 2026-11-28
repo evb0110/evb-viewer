@@ -270,7 +270,7 @@ import {useVirtualList} from '@vueuse/core';
 import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
-import {resolveAnnotationCommentRowMetrics} from '@app/utils/pdfAnnotationCommentRowMetrics';
+import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
 import {
     compareAnnotationCommentSummaries,
     getAnnotationCommentDisplayTimestamp,

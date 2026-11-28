@@ -1,7 +1,7 @@
 import {describe, expect, it, vi} from 'vitest';
 import {DEFAULT_SETTINGS, type TSettingsSavePatch} from '@contracts/settings';
 import type {ISettingsData} from '@contracts/shared';
-import {buildSettingsPatch, createSettingsPersistenceQueue} from '@app/modules/settings/settingsPersistenceQueue';
+import {buildSettingsPatch, createSettingsPersistenceQueue} from '@app/composables/settingsPersistenceQueue';
 
 function createSettings(overrides: Partial<ISettingsData> = {}) {
     return {

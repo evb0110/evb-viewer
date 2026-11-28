@@ -53,7 +53,7 @@ describe('browserPdfjsDocumentInit', () => {
 
     it('configures pdf.js worker source and leaves worker mode enabled', async () => {
         const {createPdfjsDocumentInit, getPdfjsLib} = await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-        const {getPdfjsAssetDir, getViewerAssetResolver} = await import('@app/utils/viewerAssets');
+        const {getPdfjsAssetDir, getViewerAssetResolver} = await import('@app/services/pdfjs/viewerAssets');
 
         const pdfjsLib = await getPdfjsLib();
         const input = new Uint8Array([1, 2, 3]);

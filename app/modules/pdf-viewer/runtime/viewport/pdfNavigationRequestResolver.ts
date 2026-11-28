@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {clamp} from 'es-toolkit/math';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
 import type {

@@ -8,7 +8,7 @@ import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {createRequestId, type TRequestId} from '@contracts/shared';
 import type {IReplacePageImagesInstructions} from '@contracts/browserPageOpsWriters';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
 import {INSTRUCTED_REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';

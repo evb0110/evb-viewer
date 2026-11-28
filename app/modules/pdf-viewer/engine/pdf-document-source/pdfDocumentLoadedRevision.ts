@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
 import type {TDocumentRef} from '@contracts/documentRef';
 

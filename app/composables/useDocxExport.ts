@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {createDocxFromTextChunks} from '@app/utils/docxStreaming';

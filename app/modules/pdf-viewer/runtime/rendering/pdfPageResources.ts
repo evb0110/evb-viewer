@@ -4,7 +4,7 @@ import type {TPdfViewRotation} from '@contracts/shared';
 import type {IPdfLayerRenderResult, IRenderVisiblePagesOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import type {IPdfRasterDemand} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import type {IPdfAnnotation} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfAnnotation} from '@app/types/pdfDocument';
 
 export type TPdfPageRasterState = 'current' | 'absent' | 'in-flight' | 'stale-scale' | 'failed';
 export type TPdfPageLayers = 'none' | 'canvas-only' | 'hydrating' | 'ready' | 'failed';

@@ -18,7 +18,3 @@ export function normalizeAnnotationSubtypeToken(subtype: string | null | undefin
             return normalized;
     }
 }
-
-export function normalizeComparableText(value: string | null | undefined) {
-    return (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-}

@@ -123,7 +123,7 @@
 
 <script setup lang="ts">
 import {useTimeoutFn} from '@vueuse/core';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {BOOKMARK_INITIAL_SELECTION_BUDGET_MS, BOOKMARK_LOADING_INDICATOR_DELAY_MS} from '@app/constants/timeouts';
 
 import type {IBookmarkItem, IBookmarkDropPayload, IBookmarkIdentityInput, TBookmarkDisplayMode} from '@app/types/pdfOutline';

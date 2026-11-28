@@ -5,7 +5,7 @@ import type {IBookmarkItem} from '@app/types/pdfOutline';
 import {usePdfOutlineEditing} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineEditing';
 import {usePdfOutlineDragDrop} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
 import {buildOutlineFromBookmarkEntries, resolveBookmarkPageTargets} from '@app/utils/pdfOutlineHelpers';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {cast} from '@tests/helpers/cast';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 

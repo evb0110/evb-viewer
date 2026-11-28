@@ -1,6 +1,6 @@
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import type {IPdfPage, IPdfRenderTask} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage, IPdfRenderTask} from '@app/types/pdfDocument';
 import type {MaybeRefOrGetter, Ref} from 'vue';
 import type {IPdfDocumentFence, TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';

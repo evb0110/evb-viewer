@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {TPageNumber} from '@contracts/pageNumbers';
 import type {Ref, ShallowRef} from 'vue';
 import type {TPdfViewMode} from '@contracts/shared';

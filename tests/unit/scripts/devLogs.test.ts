@@ -230,7 +230,7 @@ describe('terminal log', () => {
         stream.write(
             'stderr',
             [
-                '[1265:0923/012652.085787:INFO:CONSOLE:12] "[perf] pdf:scroll-visibility [object Object]", source: http://127.0.0.1:3235/_nuxt/utils/devPerf.ts (12)',
+                '[1265:0923/012652.085787:INFO:CONSOLE:12] "[perf] pdf:scroll-visibility [object Object]", source: http://127.0.0.1:3235/_nuxt/modules/pdf-viewer/engine/devPerf.ts (12)',
                 '[1265:0923/012643.1:WARNING:CONSOLE:1] "Electron Security Warning (Insecure Content-Security-Policy)',
                 '  this app to unnecessary security risks.',
                 'once the app is packaged.", source: node:electron/js2c/sandbox_bundle (2)',

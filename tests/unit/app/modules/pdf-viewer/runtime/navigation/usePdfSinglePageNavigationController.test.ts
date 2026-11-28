@@ -1,5 +1,5 @@
 import type {Ref} from 'vue';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
 import {describe, expect, it, vi} from 'vitest';

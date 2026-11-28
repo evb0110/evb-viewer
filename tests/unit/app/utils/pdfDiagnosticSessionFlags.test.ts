@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {logPdfNav} from '@app/utils/logPdfNav';
+import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {isPdfRenderTraceEnabled, logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 import {disablePdfDiagnosticSession, enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
 import type {Page} from 'puppeteer-core';

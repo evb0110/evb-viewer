@@ -14,12 +14,12 @@ import type {
 import type {TPdfDateString} from '@contracts/pdfDateString';
 import {
     NativePdfSaveRequiredError,
-    type IPdfDocument,
     type IPdfViewerSaveExpose,
     type IPdfViewerSaveTransactionDocumentStructure,
     type IPdfViewerSaveTransactionNativeCapabilities,
     type IPdfViewerNativeMaterializationRequest,
 } from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {IPdfPersistResult, IPdfSaveResult} from '@app/types/pdfUi';
 import type {TRunWithDocumentOperationLease} from '@app/types/documentOperationKind';
 import type {TWorkspaceFailureSurface} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';

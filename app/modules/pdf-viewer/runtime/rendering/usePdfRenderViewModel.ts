@@ -1,4 +1,4 @@
-import type {IPdfDocument, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import type {ComputedRef, Ref, ShallowRef} from 'vue';
 import {usePdfViewerLoadingState} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
 import type {TFitMode, TZoomMode} from '@app/types/pdfContracts';

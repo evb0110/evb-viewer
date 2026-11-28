@@ -1,4 +1,4 @@
-import type {IPdfOperatorList, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfOperatorList, IPdfPage} from '@app/types/pdfDocument';
 import pdfjsRuntime from '@app/services/pdfjs/runtimeLib';
 
 interface IPdfjsObjectPool {

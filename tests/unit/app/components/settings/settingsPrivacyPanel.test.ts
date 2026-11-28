@@ -8,7 +8,7 @@ import {createApp, type Ref, defineComponent, h, nextTick, ref} from 'vue';
 import AppRoot from '@app/app.vue';
 import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
 import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
-import {createSettingsPersistenceQueue, type TSettingsPersistenceStatus} from '@app/modules/settings/settingsPersistenceQueue';
+import {createSettingsPersistenceQueue, type TSettingsPersistenceStatus} from '@app/composables/settingsPersistenceQueue';
 import type {IFailureToastTarget} from '@app/composables/useFailureToast';
 import type {IPresentedFailureCapture} from '@app/utils/failureReporter';
 import type {ISettingsData} from '@contracts/shared';

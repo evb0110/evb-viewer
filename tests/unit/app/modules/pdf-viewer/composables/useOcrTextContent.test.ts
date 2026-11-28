@@ -1,4 +1,4 @@
-import type {IPdfViewport} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfViewport} from '@app/types/pdfDocument';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requireDocumentRef} from '@contracts/documentRef';

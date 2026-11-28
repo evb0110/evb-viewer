@@ -1,4 +1,4 @@
-import type {IPdfPage, IPdfDocument, IPdfAnnotation} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage, IPdfDocument, IPdfAnnotation} from '@app/types/pdfDocument';
 import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
 import type {NativeAnnotationAppearance} from 'pdfjs-dist';

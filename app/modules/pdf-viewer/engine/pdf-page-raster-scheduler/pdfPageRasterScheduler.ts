@@ -1,13 +1,7 @@
 import {isAbortError} from '@contracts/isAbortError';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import type {
-    IPdfDocument,
-    IPdfPage,
-    IPdfRenderTask,
-    IPdfDocumentPageLease,
-    TPdfDocumentPageLeaseRetention,
-} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument, IPdfPage, IPdfRenderTask, IPdfDocumentPageLease, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
 import {
     runCoordinatedPdfPageRender,
     type TPdfPageOperationSettlementCapture,

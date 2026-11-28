@@ -1,4 +1,4 @@
-import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage} from '@app/types/pdfDocument';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
