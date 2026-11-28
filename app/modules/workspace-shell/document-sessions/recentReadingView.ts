@@ -12,10 +12,12 @@ import {getDocumentRecentFilesCapability} from '@app/utils/platformDocuments';
 import {BrowserLogger} from '@app/utils/browserLogger';
 
 /** The reader followed from an open's start, so their moves outrank a restored place. */
+type TOpeningViewSeed = Parameters<IWorkspaceExpose['restoreViewState']>[0];
+
 export interface IWorkspaceReaderFollow {
     moved(): boolean;
     /** Sets the open's admitted reading seed, which stands in for that source's defaults while the open runs. */
-    seed(state: Parameters<IWorkspaceExpose['restoreViewState']>[0], source: TDocumentRef | null): void;
+    seed(state: TOpeningViewSeed, source: TDocumentRef | null): void;
     /** Stops following the reader and withdraws the open's unused view seed. */
     finish(): void;
 }
@@ -119,15 +121,24 @@ export function followOpeningReader(controller: IWorkspaceDocumentController, op
  * source. A reader who moved first keeps their view.
  */
 export function seedOpeningPreflight(controller: IWorkspaceDocumentController, view: IRecentReadingView) {
+    seedOpeningView(
+        controller,
+        {
+            ...view,
+            currentPage: null,
+        },
+        null,
+    );
+}
+
+/**
+ * Seeds a normal open's view for `source` (null: the next source shown); the
+ * open's end withdraws it unless shown. A reader who moved first keeps their view.
+ */
+export function seedOpeningView(controller: IWorkspaceDocumentController, view: TOpeningViewSeed, source: TDocumentRef | null) {
     const opening = openingReaders.get(controller);
     if (opening && !opening.reader.moved()) {
-        opening.reader.seed(
-            {
-                ...view,
-                currentPage: null,
-            },
-            null,
-        );
+        opening.reader.seed(view, source);
     }
 }
 

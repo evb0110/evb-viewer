@@ -388,7 +388,8 @@ describe('scan-cleanup workspace reopen handoff', () => {
                 },
                 undefined,
                 {
-                    activate: true,
+                    // Staged behind the cleanup page until its first page is painted.
+                    activate: expect.any(Promise),
                     signal: controller.signal,
                 },
             );
@@ -445,6 +446,102 @@ describe('scan-cleanup workspace reopen handoff', () => {
             );
             expect(openedUnowned).toBe(false);
             expect(cleanupFile).toHaveBeenCalledWith(workingRef);
+        } finally {
+            vi.doUnmock('@app/utils/platformDocuments');
+        }
+    });
+    it.each(['tab', 'pane'] as const)(
+        'keeps a %s the reader selected while the output was still opening in front when the output is shown',
+        async (selected) => {
+            const outputRef = requireDocumentRef('/managed/cleaned-scan.pdf');
+            const workingRef = requireDocumentRef('/working/cleaned-scan.pdf');
+            const workingCopyOpen = Promise.withResolvers<{kind: 'pdf'; workingPath: TDocumentRef; originalPath: TDocumentRef}>();
+            vi.doMock('@app/utils/platformDocuments', () => ({
+                getDocumentOpenCapability: () => ({openDocumentDirectBatch: () => workingCopyOpen.promise}),
+                getDocumentWorkingCopyCapability: () => ({cleanupFile: async () => undefined}),
+            }));
+            const state = new Map<string, ReturnType<typeof ref>>();
+            vi.stubGlobal('useState', <T>(key: string, init: () => T) => {
+                if (!state.has(key)) {
+                    state.set(key, ref(init()));
+                }
+                return state.get(key);
+            });
+            try {
+                const {openScanCleanupGeneratedPdf} = await import('@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator');
+                const {useEditorPanesManager} = await import('@app/modules/workspace-shell/composables/useEditorPanesManager');
+                const manager = useEditorPanesManager({isTabEmpty: () => false});
+                manager.ensureAtLeastOneTab();
+                const pane = manager.panes.value[0]!;
+                const other = manager.activeTabId.value!;
+                manager.createTab({paneId: pane.paneId, activate: true});
+                let outputTabId: string | null = null;
+
+                const opening = openScanCleanupGeneratedPdf(
+                    outputRef,
+                    new AbortController().signal,
+                    async (_result, paneId, placement = {activate: true}) => {
+                        outputTabId = manager.createTab({paneId: paneId ?? manager.activePaneId.value, activate: placement.activate}).id;
+                        return true;
+                    },
+                    () => false,
+                    () => false,
+                    manager.captureForeground(),
+                );
+                // The reader moves on before the working copy arrives, so before the output's tab exists.
+                if (selected === 'tab') {
+                    manager.activateTab(pane.paneId, other);
+                } else {
+                    manager.createTab({paneId: manager.splitPane(pane.paneId, 'right'), activate: true});
+                }
+                const front = {activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value};
+                workingCopyOpen.resolve({kind: 'pdf', workingPath: workingRef, originalPath: outputRef});
+
+                expect(await opening).toBe(true);
+                await Promise.resolve();
+                expect({activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value}).toEqual(front);
+                // The output joined its tab bar as an ordinary tab.
+                expect(outputTabId).not.toBeNull();
+                expect([...manager.stagedTabIds.value]).toEqual([]);
+                expect(manager.getPaneByTabId(outputTabId!)).not.toBeNull();
+            } finally {
+                vi.unstubAllGlobals();
+                vi.doUnmock('@app/utils/platformDocuments');
+            }
+        },
+    );
+
+    it('reports a generated open that failed but kept its working copy in its tab as not opened', async () => {
+        const outputRef = requireDocumentRef('/managed/cleaned-scan.pdf');
+        const workingRef = requireDocumentRef('/working/cleaned-scan.pdf');
+        const openDocumentDirectBatch = vi.fn(async () => ({
+            kind: 'pdf' as const,
+            workingPath: workingRef,
+            originalPath: outputRef,
+        }));
+        const cleanupFile = vi.fn(async () => undefined);
+        vi.doMock('@app/utils/platformDocuments', () => ({
+            getDocumentOpenCapability: () => ({openDocumentDirectBatch}),
+            getDocumentWorkingCopyCapability: () => ({cleanupFile}),
+        }));
+        try {
+            const {openScanCleanupGeneratedPdf} = await import('@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator');
+            // The failed open keeps the output in its tab for Retry and Save
+            // As, whose session then rests as presented without a failure.
+            let retained = false;
+            const opened = await openScanCleanupGeneratedPdf(
+                outputRef,
+                new AbortController().signal,
+                async () => {
+                    retained = true;
+                    return false;
+                },
+                () => retained,
+                () => retained,
+            );
+
+            expect(opened).toBe(false);
+            expect(cleanupFile).not.toHaveBeenCalled();
         } finally {
             vi.doUnmock('@app/utils/platformDocuments');
         }

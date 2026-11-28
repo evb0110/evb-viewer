@@ -11,14 +11,14 @@
     >
         <TabBar
             v-if="!zenMode"
-            :tabs="visibleTabs"
+            :tabs="tabBarTabs"
             :active-tab-id="pane.activeTabId"
             :context-availability="tabContextAvailability"
             :pane-presentation="tabBarPanePresentation"
             @activate="emit('activate-tab', pane.paneId, $event)"
             @close="emit('close-tab', pane.paneId, $event)"
             @new-tab="emit('new-tab', pane.paneId)"
-            @reorder="(fromIndex, toIndex) => emit('reorder-tab', pane.paneId, fromIndex, toIndex)"
+            @reorder="handleReorderTab"
             @move-direction="(tabId, direction, targetIndex) => emit('move-tab-direction', pane.paneId, tabId, direction, targetIndex)"
             @tab-context-command="(tabId, command) => emit('tab-context-command', pane.paneId, tabId, command)"
         />
@@ -30,12 +30,17 @@
                 <!-- A tab that starts or stops sharing a document remounts for its new one. -->
                 <DocumentWorkspaceTab
                     v-if="shouldMountHost(tab.id)"
-                    v-show="tab.id === pane.activeTabId"
+                    v-show="tab.id === pane.activeTabId || tab.id === stagedTabId"
                     :key="documentSessionsByTabId[tab.id]!.snapshot.value.sessionId"
+                    :class="{
+                        'is-staged-tab': tab.id === stagedTabId,
+                        'is-over-staged-tab': stagedTabId !== null && tab.id === pane.activeTabId,
+                    }"
+                    :inert="tab.id === stagedTabId"
                     :tab-id="tab.id"
                     :document-session="documentSessionsByTabId[tab.id]!"
                     :is-active="pane.paneId === activePaneId && tab.id === pane.activeTabId"
-                    :is-render-active="tab.id === pane.activeTabId"
+                    :is-render-active="tab.id === pane.activeTabId || tab.id === stagedTabId"
                     :is-tab-transition-busy="isTabTransitionBusy"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
@@ -66,6 +71,7 @@ import {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import DocumentWorkspaceTab from '@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue';
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
+import {documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
 
 const {
     activePaneId,
@@ -111,11 +117,18 @@ const emit = defineEmits<{
 }>();
 
 const tabById = computed(() => new Map(tabs.map((tab) => [tab.id, tab])));
+// A hot tab its pane does not show is staged: laid out at the pane's size and
+// painting behind the shown tab, out of the tab bar and inert to input and
+// assistive technology, until its open presents and the pane shows it.
+const stagedTabId = computed(
+    () => pane.tabIds.find((tabId) => tabId !== pane.activeTabId && tabLifecycleById[tabId]?.temperature === 'hot') ?? null,
+);
+provide(documentViewStagedKey, (tabId) => tabId === stagedTabId.value);
 const visibleTabs = computed<TTabView[]>(() =>
     pane.tabIds.flatMap((tabId) => {
         const tab = tabById.value.get(tabId);
         const session = documentSessionsByTabId[tabId];
-        if (!tab || !session || (zenMode && zenActiveTabId !== tab.id)) {
+        if (!tab || !session || (zenMode && zenActiveTabId !== tab.id && stagedTabId.value !== tab.id)) {
             return [];
         }
         return [
@@ -127,12 +140,25 @@ const visibleTabs = computed<TTabView[]>(() =>
     }),
 );
 
+const tabBarTabs = computed(() => visibleTabs.value.filter((tab) => tab.id !== stagedTabId.value));
+
 const tabBarPanePresentation = computed<'single' | 'split-active' | 'split-inactive'>(() => {
     if (paneCount <= 1) {
         return 'single';
     }
     return pane.paneId === activePaneId ? 'split-active' : 'split-inactive';
 });
+
+function handleReorderTab(fromIndex: number, toIndex: number) {
+    const fromTabId = tabBarTabs.value[fromIndex]?.id;
+    const paneFromIndex = fromTabId ? pane.tabIds.findIndex((id) => id === fromTabId) : -1;
+    const toTabId = tabBarTabs.value[toIndex]?.id;
+    const paneToIndex =
+        toIndex === tabBarTabs.value.length ? pane.tabIds.length : toTabId ? pane.tabIds.findIndex((id) => id === toTabId) : -1;
+    if (paneFromIndex !== -1 && paneToIndex !== -1) {
+        emit('reorder-tab', pane.paneId, paneFromIndex, paneToIndex);
+    }
+}
 
 function shouldMountHost(tabId: string) {
     return tabLifecycleById[tabId]?.shouldMountHost !== false;
@@ -182,5 +208,18 @@ function shouldMountHost(tabId: string) {
     width: 100%;
     min-width: 0;
     min-height: 0;
+}
+
+/* The shown tab paints opaquely over the tab staged behind it, which keeps
+   the pane's full size without taking its place in the flex row. */
+.editor-pane-content > .is-over-staged-tab {
+    position: relative;
+    z-index: var(--app-z-local-raised);
+}
+
+.editor-pane-content > .is-staged-tab {
+    position: absolute;
+    inset: 0;
+    z-index: var(--app-z-local-base);
 }
 </style>

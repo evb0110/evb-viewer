@@ -1,6 +1,8 @@
+import {createCanvas} from '@napi-rs/canvas';
+import {PDFDocument} from 'pdf-lib';
 import {createHash} from 'node:crypto';
 import {existsSync, readFileSync, statSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
@@ -222,6 +224,191 @@ const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-
 // cancellable in-flight detection, cleanup queueable while detection runs,
 // and a run meter that reports the queued analysis phase.
 describe('scan cleanup toolbar contract', () => {
+    it('reveals the cleaned spread without blank or skeleton frames and fits the opening leaf vertically', async () => {
+        const session = sessionFixture.getSession();
+        const naturalSize = await session.page.evaluate(() => [window.innerWidth, window.innerHeight]);
+        const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-spread-'));
+        const sourcePath = join(scratch, 'spread.pdf');
+        try {
+            const canvas = createCanvas(1650, 1275);
+            const context = canvas.getContext('2d');
+            context.fillStyle = '#f5f5f5';
+            context.fillRect(0, 0, 1650, 1275);
+            context.fillStyle = '#1f1f1f';
+            context.font = 'bold 28px Georgia, serif';
+            for (let leaf = 0; leaf < 2; leaf += 1) {
+                for (let line = 0; line < 22; line += 1) {
+                    context.fillText(
+                        `Leaf ${leaf + 1} line ${line + 1}: Pseudo-Dionysius von Tel-Mahre`,
+                        leaf * 825 + 110,
+                        130 + line * 46,
+                    );
+                }
+            }
+            const pdf = await PDFDocument.create();
+            const image = await pdf.embedPng(canvas.toBuffer('image/png'));
+            pdf.addPage([792, 612]).drawImage(image, {x: 0, y: 0, width: 792, height: 612});
+            await writeFile(sourcePath, await pdf.save());
+            await session.command('windowResize', [1440, 900]);
+            await openPdfInApp(session.page, sourcePath, 60_000);
+            await waitForPdfLoaded(session.page, 60_000);
+            await waitForViewerInteractive(session.page, 60_000);
+            await clickVisibleToolbarButton(session.page, 'Scan cleanup');
+            await session.page.waitForSelector('.scan-cleanup-surface', {timeout: 15_000, visible: true});
+            await session.page.waitForFunction(
+                () =>
+                    document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed' &&
+                    [...document.querySelectorAll<HTMLImageElement>('.preview-pane img.preview-pixel')].some(
+                        (img) => img.complete && img.naturalWidth > 0,
+                    ),
+                {timeout: 90_000},
+            );
+            await session.page.evaluate(() => {
+                const state = window as typeof window & {
+                    __cleanupFrames?: Array<{
+                        scanVisible: boolean;
+                        skeletonVisible: boolean;
+                        pdfCanvasPainted: boolean;
+                        blankViewport: boolean;
+                    }>;
+                    __stopCleanupFrames?: () => void;
+                };
+                const visible = (element: Element) => {
+                    if (!(element instanceof HTMLElement) || !element.isConnected) {
+                        return false;
+                    }
+                    for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+                        const style = getComputedStyle(current);
+                        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0) {
+                            return false;
+                        }
+                    }
+                    const rect = element.getBoundingClientRect();
+                    return (
+                        rect.width > 1 &&
+                        rect.height > 1 &&
+                        rect.bottom > 0 &&
+                        rect.right > 0 &&
+                        rect.top < innerHeight &&
+                        rect.left < innerWidth
+                    );
+                };
+                const hasPaintedInk = (canvas: HTMLCanvasElement) => {
+                    const context = canvas.getContext('2d');
+                    if (!context || canvas.width === 0 || canvas.height === 0) {
+                        return false;
+                    }
+                    const stepX = Math.max(1, Math.floor(canvas.width / 24));
+                    const stepY = Math.max(1, Math.floor(canvas.height / 24));
+                    const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+                    for (let y = 0; y < canvas.height; y += stepY) {
+                        for (let x = 0; x < canvas.width; x += stepX) {
+                            const offset = (y * canvas.width + x) * 4;
+                            const alpha = data[offset + 3] ?? 0;
+                            if (
+                                alpha > 0 &&
+                                ((data[offset] ?? 255) < 220 || (data[offset + 1] ?? 255) < 220 || (data[offset + 2] ?? 255) < 220)
+                            ) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                const frames: NonNullable<typeof state.__cleanupFrames> = [];
+                state.__cleanupFrames = frames;
+                let raf = 0;
+                const tick = () => {
+                    const scanVisible = [...document.querySelectorAll('.scan-cleanup-surface')].some(visible);
+                    const skeletonVisible =
+                        !scanVisible &&
+                        [...document.querySelectorAll('.document-page-skeleton, .page-skeleton, [data-skeleton]')].some(visible);
+                    const pdfCanvasPainted = [
+                        ...document.querySelectorAll<HTMLCanvasElement>(
+                            '.page_canvas canvas, .pdf-page canvas, .page_container canvas, .page canvas',
+                        ),
+                    ].some((item) => !item.closest('.scan-cleanup-surface') && visible(item) && hasPaintedInk(item));
+                    frames.push({scanVisible, skeletonVisible, pdfCanvasPainted, blankViewport: !scanVisible && !pdfCanvasPainted});
+                    raf = requestAnimationFrame(tick);
+                };
+                raf = requestAnimationFrame(tick);
+                state.__stopCleanupFrames = () => cancelAnimationFrame(raf);
+            });
+            await clickAsUser(session.page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
+            await session.page.waitForFunction(
+                () => {
+                    const tab = document.querySelector('.tab-item.is-active, [role="tab"][aria-selected="true"]');
+                    if (!tab?.textContent?.includes('— cleaned')) {
+                        return false;
+                    }
+                    return [
+                        ...document.querySelectorAll<HTMLCanvasElement>(
+                            '.page_canvas canvas, .pdf-page canvas, .page_container canvas, .page canvas',
+                        ),
+                    ].some((item) => {
+                        if (item.closest('.scan-cleanup-surface') || !item.width || !item.height || !item.checkVisibility()) {
+                            return false;
+                        }
+                        const rect = item.getBoundingClientRect();
+                        if (rect.width <= 50 || rect.height <= 50 || rect.bottom <= 0 || rect.top >= innerHeight) {
+                            return false;
+                        }
+                        const context = item.getContext('2d');
+                        if (!context) {
+                            return false;
+                        }
+                        const stepX = Math.max(1, Math.floor(item.width / 24));
+                        const stepY = Math.max(1, Math.floor(item.height / 24));
+                        const {data} = context.getImageData(0, 0, item.width, item.height);
+                        for (let y = 0; y < item.height; y += stepY) {
+                            for (let x = 0; x < item.width; x += stepX) {
+                                const offset = (y * item.width + x) * 4;
+                                if (
+                                    (data[offset + 3] ?? 0) > 0 &&
+                                    ((data[offset] ?? 255) < 220 || (data[offset + 1] ?? 255) < 220 || (data[offset + 2] ?? 255) < 220)
+                                ) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    });
+                },
+                {timeout: 120_000},
+            );
+            const metrics = await session.page.evaluate(() => {
+                const state = window as typeof window & {
+                    __cleanupFrames?: Array<{skeletonVisible: boolean; blankViewport: boolean}>;
+                    __stopCleanupFrames?: () => void;
+                };
+                state.__stopCleanupFrames?.();
+                const frames = state.__cleanupFrames ?? [];
+                const canvas = [
+                    ...document.querySelectorAll<HTMLCanvasElement>(
+                        '.page_canvas canvas, .pdf-page canvas, .page_container canvas, .page canvas',
+                    ),
+                ].find((item) => !item.closest('.scan-cleanup-surface') && item.width > 0 && item.height > 0 && item.checkVisibility());
+                const viewport = canvas?.closest('.viewerContainer, .pdf-viewer-viewport, .document-viewport, [class*="viewport"]');
+                return {
+                    frameCount: frames.length,
+                    blankFrameCount: frames.filter((frame) => frame.blankViewport).length,
+                    skeletonFrameCount: frames.filter((frame) => frame.skeletonVisible).length,
+                    pageHeight: canvas?.getBoundingClientRect().height ?? 0,
+                    viewportHeight: viewport?.getBoundingClientRect().height ?? 0,
+                };
+            });
+            expect(metrics.frameCount).toBeGreaterThan(0);
+            expect(metrics.blankFrameCount, JSON.stringify(metrics)).toBe(0);
+            expect(metrics.skeletonFrameCount, JSON.stringify(metrics)).toBe(0);
+            expect(metrics.pageHeight).toBeGreaterThan(0);
+            expect(metrics.viewportHeight).toBeGreaterThan(0);
+            expect(metrics.pageHeight, JSON.stringify(metrics)).toBeLessThanOrEqual(metrics.viewportHeight * 1.05);
+        } finally {
+            await session.command('windowResize', naturalSize);
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
+
     it('keeps the detection counter, queued cleanup, and run meter contract the release verifier relies on', async () => {
         const session = sessionFixture.getSession();
         expect(session).toBeTruthy();

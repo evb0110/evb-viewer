@@ -344,6 +344,8 @@ const {
     layout,
     activePaneId,
     activeTabId,
+    stagedTabIds,
+    selectableTabs,
     restoreWorkspaceCheckpointGraph,
     ensureAtLeastOneTab,
     getPaneById,
@@ -446,6 +448,7 @@ const tabLifecycleById = computed(() =>
         resolveTabLifecycleStates({
             activationOrder: tabActivationOrder.value,
             panes: panes.value,
+            stagedTabIds: stagedTabIds.value,
             policy: appSettings.value.tabMemoryPolicy,
             tabs: tabs.value,
             documentTabIds: new Set(
@@ -855,6 +858,7 @@ useScanCleanupRunCoordinator(
     documentSessionsByTabId,
     activateTabById,
     persistCheckpointNow,
+    editorPanesManager.captureForeground,
 );
 
 const {closeToolPage, handleCombineOpenResult, openCombinePage, openSettingsPage} = useAppShellToolPages({
@@ -951,7 +955,7 @@ watch(
 
 useTabsShellBindings({
     isActive: isShellActive,
-    tabs,
+    tabs: selectableTabs,
     workspaceRefs,
     activeTabId,
     activeWorkspace,

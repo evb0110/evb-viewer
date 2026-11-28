@@ -7,3 +7,19 @@ export interface ITab {
 
 /** What the tab bar shows for one tab. */
 export type TTabView = ITab & ITabMetadataCore;
+
+export interface ICreateTabOptions {
+    paneId?: string | null;
+    /**
+     * Shows the new tab (the default) or keeps it behind the shown one. A
+     * promise stages it: laid out and painting behind its pane's shown tab,
+     * out of the tab bar, and shown in one step if the promise yields true.
+     */
+    activate?: boolean | Promise<boolean>;
+}
+
+/** How an open places the tab it creates. */
+export interface ITabPlacement {
+    activate: NonNullable<ICreateTabOptions['activate']>;
+    signal?: AbortSignal;
+}

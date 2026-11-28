@@ -14,6 +14,8 @@ export function resolveTabLifecycleStates(options: {
     openingTabIds?: ReadonlySet<string>;
     documentTabIds: ReadonlySet<string>;
     panes: IEditorPaneState[];
+    /** Tabs staged behind their pane's shown tab are laid out and painting, as shown tabs are. */
+    stagedTabIds?: readonly string[];
     activationOrder: string[];
     policy: TTabMemoryPolicy;
     tier: THostResourceTier;
@@ -27,7 +29,10 @@ export function resolveTabLifecycleStates(options: {
             return tabId === null ? [] : [tabId];
         }),
     );
-    const visibleTabIds = new Set(options.panes.flatMap((pane) => (pane.activeTabId ? [pane.activeTabId] : [])));
+    const visibleTabIds = new Set([
+        ...options.panes.flatMap((pane) => (pane.activeTabId ? [pane.activeTabId] : [])),
+        ...(options.stagedTabIds ?? []),
+    ]);
     const recentWarmTabIds = options.activationOrder
         .flatMap((tabId) => {
             const parsedTabId = parseTabId(tabId);

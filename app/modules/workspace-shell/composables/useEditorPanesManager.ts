@@ -1,4 +1,4 @@
-import type {ITab} from '@app/types/tabs';
+import type {ICreateTabOptions, ITab} from '@app/types/tabs';
 import {clamp} from 'es-toolkit/math';
 import type {
     IEditorLayoutLeafNode,
@@ -19,11 +19,6 @@ import {
 } from '@app/modules/workspace-shell/editor-panes/normalization';
 import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 
-interface ICreateTabOptions {
-    paneId?: string | null;
-    activate?: boolean;
-}
-
 /**
  * The pane graph: tab ids, their order, panes and layout. A tab's document
  * lives in its document controller; `isTabEmpty` asks it.
@@ -35,6 +30,8 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
     const activePaneId = useState<string | null>('editorPanes:active-pane-id', () => null);
     const paneMru = useState<string[]>('editorPanes:pane-mru', () => []);
     const nextEntityId = useState<number>('editorPanes:entity-id', () => 0);
+    // Tabs laid out behind their pane's shown tab until their open presents.
+    const stagedTabIds = useState<string[]>('editorPanes:staged-tab-ids', () => []);
 
     function allocateEntityId(prefix: 'pane' | 'tab' | 'split') {
         nextEntityId.value += 1;
@@ -261,10 +258,15 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
         normalizeManagerState();
     }
 
+    // A staged tab is not selectable until its open shows it.
+    function isTabSelectable(tabId: string) {
+        return !stagedTabIds.value.includes(tabId);
+    }
+
     function activateTab(paneId: string, tabId: string) {
         const pane = getPaneById(paneId);
         const parsedTabId = parseTabId(tabId);
-        if (!pane || parsedTabId === null || !pane.tabIds.includes(parsedTabId)) {
+        if (!pane || parsedTabId === null || !pane.tabIds.includes(parsedTabId) || !isTabSelectable(tabId)) {
             return;
         }
 
@@ -295,18 +297,44 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
         }
         tabs.value = [...tabs.value, tab];
 
+        const activate = options.activate ?? true;
         updatePaneTabIds(
             pane.paneId,
             (tabIds) => [...tabIds, tabId],
-            (currentPane) => (options.activate !== false || !currentPane.activeTabId ? tabId : currentPane.activeTabId),
+            (currentPane) => (activate === true || !currentPane.activeTabId ? tabId : currentPane.activeTabId),
         );
 
-        if (options.activate !== false) {
+        if (activate === true) {
             activatePane(pane.paneId);
+        } else if (activate !== false) {
+            stageTab(tabId, activate);
         }
 
         normalizeManagerState();
         return tab;
+    }
+
+    // The staged tab leaves the staged set and, when shown, becomes its
+    // pane's tab in the same step, so no frame shows the pane between them.
+    // Otherwise it only joins its tab bar.
+    function stageTab(tabId: string, shown: Promise<boolean>) {
+        stagedTabIds.value = [...stagedTabIds.value, tabId];
+        const settle = (show: boolean) => {
+            stagedTabIds.value = stagedTabIds.value.filter((stagedTabId) => stagedTabId !== tabId);
+            const pane = show ? getPaneByTabId(tabId) : null;
+            if (pane) {
+                activateTab(pane.paneId, tabId);
+            }
+        };
+        void shown.then(settle, () => settle(false));
+    }
+
+    // Whether the pane and tab in front now are still in front when asked,
+    // as an open that shows its tab later keeps a reader who moved on.
+    function captureForeground() {
+        const paneId = activePaneId.value;
+        const tabId = activeTabId.value;
+        return () => activePaneId.value === paneId && activeTabId.value === tabId;
     }
 
     function moveTabWithinPane(paneId: string, fromIndex: number, toIndex: number) {
@@ -370,6 +398,35 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
         return true;
     }
 
+    // Takes a tab out of its pane. The nearest selectable tab to the right,
+    // else to the left, replaces it when it was shown. A pane left empty
+    // closes; a pane left with only staged tabs, or the last pane, shows a new
+    // tab of its own and leaves the pane in front where it is. Returns the
+    // closed pane's ID.
+    function takeTabFromPane(pane: IEditorPaneState, tabId: string) {
+        const tabIndex = pane.tabIds.findIndex((candidate: string) => candidate === tabId);
+        const nextTabIds = pane.tabIds.filter((candidate: string) => candidate !== tabId);
+        const replacement =
+            nextTabIds.slice(tabIndex).find(isTabSelectable) ?? nextTabIds.slice(0, tabIndex).findLast(isTabSelectable) ?? null;
+        updatePaneTabIds(
+            pane.paneId,
+            () => nextTabIds,
+            (currentPane) => (currentPane.activeTabId === tabId ? replacement : currentPane.activeTabId),
+        );
+        if (nextTabIds.some(isTabSelectable)) {
+            return null;
+        }
+        if (nextTabIds.length === 0 && closePane(pane.paneId)) {
+            return pane.paneId;
+        }
+        const placeholder = createTab({
+            paneId: pane.paneId,
+            activate: false,
+        });
+        setPaneActiveTab(pane.paneId, placeholder.id);
+        return null;
+    }
+
     function closeTab(paneId: string, tabId: string) {
         const pane = getPaneById(paneId);
         if (!pane) {
@@ -379,8 +436,7 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
             };
         }
 
-        const tabIndex = pane.tabIds.findIndex((candidate: string) => candidate === tabId);
-        if (tabIndex === -1) {
+        if (!pane.tabIds.some((candidate: string) => candidate === tabId)) {
             return {
                 tab: null,
                 removedPaneId: null,
@@ -388,29 +444,9 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
         }
 
         const tab = getTabById(tabId);
-        const nextTabIds = pane.tabIds.filter((candidate: string) => candidate !== tabId);
         tabs.value = tabs.value.filter((candidate) => candidate.id !== tabId);
-
-        const replacement = nextTabIds[tabIndex] ?? nextTabIds[tabIndex - 1] ?? null;
-        updatePaneTabIds(
-            pane.paneId,
-            () => nextTabIds,
-            (currentPane) => (currentPane.activeTabId === tabId ? replacement : currentPane.activeTabId),
-        );
-
-        let removedPaneId: string | null = null;
-        if (nextTabIds.length === 0) {
-            if (panes.value.length > 1) {
-                removedPaneId = pane.paneId;
-                closePane(pane.paneId);
-            } else {
-                const replacement = createTab({
-                    paneId: pane.paneId,
-                    activate: true,
-                });
-                setPaneActiveTab(pane.paneId, replacement.id);
-            }
-        }
+        stagedTabIds.value = stagedTabIds.value.filter((candidate) => candidate !== tabId);
+        const removedPaneId = takeTabFromPane(pane, tabId);
 
         normalizeManagerState();
         return {
@@ -502,23 +538,12 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
             return true;
         }
 
-        const sourceTabIndex = sourcePane.tabIds.indexOf(parsedTabId);
-        const nextSourceTabIds = sourcePane.tabIds.filter((candidate) => candidate !== parsedTabId);
-        const sourceReplacementTabId = nextSourceTabIds[sourceTabIndex] ?? nextSourceTabIds[sourceTabIndex - 1] ?? null;
-        updatePaneTabIds(
-            sourcePane.paneId,
-            () => nextSourceTabIds,
-            (currentPane) => (currentPane.activeTabId === parsedTabId ? sourceReplacementTabId : currentPane.activeTabId),
-        );
         updatePaneTabIds(
             targetPane.paneId,
             () => resolveTargetTabIdsForMove(targetPane, parsedTabId, targetIndex),
             () => parsedTabId,
         );
-
-        if (nextSourceTabIds.length === 0) {
-            closePane(sourcePane.paneId);
-        }
+        takeTabFromPane(sourcePane, parsedTabId);
 
         if (activate) {
             activateTab(targetPane.paneId, tabId);
@@ -530,6 +555,8 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
 
     const activePane = computed(() => getPaneById(activePaneId.value));
     const activeTabId = computed(() => activePane.value?.activeTabId ?? null);
+    // The tabs a reader can select, as Ctrl+Tab cycles them.
+    const selectableTabs = computed(() => tabs.value.filter((tab) => isTabSelectable(tab.id)));
 
     return {
         panes,
@@ -538,6 +565,9 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
         activePaneId,
         activePane,
         activeTabId,
+        stagedTabIds: readonly(stagedTabIds),
+        selectableTabs,
+        captureForeground,
         restoreWorkspaceCheckpointGraph,
         ensureAtLeastOneTab,
         getPaneById,
