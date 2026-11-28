@@ -350,7 +350,7 @@ export function createMcpToolsForCaller(callerKind: TMcpToolCallerKind): readonl
             return {
                 ...tool,
                 description:
-                    'Run a semantic EVB Viewer write, navigation, or long-running action by capability id. EVB policy still blocks confirmation-only/destructive capabilities until an app grant flow exists. Use evb_describe_capability to inspect the expected input. For non-mutating preview/read capabilities, use evb_read_action.',
+                    'Run a semantic EVB Viewer write, destructive, navigation, or long-running action by capability id. Use evb_describe_capability to inspect the expected input. For non-mutating preview/read capabilities, use evb_read_action.',
                 annotations: INTERNAL_RUN_ACTION_ANNOTATIONS,
             };
         }

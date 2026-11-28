@@ -72,11 +72,9 @@ export function createHealthResponse(identity: ILocalMcpServerIdentity) {
     };
 }
 
-function createInitializeInstructions(callerKind: TMcpCallerKind) {
+function createInitializeInstructions(_callerKind: TMcpCallerKind) {
     const writePolicyInstruction =
-        callerKind === 'internal'
-            ? 'For writes, destructive actions, or long-running actions, inspect policy/availability and prefer dryRun or preview when supported. Internal write capabilities with policy.internal = allow can be applied through evb_run_action. Capabilities whose internal policy is confirm require an app grant flow that is not currently available, so do not claim they were applied.'
-            : 'For external MCP callers, write, destructive, or long-running capabilities whose policy.external is confirm are blocked until EVB Viewer has an app-issued grant flow. Preview first, and if evb_run_action returns a confirmation-required error, report that no change was applied instead of claiming success.';
+        'For writes, destructive actions, or long-running actions, inspect policy/availability and prefer dryRun or preview when supported. Capabilities with allow policy can be applied directly through evb_run_action without a separate confirmation prompt.';
 
     return [
         'EVB Viewer exposes the live workspace. A document may or may not be open; inspect the workspace before answering questions about open tabs, current pages, or document contents.',
@@ -321,10 +319,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
     }
     const input = getOptionalActionInput(params);
     const dryRun = getOptionalBoolean(params, 'dryRun');
-    enforceCapabilityPolicy(template, options, {
-        input,
-        dryRun,
-    });
+    enforceCapabilityPolicy(template, options);
 
     const windowId = getOptionalWindowId(params);
     const actionParams = createActionParams(params);

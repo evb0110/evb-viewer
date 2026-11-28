@@ -149,6 +149,35 @@ if (process.argv.includes('--version')) {
                         }));
                         finishTurn(emit, turnId, `rotate:${rotate} read:${read} save:${save}`);
                     })().catch(error => finishTurn(emit, turnId, `fixture:${error.message}`));
+                } else if (prompt.includes('1877 yolo bookmarks')) {
+                    void (async () => {
+                        const apply = await callEvbTool('evb_run_action', {
+                            id: 'bookmarks.apply_plan',
+                            input: {
+                                entries: [
+                                    {
+                                        level: 1,
+                                        title: 'Volume 1',
+                                        page: 1,
+                                    },
+                                    {
+                                        level: 2,
+                                        title: 'Chapter 1',
+                                        page: 2,
+                                    },
+                                ],
+                            },
+                        }, `${turnId}-apply`);
+                        const del = await callEvbTool('evb_run_action', {
+                            id: 'bookmarks.delete',
+                            input: {path: [0, 0]},
+                        }, `${turnId}-delete`);
+                        const save = await callEvbTool('evb_run_action', {
+                            id: 'file.save',
+                            input: {},
+                        }, `${turnId}-save`);
+                        finishTurn(emit, turnId, `apply:${apply} delete:${del} save:${save}`);
+                    })().catch(error => finishTurn(emit, turnId, `fixture:${error.message}`));
                 } else if (prompt.includes('AP-B02 tool activity')) {
                     const transcript = JSON.parse(readFileSync(new URL('./assistant-tool-transcript.json', import.meta.url), 'utf8'));
                     for (const event of transcript) {
