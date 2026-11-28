@@ -3513,6 +3513,44 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
         expect(result.ok).toBe(true);
         expect(writtenBytes).toEqual(pdfBytes);
         expect((await store.requireEntry(outputSource)).retention).toBe('durable');
+        expect((await store.requireEntry(outputSource)).memoryOnly).toBe(false);
+        expect(store.getRecentFiles().map((entry) => entry.originalPath)).toContain(outputSource);
+    });
+
+    it('clears memoryOnly and records Recent Files when Save adopts a picked handle for a memory-fallback output', async () => {
+        let writtenBytes: Uint8Array<ArrayBuffer> | null = null;
+        const pickedHandle = createFileSystemFileHandle({
+            name: 'adopted-memory-output.pdf',
+            getFile: async () => new File([writtenBytes ?? new Uint8Array()], 'adopted-memory-output.pdf', {type: 'application/pdf'}),
+            createWritable: async () =>
+                createFileSystemWritableFileStream({
+                    write: async (chunk) => {
+                        writtenBytes = new Uint8Array(await writtenChunkBytes(chunk));
+                    },
+                }),
+        });
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            windowOverrides: {
+                showSaveFilePicker: vi.fn(async () => pickedHandle),
+            },
+        });
+        const pdfBytes = await createPdfBytes([200, 200]);
+        const outputSource = await store.createStoredDocument('memory-cleaned.pdf', pdfBytes, {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'transient',
+        });
+        (await store.requireEntry(outputSource)).memoryOnly = true;
+        const working = await store.cloneAsWorkingCopy(outputSource);
+
+        const result = await capability.saveFileStructured(working, await getRevisionOptions(store, working));
+
+        expect(result.ok).toBe(true);
+        expect(writtenBytes).toEqual(pdfBytes);
+        const adopted = await store.requireEntry(outputSource);
+        expect(adopted.retention).toBe('durable');
+        expect(adopted.memoryOnly).toBe(false);
         expect(store.getRecentFiles().map((entry) => entry.originalPath)).toContain(outputSource);
     });
 });
