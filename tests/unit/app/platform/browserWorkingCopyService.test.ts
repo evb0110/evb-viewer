@@ -1410,9 +1410,16 @@ describe('Chrome extension launch', () => {
         return sendMessage;
     }
 
+    async function runExtensionLaunch(prefetched?: {url: string; controller: AbortController; response: Promise<Response>}) {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const session = createBrowserExtensionLaunchSession({prefetched});
+        const ref = await openBrowserExtensionDocument(session);
+        return {session, ref};
+    }
+
     it('streams a downloaded PDF into the store byte for byte, holding one batch of it at a time, and opens it from its file', async () => {
         const {BROWSER_DOCUMENT_CHUNK_SIZE} = await import('@app/platform/browserDocumentStore');
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(950_000)}\n%%EOF\n`);
         const served = servedBody(pdf, store.written);
@@ -1422,14 +1429,17 @@ describe('Chrome extension launch', () => {
         });
         const sendMessage = chromeRuntime();
 
-        await openBrowserExtensionDocument();
+        const {session, ref} = await runExtensionLaunch();
 
-        expect(fetchMock).toHaveBeenCalledWith(DOCUMENT_URL, {credentials: 'include'});
+        expect(fetchMock).toHaveBeenCalledWith(DOCUMENT_URL, {credentials: 'include', signal: expect.any(AbortSignal)});
         expect(sendMessage).not.toHaveBeenCalled();
-        const ref = (history.state as {evbExtensionDocument: string}).evbExtensionDocument;
-        const entry = await serviceState.store!.requireEntry(ref);
+        expect(ref).not.toBeNull();
+        expect(history.state).toBeNull();
+        session.markOpened(ref!);
+        expect((history.state as {evbExtensionDocument: string}).evbExtensionDocument).toBe(ref);
+        const entry = await serviceState.store!.requireEntry(ref!);
         expect(entry).toMatchObject({kind: 'source', fileName: 'report.pdf', mimeType: 'application/pdf'});
-        expect(sameBytes(await serviceState.store!.read(ref, {maxBytes: pdf.byteLength}), pdf)).toBe(true);
+        expect(sameBytes(await serviceState.store!.read(ref!, {maxBytes: pdf.byteLength}), pdf)).toBe(true);
         expect(entry.doc!.state()).toMatchObject({dirty: false});
         // Batches of at most one store chunk, and no more than about one batch held beyond what reached the store.
         expect(store.writes).toHaveLength(Math.ceil(pdf.byteLength / BROWSER_DOCUMENT_CHUNK_SIZE));
@@ -1439,7 +1449,7 @@ describe('Chrome extension launch', () => {
         // Opening it as the workspace does hands the append admission the stored file, not bytes read into the window.
         const read = vi.spyOn(serviceState.store!, 'read');
         const {openDocumentPaths} = await loadService();
-        const opened = await openDocumentPaths([ref]);
+        const opened = await openDocumentPaths([ref!]);
         expect(opened).toMatchObject({kind: 'pdf'});
         expect(read).not.toHaveBeenCalled();
         const [input] = normalizeAppendBaseRun.mock.calls[0]! as [unknown];
@@ -1448,19 +1458,18 @@ describe('Chrome extension launch', () => {
     });
 
     it('hands Chrome a response that is not a document, or one whose download fails part way, and keeps nothing of it', async () => {
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const sendMessage = chromeRuntime();
         serve(servedBody(new TextEncoder().encode('<!doctype html><title>Sign in</title>'), store.written).body, {
             'content-type': 'application/pdf',
         });
-        await openBrowserExtensionDocument();
+        await runExtensionLaunch();
         expect(sendMessage).toHaveBeenLastCalledWith({type: expect.any(String), url: DOCUMENT_URL});
 
         // The connection drops after the first batch of it reached the store.
         const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(600_000)}`);
         serve(servedBody(pdf, store.written, 5_000_000).body, {'content-type': 'application/pdf'});
-        await openBrowserExtensionDocument();
+        await runExtensionLaunch();
         expect(sendMessage).toHaveBeenCalledTimes(2);
         expect(history.state).toBeNull();
         expect(await store.manifests()).toBe(0);
@@ -1471,7 +1480,7 @@ describe('Chrome extension launch', () => {
         // The whole document arrives, and its first manifest replaces the old one but reports failure.
         store.failManifest();
         serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
-        await openBrowserExtensionDocument();
+        await runExtensionLaunch();
         expect(sendMessage).toHaveBeenCalledTimes(3);
         expect(history.state).toBeNull();
         expect(store.writes.length).toBeGreaterThan(1);
@@ -1482,14 +1491,13 @@ describe('Chrome extension launch', () => {
     });
 
     it('stops the download of a document the store refuses before reading any of it, and hands Chrome its URL', async () => {
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const sendMessage = chromeRuntime();
         const served = servedBody(new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(100_000)}`), store.written);
         serve(served.body, {'content-type': 'application/pdf'});
         store.failRevisionOpen();
 
-        await openBrowserExtensionDocument();
+        await runExtensionLaunch();
 
         expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
         expect(served.cancelled()).toBe(true);
@@ -1506,13 +1514,12 @@ describe('Chrome extension launch', () => {
         {status: 416, headers: {'content-range': 'bytes */10000'}},
         {status: 500, headers: {}},
     ])('hands Chrome a $status response to a PDF, stops its download and keeps nothing of it ($headers)', async ({status, headers}) => {
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const sendMessage = chromeRuntime();
         const range = new TextEncoder().encode(`%PDF-1.7\n${'0'.repeat(4086)}`);
         const served = servedBody(range, store.written);
         serve(served.body, {'content-type': 'application/pdf', ...headers}, status);
-        await openBrowserExtensionDocument();
+        await runExtensionLaunch();
         expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
         expect(served.cancelled()).toBe(true);
         expect(history.state).toBeNull();
@@ -1521,7 +1528,6 @@ describe('Chrome extension launch', () => {
     });
 
     it('consumes a prefetched HTTP response without issuing a second fetch and preserves magic-byte fallback', async () => {
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const sendMessage = chromeRuntime();
         const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(20_000)}\n%%EOF\n`);
@@ -1529,8 +1535,9 @@ describe('Chrome extension launch', () => {
         const fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);
 
-        await openBrowserExtensionDocument({
+        const {session, ref} = await runExtensionLaunch({
             url: DOCUMENT_URL,
+            controller: new AbortController(),
             response: Promise.resolve(
                 new Response(served.body, {
                     headers: {
@@ -1544,16 +1551,18 @@ describe('Chrome extension launch', () => {
 
         expect(fetchMock).not.toHaveBeenCalled();
         expect(sendMessage).not.toHaveBeenCalled();
-        const ref = (history.state as {evbExtensionDocument: string}).evbExtensionDocument;
-        const entry = await serviceState.store!.requireEntry(ref);
+        expect(ref).not.toBeNull();
+        session.markOpened(ref!);
+        const entry = await serviceState.store!.requireEntry(ref!);
         expect(entry).toMatchObject({kind: 'source', fileName: 'prefetched.pdf', mimeType: 'application/pdf'});
-        expect(sameBytes(await serviceState.store!.read(ref, {maxBytes: pdf.byteLength}), pdf)).toBe(true);
+        expect(sameBytes(await serviceState.store!.read(ref!, {maxBytes: pdf.byteLength}), pdf)).toBe(true);
 
         // A prefetched non-PDF HTML body is still sniffed, cancelled, and handed back to Chrome natively.
         history.replaceState(null, '');
         const htmlServed = servedBody(new TextEncoder().encode('<!doctype html><title>Sign in</title>'), store.written);
-        await openBrowserExtensionDocument({
+        await runExtensionLaunch({
             url: DOCUMENT_URL,
+            controller: new AbortController(),
             response: Promise.resolve(
                 new Response(htmlServed.body, {
                     headers: {'content-type': 'application/pdf'},
@@ -1567,7 +1576,6 @@ describe('Chrome extension launch', () => {
     });
 
     it('cancels and aborts an unused prefetched response even before headers arrive when history already remembers a stored document', async () => {
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         vi.stubGlobal('document', {cookie: '', title: ''});
         vi.stubGlobal('window', {
             localStorage: new MemoryStorage(),
@@ -1582,7 +1590,7 @@ describe('Chrome extension launch', () => {
         const unusedServed = servedBody(new TextEncoder().encode(`%PDF-1.7\n${'0'.repeat(10_000)}`), store.written);
         const settledController = new AbortController();
 
-        await openBrowserExtensionDocument({
+        await runExtensionLaunch({
             url: DOCUMENT_URL,
             controller: settledController,
             response: Promise.resolve(new Response(unusedServed.body, {status: 200})),
@@ -1594,7 +1602,7 @@ describe('Chrome extension launch', () => {
         // Even if the server has not sent response headers yet, abandoning the prefetch aborts its controller immediately.
         const pendingController = new AbortController();
         const pendingHeadersResponse = new Promise<Response>(() => {});
-        await openBrowserExtensionDocument({
+        await runExtensionLaunch({
             url: DOCUMENT_URL,
             controller: pendingController,
             response: pendingHeadersResponse,
@@ -1602,34 +1610,581 @@ describe('Chrome extension launch', () => {
         expect(pendingController.signal.aborted).toBe(true);
     });
 
-    it('falls back to one normal fetch when a matching prefetched response rejects', async () => {
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
-        const store = await recordingStore();
+    it('hands back to Chrome without issuing a retry fetch when a prefetched response rejects', async () => {
+        await recordingStore();
         const sendMessage = chromeRuntime();
-        const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(1_000)}\n%%EOF\n`);
-        const served = servedBody(pdf, store.written);
-        const fetchMock = vi.fn().mockResolvedValue(
-            new Response(served.body, {
-                headers: {
-                    'content-type': 'application/pdf',
-                    'content-disposition': 'inline; filename="retried.pdf"',
-                },
-                status: 200,
-            }),
-        );
+        const fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);
 
-        const rejectedPrefetch = Promise.reject(new TypeError('early network blip'));
+        const rejectedPrefetch = Promise.reject(new TypeError('network down'));
         void rejectedPrefetch.catch(() => undefined);
-        await openBrowserExtensionDocument({
+        await runExtensionLaunch({
             url: DOCUMENT_URL,
+            controller: new AbortController(),
             response: rejectedPrefetch,
         });
 
-        expect(fetchMock).toHaveBeenCalledExactlyOnceWith(DOCUMENT_URL, {credentials: 'include'});
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+    });
+
+    it('tracks determinate and content-encoded progress, counts sniffed bytes once, and remembers history only after markOpened', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const store = await recordingStore();
+        const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(5_000)}\n%%EOF\n`);
+        const served = servedBody(pdf, store.written);
+        const controller = new AbortController();
+        const session = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller,
+                response: Promise.resolve(
+                    new Response(served.body, {
+                        headers: {
+                            'content-type': 'application/pdf',
+                            'content-length': String(pdf.byteLength),
+                            'content-disposition': 'inline; filename="linearized.pdf"',
+                        },
+                        status: 200,
+                    }),
+                ),
+            },
+        });
+
+        const ref = await openBrowserExtensionDocument(session);
+        expect(ref).not.toBeNull();
+        expect(await session.document).toBe(ref);
+        expect(session.snapshot.value.fileName).toBe('linearized.pdf');
+        expect(session.snapshot.value.progress.receivedBytes).toBe(pdf.byteLength);
+        expect(session.snapshot.value.progress.totalBytes).toBe(pdf.byteLength);
+        expect(session.snapshot.value.progress.percent).toBe(100);
+        // History stays untouched until the workspace actually opens the document.
+        expect(history.state).toBeNull();
+        session.markOpened(ref!);
+        expect((history.state as {evbExtensionDocument: string}).evbExtensionDocument).toBe(ref);
+
+        // Non-identity Content-Encoding must not report a misleading determinate total.
+        history.replaceState(null, '');
+        const encodedServed = servedBody(pdf, store.written);
+        const encodedSession = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller: new AbortController(),
+                response: Promise.resolve(
+                    new Response(encodedServed.body, {
+                        headers: {
+                            'content-type': 'application/pdf',
+                            'content-length': String(Math.floor(pdf.byteLength / 2)),
+                            'content-encoding': 'gzip',
+                        },
+                        status: 200,
+                    }),
+                ),
+            },
+        });
+        const encodedRef = await openBrowserExtensionDocument(encodedSession);
+        expect(encodedRef).not.toBeNull();
+        expect(encodedSession.snapshot.value.progress.totalBytes).toBeNull();
+        expect(encodedSession.snapshot.value.progress.percent).toBeNull();
+        expect(encodedSession.snapshot.value.progress.receivedBytes).toBe(pdf.byteLength);
+
+        // A document the workspace fails to open is cleaned up and never stored in history.
+        encodedSession.markOpenFailed(encodedRef!);
+        await vi.waitFor(async () => {
+            expect(await serviceState.store!.exists(encodedRef!)).toBe(false);
+        });
+        expect(history.state).toBeNull();
+    });
+
+    it('cancels an in-flight download cleanly, strips ?file= while preserving router state, and never hands back to Chrome', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const store = await recordingStore();
+        const sendMessage = chromeRuntime();
+        let replacedUrl: string | URL | null | undefined;
+        const routerHistory = {
+            state: {current: '/', position: 0, evbExtensionDocument: 'stale'} as unknown,
+            replaceState: (state: unknown, _title: string, url?: string | URL | null) => {
+                routerHistory.state = state;
+                replacedUrl = url;
+            },
+        };
+        vi.stubGlobal('history', routerHistory);
+
+        const controller = new AbortController();
+        const pendingResponse = new Promise<Response>(() => {});
+        const session = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller,
+                response: pendingResponse,
+            },
+        });
+
+        const runPromise = openBrowserExtensionDocument(session);
+        session.cancel();
+
+        expect(controller.signal.aborted).toBe(true);
+        expect(await session.document).toBeNull();
+        expect(await runPromise).toBeNull();
         expect(sendMessage).not.toHaveBeenCalled();
-        const ref = (history.state as {evbExtensionDocument: string}).evbExtensionDocument;
-        const entry = await serviceState.store!.requireEntry(ref);
-        expect(entry).toMatchObject({kind: 'source', fileName: 'retried.pdf', mimeType: 'application/pdf'});
+        expect(replacedUrl).toBe('chrome-extension://evb-viewer-test/index.html');
+        expect(routerHistory.state).toEqual({current: '/', position: 0});
+        expect(await store.documents()).toEqual([]);
+    });
+
+    it('supports explicit Open in Chrome hand-back and rejects the launch when Chrome refuses hand-back', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        await recordingStore();
+        const sendMessage = chromeRuntime();
+        const controller = new AbortController();
+        const session = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller,
+                response: new Promise<Response>(() => {}),
+            },
+        });
+
+        const runPromise = openBrowserExtensionDocument(session);
+        const handedBack = await session.openInChrome();
+        expect(handedBack).toBe(true);
+        expect(controller.signal.aborted).toBe(true);
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(await session.document).toBeNull();
+        expect(await runPromise).toBeNull();
+
+        // When Chrome refuses hand-back after a download failure, the launch rejects so the tab reports failure.
+        sendMessage.mockResolvedValueOnce(false);
+        const failingPrefetch = Promise.reject(new TypeError('offline'));
+        void failingPrefetch.catch(() => undefined);
+        const failingSession = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller: new AbortController(),
+                response: failingPrefetch,
+            },
+        });
+        await openBrowserExtensionDocument(failingSession);
+        await expect(failingSession.document).rejects.toThrow('offline');
+    });
+
+    it('keeps launch unsettled while Open in Chrome awaits Chrome reply and rejects on refusal (S1)', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        await recordingStore();
+        const sendReply = Promise.withResolvers<boolean>();
+        const sendMessage = vi.fn(() => sendReply.promise);
+        vi.stubGlobal('chrome', {runtime: {sendMessage}});
+
+        const controller = new AbortController();
+        const prefetchedResponse = new Promise<Response>((_resolve, reject) => {
+            controller.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {once: true});
+        });
+        void prefetchedResponse.catch(() => undefined);
+        const session = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller,
+                response: prefetchedResponse,
+            },
+        });
+
+        let settledState: 'pending' | 'resolved' | 'rejected' = 'pending';
+        void session.document.then(
+            () => {
+                settledState = 'resolved';
+            },
+            () => {
+                settledState = 'rejected';
+            },
+        );
+
+        const runPromise = openBrowserExtensionDocument(session);
+        const handBackPromise = session.openInChrome();
+        await runPromise;
+        // Even though the aborted fetch returned, launch.document stays pending until Chrome answers.
+        expect(settledState).toBe('pending');
+        expect(session.snapshot.value.isDownloading).toBe(true);
+        expect(session.snapshot.value.isOpeningInChrome).toBe(true);
+
+        sendReply.resolve(false);
+        expect(await handBackPromise).toBe(false);
+        await expect(session.document).rejects.toThrow('Chrome did not take over the document');
+        expect(settledState).toBe('rejected');
+    });
+
+    it('preserves an in-flight fresh launch across startup recovery keyed tab replacement without restored tabs stealing or placeholder unmount aborting it (S2)', async () => {
+        const {preserveBrowserExtensionLaunchForRecovery, startBrowserExtensionLaunch, takePendingBrowserExtensionLaunch} =
+            await import('@app/platform/browserExtensionLaunch');
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(() => new Promise<Response>(() => {})),
+        );
+
+        const started = startBrowserExtensionLaunch();
+        expect(started).toBeDefined();
+        const placeholderOwner = Symbol('placeholder');
+        const firstTabClaim = takePendingBrowserExtensionLaunch(placeholderOwner);
+        expect(firstTabClaim).toBe(started);
+        expect(takePendingBrowserExtensionLaunch(Symbol('other'))).toBeNull();
+
+        const preserved = preserveBrowserExtensionLaunchForRecovery();
+        expect(preserved).not.toBeNull();
+        // Restored checkpoint tabs mount while recovery is running and must NOT steal the launch.
+        expect(takePendingBrowserExtensionLaunch(Symbol('restored'))).toBeNull();
+        // Placeholder tab's delayed onUnmounted hook runs after restored tabs mount and must NOT abort the launch.
+        firstTabClaim!.abort(placeholderOwner);
+        expect(started!.abortSignal.aborted).toBe(false);
+
+        // After recovery completes, the dedicated new launch tab adopts it and owns subsequent aborts.
+        expect(preserved!.resume()).toBe(true);
+        const dedicatedOwner = Symbol('dedicated-launch-tab');
+        const recoveredTabClaim = takePendingBrowserExtensionLaunch(dedicatedOwner);
+        expect(recoveredTabClaim).toBe(started);
+        firstTabClaim!.abort(placeholderOwner);
+        expect(started!.abortSignal.aborted).toBe(false);
+        recoveredTabClaim!.abort(dedicatedOwner);
+        expect(started!.abortSignal.aborted).toBe(true);
+
+        // Even if the download settles while preserved during recovery, resume() still delivers it and the old tab cannot delete it.
+        const store = await recordingStore();
+        const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(1_000)}\n%%EOF\n`);
+        const served = servedBody(pdf, store.written);
+        serve(served.body, {'content-type': 'application/pdf'});
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const settlingLaunch = startBrowserExtensionLaunch()!;
+        const oldOwner = Symbol('old-placeholder');
+        const oldClaim = takePendingBrowserExtensionLaunch(oldOwner)!;
+        const staged = preserveBrowserExtensionLaunchForRecovery()!;
+        const storedRef = await openBrowserExtensionDocument(settlingLaunch);
+        expect(storedRef).not.toBeNull();
+        // Old placeholder tab waking up on settlement must NOT delete the newly stored ref.
+        oldClaim.markOpenFailed(storedRef!, oldOwner);
+        expect(await serviceState.store!.exists(storedRef!)).toBe(true);
+        expect(staged.resume()).toBe(true);
+        const newOwner = Symbol('new-launch-tab');
+        const newClaim = takePendingBrowserExtensionLaunch(newOwner)!;
+        expect(newClaim).toBe(settlingLaunch);
+        expect(await newClaim.document).toBe(storedRef);
+    });
+
+    it('retains a launch that settles before tab setup for both remembered reload and early hand-back refusal (S6)', async () => {
+        const {startBrowserExtensionLaunch, takePendingBrowserExtensionLaunch} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        vi.stubGlobal('document', {cookie: '', title: ''});
+        vi.stubGlobal('window', {
+            localStorage: new MemoryStorage(),
+            location,
+            history,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+        });
+        await recordingStore();
+        const existingRef = await serviceState.store!.createStoredDocument('reloaded.pdf', DECRYPTED_PDF, PDF_SOURCE_OPTIONS);
+        history.replaceState({evbExtensionDocument: existingRef}, '');
+
+        const reloadSession = startBrowserExtensionLaunch()!;
+        await openBrowserExtensionDocument(reloadSession);
+        // Tab claims AFTER openBrowserExtensionDocument already resolved the remembered ref.
+        const claimedReload = takePendingBrowserExtensionLaunch(Symbol('reload-tab'));
+        expect(claimedReload).toBe(reloadSession);
+        expect(await claimedReload!.document).toBe(existingRef);
+
+        // Early failure + refused Chrome hand-back before tab setup must still reach the tab.
+        history.replaceState(null, '');
+        const sendMessage = chromeRuntime();
+        sendMessage.mockResolvedValueOnce(false);
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(() => Promise.reject(new TypeError('early failure'))),
+        );
+        const failSession = startBrowserExtensionLaunch()!;
+        await openBrowserExtensionDocument(failSession);
+        const claimedFailure = takePendingBrowserExtensionLaunch(Symbol('fail-tab'));
+        expect(claimedFailure).toBe(failSession);
+        await expect(claimedFailure!.document).rejects.toThrow('early failure');
+    });
+
+    it('reports monotonic byte progress for file: launches without jumping backward during OPFS storage (S7)', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        await recordingStore();
+        const localUrl = 'file:///Users/test/LargeLocal.pdf';
+        const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(20_000)}\n%%EOF\n`);
+        vi.stubGlobal('location', new URL(createBrowserExtensionViewerUrl('chrome-extension://evb-viewer-test/', localUrl)));
+
+        class FakeLocalXhr {
+            public responseType = '';
+            public response: unknown = null;
+            public onprogress: ((event: {lengthComputable: boolean; loaded: number; total: number}) => void) | null = null;
+            public onload: (() => void) | null = null;
+            public onerror: (() => void) | null = null;
+            public onabort: (() => void) | null = null;
+            public open() {}
+            public abort() {
+                this.onabort?.();
+            }
+            public send() {
+                this.onprogress?.({lengthComputable: true, loaded: Math.floor(pdf.byteLength / 2), total: pdf.byteLength});
+                this.onprogress?.({lengthComputable: true, loaded: pdf.byteLength, total: pdf.byteLength});
+                this.response = new Blob([pdf], {type: 'application/pdf'});
+                this.onload?.();
+            }
+        }
+        vi.stubGlobal('XMLHttpRequest', FakeLocalXhr);
+
+        const session = createBrowserExtensionLaunchSession({documentUrl: localUrl, rememberedRef: null});
+        const observedPercents: number[] = [];
+        const {watch} = await import('vue');
+        const stop = watch(
+            () => session.snapshot.value.progress.percent,
+            (pct) => {
+                if (pct !== null) {
+                    observedPercents.push(pct);
+                }
+            },
+            {flush: 'sync'},
+        );
+        try {
+            const ref = await openBrowserExtensionDocument(session);
+            expect(ref).not.toBeNull();
+            expect(observedPercents[0]).toBe(50);
+            expect(observedPercents.at(-1)).toBe(100);
+            for (let i = 1; i < observedPercents.length; i += 1) {
+                expect(observedPercents[i]!).toBeGreaterThanOrEqual(observedPercents[i - 1]!);
+            }
+        } finally {
+            stop();
+        }
+    });
+
+    it('blocks automatic Chrome hand-back on download failure when another tab or dirty document is open (S4)', async () => {
+        const {createBrowserExtensionLaunchSession, setBrowserExtensionAutoHandBackGuard} =
+            await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        await recordingStore();
+        const sendMessage = chromeRuntime();
+        const cleanupGuard = setBrowserExtensionAutoHandBackGuard(() => false);
+        try {
+            const rejectedPrefetch = Promise.reject(new TypeError('server reset'));
+            void rejectedPrefetch.catch(() => undefined);
+            const session = createBrowserExtensionLaunchSession({
+                documentUrl: DOCUMENT_URL,
+                rememberedRef: null,
+                prefetched: {
+                    url: DOCUMENT_URL,
+                    controller: new AbortController(),
+                    response: rejectedPrefetch,
+                },
+            });
+            await openBrowserExtensionDocument(session);
+            expect(sendMessage).not.toHaveBeenCalled();
+            await expect(session.document).rejects.toThrow('server reset');
+        } finally {
+            cleanupGuard();
+        }
+    });
+
+    it('aborts an in-flight ReadableStream transfer cleanly on Cancel and Open in Chrome without leaving a stored copy', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const store = await recordingStore();
+        const sendMessage = chromeRuntime();
+        const prefix = new TextEncoder().encode('%PDF-1.7\n');
+
+        function createInFlightStream(signal: AbortSignal) {
+            const firstPullStarted = Promise.withResolvers<void>();
+            let streamCancelled = false;
+            let pulledPrefix = false;
+            const body = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    if (!pulledPrefix) {
+                        pulledPrefix = true;
+                        controller.enqueue(prefix);
+                        firstPullStarted.resolve();
+                        return;
+                    }
+                    return new Promise<void>((_resolve, reject) => {
+                        if (signal.aborted) {
+                            streamCancelled = true;
+                            reject(new DOMException('aborted', 'AbortError'));
+                            return;
+                        }
+                        signal.addEventListener(
+                            'abort',
+                            () => {
+                                streamCancelled = true;
+                                reject(new DOMException('aborted', 'AbortError'));
+                            },
+                            {once: true},
+                        );
+                    });
+                },
+                cancel() {
+                    streamCancelled = true;
+                },
+            });
+            return {
+                body,
+                firstPullStarted: firstPullStarted.promise,
+                wasCancelled: () => streamCancelled,
+            };
+        }
+
+        // Case 1: Cancel during active body stream pull.
+        const cancelController = new AbortController();
+        const cancelStream = createInFlightStream(cancelController.signal);
+        const cancelSession = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller: cancelController,
+                response: Promise.resolve(
+                    new Response(cancelStream.body, {
+                        status: 200,
+                        headers: {
+                            'content-type': 'application/pdf',
+                            'content-length': '65536',
+                        },
+                    }),
+                ),
+            },
+        });
+        const cancelRun = openBrowserExtensionDocument(cancelSession);
+        await cancelStream.firstPullStarted;
+        cancelSession.cancel();
+        expect(await cancelRun).toBeNull();
+        expect(await cancelSession.document).toBeNull();
+        expect(cancelStream.wasCancelled()).toBe(true);
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(await store.documents()).toEqual([]);
+
+        // Case 2: Explicit Open in Chrome during active body stream pull.
+        const handBackController = new AbortController();
+        const handBackStream = createInFlightStream(handBackController.signal);
+        const handBackSession = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller: handBackController,
+                response: Promise.resolve(
+                    new Response(handBackStream.body, {
+                        status: 200,
+                        headers: {
+                            'content-type': 'application/pdf',
+                            'content-length': '65536',
+                        },
+                    }),
+                ),
+            },
+        });
+        const handBackRun = openBrowserExtensionDocument(handBackSession);
+        await handBackStream.firstPullStarted;
+        expect(await handBackSession.openInChrome()).toBe(true);
+        expect(await handBackRun).toBeNull();
+        expect(await handBackSession.document).toBeNull();
+        expect(handBackStream.wasCancelled()).toBe(true);
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(await store.documents()).toEqual([]);
+    });
+
+    it('enforces single-owner markOpened across recovery and removes settled unopened copies on discard/cancel', async () => {
+        const {
+            preserveBrowserExtensionLaunchForRecovery,
+            readRememberedExtensionDocumentRef,
+            startBrowserExtensionLaunch,
+            takePendingBrowserExtensionLaunch,
+        } = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const store = await recordingStore();
+        const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(1_000)}\n%%EOF\n`);
+
+        // 1. Revoked owner calling markOpened after recovery preservation must not write history state.
+        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        const launchA = startBrowserExtensionLaunch()!;
+        const oldOwner = Symbol('old-tab');
+        const oldClaim = takePendingBrowserExtensionLaunch(oldOwner)!;
+        const stagedA = preserveBrowserExtensionLaunchForRecovery()!;
+        const refA = await openBrowserExtensionDocument(launchA);
+        expect(refA).not.toBeNull();
+        oldClaim.markOpened(refA!, oldOwner);
+        expect(readRememberedExtensionDocumentRef()).toBeNull();
+        // Discarding a settled preserved launch removes its unopened OPFS copy.
+        stagedA.discard();
+        await Promise.resolve();
+        expect(await serviceState.store!.exists(refA!)).toBe(false);
+        expect(stagedA.resume()).toBe(false);
+
+        // 2. Cancelling a settled unopened launch also removes its OPFS copy, while an already-opened copy is preserved.
+        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        const launchB = startBrowserExtensionLaunch()!;
+        const refB = await openBrowserExtensionDocument(launchB);
+        expect(refB).not.toBeNull();
+        launchB.cancel();
+        await Promise.resolve();
+        expect(await serviceState.store!.exists(refB!)).toBe(false);
+
+        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        const launchC = startBrowserExtensionLaunch()!;
+        const ownerC = Symbol('owner-c');
+        const claimC = takePendingBrowserExtensionLaunch(ownerC)!;
+        const refC = await openBrowserExtensionDocument(launchC);
+        expect(refC).not.toBeNull();
+        claimC.markOpened(refC!, ownerC);
+        expect(readRememberedExtensionDocumentRef()).toBe(refC);
+        claimC.abort(ownerC);
+        await Promise.resolve();
+        expect(await serviceState.store!.exists(refC!)).toBe(true);
+    });
+
+    it('re-checks cancellation and auto hand-back guard after checkpoint lookup before automatic Chrome hand-back', async () => {
+        const {createBrowserExtensionLaunchSession, setBrowserExtensionAutoHandBackGuard} =
+            await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        await recordingStore();
+        const sendMessage = chromeRuntime();
+
+        // Guard flips to false while hasWindowRecovery() is pending.
+        let guardChecks = 0;
+        const cleanupGuard = setBrowserExtensionAutoHandBackGuard(() => {
+            guardChecks += 1;
+            return guardChecks === 1;
+        });
+        try {
+            const rejectedPrefetch = Promise.reject(new TypeError('network down'));
+            void rejectedPrefetch.catch(() => undefined);
+            const session = createBrowserExtensionLaunchSession({
+                documentUrl: DOCUMENT_URL,
+                rememberedRef: null,
+                prefetched: {
+                    url: DOCUMENT_URL,
+                    controller: new AbortController(),
+                    response: rejectedPrefetch,
+                },
+            });
+            await openBrowserExtensionDocument(session);
+            expect(guardChecks).toBe(2);
+            expect(sendMessage).not.toHaveBeenCalled();
+            await expect(session.document).rejects.toThrow('network down');
+        } finally {
+            cleanupGuard();
+        }
     });
 });

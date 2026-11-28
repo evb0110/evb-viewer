@@ -12,8 +12,8 @@ import {browserAgentCapability} from '@app/platform/browser-api/browserAgentCapa
 import {browserHostCapability} from '@app/platform/browser-api/browserHostCapability';
 import {browserSettingsCapability} from '@app/platform/browser-api/browserSettingsCapability';
 import {createBrowserDocumentsCapability} from '@app/platform/browser-api/createBrowserDocumentsCapability';
-import type {IBrowserExtensionPrefetchedLaunch} from '@app/platform/browser-api/openBrowserExtensionDocument';
-export type {IBrowserExtensionPrefetchedLaunch};
+import type {IBrowserExtensionLaunchSession} from '@app/platform/browserExtensionLaunch';
+export type {IBrowserExtensionLaunchSession};
 import {BrowserLogger} from '@app/utils/browserLogger';
 
 interface IBufferedSubscription<TCapability> {
@@ -343,9 +343,9 @@ const browserShellApi: IPlatformApi['shell'] = {
  * Opens the document the Chrome extension launched this page with without
  * pulling the entire browser-api barrel into the extension startup graph.
  */
-export async function openBrowserExtensionLaunchDocument(prefetched?: IBrowserExtensionPrefetchedLaunch) {
-    const launch = await import('@app/platform/browser-api/openBrowserExtensionDocument');
-    return launch.openBrowserExtensionDocument(prefetched);
+export async function openBrowserExtensionLaunchDocument(launch: IBrowserExtensionLaunchSession) {
+    const module = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+    return module.openBrowserExtensionDocument(launch);
 }
 
 export const browserPlatformApi = {

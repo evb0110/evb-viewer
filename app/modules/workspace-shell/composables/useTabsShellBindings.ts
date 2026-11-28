@@ -24,6 +24,7 @@ import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
 import {shouldHandleRendererMenuAccelerators} from '@app/utils/shouldHandleRendererMenuAccelerators';
 import {guardAsync} from '@app/utils/asyncGuard';
 import type {ITab} from '@app/types/tabs';
+import {preserveBrowserExtensionLaunchForRecovery} from '@app/platform/browserExtensionLaunch';
 import {restoreWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
 import type {TWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {
@@ -534,6 +535,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     // cannot authorize and keeps it as evidence; a refused or failed restore
     // reports the lost session and lets startup continue.
     async function restoreStartupWorkspaceCheckpoint(windowTabsCapability: ReturnType<typeof getWindowTabsCapability>) {
+        let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
         try {
             const workspaceCheckpoint =
                 typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
@@ -544,6 +546,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             }
             if (workspaceCheckpoint) {
                 traceRendererStartup('tabs shell restoring workspace checkpoint', {tabCount: workspaceCheckpoint.tabs.length});
+                preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
                 const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
                     {
                         ...workspaceCheckpoint,
@@ -583,6 +586,14 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 // must outlast it.
                 persistent: true,
             });
+        } finally {
+            if (preservedExtensionLaunch) {
+                if (lifecycle.isDisposed.valueOf()) {
+                    preservedExtensionLaunch.discard();
+                } else if (preservedExtensionLaunch.resume()) {
+                    createTab();
+                }
+            }
         }
     }
 

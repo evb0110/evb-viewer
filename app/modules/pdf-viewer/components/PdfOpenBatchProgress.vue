@@ -9,39 +9,85 @@
                 size="sm"
                 tone="inherit"
             />
-            <span>{{ t('emptyState.preparingBatch') }}</span>
+            <span class="batch-progress-title">{{ title }}</span>
         </div>
-        <p class="batch-progress-detail">
-            {{
-                t('emptyState.preparingBatchProgress', {
-                    processed: displayProcessedCount(progress.processed, progress.total),
-                    total: progress.total,
-                })
-            }}
+        <p
+            v-if="subtitle"
+            class="batch-progress-subtitle"
+        >
+            {{ subtitle }}
+        </p>
+        <p
+            v-if="detail"
+            class="batch-progress-detail"
+        >
+            {{ detail }}
         </p>
         <AppProgressBar
-            :value="progress.percent"
-            class="mt-2"
+            :value="percent"
+            class="batch-progress-bar"
         />
         <p
-            v-if="batchEtaText"
+            v-if="etaText"
             class="batch-progress-eta"
         >
-            {{ t('emptyState.preparingBatchEta', {eta: batchEtaText}) }}
+            {{ etaText }}
         </p>
+        <div
+            v-if="primaryActionLabel || secondaryActionLabel"
+            class="batch-progress-actions"
+        >
+            <UButton
+                v-if="primaryActionLabel"
+                color="primary"
+                variant="soft"
+                size="sm"
+                :loading="primaryActionLoading"
+                :disabled="primaryActionLoading"
+                :label="primaryActionLabel"
+                @click="emit('primary-action')"
+            />
+            <UButton
+                v-if="secondaryActionLabel"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                :disabled="primaryActionLoading"
+                :label="secondaryActionLabel"
+                @click="emit('secondary-action')"
+            />
+        </div>
     </div>
 </template>
 
 <script setup lang="ts">
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppSpinner from '@app/components/AppSpinner.vue';
-import {displayProcessedCount, formatEtaDuration} from '@app/utils/progressFormatting';
-import type {IPdfOpenBatchProgress} from '@app/modules/pdf-viewer/runtime/contracts/pdfOpenBatchProgress.types';
 
-const {progress} = defineProps<{progress: IPdfOpenBatchProgress}>();
+const {
+    title,
+    subtitle = null,
+    detail = null,
+    percent = null,
+    etaText = null,
+    primaryActionLabel = null,
+    primaryActionLoading = false,
+    secondaryActionLabel = null,
+} = defineProps<{
+    title: string;
+    subtitle?: string | null | undefined;
+    detail?: string | null | undefined;
+    percent?: number | null | undefined;
+    etaText?: string | null | undefined;
+    primaryActionLabel?: string | null | undefined;
+    primaryActionLoading?: boolean | undefined;
+    secondaryActionLabel?: string | null | undefined;
+}>();
 
-const {t} = useTypedI18n();
-const batchEtaText = computed(() => formatEtaDuration(progress.estimatedRemainingMs));
+const emit = defineEmits<{
+    'primary-action': [];
+    'secondary-action': [];
+}>();
 </script>
 
 <style scoped>
@@ -62,17 +108,44 @@ const batchEtaText = computed(() => formatEtaDuration(progress.estimatedRemainin
     font-size: var(--app-text-size-body);
 }
 
+.batch-progress-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.batch-progress-subtitle,
 .batch-progress-detail,
 .batch-progress-eta {
     margin: var(--app-space-3xl) 0 0;
     font-size: var(--app-text-size-kicker);
 }
 
+.batch-progress-subtitle {
+    color: var(--ui-text-dimmed);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .batch-progress-detail {
     color: var(--ui-text-muted);
 }
 
+.batch-progress-bar {
+    margin-top: var(--app-space-4xl);
+}
+
 .batch-progress-eta {
     color: var(--ui-text-dimmed);
+}
+
+.batch-progress-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    margin-top: var(--app-space-6xl);
 }
 </style>

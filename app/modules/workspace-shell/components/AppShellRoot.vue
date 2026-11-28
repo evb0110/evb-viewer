@@ -270,6 +270,7 @@ import {createDisposalFlag} from '@app/utils/createDisposalFlag';
 import {resolveAppWindowTitle} from '@app/utils/appWindowTitle';
 import {traceRendererStartup} from '@app/utils/traceRendererStartup';
 import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
+import {setBrowserExtensionAutoHandBackGuard} from '@app/platform/browserExtensionLaunch';
 import AppUpdatesDialog from '@app/modules/workspace-shell/components/AppUpdatesDialog.vue';
 import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTabCloseDialog.vue';
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
@@ -455,6 +456,12 @@ const tabLifecycleById = computed(() =>
             dirtyTabIds: new Set(
                 Object.entries(documentSessionsByTabId.value).flatMap(([tabId, session]) => (session.snapshot.value.dirty ? [tabId] : [])),
             ),
+            openingTabIds: new Set(
+                Object.entries(documentSessionsByTabId.value).flatMap(([tabId, session]) => {
+                    const tx = session.snapshot.value.activeTransaction;
+                    return tx !== null && tx.kind !== 'close' ? [tabId] : [];
+                }),
+            ),
             tier: workspaceMemoryBudget.value.deviceTier,
             targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
         }).map((state) => [state.tabId, state]),
@@ -517,6 +524,9 @@ useNativeWindowCloseHandshake({
 });
 useBrowserDirtyUnloadGuard(
     () => isBrowserRuntime.value && Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
+);
+const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
+    () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
 const globalToolbarHostRef = ref<HTMLElement | null>(null);
 const shellToolbarRef = ref<{$el: HTMLElement} | null>(null);
@@ -682,6 +692,7 @@ onMounted(() => {
 
 onUnmounted(() => {
     shellRootLifecycle.dispose();
+    cleanupExtensionAutoHandBackGuard();
     disposeAppUpdates();
     unsubscribeZenModeChange?.();
     unsubscribeZenModeChange = null;

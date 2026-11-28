@@ -1,14 +1,6 @@
 <template>
     <div class="empty-state">
-        <PdfOpenBatchProgress
-            v-if="openBatchProgress"
-            :progress="openBatchProgress"
-        />
-
-        <div
-            v-else
-            class="start-shell"
-        >
+        <div class="start-shell">
             <aside
                 class="start-rail"
                 :aria-label="t('emptyState.start')"
@@ -331,9 +323,7 @@ import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IRecentFile} from '@contracts/shared';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import type {TStartSection} from '@app/types/startSection';
-import PdfOpenBatchProgress from '@app/modules/pdf-viewer/components/PdfOpenBatchProgress.vue';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';
-import type {IPdfOpenBatchProgress} from '@app/modules/pdf-viewer/runtime/contracts/pdfOpenBatchProgress.types';
 
 // User-initiated surfaces: stay out of the startup chunk and load on first open,
 // matching the split policy documented in warmupDesktopViewerChunks.ts.
@@ -343,7 +333,6 @@ const {
     recentFiles,
     recentFilesResolved = true,
     recentFilesError = null,
-    openBatchProgress = null,
     openInProgress = false,
     isRecentOpenReady = () => true,
     canCombineFiles = false,
@@ -354,7 +343,6 @@ const {
     recentFiles: IRecentFile[];
     recentFilesResolved?: boolean | undefined;
     recentFilesError?: string | null | undefined;
-    openBatchProgress?: IPdfOpenBatchProgress | null | undefined;
     openInProgress?: boolean | undefined;
     isRecentOpenReady?: ((file: IRecentFile) => boolean) | undefined;
     canCombineFiles?: boolean | undefined;

@@ -43,7 +43,6 @@
                 :recent-files="recentFiles"
                 :recent-files-resolved="recentFilesResolved"
                 :recent-files-error="recentFilesError"
-                :open-batch-progress="null"
                 :open-in-progress="isOpening"
                 :is-recent-open-ready="isRecentOpenReady"
                 :is-visible="isStartVisible && isRenderActive"
@@ -58,6 +57,24 @@
                 @reveal-recent="revealRecentFile"
                 @clear-recent="clearRecentFiles"
                 @retry-recent="retryRecentFiles"
+            />
+        </div>
+        <div
+            v-if="extensionLaunchCard"
+            class="workspace-host__loading"
+            data-testid="extension-launch-progress"
+        >
+            <PdfOpenBatchProgress
+                :title="extensionLaunchCard.title"
+                :subtitle="extensionLaunchCard.subtitle"
+                :detail="extensionLaunchCard.detail"
+                :percent="extensionLaunchCard.percent"
+                :eta-text="extensionLaunchCard.etaText"
+                :primary-action-label="extensionLaunchCard.canOpenInChrome ? t('browserExtension.openInChrome') : null"
+                :primary-action-loading="extensionLaunchCard.isOpeningInChrome"
+                :secondary-action-label="t('common.cancel')"
+                @primary-action="handleExtensionLaunchOpenInChrome"
+                @secondary-action="handleExtensionLaunchCancel"
             />
         </div>
         <div
@@ -81,7 +98,10 @@ import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IRecentFile} from '@contracts/shared';
 import type {TStartSection} from '@app/types/startSection';
 import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {PdfEmptyState} from '@app/modules/pdf-viewer/public/component-exports/pdfEmptyState';
+import {PdfEmptyState, PdfOpenBatchProgress} from '@app/modules/pdf-viewer/public/component-exports/pdfEmptyState';
+import {takePendingBrowserExtensionLaunch, type IBrowserExtensionLaunchHandle} from '@app/platform/browserExtensionLaunch';
+import {formatBytes} from '@app/utils/formatters';
+import {formatEtaDuration} from '@app/utils/progressFormatting';
 import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import DocumentWorkspaceFailurePanel from '@app/modules/workspace-shell/components/DocumentWorkspaceFailurePanel.vue';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
@@ -121,7 +141,7 @@ const emit = defineEmits<{
     'open-settings': [];
     'toggle-fullscreen': [];
 }>();
-const {t} = useTypedI18n();
+const {t, locale} = useTypedI18n();
 const {presentFailureToast} = useFailureToast();
 const workspaceRestoreTracker = useWorkspaceRestoreTracker();
 const {
@@ -136,9 +156,127 @@ const {
 const openRecent = inject(openRecentFileKey, (_path: TDocumentRef, open: () => Promise<boolean>) => open());
 const crashDescription = ref<string | null>(null);
 const renderKey = ref(0);
+const extensionLaunchOwner = Symbol('extension-launch-tab');
+const activeExtensionLaunch = shallowRef<IBrowserExtensionLaunchHandle | null>(takePendingBrowserExtensionLaunch(extensionLaunchOwner));
 
 const snapshot = computed(() => documentSession.snapshot.value);
 const documentView = computed(() => documentSession.getView(tabId));
+const extensionLaunchCard = computed(() => {
+    const snap = activeExtensionLaunch.value?.snapshot.value;
+    if (!snap || !snap.isDownloading) {
+        return null;
+    }
+    const format = {t, locale: locale.value};
+    const detail =
+        snap.progress.totalBytes !== null
+            ? t('browserExtension.downloadingProgress', {
+                  received: formatBytes(snap.progress.receivedBytes, format),
+                  total: formatBytes(snap.progress.totalBytes, format),
+              })
+            : snap.progress.receivedBytes > 0
+              ? t('browserExtension.downloadingBytes', {
+                    received: formatBytes(snap.progress.receivedBytes, format),
+                })
+              : t('browserExtension.connecting');
+    const eta = formatEtaDuration(snap.progress.estimatedRemainingMs);
+    return {
+        title: t('browserExtension.downloadingTitle', {fileName: snap.fileName}),
+        subtitle: snap.host,
+        detail,
+        percent: snap.progress.percent,
+        etaText: eta ? t('emptyState.preparingBatchEta', {eta}) : null,
+        canOpenInChrome: Boolean(snap.sourceUrl),
+        isOpeningInChrome: snap.isOpeningInChrome,
+    };
+});
+
+function handleExtensionLaunchCancel() {
+    activeExtensionLaunch.value?.cancel();
+}
+
+function handleExtensionLaunchOpenInChrome() {
+    void activeExtensionLaunch.value?.openInChrome();
+}
+
+if (activeExtensionLaunch.value) {
+    const launch = activeExtensionLaunch.value;
+    let launchTransactionId: string | null = null;
+    let handedOffToWorkspace = false;
+
+    watch(
+        () => launch.snapshot.value.fileName,
+        (fileName) => {
+            if (launchTransactionId && snapshot.value.activeTransaction?.id === launchTransactionId) {
+                documentSession.setOpeningLabel(fileName);
+            }
+        },
+    );
+
+    watch(
+        () => snapshot.value.activeTransaction?.id,
+        (activeId) => {
+            if (launchTransactionId && !handedOffToWorkspace && activeId !== launchTransactionId) {
+                activeExtensionLaunch.value = null;
+                launch.abort(extensionLaunchOwner);
+            }
+        },
+    );
+
+    onUnmounted(() => {
+        if (!handedOffToWorkspace) {
+            launch.abort(extensionLaunchOwner);
+        }
+    });
+
+    const initial = launch.snapshot.value;
+    documentSession.runOpen(
+        {
+            kind: 'open',
+            target: {
+                originalPath: null,
+                fileName: initial.fileName,
+                isDjvu: initial.isDjvu,
+            },
+        },
+        async (_shape, transactionId) => {
+            launchTransactionId = transactionId;
+            let documentRef: TDocumentRef | null;
+            try {
+                documentRef = await launch.document;
+            } catch {
+                activeExtensionLaunch.value = null;
+                if (snapshot.value.activeTransaction?.id === transactionId) {
+                    documentSession.markFailed({
+                        title: t('browserExtension.openFailedTitle'),
+                        message: t('browserExtension.openFailedDescription'),
+                        fileName: launch.snapshot.value.fileName,
+                        failure: null,
+                    });
+                }
+                return null;
+            }
+            activeExtensionLaunch.value = null;
+            if (!documentRef || snapshot.value.activeTransaction?.id !== transactionId) {
+                if (documentRef) {
+                    launch.markOpenFailed(documentRef, extensionLaunchOwner);
+                }
+                return null;
+            }
+            handedOffToWorkspace = true;
+            const opened = await withWorkspace((workspace) =>
+                snapshot.value.activeTransaction?.id === transactionId
+                    ? workspace.handleOpenFileDirectWithPersist(documentRef)
+                    : Promise.resolve(false),
+            ).catch(() => false);
+            if (opened) {
+                launch.markOpened(documentRef, extensionLaunchOwner);
+            } else {
+                launch.markOpenFailed(documentRef, extensionLaunchOwner);
+            }
+            return null;
+        },
+    );
+}
 const isOpening = computed(() => {
     const transaction = snapshot.value.activeTransaction;
     return transaction !== null && transaction.kind !== 'close';

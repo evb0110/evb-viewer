@@ -1,4 +1,5 @@
 import * as functionUtils from 'es-toolkit/function';
+import {stripBrowserExtensionOuterQueryParam} from '@contracts/browserExtensionLaunch';
 import type {IWindowTabsCapability} from '@contracts/windowTabsPlatformFeature';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {subscribeBrowserMenuEvent} from '@app/platform/browserMenuBar';
@@ -183,11 +184,10 @@ function resolveCurrentWindowId() {
     const state = getBrowserWindowTabsState();
     const stateWindowId = parsePositiveWindowId(state?.windowId);
     try {
-        const url = new URL(window.location.href);
-        const fromQuery = Number(url.searchParams.get(WINDOW_ID_QUERY_PARAM));
+        const {value: rawWindowId, nextUrl} = stripBrowserExtensionOuterQueryParam(window.location.href, WINDOW_ID_QUERY_PARAM);
+        const fromQuery = rawWindowId === null ? Number.NaN : Number(rawWindowId);
         if (Number.isSafeInteger(fromQuery) && fromQuery > 0) {
-            url.searchParams.delete(WINDOW_ID_QUERY_PARAM);
-            window.history.replaceState(window.history.state, '', url.toString());
+            window.history.replaceState(window.history.state, '', nextUrl);
             window.sessionStorage?.removeItem(WINDOW_TABS_STATE_KEY);
             if (state) {
                 state.windowId = fromQuery;

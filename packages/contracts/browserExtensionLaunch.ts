@@ -9,6 +9,7 @@
 export const BROWSER_EXTENSION_OPEN_PAGE = 'open.html';
 export const BROWSER_EXTENSION_VIEWER_PAGE = 'index.html';
 export const BROWSER_EXTENSION_OPEN_NATIVELY_MESSAGE = 'evb-viewer:open-natively';
+export const BROWSER_EXTENSION_LAUNCHED_DOCUMENT_STATE_KEY = 'evbExtensionDocument';
 
 const DOCUMENT_URL_PARAM = 'file';
 const WEB_PROTOCOLS = new Set(['http:', 'https:']);
@@ -90,6 +91,41 @@ export function removeBrowserExtensionDocumentUrl(viewerUrl: string) {
         url.search = url.search.slice(1, query.index + 1);
     }
     return url.href;
+}
+
+/**
+ * Reads and removes a workspace query parameter from the outer query prefix before `file=`,
+ * leaving any embedded parameters inside the raw `file=` document URL untouched and un-reencoded.
+ */
+export function stripBrowserExtensionOuterQueryParam(viewerUrl: string, paramName: string): {value: string | null; nextUrl: string} {
+    const url = new URL(viewerUrl);
+    const rawSearch = url.search.slice(1);
+    const query = readDocumentUrlQuery(url);
+    if (!query) {
+        const value = url.searchParams.get(paramName);
+        if (value === null) {
+            return {value: null, nextUrl: viewerUrl};
+        }
+        url.searchParams.delete(paramName);
+        return {value, nextUrl: url.href};
+    }
+    const prefixRaw = query.index > 0 ? rawSearch.slice(0, query.index) : '';
+    const prefixParams = new URLSearchParams(prefixRaw);
+    const value = prefixParams.get(paramName);
+    if (value === null) {
+        return {value: null, nextUrl: viewerUrl};
+    }
+    prefixParams.delete(paramName);
+    const nextPrefix = prefixParams.toString();
+    const fileSegment = rawSearch.slice(query.index > 0 ? query.index + 1 : 0);
+    const nextSearch = nextPrefix ? `?${nextPrefix}&${fileSegment}` : `?${fileSegment}`;
+    const hash = url.hash;
+    url.search = '';
+    url.hash = '';
+    return {
+        value,
+        nextUrl: `${url.href}${nextSearch}${hash}`,
+    };
 }
 
 export function isBrowserExtensionOpenNativelyRequest(value: unknown): value is IBrowserExtensionOpenNativelyRequest {
