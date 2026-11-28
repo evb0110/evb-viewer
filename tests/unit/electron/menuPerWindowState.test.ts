@@ -98,9 +98,34 @@ vi.mock('electron', () => {
             return this;
         }
 
+        once(event: string, handler: (...args: unknown[]) => void) {
+            const wrapper = Object.assign(
+                (...args: unknown[]) => {
+                    this.removeListener(event, wrapper);
+                    handler(...args);
+                },
+                {listener: handler},
+            );
+            return this.on(event, wrapper);
+        }
+
+        removeListener(event: string, handler: (...args: unknown[]) => void) {
+            const existing = this.handlers.get(event);
+            if (!existing) {
+                return this;
+            }
+            this.handlers.set(
+                event,
+                existing.filter(
+                    (candidate) => candidate !== handler && (candidate as {listener?: (...args: unknown[]) => void}).listener !== handler,
+                ),
+            );
+            return this;
+        }
+
         close() {
             this.destroyed = true;
-            const listeners = this.handlers.get('closed') ?? [];
+            const listeners = [...(this.handlers.get('closed') ?? [])];
             for (const listener of listeners) {
                 listener();
             }

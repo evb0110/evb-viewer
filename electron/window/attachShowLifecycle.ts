@@ -2,7 +2,7 @@ import type {ILogger} from '@electron/utils/createLogger';
 import type {BrowserWindow} from 'electron';
 import type {TRendererStartupFailure} from '@contracts/windowTabsPlatformFeature';
 import {deleteWindowStartup, subscribeWindowStartupPhase} from '@electron/window/rendererReady';
-import {unregisterAppWindow} from '@electron/window/registry';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 
 interface IAttachShowLifecycleOptions {
     blockShowUntilRendererReady?: boolean;
@@ -98,10 +98,9 @@ export function attachShowLifecycle(window: BrowserWindow, options: IAttachShowL
         },
     });
 
-    window.on('closed', () => {
+    onWindowClosed(window, () => {
         clearPendingShow();
         deleteWindowStartup(windowId);
-        unregisterAppWindow(windowId);
     });
 
     return {reveal};

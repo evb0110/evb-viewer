@@ -1,6 +1,7 @@
 import type {BrowserWindow} from 'electron';
 import type {TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
 import {WINDOW_RENDERER_READY_TIMEOUT_MS} from '@electron/config/constants';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 
 /** The window's show lifecycle. */
 export interface IWindowStartupConsumer {
@@ -89,13 +90,14 @@ export function waitForInitialRendererReady(window: BrowserWindow, options: IWai
     const windowId = window.id;
     const startup = getWindowStartup(windowId);
     return new Promise<void>((resolve, reject) => {
+        let disposeClosed = () => {};
         const finish = (error?: Error) => {
             if (startup.settleInitial !== settleInitial) {
                 return;
             }
             startup.settleInitial = null;
             clearTimeout(timeoutHandle);
-            window.removeListener('closed', handleClosed);
+            disposeClosed();
             if (error) {
                 reject(error);
             } else {
@@ -130,6 +132,6 @@ export function waitForInitialRendererReady(window: BrowserWindow, options: IWai
         timeoutHandle.unref();
 
         startup.settleInitial = settleInitial;
-        window.on('closed', handleClosed);
+        disposeClosed = onWindowClosed(window, handleClosed);
     });
 }

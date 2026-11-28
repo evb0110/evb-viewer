@@ -1806,6 +1806,137 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
         expectPagedStateConverged(samePageRecoveryState);
     }, 90_000);
 
+    it('flips once per rapid follow-up flick during a decaying tail while keeping a single flick bounded to one page', async () => {
+        const session = sessionFixture.getSession();
+        if (!pageJumpReady || !pageJumpPdfPath) {
+            throw new Error('Page-jump suite setup did not complete');
+        }
+
+        await jumpToPageAndWaitForCanvas(session, 1);
+        await waitForToolbarCurrentPage(session, 1);
+        await requireWorkspaceCommand(session.page, 'handleFitHeight');
+        await session.page.waitForFunction(
+            () => (window as IRapidNavigationProbeWindow).__evbTestApi?.getActiveToolbarSnapshot?.()?.zoomMode === 'fit-height',
+            {timeout: 15_000},
+        );
+        const beforePaged = await getWorkspaceToolbarSnapshot(session.page);
+        if (beforePaged?.continuousScroll !== false) {
+            await requireWorkspaceCommand(session.page, 'handleToggleContinuousScroll');
+        }
+        await session.page.waitForFunction(
+            () => (window as IRapidNavigationProbeWindow).__evbTestApi?.getActiveToolbarSnapshot?.()?.continuousScroll === false,
+            {timeout: 15_000},
+        );
+        expect(await waitForVisiblePageCanvas(session, 1, 15_000)).toBe(true);
+
+        const viewportPoint = await session.page.evaluate(() => {
+            const rect = document.querySelector<HTMLElement>('#pdf-viewer')?.getBoundingClientRect();
+            return rect ? {x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2)} : null;
+        });
+        expect(viewportPoint).not.toBeNull();
+        if (!viewportPoint) {
+            return;
+        }
+        await session.page.mouse.move(viewportPoint.x, viewportPoint.y);
+
+        const dispatchWheelBurst = async (packets: ReadonlyArray<{delayAfterMs: number; deltaY: number}>) => {
+            const client = await session.page.createCDPSession();
+            try {
+                for (const packet of packets) {
+                    await client.send('Input.dispatchMouseEvent', {
+                        type: 'mouseWheel',
+                        x: viewportPoint.x,
+                        y: viewportPoint.y,
+                        deltaX: 0,
+                        deltaY: packet.deltaY,
+                        pointerType: 'mouse',
+                    });
+                    if (packet.delayAfterMs > 0) {
+                        await delay(packet.delayAfterMs);
+                    }
+                }
+            } finally {
+                await client.detach().catch(() => undefined);
+            }
+        };
+
+        // Single flick with a long decaying tail -> exactly 1 flip.
+        const singleFling = await startTrustedWheelFling(session.page, {
+            x: viewportPoint.x,
+            y: viewportPoint.y,
+            initialDeltaY: 120,
+            finalDeltaY: 2,
+            durationMs: 700,
+            intervalMs: 16,
+        });
+        await singleFling.finished;
+        await waitForViewportQuiet(session.page, 250);
+        expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(2);
+
+        // Coalesced 1, 2, then 4-sample tail batches (at 1x, 2x, 4x spacing) stay bounded to 1 flip.
+        await jumpToPageAndWaitForCanvas(session, 1);
+        await waitForToolbarCurrentPage(session, 1);
+        await waitForViewportQuiet(session.page, 250);
+        await dispatchWheelBurst([
+            {deltaY: 140, delayAfterMs: 32},
+            {deltaY: 100, delayAfterMs: 32},
+            {deltaY: 70, delayAfterMs: 32},
+            {deltaY: 48, delayAfterMs: 32},
+            {deltaY: 34, delayAfterMs: 32},
+            {deltaY: 24, delayAfterMs: 32},
+            {deltaY: 19, delayAfterMs: 32},
+            {deltaY: 17, delayAfterMs: 32},
+            {deltaY: 16, delayAfterMs: 32},
+            {deltaY: 16, delayAfterMs: 32},
+            {deltaY: 16, delayAfterMs: 64},
+            {deltaY: 30, delayAfterMs: 128},
+            {deltaY: 54, delayAfterMs: 32},
+            {deltaY: 12, delayAfterMs: 0},
+        ]);
+        await waitForViewportQuiet(session.page, 250);
+        expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(2);
+
+        // Four rapid flicks each starting during the prior decaying tail -> assert page after EACH flick (2, 3, 4, 5).
+        await jumpToPageAndWaitForCanvas(session, 1);
+        await waitForToolbarCurrentPage(session, 1);
+        await waitForViewportQuiet(session.page, 250);
+        const firstFlick = await startTrustedWheelFling(session.page, {
+            x: viewportPoint.x,
+            y: viewportPoint.y,
+            initialDeltaY: 140,
+            finalDeltaY: 8,
+            durationMs: 220,
+            intervalMs: 16,
+        });
+        await firstFlick.finished;
+        expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(2);
+        const followUpPeaks = [
+            {expectedPage: 3, peak: 60},
+            {expectedPage: 4, peak: 48},
+            {expectedPage: 5, peak: 30},
+        ] as const;
+        for (const {expectedPage, peak} of followUpPeaks) {
+            await dispatchWheelBurst([
+                {deltaY: Math.round(peak * 0.55), delayAfterMs: 16},
+                {deltaY: Math.round(peak * 0.85), delayAfterMs: 16},
+                {deltaY: peak, delayAfterMs: 16},
+            ]);
+            const tail = await startTrustedWheelFling(session.page, {
+                x: viewportPoint.x,
+                y: viewportPoint.y,
+                initialDeltaY: Math.round(peak * 0.7),
+                finalDeltaY: 6,
+                durationMs: 200,
+                intervalMs: 16,
+            });
+            await tail.finished;
+            expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(expectedPage);
+        }
+        await waitForViewportQuiet(session.page, 250);
+        expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(5);
+        expect(await waitForVisiblePageCanvas(session, 5, 20_000)).toBe(true);
+    });
+
     it('renders page 7 after toolbar next navigation to page 10 and previous navigation back', async () => {
         const session = sessionFixture.getSession();
         if (!pageJumpReady || !pageJumpPdfPath) {

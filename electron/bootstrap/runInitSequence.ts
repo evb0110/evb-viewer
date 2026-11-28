@@ -13,6 +13,7 @@ import {resolveApplicationVersion} from '@electron/appVersion';
 import {runtimeConfig} from '@electron/runtimeConfig';
 import {setNativeWindowCloseCancelHandler} from '@electron/window';
 import {resetWindowStartupPhase} from '@electron/window/rendererReady';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 
 interface IShutdownCoordinator {
     isGracefulQuitInProgress(): boolean;
@@ -535,7 +536,7 @@ function bootWindowLifecycle(options: IRunInitSequenceOptions, startupExternalOp
         });
         window.webContents.on('render-process-gone', () => markNotReady('renderer process gone'));
 
-        window.on('closed', () => {
+        onWindowClosed(window, () => {
             markNotReady('window closed');
             markWindowTabTransferWindowClosed(windowId);
             // Electron marks the window destroyed before 'closed', so the registry

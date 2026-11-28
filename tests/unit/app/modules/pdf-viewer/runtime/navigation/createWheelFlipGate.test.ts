@@ -334,7 +334,7 @@ describe('createWheelFlipGate', () => {
 
     it('keeps a cancelable tail fenced across a >200ms gap while the host wheel sequence remains open', () => {
         let hostSequenceOpen = true;
-        const gate = createWheelFlipGate({isHostSequenceOpen: () => hostSequenceOpen});
+        const gate = createWheelFlipGate({isWheelSequenceOpen: () => hostSequenceOpen});
 
         gate.recordFlip(1, {
             timeStamp: 0,
@@ -453,5 +453,354 @@ describe('createWheelFlipGate', () => {
                 cancelable: true,
             }),
         ).toBe(true);
+    });
+
+    it('renews rapid follow-up flicks after proven decay even when weaker than the first flick or gentle', () => {
+        function countFlips(samples: ReadonlyArray<readonly [timeStamp: number, deltaY: number, deltaMode?: number]>) {
+            const gate = createWheelFlipGate();
+            let flips = 0;
+            for (const [timeStamp, deltaY, deltaMode] of samples) {
+                const packet = {timeStamp, deltaY, deltaMode, cancelable: true};
+                if (!gate.shouldBlockFlip(1, packet)) {
+                    gate.recordFlip(1, packet);
+                    flips += 1;
+                }
+            }
+            return flips;
+        }
+
+        // Second weaker flick during first flick's decaying tail -> exactly 2 flips.
+        expect(
+            countFlips([
+                [0, 140],
+                [32, 100],
+                [64, 65],
+                [96, 40],
+                [128, 22],
+                [160, 10],
+                [192, 22],
+                [208, 42],
+                [224, 56],
+                [256, 36],
+                [288, 20],
+                [320, 8],
+            ]),
+        ).toBe(2);
+
+        // Four rapid flicks each starting during the prior tail, including gentle 30px-peak flicks -> exactly 4 flips.
+        expect(
+            countFlips([
+                // Flick 1 (peak 140)
+                [0, 140],
+                [60, 60],
+                [120, 24],
+                [170, 8],
+                // Flick 2 (peak 56)
+                [190, 20],
+                [206, 40],
+                [222, 56],
+                [280, 26],
+                [340, 10],
+                [380, 6],
+                // Flick 3 (gentle peak 30)
+                [400, 14],
+                [416, 24],
+                [432, 30],
+                [490, 14],
+                [560, 5],
+                // Flick 4 (gentle peak 28)
+                [600, 12],
+                [616, 20],
+                [632, 28],
+                [690, 12],
+                [760, 4],
+            ]),
+        ).toBe(4);
+
+        // Stronger second flick starting after proven decay -> exactly 2 flips.
+        expect(
+            countFlips([
+                [0, 30],
+                [60, 18],
+                [120, 12],
+                [160, 10],
+                [190, 40],
+                [206, 55],
+                [260, 32],
+                [320, 12],
+            ]),
+        ).toBe(2);
+
+        // Deliberate 30px follow-up after decaying to 16px valley -> exactly 2 flips.
+        expect(
+            countFlips([
+                [0, 140],
+                [16, 110],
+                [48, 80],
+                [96, 45],
+                [160, 24],
+                [192, 16],
+                [208, 21],
+                [224, 26],
+                [240, 30],
+                [256, 22],
+                [272, 14],
+            ]),
+        ).toBe(2);
+
+        // Sharp 8 -> 30 -> 24 follow-up flick at both 16ms and 50ms cadence -> exactly 2 flips.
+        expect(
+            countFlips([
+                [0, 140],
+                [32, 90],
+                [64, 50],
+                [112, 24],
+                [160, 12],
+                [192, 8],
+                [208, 30],
+                [224, 24],
+                [240, 16],
+                [256, 10],
+            ]),
+        ).toBe(2);
+        expect(countFlips([140, 90, 50, 24, 12, 8, 30, 24, 16, 10].map((deltaY, index) => [index * 50, deltaY] as const))).toBe(2);
+
+        // 120Hz trackpad gentle follow-up (10 -> 14 -> 12 at 8ms cadence) -> exactly 2 flips.
+        expect(
+            countFlips([
+                [0, 60],
+                [8, 45],
+                [16, 32],
+                [24, 22],
+                [32, 16],
+                [48, 9],
+                [64, 6],
+                [96, 4],
+                [144, 3],
+                [176, 3],
+                [184, 10],
+                [192, 14],
+                [200, 12],
+                [208, 8],
+            ]),
+        ).toBe(2);
+    });
+
+    it('keeps ramps with dips, long ramps, coalesced tail bumps, rate steps, and drags bounded to one flip', () => {
+        function countFlips(samples: ReadonlyArray<readonly [timeStamp: number, deltaY: number, deltaMode?: number]>) {
+            const gate = createWheelFlipGate();
+            let flips = 0;
+            for (const [timeStamp, deltaY, deltaMode] of samples) {
+                const packet = {timeStamp, deltaY, deltaMode, cancelable: true};
+                if (!gate.shouldBlockFlip(1, packet)) {
+                    gate.recordFlip(1, packet);
+                    flips += 1;
+                }
+            }
+            return flips;
+        }
+
+        // Finger ramp with a mid-ramp dip followed by decay -> 1 flip.
+        expect(
+            countFlips([
+                [0, 6],
+                [16, 14],
+                [32, 11],
+                [48, 22],
+                [64, 30],
+                [96, 24],
+                [140, 16],
+                [200, 10],
+                [260, 5],
+            ]),
+        ).toBe(1);
+
+        // Long ramp with a single deep dip near cooldown -> 1 flip.
+        expect(
+            countFlips([
+                [0, 6],
+                [40, 20],
+                [104, 40],
+                [168, 18],
+                [184, 25],
+                [200, 34],
+                [216, 42],
+                [232, 35],
+                [264, 19],
+                [300, 8],
+            ]),
+        ).toBe(1);
+
+        // Monotone ramp longer than cooldown (160ms) -> 1 flip.
+        expect(
+            countFlips([
+                [0, 6],
+                [32, 12],
+                [64, 18],
+                [96, 24],
+                [128, 30],
+                [160, 36],
+                [192, 39],
+                [224, 24],
+                [280, 10],
+            ]),
+        ).toBe(1);
+
+        // Long plateau ramp with a mid-ramp dip to 19 -> 1 flip.
+        expect(
+            countFlips(
+                [6, 14, 23, 29, 36, 40, 41, 41, 41, 40, 32, 19, 26, 30, 35, 37, 31, 24, 17, 9].map(
+                    (deltaY, index) => [index * 16, deltaY] as const,
+                ),
+            ),
+        ).toBe(1);
+
+        // Decaying late coalesced tail (60 -> 16/16ms -> 90/96ms -> 14/16ms -> 52/64ms) -> 1 flip.
+        expect(
+            countFlips([
+                [0, 60],
+                [16, 45],
+                [32, 32],
+                [48, 22],
+                [64, 18],
+                [80, 17],
+                [96, 16],
+                [192, 90],
+                [208, 14],
+                [272, 52],
+                [288, 12],
+            ]),
+        ).toBe(1);
+
+        // Decaying tail delivered in coalesced 1, 2, then 4-sample batches (16, 30, 54) -> 1 flip.
+        expect(
+            countFlips([
+                [0, 140],
+                [16, 100],
+                [32, 70],
+                [48, 48],
+                [64, 34],
+                [80, 24],
+                [96, 19],
+                [112, 17],
+                [128, 16],
+                [144, 16],
+                [160, 16],
+                [176, 16],
+                [192, 16],
+                [224, 30],
+                [288, 54],
+                [304, 12],
+            ]),
+        ).toBe(1);
+
+        // Single late packet before coalesced 2- and 4-sample batches still stays bounded to 1 flip.
+        expect(
+            countFlips([
+                [0, 140],
+                [16, 100],
+                [32, 70],
+                [48, 48],
+                [64, 34],
+                [80, 24],
+                [96, 19],
+                [112, 17],
+                [128, 16],
+                [144, 16],
+                [160, 16],
+                [192, 16],
+                [224, 30],
+                [288, 54],
+                [304, 12],
+            ]),
+        ).toBe(1);
+
+        // Two long 192ms coalesced tail batches (96px then 92px) use actual elapsed time -> 1 flip.
+        expect(
+            countFlips([
+                [0, 140],
+                [16, 100],
+                [32, 70],
+                [48, 48],
+                [64, 34],
+                [80, 24],
+                [96, 19],
+                [112, 17],
+                [128, 16],
+                [144, 13],
+                [160, 10],
+                [176, 8],
+                [192, 8],
+                [384, 96],
+                [576, 92],
+            ]),
+        ).toBe(1);
+
+        // Decaying tail with one coalesced pair -> 1 flip.
+        expect(
+            countFlips([
+                [0, 140],
+                [60, 80],
+                [120, 40],
+                [180, 20],
+                [196, 38],
+                [212, 18],
+                [228, 14],
+                [244, 10],
+            ]),
+        ).toBe(1);
+
+        // Decaying tail where event rate halves (16ms -> 32ms, 2x step then decays) -> 1 flip.
+        expect(
+            countFlips([
+                [0, 140],
+                [16, 110],
+                [32, 80],
+                [48, 55],
+                [64, 38],
+                [80, 26],
+                [96, 20],
+                [112, 18],
+                [128, 17],
+                [144, 16],
+                [160, 15],
+                [176, 14],
+                [208, 26],
+                [240, 24],
+                [272, 22],
+                [304, 20],
+            ]),
+        ).toBe(1);
+
+        // Single dropped-frame stutter during flat low tail -> 1 flip.
+        expect(
+            countFlips([
+                [0, 140],
+                [16, 90],
+                [32, 50],
+                [48, 24],
+                [64, 16],
+                [160, 16],
+                [192, 15],
+                [208, 16],
+                [224, 16],
+            ]),
+        ).toBe(1);
+
+        // Slow 1-3px drag over 800ms -> 1 flip.
+        expect(countFlips(Array.from({length: 25}, (_, index) => [index * 32, (index % 3) + 1] as const))).toBe(1);
+
+        // Steady ~30px drag over 600ms -> 1 flip.
+        expect(countFlips(Array.from({length: 20}, (_, index) => [index * 30, 28 + (index % 4)] as const))).toBe(1);
+
+        // Decaying discrete line-mode tail with a single bump -> 1 flip.
+        expect(
+            countFlips([
+                [0, 48, 1],
+                [100, 16, 1],
+                [200, 32, 1],
+                [300, 16, 1],
+            ]),
+        ).toBe(1);
     });
 });

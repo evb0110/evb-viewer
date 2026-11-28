@@ -15,6 +15,7 @@ import {writeHostBugReportBundle} from '@electron/writeHostBugReportBundle';
 import type {TFeatureEventMap, TFeatureMainBindings} from '@contracts/platformFeature';
 import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {getAllRegisteredAppWindows, onAppWindowRegistryChange} from '@electron/window/registry';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
@@ -574,7 +575,7 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
     webContents.on('did-finish-load', handleDidFinishLoad);
     webContents.on('before-input-event', handleBeforeInputEvent);
     webContents.on('input-event', handleInputEvent);
-    window.once('closed', () => {
+    onWindowClosed(window, () => {
         const hostEnvironmentBroadcastState = hostEnvironmentBroadcastStateByWindow.get(window);
         if (hostEnvironmentBroadcastState?.timeout) {
             clearTimeout(hostEnvironmentBroadcastState.timeout);

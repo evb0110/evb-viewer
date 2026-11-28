@@ -21,6 +21,7 @@ import {
 } from '@electron/features/agent/main/agentRendererEvents';
 import {getErrorMessage} from '@electron/utils/error';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {createLogger} from '@electron/utils/createLogger';
 import * as v from 'valibot';
 
@@ -113,8 +114,7 @@ function createTargetWindowLifecycleCleanup<TResponse>(
             createAbortError(`Agent renderer request was canceled because the target window ${reason}.`),
         );
     };
-    const handleClosed = () => rejectForLifecycle('closed');
-    window.once('closed', handleClosed);
+    const disposeClosed = onWindowClosed(window, () => rejectForLifecycle('closed'));
     const stopSenderLifetime = onSenderLifetimeEnd(
         window.webContents,
         (end) => {
@@ -124,7 +124,7 @@ function createTargetWindowLifecycleCleanup<TResponse>(
     );
 
     return () => {
-        window.removeListener('closed', handleClosed);
+        disposeClosed();
         stopSenderLifetime();
     };
 }
@@ -150,11 +150,9 @@ function invalidateWorkspaceSnapshotLifecycle(windowId: number, lifecycle: IWork
 }
 
 function createWorkspaceSnapshotLifecycle(window: BrowserWindow, generation: number) {
+    const windowId = window.id;
     function handleInvalidation(reason: string) {
-        invalidateWorkspaceSnapshotLifecycle(window.id, lifecycle, reason);
-    }
-    function handleClosed() {
-        handleInvalidation('closed');
+        invalidateWorkspaceSnapshotLifecycle(windowId, lifecycle, reason);
     }
     const stopSenderLifetime = onSenderLifetimeEnd(
         window.webContents,
@@ -163,15 +161,16 @@ function createWorkspaceSnapshotLifecycle(window: BrowserWindow, generation: num
         },
         {navigation: true},
     );
+    let disposeClosed = () => {};
     const lifecycle: IWorkspaceSnapshotLifecycle = {
         generation,
         cleanup: () => {
-            window.removeListener('closed', handleClosed);
+            disposeClosed();
             stopSenderLifetime();
         },
     };
 
-    window.once('closed', handleClosed);
+    disposeClosed = onWindowClosed(window, () => handleInvalidation('closed'));
     return lifecycle;
 }
 

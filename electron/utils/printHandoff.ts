@@ -11,6 +11,7 @@ import {sortBy} from 'es-toolkit/array';
 import {range} from 'es-toolkit/math';
 import {createLogger} from '@electron/utils/createLogger';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {getErrorMessage} from '@electron/utils/error';
 import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
@@ -634,13 +635,14 @@ function waitForPdfPluginReadyToPrint(printWindow: BrowserWindow, signal?: Abort
         let timeout: ReturnType<typeof setTimeout> | undefined;
         let settled = false;
         let stopSenderLifetime: () => void = () => undefined;
+        let disposeClosed: () => void = () => undefined;
         const cleanup = () => {
             if (timeout) {
                 clearTimeout(timeout);
             }
             webContents.removeListener('-pdf-ready-to-print', handleReady);
             stopSenderLifetime();
-            printWindow.removeListener('closed', handleClosed);
+            disposeClosed();
             signal?.removeEventListener('abort', handleAbort);
         };
         const finish = (error?: Error) => {
@@ -689,7 +691,7 @@ function waitForPdfPluginReadyToPrint(printWindow: BrowserWindow, signal?: Abort
                 finish(new Error('Print renderer exited before the PDF viewer became ready'));
             }
         });
-        printWindow.once('closed', handleClosed);
+        disposeClosed = onWindowClosed(printWindow, handleClosed);
         signal?.addEventListener('abort', handleAbort, {once: true});
         if (signal?.aborted) {
             handleAbort();
@@ -800,9 +802,10 @@ function runNativePrintDialog(
                 error: 'Print renderer exited before the native dialog completed',
             });
         };
+        let disposeClosed: () => void = () => undefined;
         const cleanup = () => {
             clearTimeout(timeout);
-            printWindow.removeListener('closed', handleClosed);
+            disposeClosed();
             printWindow.webContents.removeListener('render-process-gone', handleRendererGone);
             printWindow.webContents.removeListener('destroyed', handleClosed);
         };
@@ -815,7 +818,7 @@ function runNativePrintDialog(
             resolve(result);
         }
 
-        printWindow.once('closed', handleClosed);
+        disposeClosed = onWindowClosed(printWindow, handleClosed);
         printWindow.webContents.once('render-process-gone', handleRendererGone);
         printWindow.webContents.once('destroyed', handleClosed);
 

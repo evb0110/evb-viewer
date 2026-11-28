@@ -14,6 +14,7 @@ import {getRecentFilesSync} from '@electron/recentFiles';
 import {te} from '@electron/te';
 import {CORE_IPC_EVENT_CHANNELS, type ICoreEventMap} from '@electron/platform-ipc/coreContract';
 import {getAllRegisteredAppWindows, getWindowByIdFromRegistry} from '@electron/window/registry';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {getErrorMessage} from '@electron/utils/error';
 
 const logger = createLogger('menu');
@@ -883,20 +884,21 @@ function rebuildMenuForWindowStateChange(windowId: number, immediate = false) {
 }
 
 function trackWindowForMenu(window: BrowserWindow) {
-    if (trackedWindowIds.has(window.id)) {
+    const windowId = window.id;
+    if (trackedWindowIds.has(windowId)) {
         return;
     }
 
-    trackedWindowIds.add(window.id);
+    trackedWindowIds.add(windowId);
 
     window.on('page-title-updated', () => {
         rebuildMenu();
     });
 
-    window.on('closed', () => {
-        trackedWindowIds.delete(window.id);
-        menuDocumentStateByWindow.delete(window.id);
-        menuTabCountByWindow.delete(window.id);
+    onWindowClosed(window, () => {
+        trackedWindowIds.delete(windowId);
+        menuDocumentStateByWindow.delete(windowId);
+        menuTabCountByWindow.delete(windowId);
         rebuildMenu(true);
     });
 }

@@ -11,6 +11,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {getWindowStartupPhase, publishWindowStartupPhase, waitForInitialRendererReady} from '@electron/window/rendererReady';
 import {loadStartupPlaceholder} from '@electron/window/loadStartupPlaceholder';
 import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} from '@electron/window/registry';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 import {attachShowLifecycle} from '@electron/window/attachShowLifecycle';
 import {attachNativeWindowCloseHandshake} from '@electron/window/windowCloseHandshake';
 import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
@@ -496,7 +497,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
         clearUnresponsiveRecoveryTimer();
     });
 
-    window.on('closed', () => {
+    onWindowClosed(window, () => {
         clearUnresponsiveRecoveryTimer();
     });
 
@@ -682,7 +683,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     };
     windowWebContents.on('did-start-navigation', handleTopLevelNavigationStart);
     windowWebContents.on('did-fail-load', handleMainFrameLoadFailure);
-    window.on('closed', () => {
+    onWindowClosed(window, () => {
         // BrowserWindow.webContents throws after the window's WebContents has
         // been destroyed. Keep the captured EventEmitter for teardown so a
         // close during renderer restart cannot crash the main process.

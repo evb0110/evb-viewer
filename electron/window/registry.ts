@@ -1,4 +1,5 @@
 import type {BrowserWindow} from 'electron';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 
 type TAppWindowRegistryListener = () => void;
 
@@ -31,7 +32,7 @@ export function registerAppWindow(window: BrowserWindow, options: {setAsMain?: b
     if (previous !== window) {
         if (typeof window.once === 'function') {
             const windowId = window.id;
-            window.once('closed', () => {
+            onWindowClosed(window, () => {
                 if (appWindows.get(windowId) === window) {
                     unregisterAppWindow(windowId);
                 }
