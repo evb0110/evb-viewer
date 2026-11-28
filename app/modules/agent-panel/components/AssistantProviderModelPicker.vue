@@ -19,6 +19,7 @@
                     class="trigger-icon"
                     :provider="selectedInstance.driver"
                     :badge="instanceBadge(selectedInstance, instances)"
+                    :accent-color="selectedInstance.accentColor"
                 />
                 <span class="trigger-model">{{
                     selectedModel?.shortLabel ?? selectedModel?.label ?? selection?.model ?? t('assistant.selectInstance')

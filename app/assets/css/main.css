@@ -763,6 +763,11 @@
     --app-assistant-picker-row-height: 2rem;
     --app-assistant-picker-stacked-list-height: 14rem;
     --app-assistant-picker-stacked-effort-height: 16rem;
+    --app-assistant-provider-rail-width: 16.5rem;
+    --app-assistant-provider-rail-row-min-height: 4.25rem;
+    --app-assistant-accent-popover-width: 13rem;
+    --app-assistant-models-filter-width: 12rem;
+    --app-assistant-models-list-max-height: 16rem;
     --app-assistant-user-bg: var(--ui-bg-accented);
     --app-assistant-error-bg: color-mix(in srgb, var(--ui-error) 8%, transparent);
     --app-assistant-error-border: color-mix(in srgb, var(--ui-error) 28%, transparent);

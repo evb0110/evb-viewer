@@ -25,33 +25,35 @@ EVB had one hard-wired Codex and one Claude and could not use either proxy.
 
 ## Decision
 
-The assistant runs **provider instances**, as T3 Code does. An instance names
-a driver (Codex or Claude), an executable, a home (`CODEX_HOME`, a Codex
-shadow home, or `CLAUDE_CONFIG_DIR`), launch arguments and environment rows.
-Without configuration EVB uses the default homes `~/.codex` and `~/.claude`
-and discovers independent PATH executables named exactly `codex`, `claude`,
-`codex-<name>` or `claude-<name>`. Each executable must identify the provider
-within a three-second version check; its bounded metadata probe must report
-models before any are selectable. Wrappers retain their executable identity and
-inherited environment. The native default Claude home leaves its config environment
-unset, preserving the existing macOS Keychain identity. Discovered setups with equal
-executable/home/arguments tuples are deduplicated; different homes stay separate.
-Explicit EVB records are kept as entered with stable IDs and shadow equal discovered
-setups. Settings can add, edit and disable instances. A setup known only to
-another application's settings requires an explicit Settings entry; EVB reads
-no T3 installation data and has no T3 importer. Instances live in `<userData>/assistant/providers.json`, owned by the
-main process; secret values are encrypted with Electron `safeStorage`, never
-reach the renderer, and are not stored when encryption is unavailable.
+The assistant runs **provider instances**, replicating T3 Code's provider
+instance model independently inside EVB's own settings. An instance names
+a driver (Codex or Claude), display name, optional accent color, executable,
+home (`CODEX_HOME`, a Codex shadow home, or `CLAUDE_CONFIG_DIR`), launch
+arguments, environment rows, and optional per-instance model visibility and
+custom model slugs. Without explicit configuration EVB exposes one default slot
+per built-in driver (`codex` and `claude`), using each CLI's native default
+executable and home (`~/.codex` and `~/.claude`) without scanning `PATH` for
+wrapper scripts or duplicate binaries. The native default Claude home leaves
+its config environment unset, preserving the existing macOS Keychain identity.
+Each enabled instance's executable must identify the provider within a
+three-second version check; its bounded metadata probe reports the available
+models. Settings provides a T3-style master-detail Providers panel where users
+can enable or disable any instance immediately, customize default slots and
+reset them back to defaults, and add or delete custom instances (such as a
+second account or proxy route). EVB reads no T3 installation data and has no
+T3 importer. Explicit overrides and custom instances live in
+`<userData>/assistant/providers.json`, owned by the main process; secret values
+are encrypted with Electron `safeStorage`, never reach the renderer, and are
+not stored when encryption is unavailable.
 
 Version checks close stdin and terminate their process tree before returning.
-Unidentified or timed-out PATH helpers are silently ignored. EVB's retired
-managed `codex/bin` folder is excluded from automatic discovery; existing files
-there are left in place.
+EVB's retired managed `codex/bin` folder is excluded from default binary
+resolution; existing files there are left in place.
 
-Named Windows Claude script wrappers (`.cmd`, `.bat`, `.ps1`) are excluded from
-automatic discovery because the SDK cannot preserve their executable identity.
-Explicit entries fail readably and direct users to the native executable;
-the standard Claude shim can resolve its installed native or JavaScript entry.
+Named Windows Claude script wrappers (`.cmd`, `.bat`, `.ps1`) fail readably
+and direct users to the native executable because the SDK cannot preserve their
+executable identity; the standard Claude shim can resolve its installed native
+or JavaScript entry.
 
 **Credentials stay where the provider keeps them.** EVB never copies or links
 a login. Codex writes `auth.json` by writing a temporary file and renaming it,
@@ -128,7 +130,7 @@ model failures need Refresh or another selection; transient failures carry the
 retryable flag for the panel's Retry action.
 
 Adapted T3 Code sources are pinned to
-`0b6f482dc5d5ee64d7e90d1bac342756db9bfe68` under MIT; the bundled notices list
+`1feecb371338c3fc3bbb3f0d859d837f5b0ed020` under MIT; the bundled notices list
 the modules. EVB retains its MCP bridge, document scope, persistence, opt-in and
 ordered event owner.
 

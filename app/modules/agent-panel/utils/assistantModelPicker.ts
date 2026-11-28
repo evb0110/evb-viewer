@@ -1,5 +1,5 @@
 import type {IAgentAssistantModelOption} from '@contracts/agent';
-import type {IAssistantInstanceStatus} from '@contracts/assistant';
+import {normalizeAssistantAccentColor, type IAssistantInstanceStatus} from '@contracts/assistant';
 
 export type TModelPickerTab = 'favorites' | string;
 
@@ -14,42 +14,63 @@ export function modelPickerKey(instanceId: string, modelId: string) {
     return JSON.stringify([instanceId, modelId]);
 }
 
-export function isPickableInstance(instance: IAssistantInstanceStatus) {
-    return instance.enabled && instance.state !== 'disabled' && instance.models.length > 0;
+export function visibleInstanceModels(instance: IAssistantInstanceStatus) {
+    const hidden = instance.hiddenModels?.length ? new Set(instance.hiddenModels) : null;
+    if (!hidden) {
+        return instance.models;
+    }
+    return instance.models.filter((model) => model.isCustom || !hidden.has(model.id));
 }
 
-/** Adapted from T3 Code providerInstanceDisplay.ts providerInstanceInitials (0b6f482dc5), MIT. */
+export function isPickableInstance(instance: IAssistantInstanceStatus) {
+    return instance.enabled && instance.state !== 'disabled' && visibleInstanceModels(instance).length > 0;
+}
+
+// A letter with the combining marks after it, which NFC cannot always fold into one character.
+const glyphs = (word: string) => word.match(/\P{M}\p{M}*/gu) ?? [];
+
+/** Adapted from T3 Code packages/client-runtime/src/state/providerInstanceDisplay.ts providerInstanceInitials (1feecb3713), MIT. */
 export function instanceInitials(label: string) {
-    const words = label
-        .replace(/[^\P{P}'’]+/gu, ' ')
-        .split(/\s+/u)
-        .map((word) => word.replace(/^['’]+|['’]+$/gu, ''))
-        // A path's "~" names no word.
-        .filter((word) => /^[\p{L}\p{N}]/u.test(word));
+    const toWords = (text: string) =>
+        text
+            .split(/\s+/u)
+            .map((word) => word.replace(/^['’]+|['’]+$/gu, ''))
+            // A path's "~" names no word.
+            .filter((word) => /^[\p{L}\p{N}]/u.test(word));
+    let words = toWords(label.normalize('NFC').replace(/[^\P{P}'’]+/gu, ' '));
+    if (words.length === 1) {
+        words = toWords((words[0] ?? '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2'));
+    }
     if (words.length === 0) {
         return '';
     }
     if (words.length === 1) {
-        return Array.from(words[0] ?? '')
+        return glyphs(words[0] ?? '')
             .slice(0, 2)
             .join('')
             .toUpperCase();
     }
     return words
         .slice(0, 2)
-        .map((word) => Array.from(word)[0]?.toUpperCase() ?? '')
+        .map((word) => glyphs(word)[0]?.toUpperCase() ?? '')
         .join('');
 }
 
 /**
- * Adapted from T3 Code shouldShowInstanceBadge (0b6f482dc5), MIT: a second
- * instance of one provider carries its initials, taken from the words that
- * set it apart ("Codex · codex-proxy" reads CP).
+ * Adapted from T3 Code shouldShowInstanceBadge (1feecb3713), MIT: an instance
+ * shows its initials badge when it has an accent color or shares a driver with
+ * another enabled instance.
  */
-export function instanceBadge(instance: IAssistantInstanceStatus, instances: readonly IAssistantInstanceStatus[]) {
-    const shared = instances.filter((candidate) => candidate.driver === instance.driver && (!instance.enabled || candidate.enabled));
-    if (shared.length < 2) {
-        return '';
+export function instanceBadge(
+    instance: Pick<IAssistantInstanceStatus, 'driver' | 'label' | 'enabled' | 'accentColor'>,
+    instances: readonly Pick<IAssistantInstanceStatus, 'driver' | 'enabled'>[],
+) {
+    const hasAccent = Boolean(normalizeAssistantAccentColor(instance.accentColor));
+    if (!hasAccent) {
+        const shared = instances.filter((candidate) => candidate.driver === instance.driver && (!instance.enabled || candidate.enabled));
+        if (shared.length < 2) {
+            return '';
+        }
     }
     const own = instance.label.split(' · ').slice(1).join(' ') || instance.label;
     return instanceInitials(own);

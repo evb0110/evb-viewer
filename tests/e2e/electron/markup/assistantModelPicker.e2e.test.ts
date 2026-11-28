@@ -348,4 +348,107 @@ describe('Electron E2E - assistant model discovery', () => {
         expect(await page.$(message + ' table')).toBeNull();
         await fixture.getSession().command('screenshot', ['ap-b01-fenced-table']);
     }, 60_000);
+
+    it('manages provider instances cleanly in Settings without PATH wrapper discovery', async () => {
+        const {page} = fixture.getSession();
+        await page.evaluate(async () => {
+            await (window as IE2EWindow).electronAPI?.settings.save({assistantPanelEnabled: true});
+        });
+        await page.reload();
+        const activeSettings = '[data-workspace-active="true"]';
+        await clickAsUser(page, 'button[aria-label="Settings"]');
+        await page.waitForSelector(`${activeSettings} .providers-rail`, {visible: true});
+
+        const railNames = () =>
+            page.$$eval(`${activeSettings} .provider-rail-name`, (nodes) => nodes.map((node) => node.textContent?.trim() ?? ''));
+        expect(await railNames()).toEqual(['Codex', 'Claude']);
+        await page.$eval(`${activeSettings} .providers-header`, (element) => element.scrollIntoView({block: 'start'}));
+        await fixture.getSession().command('screenshot', ['assistant-settings-providers-default']);
+
+        // Add a custom Codex provider via the Add provider modal.
+        await clickAsUser(page, `${activeSettings} .providers-add-row`);
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        const displayNameInput = await page.$('[role="dialog"] input[placeholder="Codex"]');
+        if (!displayNameInput) {
+            throw new Error('Missing Add provider display name input');
+        }
+        await clickAsUser(page, displayNameInput);
+        await page.keyboard.type('Proxy B');
+        const binaryPathInput = await page.$('[role="dialog"] input[placeholder="codex"]');
+        if (!binaryPathInput) {
+            throw new Error('Missing Add provider binary path input');
+        }
+        const fixtureBinary = resolve(`tests/fixtures/electron/codex-model-picker.${process.platform === 'win32' ? 'cmd' : 'mjs'}`);
+        await clickAsUser(page, binaryPathInput);
+        await page.keyboard.type(fixtureBinary);
+        const submitButton = await page.evaluateHandle(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+                (button) => button.textContent?.trim() === 'Add provider',
+            ),
+        );
+        const submitElement = submitButton.asElement();
+        if (!submitElement) {
+            throw new Error('Missing Add provider submit button');
+        }
+        await clickAsUser(page, submitElement as never);
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await expect.poll(railNames).toEqual(['Codex', 'Proxy B', 'Claude']);
+
+        // Disable the default Codex slot immediately (no Save button).
+        await clickAsUser(page, `${activeSettings} button[aria-label="Enable Codex"]`);
+        await expect
+            .poll(() =>
+                page.evaluate((scope) => {
+                    const row = [...document.querySelectorAll(`${scope} .provider-rail-row`)].find(
+                        (item) => item.querySelector('.provider-rail-name')?.textContent?.trim() === 'Codex',
+                    );
+                    return row?.querySelector('.rail-status-text')?.textContent?.trim() ?? '';
+                }, activeSettings),
+            )
+            .toBe('Disabled');
+        await fixture.getSession().command('screenshot', ['assistant-settings-providers-customized']);
+
+        // Open a document and verify the picker shows only Proxy B (not disabled Codex).
+        await openPdfInApp(page, resolve('tests/fixtures/release/packaged-core-smoke.pdf'));
+        await waitForPdfLoaded(page);
+        await clickAsUser(page, 'button[aria-label="Toggle EVB Assistant"]');
+        await page.waitForSelector('.picker-trigger', {visible: true});
+        await clickAsUser(page, '.picker-trigger');
+        await page.waitForSelector('[data-rail-tab="codex_proxy_b"]:not(:disabled)', {visible: true});
+        expect(await page.$('[data-rail-tab="codex"]')).toBeNull();
+        expect(await page.$('[data-rail-tab="codex_proxy_b"]')).not.toBeNull();
+
+        // Return to Settings, reset Codex and delete Proxy B, and verify neither resurrects.
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('[data-model-picker]', {hidden: true});
+        await clickAsUser(page, 'button[aria-label="Settings"]');
+        await page.waitForSelector(`${activeSettings} .providers-rail`, {visible: true});
+        await clickAsUser(page, `${activeSettings} button[aria-label="Select Codex"]`);
+        await clickAsUser(page, `${activeSettings} button[aria-label="Reset"]`);
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        const confirmReset = await page.evaluateHandle(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+                (button) => button.textContent?.trim() === 'Reset',
+            ),
+        );
+        await clickAsUser(page, confirmReset.asElement() as never);
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+
+        await clickAsUser(page, `${activeSettings} button[aria-label="Select Proxy B"]`);
+        await clickAsUser(page, `${activeSettings} button[aria-label="Delete"]`);
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        const confirmDelete = await page.evaluateHandle(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+                (button) => button.textContent?.trim() === 'Delete',
+            ),
+        );
+        await clickAsUser(page, confirmDelete.asElement() as never);
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await expect.poll(railNames).toEqual(['Codex', 'Claude']);
+
+        await page.reload();
+        await clickAsUser(page, 'button[aria-label="Settings"]');
+        await page.waitForSelector(`${activeSettings} .providers-rail`, {visible: true});
+        expect(await railNames()).toEqual(['Codex', 'Claude']);
+    });
 });

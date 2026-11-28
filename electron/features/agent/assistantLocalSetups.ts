@@ -1,11 +1,16 @@
 import electron from 'electron';
 import {constants, existsSync} from 'fs';
-import {access, readdir, realpath, stat} from 'fs/promises';
+import {access, realpath, stat} from 'fs/promises';
 import {spawn} from 'child_process';
-import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
-import {basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
-import type {IAssistantInstanceConfig, TAssistantDriver} from '@contracts/assistant';
+import {basename, delimiter, isAbsolute, join, relative, resolve} from 'node:path';
+import {
+    ASSISTANT_DEFAULT_INSTANCE_IDS,
+    ASSISTANT_DRIVER_LABELS,
+    ASSISTANT_DRIVERS,
+    type IAssistantInstanceConfig,
+    type TAssistantDriver,
+} from '@contracts/assistant';
 import {resolveCodexProcessLaunch} from '@electron/features/agent/codexProcessLaunch';
 import {createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
 
@@ -119,90 +124,19 @@ export function identifyAssistantExecutable(driver: TAssistantDriver, executable
     });
 }
 
-export function defaultAssistantLocalSetups(env: NodeJS.ProcessEnv = process.env): IAssistantInstanceConfig[] {
-    return (['codex', 'claude'] as const).map((driver) => ({
-        id: driver,
-        driver,
-        displayName: driver === 'codex' ? 'Codex' : 'Claude',
-        enabled: true,
-        homePath: join(env.HOME || env.USERPROFILE || homedir(), `.${driver}`),
-    }));
-}
-
-/** The default setups as discovery reports them, without checking any other launcher. */
-export function resolveDefaultAssistantSetups(env: NodeJS.ProcessEnv) {
-    return Promise.all(
-        defaultAssistantLocalSetups(env).map(async (config) => {
-            const binaryPath = await resolveInstalledAssistantExecutable(config.driver, env);
-            return {...config, ...(binaryPath ? {binaryPath} : {})};
-        }),
-    );
-}
-
 /**
- * EVB's independent launcher convention. No other application's settings or
- * credential files are read. A candidate's protocol probe remains owned by
- * assistantService; only a reported catalog makes its models selectable.
+ * Built-in default provider slots, adapted from T3 Code
+ * ProviderInstanceRegistryHydration.ts (1feecb3713), MIT.
+ * Each built-in driver gets one default slot when not explicitly configured in
+ * EVB's own providers.json; EVB never scans PATH for wrapper scripts or reads
+ * another application's settings.
  */
-export async function discoverAssistantLocalSetups(env: NodeJS.ProcessEnv = process.env): Promise<IAssistantInstanceConfig[]> {
-    const candidates = new Map<string, TAssistantDriver>();
-    for (const directory of new Set((env.PATH ?? '').split(delimiter).filter(Boolean))) {
-        const names = await readdir(directory).catch(() => []);
-        for (const name of names.sort()) {
-            const stem = process.platform === 'win32' ? name.replace(/\.(?:exe|cmd|bat)$/iu, '') : name;
-            const driver = /^(codex|claude)(?:-[a-z0-9][a-z0-9._-]*)?$/iu.exec(stem)?.[1]?.toLowerCase();
-            if (driver !== 'codex' && driver !== 'claude') {
-                continue;
-            }
-            const path = resolve(directory, name);
-            if (driver === 'claude' && isUnsupportedClaudeSdkWrapper(path)) {
-                continue;
-            }
-            if (!(await isRetiredManagedExecutable(path, env)) && (await isAssistantExecutable(path))) {
-                candidates.set(path, driver);
-            }
-        }
-    }
-    const defaults = await resolveDefaultAssistantSetups(env);
-    const identities = new Set(defaults.map(assistantSetupIdentity));
-    const identified = await Promise.all(
-        [...candidates].map(async ([binaryPath, driver]) => {
-            if (!(await identifyAssistantExecutable(driver, binaryPath, env).catch(() => null))) {
-                return null;
-            }
-            const name = basename(binaryPath).replace(/\.(?:exe|cmd|bat)$/iu, '');
-            // Windows names are case-insensitive: `Codex.exe` is the plain `codex` launcher.
-            const isPlain = name.toLowerCase() === driver;
-            const homePath = isPlain ? join(env.HOME || env.USERPROFILE || homedir(), `.${driver}`) : undefined;
-            const identity = assistantSetupIdentity({driver, binaryPath, homePath});
-            if (identities.has(identity)) {
-                return null;
-            }
-            identities.add(identity);
-            return {
-                id: `local-${driver}-${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`,
-                driver,
-                // A second `codex` or `claude` differs from the default setup only by its folder.
-                displayName: isPlain ? `${name} (${tildePath(dirname(binaryPath), env)})` : name,
-                enabled: true,
-                binaryPath,
-                ...(homePath ? {homePath} : {}),
-            };
-        }),
-    );
-    return [...defaults, ...identified.filter((value) => value !== null)];
-}
-
-function tildePath(path: string, env: NodeJS.ProcessEnv) {
-    const home = env.HOME || env.USERPROFILE || homedir();
-    return path === home || path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
-}
-
-/** Equal executable/home/argv identities collapse; distinct homes never do. */
-export function assistantSetupIdentity(
-    config: Pick<IAssistantInstanceConfig, 'driver' | 'binaryPath' | 'homePath' | 'shadowHomePath' | 'launchArgs'>,
-) {
-    const binary = config.binaryPath?.trim() || config.driver;
-    const home = config.shadowHomePath?.trim() || config.homePath?.trim() || '';
-    return JSON.stringify([isAbsolute(binary) ? resolve(binary) : binary, home, config.launchArgs ?? '']);
+export function defaultAssistantInstances(): IAssistantInstanceConfig[] {
+    return ASSISTANT_DRIVERS.map((driver) => ({
+        id: ASSISTANT_DEFAULT_INSTANCE_IDS[driver],
+        driver,
+        displayName: ASSISTANT_DRIVER_LABELS[driver],
+        enabled: true,
+        customized: false,
+    }));
 }

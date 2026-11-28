@@ -50,23 +50,43 @@ export function persistAssistantSelection(storage: Storage | undefined, selectio
     return undefined;
 }
 
+function visibleModelsForInstance(instance: IAssistantInstanceStatus) {
+    if (!instance.hiddenModels?.length) {
+        return instance.models;
+    }
+    const hidden = new Set(instance.hiddenModels);
+    return instance.models.filter((item) => item.isCustom || !hidden.has(item.id));
+}
+
 export function resolveAssistantSelection(
     selection: IAssistantSelection | null,
     instances: IAssistantInstanceStatus[],
     fallback: IAssistantSelection | null,
 ): IAssistantSelection | null {
+    const hasUsableModels = (item: IAssistantInstanceStatus) => item.models.length === 0 || visibleModelsForInstance(item).length > 0;
     const instance =
         instances.find((item) => item.id === selection?.instanceId) ??
+        instances.find((item) => item.id === fallback?.instanceId && item.enabled && hasUsableModels(item)) ??
+        instances.find((item) => item.enabled && hasUsableModels(item)) ??
         instances.find((item) => item.id === fallback?.instanceId && item.enabled) ??
         instances.find((item) => item.enabled);
     if (!instance) {
         return null;
     }
     const preferred = selection?.instanceId === instance.id ? selection : fallback;
+    const visibleModels = visibleModelsForInstance(instance);
+    if (instance.models.length > 0 && visibleModels.length === 0) {
+        return {
+            instanceId: instance.id,
+            model: '',
+            effort: preferred?.effort ?? 'medium',
+            speedMode: 'standard',
+        };
+    }
     const model =
-        instance.models.find((item) => item.id === preferred?.model) ??
-        instance.models.find((item) => item.id === instance.defaultModel) ??
-        instance.models[0];
+        visibleModels.find((item) => item.id === preferred?.model) ??
+        visibleModels.find((item) => item.id === instance.defaultModel) ??
+        visibleModels[0];
     const efforts = model?.reasoningEfforts ?? [];
     const effort =
         efforts.find((item) => item.id === preferred?.effort)?.id ??
@@ -77,7 +97,7 @@ export function resolveAssistantSelection(
         'medium';
     return {
         instanceId: instance.id,
-        model: model?.id ?? instance.defaultModel ?? '',
+        model: model?.id ?? (instance.models.length === 0 ? (instance.defaultModel ?? '') : ''),
         effort,
         speedMode:
             preferred?.speedMode === 'fast' && model?.serviceTiers?.some((tier) => tier.id === 'fast' || tier.id === 'priority')

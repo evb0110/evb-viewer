@@ -515,6 +515,8 @@ export default defineNuxtConfig({
         'ph:link-simple',
         'ph:link-simple-break',
         'ph:list',
+        'ph:lock',
+        'ph:lock-open',
         'ph:circle-notch',
         'ph:rows',
         'ph:tree-view',

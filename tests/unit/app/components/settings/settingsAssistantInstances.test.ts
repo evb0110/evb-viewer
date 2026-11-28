@@ -11,16 +11,23 @@ const api = vi.hoisted(() => ({
     saveAssistantInstances: vi.fn(),
     onAssistantEvent: vi.fn(),
     startAssistantLogin: vi.fn(),
+    cancelAssistantLogin: vi.fn(),
 }));
 vi.mock('@app/utils/getAgentCapability', () => ({getAgentCapability: () => api}));
-vi.mock('@app/composables/useTypedI18n', () => ({useTypedI18n: () => ({t: (key: string) => key})}));
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+vi.mock('@app/composables/useTypedI18n', () => ({
+    useTypedI18n: () => ({t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : '')}),
+}));
+vi.stubGlobal('useTypedI18n', () => ({
+    t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : ''),
+}));
+
 const configs: IAssistantInstanceConfig[] = [
     {
         id: 'codex',
         driver: 'codex',
         displayName: 'Work account',
         enabled: true,
+        customized: true,
         binaryPath: '/bin/custom-codex',
         homePath: '/home/work',
         shadowHomePath: '/home/shadow',
@@ -36,14 +43,24 @@ const configs: IAssistantInstanceConfig[] = [
             },
         ],
     },
+    {
+        id: 'claude',
+        driver: 'claude',
+        displayName: 'Claude',
+        enabled: true,
+        customized: false,
+    },
 ];
+
 let event: (value: IAssistantEvent) => void;
 const unmounts: Array<() => void> = [];
+
 const Button = defineComponent({
     inheritAttrs: false,
     props: {
         label: String,
         disabled: Boolean,
+        icon: String,
     },
     setup:
         (props, {attrs, slots}) =>
@@ -54,6 +71,7 @@ const Button = defineComponent({
                     ...attrs,
                     type: 'button',
                     disabled: props.disabled,
+                    'data-icon': props.icon,
                 },
                 [props.label, slots.default?.()],
             ),
@@ -76,51 +94,59 @@ const Switch = defineComponent({
     props: {
         modelValue: Boolean,
         label: String,
+        disabled: Boolean,
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {emit}) =>
+        (props, {attrs, emit}) =>
         () =>
             h(
                 'button',
                 {
+                    ...attrs,
                     type: 'button',
-                    'aria-label': props.label,
+                    disabled: props.disabled,
+                    'aria-label': (attrs['aria-label'] as string | undefined) ?? props.label,
                     'aria-pressed': String(props.modelValue),
                     onClick: () => emit('update:modelValue', !props.modelValue),
                 },
-                props.label,
-            ),
-});
-const Select = defineComponent({
-    props: {
-        modelValue: String,
-        items: Array,
-    },
-    emits: ['update:modelValue'],
-    setup:
-        (props, {emit, attrs}) =>
-        () =>
-            h(
-                'select',
-                {
-                    ...attrs,
-                    value: props.modelValue,
-                    onChange: (e: Event) => emit('update:modelValue', (e.target as HTMLSelectElement).value),
-                },
-                [h('option', {value: 'codex'}, 'Codex'), h('option', {value: 'claude'}, 'Claude')],
+                props.label ?? (attrs['aria-label'] as string | undefined),
             ),
 });
 const Field = defineComponent({
     props: {
         label: String,
         hint: String,
+        error: [String, Boolean],
     },
     setup:
         (props, {slots}) =>
         () =>
-            h('label', [h('span', props.label), slots.default?.(), h('span', props.hint)]),
+            h('label', [h('span', props.label), slots.default?.(), h('span', typeof props.error === 'string' ? props.error : props.hint)]),
 });
+const Modal = defineComponent({
+    props: {
+        open: Boolean,
+        title: String,
+    },
+    emits: ['update:open'],
+    setup:
+        (props, {slots, emit}) =>
+        () =>
+            props.open
+                ? h('div', {role: 'dialog', 'aria-label': props.title}, [
+                      slots.body?.(),
+                      slots.footer?.({close: () => emit('update:open', false)}),
+                  ])
+                : null,
+});
+const PassThrough = defineComponent({
+    setup:
+        (_props, {slots}) =>
+        () =>
+            h('div', [slots.default?.(), slots.content?.()]),
+});
+
 function mount() {
     const host = document.createElement('div');
     document.body.append(host);
@@ -131,12 +157,12 @@ function mount() {
     });
     app.component('UButton', Button);
     app.component('UInput', Input);
-    app.component('USelect', Select);
     app.component('USwitch', Switch);
-    app.component('UCheckbox', Switch);
     app.component('UFormField', Field);
     app.component('UIcon', defineComponent({setup: () => () => h('span')}));
-    app.component('UModal', defineComponent({setup: () => () => null}));
+    app.component('UModal', Modal);
+    app.component('UPopover', PassThrough);
+    app.component('AppTooltip', PassThrough);
     app.mount(host);
     unmounts.push(() => {
         app.unmount();
@@ -144,25 +170,34 @@ function mount() {
     });
     return host;
 }
+
 async function settle() {
     for (let i = 0; i < 8; i++) {
         await nextTick();
     }
 }
+
 function click(host: HTMLElement, label: string) {
-    const target = [...host.querySelectorAll('button')].find((button) => button.textContent === label);
+    const target = [...host.querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === label || button.getAttribute('aria-label') === label,
+    );
     if (!target) {
         throw new Error('Missing button ' + label);
     }
     target.click();
 }
+
+let storedConfigs: IAssistantInstanceConfig[] = [];
+
 beforeEach(() => {
+    localStorage.clear();
     vi.clearAllMocks();
-    api.getAssistantInstances.mockResolvedValue({
+    storedConfigs = structuredClone(configs);
+    api.getAssistantInstances.mockImplementation(async () => ({
         ok: true,
-        instances: configs,
+        instances: structuredClone(storedConfigs),
         notices: [],
-    });
+    }));
     api.getAssistantState.mockResolvedValue(
         createAssistantState({
             instances: [
@@ -175,11 +210,23 @@ beforeEach(() => {
             ],
         }),
     );
-    api.saveAssistantInstances.mockImplementation(async (instances) => ({
-        ok: true,
-        instances,
-        notices: ['Saved provider configuration'],
-    }));
+    api.saveAssistantInstances.mockImplementation(async (explicit: IAssistantInstanceConfig[]) => {
+        const next: IAssistantInstanceConfig[] = [
+            ...explicit.map((item) => ({...item, customized: true})),
+            ...(explicit.some((item) => item.id === 'codex')
+                ? []
+                : [{id: 'codex', driver: 'codex' as const, displayName: 'Codex', enabled: true, customized: false}]),
+            ...(explicit.some((item) => item.id === 'claude')
+                ? []
+                : [{id: 'claude', driver: 'claude' as const, displayName: 'Claude', enabled: true, customized: false}]),
+        ];
+        storedConfigs = structuredClone(next);
+        return {
+            ok: true,
+            instances: structuredClone(next),
+            notices: ['Saved provider configuration'],
+        };
+    });
     api.onAssistantEvent.mockImplementation((callback) => {
         event = callback;
         return () => {};
@@ -194,7 +241,7 @@ beforeEach(() => {
 afterEach(() => unmounts.splice(0).forEach((unmount) => unmount()));
 
 describe('provider instance settings', () => {
-    it('merges live statuses, preserves secret placeholders and submits empty configured secrets unchanged', async () => {
+    it('merges live statuses, preserves secret placeholders and commits empty configured secrets unchanged', async () => {
         const host = mount();
         await settle();
         expect(host.textContent).toContain('Actual probe warning');
@@ -202,10 +249,18 @@ describe('provider instance settings', () => {
         expect(host.querySelectorAll('input[type="password"]')).toHaveLength(2);
         expect([...host.querySelectorAll<HTMLInputElement>('input[type="password"]')].every((input) => input.value === '')).toBe(true);
         expect(host.textContent).toContain('assistant.secretConfigured');
-        click(host, 'assistant.saveInstances');
+
+        // Commit a display-name edit; secret fields remain empty and untouched default slots stay omitted.
+        const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
+        nameInput.value = 'Work updated';
+        nameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        nameInput.dispatchEvent(new Event('blur'));
         await settle();
+
         expect(api.saveAssistantInstances).toHaveBeenCalledWith([
             expect.objectContaining({
+                id: 'codex',
+                displayName: 'Work updated',
                 launchArgs: '',
                 launchArgsSecret: true,
                 environment: [
@@ -219,6 +274,7 @@ describe('provider instance settings', () => {
             }),
         ]);
         expect(host.textContent).toContain('Saved provider configuration');
+
         event({
             type: 'instances',
             instances: [
@@ -230,6 +286,27 @@ describe('provider instance settings', () => {
         });
         await settle();
         expect(host.textContent).toContain('New real failure');
+    });
+
+    it('toggles instance enablement immediately and resets a modified default instance via confirmation', async () => {
+        const host = mount();
+        await settle();
+        click(host, 'assistant.enableProvider{"name":"Work account"}');
+        await settle();
+        expect(api.saveAssistantInstances).toHaveBeenCalledWith([
+            expect.objectContaining({
+                id: 'codex',
+                enabled: false,
+            }),
+        ]);
+
+        click(host, 'assistant.resetProvider');
+        await settle();
+        const dialog = host.querySelector('[role="dialog"]')!;
+        expect(dialog).not.toBeNull();
+        click(dialog as HTMLElement, 'assistant.resetProvider');
+        await settle();
+        expect(api.saveAssistantInstances).toHaveBeenLastCalledWith([]);
     });
 
     it('refreshes and starts device-code login for the chosen instance', async () => {
@@ -265,34 +342,30 @@ describe('provider instance settings', () => {
             notices: [],
             error: 'Secure storage unavailable',
         });
-        click(host, 'assistant.saveInstances');
+        click(host, 'assistant.enableProvider{"name":"Work account"}');
         await settle();
         expect(host.querySelector('[role="alert"]')?.textContent).toBe('Secure storage unavailable');
-        expect(host.querySelectorAll('article')).toHaveLength(1);
+        expect(host.querySelectorAll('[role="listitem"]')).toHaveLength(2);
     });
 
     it('preserves environment row element identity on removal and omits uiId when saving', async () => {
-        api.getAssistantInstances.mockResolvedValue({
-            ok: true,
-            instances: [
-                {
-                    ...configs[0]!,
-                    environment: [
-                        {
-                            name: 'FIRST_VAR',
-                            value: 'one',
-                            secret: false,
-                        },
-                        {
-                            name: 'SECOND_VAR',
-                            value: 'two',
-                            secret: false,
-                        },
-                    ],
-                },
-            ],
-            notices: [],
-        });
+        storedConfigs = [
+            {
+                ...configs[0]!,
+                environment: [
+                    {
+                        name: 'FIRST_VAR',
+                        value: 'one',
+                        secret: false,
+                    },
+                    {
+                        name: 'SECOND_VAR',
+                        value: 'two',
+                        secret: false,
+                    },
+                ],
+            },
+        ];
         const host = mount();
         await settle();
 
@@ -316,8 +389,6 @@ describe('provider instance settings', () => {
         expect(rowsAfter[0]).toBe(secondRowNode);
         expect(rowsAfter[1]).toBe(thirdRowNode);
 
-        click(host, 'assistant.saveInstances');
-        await settle();
         const savedInstances = api.saveAssistantInstances.mock.calls.at(-1)?.[0] as IAssistantInstanceConfig[];
         expect(savedInstances[0]?.environment).toEqual([
             {
@@ -332,5 +403,166 @@ describe('provider instance settings', () => {
             },
         ]);
         expect(savedInstances[0]?.environment?.every((entry) => !('uiId' in entry))).toBe(true);
+    });
+
+    it('adds a custom provider instance via the Add provider modal with a derived unique ID', async () => {
+        const host = mount();
+        await settle();
+        click(host, 'assistant.addProvider');
+        await settle();
+        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(dialog).not.toBeNull();
+        const inputs = [...dialog.querySelectorAll<HTMLInputElement>('input')];
+        inputs[0]!.value = 'Proxy B';
+        inputs[0]!.dispatchEvent(new Event('input', {bubbles: true}));
+        await settle();
+        expect(inputs[1]!.value).toBe('codex_proxy_b');
+        click(dialog, 'assistant.addProvider');
+        await settle();
+        expect(api.saveAssistantInstances).toHaveBeenLastCalledWith(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    id: 'codex_proxy_b',
+                    driver: 'codex',
+                    displayName: 'Proxy B',
+                    enabled: true,
+                }),
+            ]),
+        );
+    });
+
+    it('merges against latest stored instances so a concurrent window edit does not delete another provider', async () => {
+        const host = mount();
+        await settle();
+        // Another window adds a new provider after this window loaded.
+        storedConfigs.push({
+            id: 'codex_other',
+            driver: 'codex',
+            displayName: 'Other Window',
+            enabled: true,
+            customized: true,
+        });
+        const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
+        nameInput.value = 'Renamed Work';
+        nameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        nameInput.dispatchEvent(new Event('blur'));
+        await settle();
+        expect(api.saveAssistantInstances).toHaveBeenLastCalledWith(
+            expect.arrayContaining([
+                expect.objectContaining({id: 'codex', displayName: 'Renamed Work'}),
+                expect.objectContaining({id: 'codex_other', displayName: 'Other Window'}),
+            ]),
+        );
+    });
+
+    it('keeps saved environment variables intact when an invalid draft exists during an unrelated edit, and rejects duplicates', async () => {
+        const host = mount();
+        await settle();
+        click(host, 'assistant.addEnvironment');
+        await settle();
+        const rows = [...host.querySelectorAll<HTMLElement>('.environment-row')];
+        const newNameInput = rows[1]!.querySelector<HTMLInputElement>('input[aria-label="assistant.environmentName"]')!;
+        newNameInput.value = 'INVALID-NAME';
+        newNameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        newNameInput.dispatchEvent(new FocusEvent('focusout', {bubbles: true}));
+        await settle();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('assistant.invalidEnvironmentName');
+        expect(api.saveAssistantInstances).not.toHaveBeenCalled();
+
+        // Editing Display name saves acknowledged API_KEY without stripping it or saving INVALID-NAME.
+        const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
+        nameInput.value = 'Work Renamed';
+        nameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        nameInput.dispatchEvent(new Event('blur'));
+        await settle();
+        expect(api.saveAssistantInstances).toHaveBeenLastCalledWith([
+            expect.objectContaining({
+                id: 'codex',
+                displayName: 'Work Renamed',
+                environment: [expect.objectContaining({name: 'API_KEY', secret: true, configured: true})],
+            }),
+        ]);
+
+        // Duplicate name is also rejected without saving.
+        newNameInput.value = 'API_KEY';
+        newNameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        newNameInput.dispatchEvent(new FocusEvent('focusout', {bubbles: true}));
+        await settle();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('assistant.duplicateEnvironmentName');
+        expect(api.saveAssistantInstances).toHaveBeenCalledTimes(1);
+    });
+
+    it('supports marking launch args sensitive and radio keyboard navigation in Add provider modal', async () => {
+        const host = mount();
+        await settle();
+        click(host, 'assistant.addProvider');
+        await settle();
+        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+        const radioGroup = dialog.querySelector<HTMLElement>('[role="radiogroup"]')!;
+        const radios = [...radioGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        expect(radios[0]!.tabIndex).toBe(0);
+        expect(radios[1]!.tabIndex).toBe(-1);
+        radioGroup.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+        await settle();
+        expect(radios[1]!.getAttribute('aria-checked')).toBe('true');
+        expect(radios[1]!.tabIndex).toBe(0);
+
+        const inputs = [...dialog.querySelectorAll<HTMLInputElement>('input')];
+        inputs[0]!.value = 'Secret Claude';
+        inputs[0]!.dispatchEvent(new Event('input', {bubbles: true}));
+        const argsInput = inputs[inputs.length - 1]!;
+        argsInput.value = '--token=synthetic';
+        argsInput.dispatchEvent(new Event('input', {bubbles: true}));
+        click(dialog, 'assistant.secret');
+        await settle();
+        click(dialog, 'assistant.addProvider');
+        await settle();
+        expect(api.saveAssistantInstances).toHaveBeenLastCalledWith(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    id: 'claude_secret_claude',
+                    driver: 'claude',
+                    launchArgs: '--token=synthetic',
+                    launchArgsSecret: true,
+                }),
+            ]),
+        );
+    });
+
+    it('keeps unsaved text drafts intact across background status events and handles prototype-named provider IDs', async () => {
+        storedConfigs = [
+            {
+                id: 'constructor',
+                driver: 'codex',
+                displayName: 'Constructor',
+                enabled: true,
+                customized: true,
+            },
+        ];
+        const host = mount();
+        await settle();
+
+        const argsInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.launchArgs"]')!;
+        argsInput.value = '--draft-before-lock';
+        argsInput.dispatchEvent(new Event('input', {bubbles: true}));
+        await settle();
+
+        event({
+            type: 'instances',
+            instances: [
+                createAssistantInstance({
+                    id: 'constructor',
+                    label: 'Constructor',
+                    state: 'ready',
+                }),
+            ],
+        });
+        await settle();
+        expect(host.querySelector<HTMLInputElement>('input[aria-label="assistant.launchArgs"]')?.value).toBe('--draft-before-lock');
+
+        // Adding an environment row on a provider whose ID is `constructor` does not throw.
+        click(host, 'assistant.addEnvironment');
+        await settle();
+        expect(host.querySelectorAll('.environment-row')).toHaveLength(1);
     });
 });
