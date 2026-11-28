@@ -7,7 +7,7 @@
             <!-- On a phone the toolbar buttons show only their icons; the
                  name stays for assistive tech and the tooltip says it. -->
             <AppTooltip
-                :text="t('scanCleanup.done')"
+                :text="t('common.back')"
                 usefulness="no-text"
             >
                 <UButton
@@ -17,8 +17,8 @@
                     variant="ghost"
                     size="sm"
                     icon="i-ph-caret-left"
-                    :label="t('scanCleanup.done')"
-                    :aria-label="t('scanCleanup.done')"
+                    :label="t('common.back')"
+                    :aria-label="t('common.back')"
                     @click="emit('done')"
                 />
             </AppTooltip>

@@ -151,8 +151,8 @@
                     :output-mode="previewOutputMode"
                     :placement-overrides="currentPageOverride.placementOverrides ?? {}"
                     :lossless="settings.preserveOriginalQuality === true"
-                    :show-first-run-guidance="showFirstRunGuidance"
                     :zone-editing="zoneEditing"
+                    :compare-original-held="compareOriginalHeld"
                     :disabled="isRunning"
                     :activity="activity"
                     :activity-timeline="activityTimeline"
@@ -168,7 +168,6 @@
                     @update:manual-zones="updateCurrentManualZones"
                     @update:placement="updateCurrentPlacement"
                     @use-mixed-output="useMixedOutput"
-                    @dismiss-first-run-guidance="dismissFirstRunGuidance"
                 />
             </div>
         </div>
@@ -176,9 +175,10 @@
 </template>
 
 <script setup lang="ts">
-import {whenever} from '@vueuse/core';
+import {useEventListener, whenever} from '@vueuse/core';
 import {useFailureToast} from '@app/composables/useFailureToast';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {
@@ -288,8 +288,6 @@ const {
     outputItems,
     readingOrderItems,
     resetPageOverrides,
-    showFirstRunGuidance,
-    dismissFirstRunGuidance,
     thicknessLabel,
     values: settings,
     editDocumentSettings,
@@ -495,6 +493,65 @@ const changedSettings = computed(() =>
     resolveScanCleanupNonDefaultSettings(settings).map((setting) => formatScanCleanupSettingsBadge(t, setting.key, setting.value)),
 );
 const zoneEditing = ref(false);
+// Holding C shows the original page while held. The preview derives the view
+// from it, so the comparison mode the tab saves stays the one the user chose.
+const compareOriginalHeld = ref(false);
+const compareOriginalAvailable = computed(() => workspaceActive.value && settings.preserveOriginalQuality !== true);
+// C is also typeahead in menus, listboxes and comboboxes and a letter in
+// dialogs, so the hold starts only when no such control owns the keyboard.
+// A control without typeahead, such as the pages rail, opts back in.
+const COMPARE_HOLD_BLOCKING_SELECTOR = [
+    'input',
+    'textarea',
+    'select',
+    '[contenteditable]:not([contenteditable="false"])',
+    '[role="menu"]',
+    '[role="menubar"]',
+    '[role="menuitem"]',
+    '[role="menuitemcheckbox"]',
+    '[role="menuitemradio"]',
+    '[role="listbox"]',
+    '[role="option"]',
+    '[role="combobox"]',
+    '[role="dialog"]',
+    '[role="alertdialog"]',
+    '[aria-modal="true"]',
+    '[aria-haspopup][data-state="open"]',
+    '[aria-expanded="true"][aria-haspopup]',
+].join(', ');
+function keyboardOwnedByControl(event: KeyboardEvent) {
+    return [event.target, document.activeElement].some((element) => {
+        const owner = element instanceof Element ? element.closest(COMPARE_HOLD_BLOCKING_SELECTOR) : null;
+        return owner !== null && owner.closest('[data-compare-hold-allowed]') === null;
+    });
+}
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+    if (
+        compareOriginalAvailable.value &&
+        event.code === 'KeyC' &&
+        hasNoShortcutModifiers(event) &&
+        !event.repeat &&
+        !event.isComposing &&
+        !event.defaultPrevented &&
+        !keyboardOwnedByControl(event)
+    ) {
+        compareOriginalHeld.value = true;
+    }
+});
+// Release ends the hold even after focus or modifiers changed mid-press.
+useEventListener(window, 'keyup', (event: KeyboardEvent) => {
+    if (event.code === 'KeyC') {
+        compareOriginalHeld.value = false;
+    }
+});
+useEventListener(window, 'blur', () => {
+    compareOriginalHeld.value = false;
+});
+watch(compareOriginalAvailable, (available) => {
+    if (!available) {
+        compareOriginalHeld.value = false;
+    }
+});
 
 const allScopeDefaultOverride = computed(() => settings.pageOverrideDefaults ?? createScanCleanupPageOverride());
 
@@ -948,7 +1005,9 @@ whenever(isRunning, () => {
 
 /* Constrained widths (split panes, narrow windows): the side rails give way
    first so the center preview keeps a usable width while every control stays
-   reachable through its rail's own scrolling. */
+   reachable through its rail's own scrolling. Down to 40rem the settings stay
+   beside the preview; below it they stack under the preview, and the page
+   rail keeps the left edge throughout. */
 @container (width <= 72rem) {
     .scan-cleanup-workspace {
         grid-template-columns:
@@ -960,10 +1019,15 @@ whenever(isRunning, () => {
 
 @container (width <= 52rem) {
     .scan-cleanup-workspace {
+        grid-template-columns: 8rem minmax(0, 1fr) 16rem;
+    }
+}
+
+@container (width < 40rem) {
+    .scan-cleanup-workspace {
         grid-template:
-            'thumbnails preview' minmax(16rem, 3fr)
-            'settings settings' minmax(12rem, 2fr) / minmax(var(--app-scan-page-list-collapsed-width), 8rem)
-            minmax(0, 1fr);
+            'thumbnails preview' minmax(16rem, 2fr)
+            'thumbnails settings' minmax(12rem, 3fr) / 8rem minmax(0, 1fr);
         overflow: auto;
         overscroll-behavior: contain;
     }

@@ -92,7 +92,6 @@ export interface IScanCleanupGlobalPreferences extends Omit<
     binarization: TScanCleanupBinarizationMethod;
     despeckleLevel: TScanCleanupDespeckleLevel;
     normalizeIllumination: boolean;
-    firstRunGuidanceDismissed: boolean;
 }
 
 export const DEFAULT_SCAN_CLEANUP_PREFERENCES: Readonly<IScanCleanupGlobalPreferences> = Object.freeze({
@@ -115,7 +114,6 @@ export const DEFAULT_SCAN_CLEANUP_PREFERENCES: Readonly<IScanCleanupGlobalPrefer
     autoDewarp: false,
     autoDewarpDepth: undefined,
     skipBlankPages: false,
-    firstRunGuidanceDismissed: false,
 });
 
 export interface IScanCleanupDocumentOverrideEntry {
@@ -523,8 +521,6 @@ export function decodeScanCleanupGlobalPreferences(
                 ? stored.autoDewarpDepth
                 : defaults.autoDewarpDepth,
         skipBlankPages: typeof stored.skipBlankPages === 'boolean' ? stored.skipBlankPages : defaults.skipBlankPages,
-        firstRunGuidanceDismissed:
-            typeof stored.firstRunGuidanceDismissed === 'boolean' ? stored.firstRunGuidanceDismissed : defaults.firstRunGuidanceDismissed,
     };
 }
 
@@ -598,7 +594,6 @@ const SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS = [
     'autoDewarp',
     'autoDewarpDepth',
     'skipBlankPages',
-    'firstRunGuidanceDismissed',
 ] as const;
 function decodeDocumentOverrideEntry(value: unknown, budget: IScanCleanupInputBudget): IScanCleanupDocumentOverrideEntry | null {
     const stored = scanCleanupPreferenceRecord(value);
@@ -652,7 +647,14 @@ function hasStoredScanCleanupGlobalRepair(value: unknown): boolean {
     if (!stored) {
         return true;
     }
-    const allowedKeys = new Set<string>([...SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS, 'marginMm', 'despeckle']);
+    // Retired fields older files may still carry: `marginMm` and `despeckle` are
+    // read into their successors, and `firstRunGuidanceDismissed` is ignored.
+    const allowedKeys = new Set<string>([
+        ...SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS,
+        'marginMm',
+        'despeckle',
+        'firstRunGuidanceDismissed',
+    ]);
     if (Object.keys(stored).some((key) => !allowedKeys.has(key))) {
         return true;
     }
@@ -717,9 +719,6 @@ function hasStoredScanCleanupGlobalRepair(value: unknown): boolean {
         return true;
     }
     if (stored.skipBlankPages !== undefined && typeof stored.skipBlankPages !== 'boolean') {
-        return true;
-    }
-    if (stored.firstRunGuidanceDismissed !== undefined && typeof stored.firstRunGuidanceDismissed !== 'boolean') {
         return true;
     }
     return false;

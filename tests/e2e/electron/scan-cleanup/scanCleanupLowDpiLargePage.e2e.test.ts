@@ -9,12 +9,7 @@ import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/creat
 import {FIXTURE_SERIF_FONT_FAMILY} from '@tests/e2e/electron/helpers/fixtureFonts';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {
-    dismissScanCleanupFirstRunGuidance,
-    openPdfInApp,
-    waitForPdfLoaded,
-    waitForViewerInteractive,
-} from '@tests/e2e/electron/helpers/viewerCore';
+import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 
 // Some scanners store each image pixel as one PDF point. This page's 2912x4368
 // scan therefore declares a sheet over a metre tall, and a fixed 150-DPI
@@ -78,7 +73,6 @@ describe('scan cleanup of a scan stored at one pixel per point', () => {
             visible: true,
             timeout: 20_000,
         });
-        await dismissScanCleanupFirstRunGuidance(session.page);
 
         // Settled means detection finished and the preview, read after that,
         // shows either the cleaned page or its error. The error is the defect.

@@ -259,7 +259,6 @@ export const useScanCleanupPreviewZoom = (options: IUseScanCleanupPreviewZoomOpt
         canZoomOut,
         clampPreviewPan,
         finishPreviewPan,
-        fitPreview,
         handlePreviewDoubleClick,
         handlePreviewWheel,
         movePreviewPan,

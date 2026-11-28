@@ -147,7 +147,6 @@ describe('scan cleanup required page ops', () => {
                             rightMm: 2,
                             bottomMm: 2,
                         },
-                        firstRunGuidanceDismissed: true,
                     },
                 }),
             );

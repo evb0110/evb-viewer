@@ -5,15 +5,7 @@ export default {
         button: 'Nettoyage des scans',
         noDocument: 'Ouvrez un PDF pour utiliser le nettoyage des scans',
         workspaceTitle: 'Nettoyage des scans',
-        done: 'Terminé',
         description: 'Divisez, redressez, recadrez et nettoyez les pages PDF numérisées pour créer un nouveau PDF.',
-        firstRun: {
-            title: 'Fonctionnement du nettoyage des scans',
-            detect: 'Les pages sont détectées automatiquement.',
-            review: 'Vérifiez les pages : déplacez la ligne de séparation ou les cadres et ajustez les réglages de chaque page.',
-            cleanUp: 'Le nettoyage crée un nouveau PDF ; l’original reste intact.',
-            dismiss: 'Compris',
-        },
         settingsBadges: {
             reset: 'Rétablir les valeurs par défaut',
             values: {
@@ -119,7 +111,6 @@ export default {
         zones: {
             toggle: 'Modifier les zones d’image et de remplissage',
             toggleHint: 'Dessinez et modifiez des zones d’image ou de remplissage d’arrière-plan propres à chaque page.',
-            title: 'Zones manuelles',
             controlsLabel: 'Outils des zones manuelles',
             editorLabel: 'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone.',
             kindLabel: 'Type de nouvelle zone',
@@ -139,10 +130,7 @@ export default {
                 sw: 'coin inférieur gauche',
             },
             advanced: {
-                title: 'Comportement avancé de la zone',
                 layerLabel: 'Étape de traitement',
-                layerHint:
-                    'L’étape d’image par défaut convient à la plupart des zones. Les étapes avant et après forcent la zone sélectionnée à redevenir du texte ou de l’arrière-plan à ce stade.',
                 layers: {
                     eraser1: 'Avant les images — texte ou arrière-plan',
                     painter2: 'Étape d’image — préserver l’image (par défaut)',
@@ -312,9 +300,8 @@ export default {
             cleanedImageDecodeFailed: 'L’image nettoyée de l’aperçu n’a pas pu être décodée.',
             title: 'Aperçu du nettoyage en direct',
             page: 'Page {page} de {total}',
-            previous: 'Aperçu de la page précédente',
-            next: 'Aperçu de la page suivante',
             comparison: "Comparaison d'aperçu",
+            comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
             cleaned: 'Nettoyé',
             zoomControls: 'Zoom de l’aperçu',
@@ -322,7 +309,6 @@ export default {
             zoomOut: 'Zoom arrière',
             zoomFit: 'Ajuster',
             zoomValue: '{zoom}%',
-            fitPage: 'Ajuster la page entière',
             toggleZoom: 'Zoom {zoom}, basculer entre l’ajustement et 100 %',
             loading: 'Création de l’aperçu du nettoyage…',
             loadingPage: 'Chargement de la page {page}…',
@@ -338,10 +324,6 @@ export default {
                 right: 'moitié droite',
                 full: 'page entière',
             },
-            legend: 'Légende de la superposition d’aperçu',
-            contentBox: 'Contenu détecté',
-            marginBox: 'Recadrage et marges',
-            canvas: 'Zone de page adaptée',
             excluded: 'Cette page est exclue de la sortie.',
             blankSkipped: 'Cette page est vierge et sera ignorée.',
             matchedCanvasUnavailable:

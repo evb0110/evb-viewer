@@ -199,14 +199,19 @@ const {t} = useTypedI18n();
     }
 }
 
-/* Mirrors the workspace's narrow layout, so the loaded workspace replaces the
+/* Mirrors the workspace's narrow layouts, so the loaded workspace replaces the
    skeleton without moving a rail. */
 @container (width <= 52rem) {
     .scan-cleanup-loading-surface {
+        grid-template-columns: 8rem minmax(0, 1fr) 16rem;
+    }
+}
+
+@container (width < 40rem) {
+    .scan-cleanup-loading-surface {
         grid-template:
-            'thumbnails preview' minmax(16rem, 3fr)
-            'settings settings' minmax(12rem, 2fr) / minmax(var(--app-scan-page-list-collapsed-width), 8rem)
-            minmax(0, 1fr);
+            'thumbnails preview' minmax(16rem, 2fr)
+            'thumbnails settings' minmax(12rem, 3fr) / 8rem minmax(0, 1fr);
     }
 
     .scan-cleanup-loading-rail.is-settings {

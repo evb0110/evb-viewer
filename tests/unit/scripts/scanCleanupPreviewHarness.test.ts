@@ -2,7 +2,6 @@ import {spawnSync} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {omit} from 'es-toolkit';
 import {DEFAULT_SCAN_CLEANUP_PREFERENCES} from '@contracts/scan-cleanup/scanCleanupSettings';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
@@ -172,7 +171,7 @@ describe('preview oracle detection cache', () => {
         const root = await mkdtemp(join(tmpdir(), 'preview-cache-'));
         const source = join(root, 'source.pdf');
         const options = {
-            ...omit(DEFAULT_SCAN_CLEANUP_PREFERENCES, ['firstRunGuidanceDismissed']),
+            ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
             outputMode: 'auto' as const,
             pageOverrides: {},
         };

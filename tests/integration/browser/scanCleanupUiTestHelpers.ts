@@ -138,13 +138,6 @@ export async function showWorkspace(page: Page) {
     await expect.poll(() => trigger.count(), {timeout: 15_000}).toBe(1);
     await trigger.click();
     await page.locator('.scan-cleanup-surface').waitFor();
-    const guidance = page.getByRole('button', {
-        name: 'Got it',
-        exact: true,
-    });
-    if (await guidance.count()) {
-        await guidance.click();
-    }
 }
 
 export async function waitForPixels(page: Page, pageNumber: number, totalPages = 3) {

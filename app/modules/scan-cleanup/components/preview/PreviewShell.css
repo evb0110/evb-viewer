@@ -23,7 +23,6 @@
 }
 
 .preview-header,
-.page-navigation,
 .preview-controls,
 .refresh-indicator,
 .page-loading-overlay,
@@ -68,10 +67,6 @@
 
 .preview-controls {
     gap: var(--app-space-9xl);
-}
-
-.page-navigation {
-    gap: var(--app-space-sm);
 }
 
 .page-label {
@@ -600,36 +595,6 @@
     cursor: nwse-resize;
 }
 
-/* A corner card: the page the guidance talks about stays readable beside it. */
-.scan-cleanup-first-run-guidance {
-    position: absolute;
-    z-index: var(--app-z-local-overlay);
-    inset-inline-end: var(--app-space-12xl);
-    inset-block-end: var(--app-space-12xl);
-    display: grid;
-    width: min(var(--app-scan-first-run-guidance-width), calc(100% - var(--app-space-16xl)));
-    gap: var(--app-space-7xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
-    border-radius: var(--app-radius-lg);
-    background: var(--ui-bg-elevated);
-    box-shadow: var(--shadow-lg);
-    padding: var(--app-space-12xl);
-    color: var(--ui-text);
-    font-size: var(--app-text-size-body-sm);
-}
-
-.scan-cleanup-first-run-guidance ol {
-    display: grid;
-    gap: var(--app-space-5xl);
-    margin: 0;
-    padding-inline-start: var(--app-space-16xl);
-    color: var(--ui-text-muted);
-}
-
-.scan-cleanup-first-run-guidance button {
-    justify-self: end;
-}
-
 .preview-message {
     display: flex;
     max-width: var(--app-scan-preview-message-width);
@@ -751,11 +716,6 @@
     width: var(--app-control-height-sm);
 }
 
-.preview-zoom-button.is-fit-page {
-    border-start-end-radius: calc(var(--app-toolbar-segmented-radius) - var(--app-hairline-height));
-    border-end-end-radius: calc(var(--app-toolbar-segmented-radius) - var(--app-hairline-height));
-}
-
 .preview-zoom-value {
     min-width: calc(var(--app-control-height-sm) * 2);
     padding-inline: var(--app-space-3xl);
@@ -768,19 +728,6 @@
 .preview-zoom-button:hover:not(:disabled),
 .preview-zoom-value:hover:not(:disabled) {
     background: var(--app-toolbar-control-hover-bg);
-    color: var(--app-toolbar-control-hover-fg);
-}
-
-/* The group border already describes this segmented control. A second inset
-   border around Fit reads as a square button nested inside the rounded group,
-   so selection is communicated with the segment surface and ink alone. */
-.preview-zoom-button.is-active {
-    background: var(--app-toolbar-control-active-bg);
-    color: var(--app-toolbar-control-hover-fg);
-}
-
-.preview-zoom-button.is-active:hover:not(:disabled) {
-    background: var(--app-control-active-hover-bg);
     color: var(--app-toolbar-control-hover-fg);
 }
 
@@ -801,23 +748,6 @@
 .preview-zoom-icon {
     width: var(--app-toolbar-icon-size);
     height: var(--app-toolbar-icon-size);
-}
-
-.preview-overlay-help-trigger {
-    color: var(--app-toolbar-control-inactive-fg);
-    cursor: help;
-}
-
-.preview-overlay-tooltip {
-    display: flex;
-    flex-direction: column;
-    gap: var(--app-space-sm);
-}
-
-.preview-overlay-tooltip > span {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--app-space-sm);
 }
 
 .cutter-stage,
@@ -847,27 +777,6 @@
     pointer-events: none;
 }
 
-.legend-swatch {
-    display: inline-block;
-    width: var(--app-space-9xl);
-    height: var(--app-space-9xl);
-    border: var(--app-scan-zone-active-stroke-width) solid;
-    border-radius: var(--app-radius-xs);
-}
-
-.legend-swatch.is-content {
-    border-color: var(--ui-primary);
-}
-
-.legend-swatch.is-margin {
-    border-color: var(--ui-warning);
-}
-
-.legend-swatch.is-canvas {
-    border-style: dashed;
-    border-color: var(--ui-border);
-}
-
 @media (width <= 48rem) {
     .preview-controls {
         gap: var(--app-space-sm);
@@ -884,11 +793,6 @@
         justify-content: center;
         gap: var(--app-space-sm);
         padding: var(--app-space-sm) var(--app-space-lg);
-    }
-
-    .page-navigation {
-        width: 100%;
-        justify-content: center;
     }
 
     .preview-controls {

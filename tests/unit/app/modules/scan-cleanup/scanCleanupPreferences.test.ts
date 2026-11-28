@@ -7,7 +7,6 @@ import {
     adoptScanCleanupDocumentKey,
     copyScanCleanupDocumentPreferences,
     DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE,
-    dismissScanCleanupFirstRunGuidance,
     loadScanCleanupDocumentMargins,
     loadScanCleanupDocumentOutputMode,
     loadScanCleanupDocumentOverrides,
@@ -478,12 +477,15 @@ describe('scan cleanup preferences', () => {
         expect(loadScanCleanupDocumentPageOverrideDefaults('million-page-document', storage)).toBeNull();
     });
 
-    it('persists first-run guidance dismissal with the existing preferences', async () => {
+    it.each([true, false])('loads and drops retired guidance preference %s', async (dismissed) => {
         const storage = memoryStorage();
-
-        expect(loadScanCleanupPreferences(storage).firstRunGuidanceDismissed).toBe(false);
-        await dismissScanCleanupFirstRunGuidance(storage);
-        expect(loadScanCleanupPreferences(storage).firstRunGuidanceDismissed).toBe(true);
+        const key = 'evb.scanCleanup.settings.v1';
+        storage.set(key, JSON.stringify({readingOrder: 'rtl', firstRunGuidanceDismissed: dismissed}));
+        const settings = loadScanCleanupPreferences(storage);
+        expect(settings.readingOrder).toBe('rtl');
+        expect(settings).not.toHaveProperty('firstRunGuidanceDismissed');
+        await saveScanCleanupPreferences(settings, storage);
+        expect(JSON.parse(storage.get(key) ?? '{}')).not.toHaveProperty('firstRunGuidanceDismissed');
     });
 
     it('persists Vue-reactive page overrides as plain JSON data', async () => {

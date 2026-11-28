@@ -8,12 +8,7 @@ import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/creat
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {
-    clickVisibleToolbarButton,
-    dismissScanCleanupFirstRunGuidance,
-    openPdfInApp,
-    waitForPdfLoaded,
-} from '@tests/e2e/electron/helpers/viewerCore';
+import {clickVisibleToolbarButton, openPdfInApp, waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
 
 const fixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-placement-drag-${Date.now()}`});
 
@@ -62,7 +57,6 @@ describe('scan cleanup placement drag', () => {
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {visible: true});
-        await dismissScanCleanupFirstRunGuidance(page);
 
         const rail = '.scan-thumbnail-list[role="listbox"]';
         const label = '.preview-pane .page-label .scan-cleanup-stable-width-value';
@@ -155,7 +149,7 @@ describe('scan cleanup placement drag', () => {
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {visible: true});
-        await dismissScanCleanupFirstRunGuidance(page);
+
         await clickAsUser(page, '[data-settings-tab="pages"]');
         await clickAsUser(page, '[role="combobox"][aria-label="Page layout"]');
         await clickFoundAsUser(

@@ -5,16 +5,8 @@ export default {
         button: 'Scanbereinigung',
         noDocument: 'Öffnen Sie eine PDF-Datei, um die Scanbereinigung zu verwenden',
         workspaceTitle: 'Scanbereinigung',
-        done: 'Fertig',
         description:
             'Teilen, begradigen, beschneiden und bereinigen Sie gescannte PDF-Seiten und erstellen Sie daraus eine neue PDF-Datei.',
-        firstRun: {
-            title: 'So funktioniert die Scanbereinigung',
-            detect: 'Seiten werden automatisch erkannt.',
-            review: 'Prüfen Sie die Seiten – verschieben Sie die Trennlinie oder die Rahmen und passen Sie die Einstellungen für einzelne Seiten an.',
-            cleanUp: 'Beim Bereinigen wird eine neue PDF-Datei erstellt; das Original bleibt unverändert.',
-            dismiss: 'Verstanden',
-        },
         settingsBadges: {
             reset: 'Auf Standard zurücksetzen',
             values: {
@@ -120,7 +112,6 @@ export default {
         zones: {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
-            title: 'Manuelle Bereiche',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
             editorLabel: 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen.',
             kindLabel: 'Art des neuen Bereichs',
@@ -140,10 +131,7 @@ export default {
                 sw: 'untere linke Ecke',
             },
             advanced: {
-                title: 'Erweitertes Bereichsverhalten',
                 layerLabel: 'Verarbeitungsschritt',
-                layerHint:
-                    'Der standardmäßige Bildschritt ist für die meisten Bereiche geeignet. Die Schritte davor und danach setzen die ausgewählte Fläche in diesem Schritt auf Text oder Hintergrund zurück.',
                 layers: {
                     eraser1: 'Vor Bildern — Text oder Hintergrund',
                     painter2: 'Bildschritt — Bild bewahren (Standard)',
@@ -314,9 +302,8 @@ export default {
             cleanedImageDecodeFailed: 'Das bereinigte Vorschaubild konnte nicht dekodiert werden.',
             title: 'Live-Vorschau der Bereinigung',
             page: 'Seite {page} von {total}',
-            previous: 'Vorschau der vorherigen Seite',
-            next: 'Vorschau der nächsten Seite',
             comparison: 'Vorschauvergleich',
+            comparisonHint: 'Original und bereinigte Seite vergleichen (C gedrückt halten)',
             original: 'Original',
             cleaned: 'Gereinigt',
             zoomControls: 'Vorschaumaßstab',
@@ -324,7 +311,6 @@ export default {
             zoomOut: 'Verkleinern',
             zoomFit: 'Einpassen',
             zoomValue: '{zoom}%',
-            fitPage: 'Ganze Seite einpassen',
             toggleZoom: 'Maßstab {zoom}, zwischen Einpassen und 100 % umschalten',
             loading: 'Bereinigungsvorschau wird erstellt…',
             loadingPage: 'Seite {page} wird geladen…',
@@ -340,10 +326,6 @@ export default {
                 right: 'rechte Hälfte',
                 full: 'ganze Seite',
             },
-            legend: 'Legende der Vorschauüberlagerung',
-            contentBox: 'Erkannter Inhalt',
-            marginBox: 'Zuschnitt und Ränder',
-            canvas: 'Angepasste Seitenfläche',
             excluded: 'Diese Seite ist von der Ausgabe ausgeschlossen.',
             blankSkipped: 'Diese Seite ist leer und wird übersprungen.',
             matchedCanvasUnavailable:

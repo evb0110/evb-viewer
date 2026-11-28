@@ -287,7 +287,7 @@ describe('browser Scan Cleanup workspace', () => {
                         // modes leave its settled Scan Cleanup surface mounted.
                         await page
                             .getByRole('button', {
-                                name: 'Done',
+                                name: 'Back',
                                 exact: true,
                             })
                             .click();
@@ -429,7 +429,7 @@ describe('browser Scan Cleanup workspace', () => {
                 // Finish editing as a person would, before using the reader's save controls.
                 await page
                     .getByRole('button', {
-                        name: 'Done',
+                        name: 'Back',
                         exact: true,
                     })
                     .click();
@@ -481,7 +481,7 @@ describe('browser Scan Cleanup workspace', () => {
 
                 await page
                     .getByRole('button', {
-                        name: 'Done',
+                        name: 'Back',
                         exact: true,
                     })
                     .click();
@@ -562,7 +562,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await waitForPixels(page, 1);
                 await page
                     .getByRole('button', {
-                        name: 'Done',
+                        name: 'Back',
                         exact: true,
                     })
                     .click();
@@ -909,7 +909,7 @@ describe('browser Scan Cleanup workspace', () => {
                 const persistedSplit = await split();
                 await page
                     .getByRole('button', {
-                        name: 'Done',
+                        name: 'Back',
                         exact: true,
                     })
                     .click();
@@ -1015,31 +1015,16 @@ describe('browser Scan Cleanup workspace', () => {
                         })
                         .click();
                 }
-                await page
-                    .getByRole('button', {
-                        name: 'Preview next page',
-                        exact: true,
-                    })
-                    .click();
+                await page.locator('.preview-pane').press('ArrowRight');
                 await select(page, 'Output', 'Color');
-                await page
-                    .getByRole('button', {
-                        name: 'Preview next page',
-                        exact: true,
-                    })
-                    .click();
+                await page.locator('.preview-pane').press('ArrowRight');
                 await select(page, 'Output', 'Grayscale');
                 await waitForPixels(page, 3);
                 await page.locator('.preview-detail-pixel').first().waitFor({
                     state: 'visible',
                     timeout: 30_000,
                 });
-                await page
-                    .getByRole('button', {
-                        name: 'Fit whole page in view',
-                        exact: true,
-                    })
-                    .click();
+                await page.locator('.preview-zoom-value').click();
                 const latest = await cleanedPixels(page);
                 // Keep the genuine engine reply in flight while the user cancels by
                 // leaving the workspace. Deliver it after the replacement has painted.
@@ -1051,7 +1036,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.screenshot({path: join(evidenceRoot, 'preview-in-flight.png')});
                 await page
                     .getByRole('button', {
-                        name: 'Done',
+                        name: 'Back',
                         exact: true,
                     })
                     .click();
@@ -1076,6 +1061,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await expect.poll(() => cleanedPixels(page)).toBe(latest);
                 // Headless Chromium does not background tabs. Suspend rAF exactly as
                 // the existing OCR lane does; workers and promise settlement continue.
+                await page.locator('.preview-pane').focus();
                 await page.evaluate(() => {
                     const request = window.requestAnimationFrame.bind(window);
                     const cancel = window.cancelAnimationFrame.bind(window);
@@ -1096,14 +1082,7 @@ describe('browser Scan Cleanup workspace', () => {
                         suspended.forEach((callback) => request(callback));
                     });
                 });
-                const previous = await page
-                    .getByRole('button', {
-                        name: 'Preview previous page',
-                        exact: true,
-                    })
-                    .boundingBox();
-                expect(previous).not.toBeNull();
-                await page.mouse.click(previous!.x + previous!.width / 2, previous!.y + previous!.height / 2);
+                await page.keyboard.press('ArrowLeft');
                 await page.waitForFunction(() => document.querySelector('.page-label')?.textContent?.includes('Page 2 of 3'), undefined, {
                     polling: 100,
                 });

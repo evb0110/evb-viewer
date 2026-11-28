@@ -62,12 +62,27 @@ describe('file-backed scan-cleanup settings store', () => {
         await writeFile(filePath, `${JSON.stringify(initial)}\n`, 'utf8');
         const store = createScanCleanupSettingsStore({filePath});
 
-        const updated = await store.update({settingsPatch: {firstRunGuidanceDismissed: true}});
+        const updated = await store.update({settingsPatch: {skipBlankPages: true}});
 
         expect(updated.settings).toMatchObject({
             readingOrder: 'rtl',
-            firstRunGuidanceDismissed: true,
+            skipBlankPages: true,
         });
+    });
+
+    it.each([true, false])('loads retired guidance setting %s without repair and drops it on write', async (dismissed) => {
+        const filePath = await createStoreFile();
+        const initial = createDefaultScanCleanupSettingsFile();
+        await writeFile(
+            filePath,
+            JSON.stringify({...initial, settings: {...initial.settings, readingOrder: 'rtl', firstRunGuidanceDismissed: dismissed}}),
+        );
+        const store = createScanCleanupSettingsStore({filePath});
+        const loaded = await store.get();
+        expect(loaded.repaired).not.toBe(true);
+        expect(loaded.settings.readingOrder).toBe('rtl');
+        await store.update({settingsPatch: {skipBlankPages: true}});
+        expect(JSON.parse(await readFile(filePath, 'utf8')).settings).not.toHaveProperty('firstRunGuidanceDismissed');
     });
 
     it('publishes durable global commits in owner order while replies are delayed', async () => {
