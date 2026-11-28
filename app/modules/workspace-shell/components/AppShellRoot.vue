@@ -307,6 +307,7 @@ import {useEditorPanesManager} from '@app/modules/workspace-shell/composables/us
 import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import {installAppShellE2EHooks} from '@app/modules/workspace-shell/automation/installAppShellE2EHooks';
 import {isAutomationSession} from '@app/utils/isAutomationSession';
+import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 import {useAppShellResilience} from '@app/modules/workspace-shell/composables/useAppShellResilience';
 import {useWorkspaceMemoryPressureMonitor} from '@app/modules/workspace-shell/composables/useWorkspaceMemoryPressureMonitor';
 import {useUnencryptedSaveNotice} from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
@@ -633,7 +634,7 @@ useEventListener(
     computed(() => (isShellActive.value ? window : undefined)),
     'keydown',
     (event: KeyboardEvent) => {
-        if (event.key !== 'Escape' || !isFullscreen.value) {
+        if (event.key !== 'Escape' || event.isComposing || !hasNoShortcutModifiers(event) || !isFullscreen.value) {
             return;
         }
 

@@ -2,6 +2,7 @@ import type {IAnnotationTextEditPoint} from '@app/modules/pdf-viewer/runtime/ann
 import {useEventListener} from '@vueuse/core';
 import type {ComputedRef, Ref} from 'vue';
 import {normalizeAnnotationText, type ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import {hasCommandShortcutModifiers, hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 
 interface ITextBoxInlineEditOptions {
     entity: ComputedRef<ITextBoxEntity>;
@@ -21,8 +22,10 @@ interface ITextBoxInputEvent {
 interface ITextBoxKeydownEvent {
     key: string;
     isComposing?: boolean;
+    altKey?: boolean;
     ctrlKey: boolean;
     metaKey: boolean;
+    shiftKey?: boolean;
     preventDefault: () => void;
 }
 
@@ -138,12 +141,12 @@ export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextB
         if (event.isComposing || !options.editing.value) {
             return;
         }
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && hasNoShortcutModifiers(event)) {
             event.preventDefault();
             void complete(options.onCancel);
             return;
         }
-        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        if (event.key === 'Enter' && hasCommandShortcutModifiers(event)) {
             event.preventDefault();
             void commit(true);
         }

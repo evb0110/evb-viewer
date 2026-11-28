@@ -7,7 +7,7 @@ import type {TPdfSource} from '@app/types/pdfUi';
 import type {TPdfViewMode} from '@contracts/shared';
 import {getSpreadStartForPage, stepBySpread} from '@app/utils/pdfViewMode';
 import {shouldHandleRendererMenuAccelerators} from '@app/utils/shouldHandleRendererMenuAccelerators';
-import {readShortcutKey} from '@app/utils/shortcutKey';
+import {hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
 import {readPageAnnotationImageFileFromPasteData} from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
 
 interface IPdfViewerForShortcuts {
@@ -69,31 +69,31 @@ function isEditingText(target: EventTarget | null) {
 }
 
 function isZoomInKey(event: KeyboardEvent) {
-    return event.key === '=' || event.key === '+' || event.code === 'NumpadAdd';
+    if (hasCommandShortcutModifiers(event)) {
+        return event.key === '=' || event.key === '+' || event.code === 'NumpadAdd';
+    }
+    // US/ANSI layouts require Shift on the '=' key to produce '+'.
+    return hasCommandShortcutModifiers(event, {shift: true}) && event.key === '+' && event.code !== 'NumpadAdd';
 }
 
 function isZoomOutKey(event: KeyboardEvent) {
-    return event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract';
+    return hasCommandShortcutModifiers(event) && (event.key === '-' || event.code === 'NumpadSubtract');
 }
 
 function isActualSizeKey(event: KeyboardEvent) {
-    return event.key === '0' || event.code === 'Digit0' || event.code === 'Numpad0';
+    return hasCommandShortcutModifiers(event) && (event.key === '0' || event.code === 'Digit0' || event.code === 'Numpad0');
 }
 
 function isFitWidthKey(event: KeyboardEvent) {
-    return event.key === '1' || event.code === 'Digit1' || event.code === 'Numpad1';
+    return hasCommandShortcutModifiers(event) && (event.key === '1' || event.code === 'Digit1' || event.code === 'Numpad1');
 }
 
 function isFitHeightKey(event: KeyboardEvent) {
-    return event.key === '2' || event.code === 'Digit2' || event.code === 'Numpad2';
+    return hasCommandShortcutModifiers(event) && (event.key === '2' || event.code === 'Digit2' || event.code === 'Numpad2');
 }
 
 function isPagingKey(event: KeyboardEvent) {
     return event.key === 'PageUp' || event.key === 'PageDown' || event.key === 'Home' || event.key === 'End';
-}
-
-function eventHasCommandModifier(event: KeyboardEvent) {
-    return event.ctrlKey || event.metaKey;
 }
 
 function targetAsElement(target: EventTarget | null) {
@@ -134,7 +134,12 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handleDeleteShortcut(event: KeyboardEvent) {
-        if ((event.key !== 'Delete' && event.key !== 'Backspace') || !pdfSrc.value) {
+        if (
+            (event.key !== 'Delete' && event.key !== 'Backspace') ||
+            !hasNoShortcutModifiers(event) ||
+            !interactiveDocument.value ||
+            !pdfSrc.value
+        ) {
             return false;
         }
         event.preventDefault();
@@ -143,7 +148,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handlePrintShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (key !== 'p' || event.shiftKey || !shouldHandleRendererAccelerators) {
+        if (key !== 'p' || !hasCommandShortcutModifiers(event) || !shouldHandleRendererAccelerators) {
             return false;
         }
         event.preventDefault();
@@ -155,7 +160,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handleSaveShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (key !== 's' || event.shiftKey || !shouldHandleRendererAccelerators || !pdfSrc.value) {
+        if (key !== 's' || !hasCommandShortcutModifiers(event) || !shouldHandleRendererAccelerators || !pdfSrc.value) {
             return false;
         }
         event.preventDefault();
@@ -167,7 +172,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handleSearchShortcut(event: KeyboardEvent, key: string) {
-        if (key !== 'f' || event.shiftKey) {
+        if (key !== 'f' || !hasCommandShortcutModifiers(event)) {
             return false;
         }
         event.preventDefault();
@@ -176,7 +181,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handleSidebarShortcut(event: KeyboardEvent, key: string) {
-        if (key !== 'b') {
+        if (key !== 'b' || !hasCommandShortcutModifiers(event)) {
             return false;
         }
         event.preventDefault();
@@ -187,14 +192,14 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function preventSaveShortcutDefault(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (key === 's' && !event.shiftKey && shouldHandleRendererAccelerators) {
+        if (key === 's' && hasCommandShortcutModifiers(event) && shouldHandleRendererAccelerators) {
             event.preventDefault();
         }
     }
 
     // Web-only: the desktop Edit menu owns these accelerators.
     function handleImageShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (!event.shiftKey || !shouldHandleRendererAccelerators || (key !== 'i' && key !== 'v')) {
+        if (!hasCommandShortcutModifiers(event, {shift: true}) || !shouldHandleRendererAccelerators || (key !== 'i' && key !== 'v')) {
             return false;
         }
         event.preventDefault();
@@ -255,7 +260,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handlePagingShortcut(event: KeyboardEvent) {
-        if (!isPagingKey(event) || event.shiftKey || event.altKey || eventHasCommandModifier(event)) {
+        if (!isPagingKey(event) || !hasNoShortcutModifiers(event)) {
             return false;
         }
         // A closed document leaves the last one's page count behind, so the count
@@ -282,10 +287,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         // OS menu accelerator delivers these shortcuts via menu:save / menu:print
         // IPC and we MUST NOT preventDefault here — doing so suppresses
         // the menu accelerator and makes Cmd+S a no-op in the desktop app.
-        if (!shouldHandleRendererMenuAccelerators()) {
-            return;
-        }
-        if (!eventHasCommandModifier(event) || event.altKey) {
+        if (!shouldHandleRendererMenuAccelerators() || !hasCommandShortcutModifiers(event)) {
             return;
         }
         const key = readShortcutKey(event);
@@ -305,19 +307,19 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         if (!shouldHandleRendererMenuAccelerators() || event.isComposing || isInDialog(event.target)) {
             return;
         }
-        if (!eventHasCommandModifier(event) || event.altKey) {
+        if (!hasCommandShortcutModifiers(event)) {
             return;
         }
 
         const key = readShortcutKey(event);
-        if (key !== 's' && key !== 'p' && key !== 'o') {
+        if (key !== 's' && key !== 'p') {
             return;
         }
 
         event.preventDefault();
         event.stopPropagation();
 
-        if (!isActive.value || event.shiftKey) {
+        if (!isActive.value) {
             return;
         }
 
@@ -349,19 +351,15 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
             return;
         }
 
-        const hasMod = eventHasCommandModifier(event);
-        if (hasMod && event.altKey) {
-            return;
-        }
-
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && hasNoShortcutModifiers(event)) {
             handleEscape(isEditingText(event.target));
             return;
         }
 
+        const hasCommandMod = hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, {shift: true});
         const key = readShortcutKey(event);
         const shouldHandleRendererAccelerators = shouldHandleRendererMenuAccelerators();
-        if (hasMod) {
+        if (hasCommandMod) {
             if (handleSaveShortcut(event, key, shouldHandleRendererAccelerators)) {
                 return;
             }
@@ -370,7 +368,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
             }
         }
 
-        if (!hasMod || !interactiveDocument.value) {
+        if (!hasCommandMod || !interactiveDocument.value) {
             if (isEditingText(event.target)) {
                 return;
             }

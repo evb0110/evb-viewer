@@ -110,6 +110,18 @@ function createRegistryMenuApi() {
 }
 
 describe('registerTabsMenuBindings', () => {
+    const registeredCleanups: Array<() => void> = [];
+    const registerBindings: typeof registerTabsMenuBindings = (api, deps) => {
+        const cleanups = registerTabsMenuBindings(api, deps);
+        registeredCleanups.push(...cleanups);
+        return cleanups;
+    };
+    afterEach(() => {
+        for (const cleanup of registeredCleanups.splice(0)) {
+            cleanup();
+        }
+    });
+
     it.each([true, false])('routes menu commands only while the shell is active (initially %s)', async (isActive) => {
         const workspaceCommands = createWorkspaceExposeFixture({hasPdf: true});
         const shellActive = ref(isActive);
@@ -119,7 +131,7 @@ describe('registerTabsMenuBindings', () => {
         });
         const menuApi = createRegistryMenuApi();
 
-        registerTabsMenuBindings(menuApi.api, deps);
+        registerBindings(menuApi.api, deps);
         for (const [, , commandName] of MENU_COMMANDS) {
             menuApi.emit(commandName);
             await flushMicrotasks();
@@ -144,7 +156,7 @@ describe('registerTabsMenuBindings', () => {
         const deps = createDeps({openPathsInAppropriateTab});
         const menuApi = createRegistryMenuApi();
 
-        registerTabsMenuBindings(menuApi.api, deps);
+        registerBindings(menuApi.api, deps);
 
         menuApi.emitExternalPaths(['/docs/first.pdf']);
         menuApi.emitExternalPaths(['/docs/second.pdf']);
@@ -171,7 +183,7 @@ describe('registerTabsMenuBindings', () => {
         const deps = createDeps({openRecentInAppropriateTab});
         const menuApi = createRegistryMenuApi();
 
-        registerTabsMenuBindings(menuApi.api, deps);
+        registerBindings(menuApi.api, deps);
 
         menuApi.emitRecentFile('/docs/first.pdf');
         await flushMicrotasks();
@@ -181,6 +193,40 @@ describe('registerTabsMenuBindings', () => {
         expect(openRecentInAppropriateTab).toHaveBeenCalledTimes(2);
         expect(openRecentInAppropriateTab).toHaveBeenNthCalledWith(1, '/docs/first.pdf');
         expect(openRecentInAppropriateTab).toHaveBeenNthCalledWith(2, '/docs/second.pdf');
+    });
+
+    it('rejects Shift, simultaneous Ctrl+Meta, and composing events on Select All', () => {
+        const workspaceCommands = createWorkspaceExposeFixture({hasPdf: true});
+        const deps = createDeps({activeWorkspace: ref<IWorkspaceExpose | null>(workspaceCommands)});
+        const menuApi = createRegistryMenuApi();
+        registerBindings(menuApi.api, deps);
+        const layer = document.createElement('div');
+        layer.className = 'pdf-annotation-editor-layer';
+        layer.setAttribute('tabindex', '0');
+        document.body.append(layer);
+        layer.focus();
+        expect(document.activeElement).toBe(layer);
+        try {
+            const isMac = /mac|macintosh|mac os|macos|darwin/iu.test(navigator.platform || navigator.userAgent);
+            const mod = isMac ? {metaKey: true} : {ctrlKey: true};
+            for (const init of [
+                {key: 'A', code: 'KeyA', ...mod, shiftKey: true},
+                {key: 'a', code: 'KeyA', ctrlKey: true, metaKey: true},
+                {key: 'a', code: 'KeyA', ...mod, isComposing: true},
+            ]) {
+                const event = new KeyboardEvent('keydown', {...init, cancelable: true});
+                window.dispatchEvent(event);
+                expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
+            }
+            expect(workspaceCommands.handleSelectAll).not.toHaveBeenCalled();
+
+            const valid = new KeyboardEvent('keydown', {key: 'a', code: 'KeyA', ...mod, cancelable: true});
+            window.dispatchEvent(valid);
+            expect(valid.defaultPrevented).toBe(true);
+            expect(workspaceCommands.handleSelectAll).toHaveBeenCalledOnce();
+        } finally {
+            layer.remove();
+        }
     });
 });
 

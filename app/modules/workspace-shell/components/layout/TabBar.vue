@@ -109,6 +109,7 @@ import {getDocumentRefBaseName, isBrowserDocumentRef} from '@app/utils/documentR
 import type {ITabContextAvailability, TDirectionalTabContextCommand, TTabContextCommand} from '@app/types/tabContextMenu';
 import type {IWindowTabTargetWindow} from '@contracts/windowTabs';
 import {canUseNativeWindowTabTransfers, getWindowTabsCapability} from '@app/utils/platformWindowTabs';
+import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 
 const {t} = useTypedI18n();
 const {presentFailureToast} = useFailureToast();
@@ -506,6 +507,9 @@ function returnFocusToTab(event: Event) {
 }
 
 function handleTabKeydown(event: KeyboardEvent, tabId: string) {
+    if (!hasNoShortcutModifiers(event)) {
+        return;
+    }
     const tabIndex = tabs.findIndex((tab) => tab.id === tabId);
     if (tabIndex < 0) {
         return;

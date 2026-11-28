@@ -156,4 +156,49 @@ describe('useAnnotationKeyboardCommands', () => {
         expect(commands.handleKeydown(composing)).toBe(false);
         expect(surface.handleEscape).not.toHaveBeenCalled();
     });
+
+    it('rejects extra modifiers on Select All, Redo, Delete, Escape, and Enter', () => {
+        const surface = harness();
+        const placeTextBox = vi.fn(() => true);
+        const commands = useAnnotationKeyboardCommands({
+            surface,
+            placeTextBox,
+        });
+        const makeEvent = (overrides: Partial<KeyboardEvent>) => ({
+            key: 'a',
+            altKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+            target: null,
+            preventDefault: vi.fn(),
+            stopPropagation: vi.fn(),
+            ...overrides,
+        });
+
+        for (const event of [
+            makeEvent({key: 'A', metaKey: true, shiftKey: true}),
+            makeEvent({key: 'A', ctrlKey: true, shiftKey: true}),
+            makeEvent({key: 'a', ctrlKey: true, metaKey: true}),
+            makeEvent({key: 'Y', ctrlKey: true, shiftKey: true}),
+            makeEvent({key: 'y', metaKey: true}),
+            makeEvent({key: 'z', ctrlKey: true, metaKey: true}),
+            makeEvent({key: 'Delete', shiftKey: true}),
+            makeEvent({key: 'Backspace', shiftKey: true}),
+            makeEvent({key: 'Escape', shiftKey: true}),
+            makeEvent({key: 'Escape', metaKey: true}),
+            makeEvent({key: 'Enter', shiftKey: true}),
+            makeEvent({key: 'Enter', metaKey: true}),
+            makeEvent({key: 'a', metaKey: true, defaultPrevented: true}),
+        ]) {
+            expect(commands.handleKeydown(event), JSON.stringify(event)).toBe(false);
+            expect(event.preventDefault).not.toHaveBeenCalled();
+        }
+        expect(surface.selectAll).not.toHaveBeenCalled();
+        expect(surface.redo).not.toHaveBeenCalled();
+        expect(surface.undo).not.toHaveBeenCalled();
+        expect(surface.deleteSelection).not.toHaveBeenCalled();
+        expect(surface.handleEscape).not.toHaveBeenCalled();
+        expect(placeTextBox).not.toHaveBeenCalled();
+    });
 });

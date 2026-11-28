@@ -1,11 +1,12 @@
 import type {IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {readShortcutKey} from '@app/utils/shortcutKey';
+import {hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
 
 interface IAnnotationKeyboardEvent {
     readonly key: string;
     readonly code?: string;
+    readonly defaultPrevented?: boolean;
     readonly isComposing?: boolean;
     readonly repeat?: boolean;
     readonly target: EventTarget | null;
@@ -51,26 +52,25 @@ function isEditableTarget(target: EventTarget | null) {
 
 export const useAnnotationKeyboardCommands = (options: IUseAnnotationKeyboardCommandsOptions): IAnnotationKeyboardCommands => ({
     handleKeydown(event) {
-        if (event.isComposing || event.repeat || isEditableTarget(event.target)) {
+        if (event.defaultPrevented || event.isComposing || event.repeat || isEditableTarget(event.target)) {
             return false;
         }
-        if (event.key === 'Enter' && options.placeTextBox?.(event)) {
+        if (event.key === 'Enter' && hasNoShortcutModifiers(event) && options.placeTextBox?.(event)) {
             event.preventDefault();
             event.stopPropagation();
             return true;
         }
-        const modifier = event.metaKey || event.ctrlKey;
-        if (event.key === 'Escape' && options.surface.handleEscape?.()) {
+        if (event.key === 'Escape' && hasNoShortcutModifiers(event) && options.surface.handleEscape?.()) {
             event.preventDefault();
             event.stopPropagation();
             return true;
         }
-        if (modifier && !event.altKey && readShortcutKey(event) === 'a' && options.surface.selectAll?.()) {
+        if (hasCommandShortcutModifiers(event) && readShortcutKey(event) === 'a' && options.surface.selectAll?.()) {
             event.preventDefault();
             event.stopPropagation();
             return true;
         }
-        if (event.ctrlKey && !event.metaKey && !event.altKey && readShortcutKey(event) === 'y') {
+        if (hasCommandShortcutModifiers(event) && event.ctrlKey && readShortcutKey(event) === 'y') {
             const handled = options.surface.redo();
             event.preventDefault();
             event.stopPropagation();
@@ -79,7 +79,7 @@ export const useAnnotationKeyboardCommands = (options: IUseAnnotationKeyboardCom
             }
             return true;
         }
-        if (modifier && !event.altKey && readShortcutKey(event) === 'z') {
+        if ((hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, {shift: true})) && readShortcutKey(event) === 'z') {
             const handled = event.shiftKey ? options.surface.redo() : options.surface.undo();
             if (handled instanceof Promise) {
                 event.preventDefault();
@@ -98,7 +98,7 @@ export const useAnnotationKeyboardCommands = (options: IUseAnnotationKeyboardCom
         if (options.surface.selectedIds.value.size === 0) {
             return false;
         }
-        if ((event.key === 'Delete' || event.key === 'Backspace') && !modifier && !event.altKey) {
+        if ((event.key === 'Delete' || event.key === 'Backspace') && hasNoShortcutModifiers(event)) {
             options.surface.deleteSelection();
             event.preventDefault();
             event.stopPropagation();
@@ -111,7 +111,7 @@ export const useAnnotationKeyboardCommands = (options: IUseAnnotationKeyboardCom
             ArrowDown: [0, 1],
         };
         const direction = directions[event.key];
-        if (!direction || modifier || event.altKey) {
+        if (!direction || event.metaKey || event.ctrlKey || event.altKey) {
             return false;
         }
         const amount = event.shiftKey ? 10 : 1;

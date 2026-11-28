@@ -1,5 +1,6 @@
 import type {Ref} from 'vue';
 import type {TTranslateFn} from '@i18n-app';
+import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 import {
     ASSISTANT_IMAGE_SIZE_LIMIT_LABEL,
     buildComposerImageAttachments,
@@ -131,7 +132,7 @@ export const useAssistantImageComposer = (options: {
         }
     };
     const handleExpandedImageKeydown = (event: KeyboardEvent) => {
-        if (!expandedImage.value) {
+        if (!expandedImage.value || event.isComposing || !hasNoShortcutModifiers(event)) {
             return;
         }
         const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : null;

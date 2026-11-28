@@ -10,7 +10,7 @@
             autofocus
             @cleared="onQueryCleared"
             @keydown.enter.exact.prevent="onSearch"
-            @keydown.shift.enter="onPrevious"
+            @keydown.shift.enter.exact.prevent="onPrevious"
         >
             <template #actions>
                 <AppTooltip

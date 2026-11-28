@@ -296,4 +296,54 @@ describe('DocumentBookmarkTree', () => {
         const untitled = row(host, 'untitled').querySelector('.document-bookmark-item__title')!;
         expect(untitled.textContent?.trim()).toBe('bookmarks.untitled');
     });
+
+    it('ignores modified Tab, activation, and arrow shortcuts in the bookmark tree', async () => {
+        const {host, events} = await mountTree(harnessState());
+        const firstRow = row(host, 'a');
+        firstRow.focus();
+        const ctrlTab = new KeyboardEvent('keydown', {
+            key: 'Tab',
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+        });
+        firstRow.dispatchEvent(ctrlTab);
+        const shiftArrow = new KeyboardEvent('keydown', {
+            key: 'ArrowDown',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+        });
+        firstRow.dispatchEvent(shiftArrow);
+        const shiftSpace = new KeyboardEvent('keydown', {
+            key: ' ',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+        });
+        firstRow.dispatchEvent(shiftSpace);
+        const shiftEnter = new KeyboardEvent('keydown', {
+            key: 'Enter',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+        });
+        firstRow.dispatchEvent(shiftEnter);
+        await nextTick();
+        expect(ctrlTab.defaultPrevented).toBe(false);
+        expect(shiftArrow.defaultPrevented).toBe(false);
+        expect(shiftSpace.defaultPrevented).toBe(false);
+        expect(shiftEnter.defaultPrevented).toBe(false);
+        expect(events).toEqual([]);
+        expect(document.activeElement).toBe(firstRow);
+
+        const plainSpace = new KeyboardEvent('keydown', {
+            key: ' ',
+            bubbles: true,
+            cancelable: true,
+        });
+        firstRow.dispatchEvent(plainSpace);
+        expect(plainSpace.defaultPrevented).toBe(true);
+        expect(events).toEqual([{name: 'activate', id: 'a'}]);
+    });
 });
