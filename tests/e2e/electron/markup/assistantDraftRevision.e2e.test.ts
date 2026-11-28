@@ -150,6 +150,55 @@ describe('Electron E2E - assistant draft revision', () => {
         expect((await readPdfCatalogWithPdfjs(pdfPath)).pageLabels?.[0]).toBe('A104-1');
     });
 
+    // #1877: bookmark tree replacement and deletes run directly without dead-end confirmation blocks.
+    it('1877 applies bookmark plan, deletes a child bookmark, and saves in YOLO mode', async () => {
+        const session = fixture.getSession();
+        const {page} = session;
+        const directory = join(tmpdir(), `${session.name}-yolo-bookmarks`);
+        mkdirSync(directory, {recursive: true});
+        const pdfPath = join(directory, 'assistant-yolo-bookmarks.pdf');
+        copyFileSync(resolve('tests/fixtures/release/packaged-core-smoke.pdf'), pdfPath);
+        try {
+            await page.evaluate(async () => {
+                await (window as IE2EWindow).electronAPI?.settings.save({assistantPanelEnabled: true});
+            });
+            await page.reload();
+            await openPdfInApp(page, pdfPath);
+            await waitForPdfLoaded(page);
+            if ((await page.$('.composer-input')) === null) {
+                await clickAsUser(page, 'button[aria-label="Toggle EVB Assistant"]');
+            }
+            await page.waitForSelector('.composer-input:not(:disabled)', {visible: true});
+            await clickAsUser(page, '.composer-input');
+            await page.keyboard.type('1877 yolo bookmarks');
+            await page.waitForSelector('.composer-send:not(:disabled)', {visible: true});
+            await page.keyboard.press('Enter');
+
+            const reply = '.assistant-message:not(.is-user):last-of-type';
+            await page.waitForFunction((selector) => document.querySelector(selector)?.textContent?.includes('apply:'), {}, reply);
+            expect(await page.$eval(reply, (element) => element.textContent?.trim())).toContain('apply:ok delete:ok save:ok');
+
+            await openDocumentSidebarTab(page, 'Bookmarks');
+            await page.waitForFunction(() =>
+                [...document.querySelectorAll('.workspace-host[data-workspace-active="true"] .document-bookmark-item__title')].some(
+                    (el) => el.textContent?.trim() === 'Volume 1',
+                ),
+            );
+            const sidebarTitles = await page.$$eval(
+                '.workspace-host[data-workspace-active="true"] .document-bookmark-item__title',
+                (elements) => elements.map((el) => el.textContent?.trim()),
+            );
+            expect(sidebarTitles).toEqual(['Volume 1']);
+
+            const savedCatalog = await readPdfCatalogWithPdfjs(pdfPath);
+            expect(savedCatalog.bookmarks.map((item) => ({title: item.title, items: item.items.length}))).toEqual([
+                {title: 'Volume 1', items: 0},
+            ]);
+        } finally {
+            rmSync(directory, {recursive: true, force: true});
+        }
+    });
+
     it('preserves explicit agent preprocessing when OCR changes the quality profile', async () => {
         const session = fixture.getSession();
         const {page} = session;

@@ -17,8 +17,6 @@ import {
     BOOKMARK_TREE_INPUT_SCHEMA,
     BOOKMARK_UPDATE_INPUT_SCHEMA,
     CAPTURE_PAGE_IMAGE_INPUT_SCHEMA,
-    CONFIRM_ALL_WRITES,
-    CONFIRM_EXTERNAL,
     CROP_PAGES_INPUT_SCHEMA,
     EMPTY_INPUT_SCHEMA,
     INSERT_PAGES_INPUT_SCHEMA,
@@ -168,7 +166,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: PAGE_LABEL_PLAN_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -179,7 +177,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: PAGE_LABEL_SET_RANGES_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -190,7 +188,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: PAGE_LABEL_APPLY_RANGE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -201,7 +199,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: PAGE_LABEL_SET_LABELS_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -212,7 +210,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -245,11 +243,11 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         domain: 'bookmarks',
         title: 'Apply bookmark plan',
         summary:
-            'Apply a verified nested bookmark tree with items/children or flat TOC-entry plan as an undoable metadata edit. Full-tree replacement requires explicit user confirmation. Direct child clusters that reuse the parent destination are refused; provide distinct pages/pageYRatio anchors or omit them.',
+            'Apply a verified nested bookmark tree with items/children or flat TOC-entry plan as an undoable metadata edit. Direct child clusters that reuse the parent destination are refused; provide distinct pages/pageYRatio anchors or omit them.',
         risk: 'write',
         inputSchema: BOOKMARK_PLAN_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -257,11 +255,11 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         domain: 'bookmarks',
         title: 'Replace bookmark tree',
         summary:
-            'Replace the full multi-level bookmark tree in one batch, requiring explicit user confirmation. Use bookmarks.preview_tree or an internal dryRun to inspect the proposal. Also accepts flat entries with level/depth values and pageYRatio anchors.',
+            'Replace the full multi-level bookmark tree in one batch. Also accepts flat entries with level/depth values and pageYRatio anchors.',
         risk: 'write',
         inputSchema: BOOKMARK_TREE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -272,7 +270,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: BOOKMARK_ADD_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -284,19 +282,18 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: BOOKMARK_ADD_BATCH_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
         id: 'bookmarks.update',
         domain: 'bookmarks',
         title: 'Update bookmark',
-        summary:
-            'Update one bookmark by zero-based tree path, including title, destination page/pageYRatio, style, color, or children. For internal callers, replacing items/children requires explicit user confirmation; scalar edits remain available.',
+        summary: 'Update one bookmark by zero-based tree path, including title, destination page/pageYRatio, style, color, or children.',
         risk: 'write',
         inputSchema: BOOKMARK_UPDATE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -307,7 +304,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'destructive',
         inputSchema: BOOKMARK_DELETE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_ALL_WRITES,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -319,7 +316,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'destructive',
         inputSchema: BOOKMARK_DELETE_BATCH_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_ALL_WRITES,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -331,7 +328,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: BOOKMARK_SET_STYLE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -388,7 +385,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: ANNOTATION_UPDATE_NOTE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -399,7 +396,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: ANNOTATION_COLOR_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -410,7 +407,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -421,7 +418,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: ANNOTATION_POINT_NOTE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -432,7 +429,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: ANNOTATION_TEXT_MARKUP_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -443,7 +440,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: ANNOTATION_SHAPE_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -454,7 +451,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: ANNOTATION_TOOL_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -465,7 +462,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'destructive',
         inputSchema: ANNOTATION_REF_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_ALL_WRITES,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -498,7 +495,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: OCR_RUN_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -509,7 +506,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -652,7 +649,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -663,7 +660,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -674,7 +671,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -685,7 +682,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -696,7 +693,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'navigate',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -707,7 +704,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'navigate',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -718,7 +715,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -729,7 +726,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -740,7 +737,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -751,7 +748,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'destructive',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_ALL_WRITES,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -762,7 +759,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -773,7 +770,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -784,7 +781,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -795,7 +792,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: CROP_PAGES_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -806,7 +803,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: REMOVE_CROP_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -817,7 +814,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: INSERT_PAGES_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-pdf',
     },
     {
@@ -828,7 +825,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'longRunning',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'document',
     },
     {
@@ -840,7 +837,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
     {
@@ -851,7 +848,7 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
-        policy: CONFIRM_EXTERNAL,
+        policy: ALLOW_INTERNAL_AND_EXTERNAL,
         availabilityKind: 'renderer-document',
     },
 ] as const satisfies readonly IAgentCapabilityTemplate[];

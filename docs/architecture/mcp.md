@@ -141,18 +141,18 @@ When the user enables MCP:
 2. Preload invokes `agent:setMcpIntegrationEnabled`.
 3. Main process calls `setAgentMcpIntegrationEnabled(true, parentWindow)`.
 4. The app finds Codex by checking, in order, its own install locations and the sources its environment names:
-   - `CODEX_CLI_PATH`
-   - the app's managed install under its user data directory
-   - `/Applications/Codex.app/Contents/Resources/codex` on macOS
-   - each `PATH` entry, where Homebrew and npm global installs normally appear
-   - `$HOME/.local/bin/codex`
-   - `command -v codex` in the login shell named by `SHELL`, on non-Windows hosts. It covers GUI launches, which do not inherit the shell `PATH`; Homebrew needs its `shellenv` in the login profile, such as `~/.zprofile`
+    - `CODEX_CLI_PATH`
+    - the app's managed install under its user data directory
+    - `/Applications/Codex.app/Contents/Resources/codex` on macOS
+    - each `PATH` entry, where Homebrew and npm global installs normally appear
+    - `$HOME/.local/bin/codex`
+    - `command -v codex` in the login shell named by `SHELL`, on non-Windows hosts. It covers GUI launches, which do not inherit the shell `PATH`; Homebrew needs its `shellenv` in the login profile, such as `~/.zprofile`
 5. If Codex is missing, a native dialog offers to open `https://developers.openai.com/codex/app`.
 6. If Codex exists, EVB Viewer asks permission before mutating global Codex settings.
 7. The local MCP server starts.
 8. EVB Viewer runs:
-   - `codex mcp remove <server-name>` as a best-effort cleanup
-   - `codex mcp add` with the stdio proxy command and its URL/token environment.
+    - `codex mcp remove <server-name>` as a best-effort cleanup
+    - `codex mcp add` with the stdio proxy command and its URL/token environment.
 9. The app replaces the token placeholder in Codex configuration with the stored token and saves `agentMcpEnabled` as `true`.
 
 When disabling, EVB Viewer asks permission, removes the Codex MCP entry, shuts down the local server, and saves `agentMcpEnabled` as `false`.
@@ -195,23 +195,23 @@ Initialize instructions explicitly tell agents to use EVB Viewer MCP tools befor
 
 ## Tools
 
-| Tool | Purpose | Mutation |
-| --- | --- | --- |
-| `evb_list_capabilities` | Discover compact semantic EVB Viewer capabilities by domain, including document, annotation, bookmarks, page labels, OCR, view, file, export, history, and page operations. Use `detail: "full"` only when a full listing is really needed. | Read-only |
-| `evb_describe_capability` | Inspect one capability's input schema, risk, policy, availability, and related resources. Prefer this over full capability listings when the id is known. | Read-only |
-| `evb_run_action` | Run a semantic capability action, such as navigation, OCR, sidebar actions, or annotation creation. | Depends on capability |
-| `evb_read_action` | Run a semantic read-only or preview capability, such as document search, page reads, page-label preview, or bookmark preview. | Read-only |
-| `evb_read_resource` | Read EVB resource URIs such as workspace, page text, text status, annotations, notes, TOC/bookmarks, and page labels. | Read-only |
-| `evb_job_status` | Read status for a long-running EVB action job if an action returned a job id. OCR progress is exposed through the `ocr.status` capability; current EVB MCP actions otherwise complete inline or expose progress in the app UI. | Read-only |
-| `evb_workspace_snapshot` | Full live workspace: summary mode, panes, tabs, active ids, layout tree, document kind, page numbers, readiness, and recent-file list metadata. | Read-only |
-| `evb_viewer_open_documents` | Fast answer for "what document is open?" including workspace mode, real open documents, active document, pane/tab mapping, and recent-file list metadata. Empty tabs are not reported as documents. | Read-only |
-| `evb_document_readiness` | Preparation hints for all tabs or a selected tab. | Read-only |
-| `evb_inspect_document_text` | Warm/reuse the search index and report searchable text coverage plus OCR recommendations. | Read-only |
-| `evb_search_document` | Search text in a selected or active open PDF. | Read-only |
-| `evb_viewer_search_open_document` | Same search surface with stronger naming for discovery by agents. | Read-only |
-| `evb_read_document_pages` | Read extracted text for selected PDF pages from the PDF text layer. | Read-only |
-| `evb_activate_tab` | Activate an existing tab by id. | UI navigation |
-| `evb_go_to_page` | Activate a tab if needed and navigate to a one-based page number. | UI navigation |
+| Tool                              | Purpose                                                                                                                                                                                                                                     | Mutation              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `evb_list_capabilities`           | Discover compact semantic EVB Viewer capabilities by domain, including document, annotation, bookmarks, page labels, OCR, view, file, export, history, and page operations. Use `detail: "full"` only when a full listing is really needed. | Read-only             |
+| `evb_describe_capability`         | Inspect one capability's input schema, risk, policy, availability, and related resources. Prefer this over full capability listings when the id is known.                                                                                   | Read-only             |
+| `evb_run_action`                  | Run a semantic capability action, such as navigation, OCR, sidebar actions, or annotation creation.                                                                                                                                         | Depends on capability |
+| `evb_read_action`                 | Run a semantic read-only or preview capability, such as document search, page reads, page-label preview, or bookmark preview.                                                                                                               | Read-only             |
+| `evb_read_resource`               | Read EVB resource URIs such as workspace, page text, text status, annotations, notes, TOC/bookmarks, and page labels.                                                                                                                       | Read-only             |
+| `evb_job_status`                  | Read status for a long-running EVB action job if an action returned a job id. OCR progress is exposed through the `ocr.status` capability; current EVB MCP actions otherwise complete inline or expose progress in the app UI.              | Read-only             |
+| `evb_workspace_snapshot`          | Full live workspace: summary mode, panes, tabs, active ids, layout tree, document kind, page numbers, readiness, and recent-file list metadata.                                                                                             | Read-only             |
+| `evb_viewer_open_documents`       | Fast answer for "what document is open?" including workspace mode, real open documents, active document, pane/tab mapping, and recent-file list metadata. Empty tabs are not reported as documents.                                         | Read-only             |
+| `evb_document_readiness`          | Preparation hints for all tabs or a selected tab.                                                                                                                                                                                           | Read-only             |
+| `evb_inspect_document_text`       | Warm/reuse the search index and report searchable text coverage plus OCR recommendations.                                                                                                                                                   | Read-only             |
+| `evb_search_document`             | Search text in a selected or active open PDF.                                                                                                                                                                                               | Read-only             |
+| `evb_viewer_search_open_document` | Same search surface with stronger naming for discovery by agents.                                                                                                                                                                           | Read-only             |
+| `evb_read_document_pages`         | Read extracted text for selected PDF pages from the PDF text layer.                                                                                                                                                                         | Read-only             |
+| `evb_activate_tab`                | Activate an existing tab by id.                                                                                                                                                                                                             | UI navigation         |
+| `evb_go_to_page`                  | Activate a tab if needed and navigate to a one-based page number.                                                                                                                                                                           | UI navigation         |
 
 Read-only tools set MCP annotations with `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Navigation tools are non-destructive but not read-only.
 
@@ -251,7 +251,7 @@ When agents reconstruct page labels from printed paper-page numbers, OCR/searcha
 
 ### Bookmark Capabilities
 
-Live `bookmarks.set_tree` and `bookmarks.apply_plan` calls, and `bookmarks.update` calls that supply an `items` or `children` array directly or inside `bookmark`, require explicit user confirmation. The current MCP transport has no confirmation grant, so these calls return the existing confirmation error. Use `bookmarks.preview_tree` to inspect replacements. Internal `dryRun` stays non-mutating and available; external write policy is unchanged. Scalar updates and incremental additions remain available internally.
+All advertised MCP capabilities — including bookmark tree replacements (`bookmarks.apply_plan`, `bookmarks.set_tree`, `bookmarks.update` with `items`/`children`), bookmark/annotation/page deletions, and write or long-running actions — run directly without a separate confirmation prompt for both internal and external MCP callers (YOLO mode). External `evb_run_action` retains `destructiveHint: true` in its MCP tool annotation, so sandboxed external Codex clients running with `--ask-for-approval never` may need per-tool approval configured (`approval_mode = "approve"`) to run it unattended. Use `bookmarks.preview_tree` or `dryRun` before applying large edits so issues and diffs can be checked first.
 
 Bookmark tools work with a recursive tree and a flat agent-friendly view. Read `bookmarks.read` or `evb://document/{tabId}/bookmarks` first; returned bookmarks include zero-based `path` arrays such as `[0, 2]`, a flattened list, summary counts, and validation hints.
 
@@ -267,7 +267,7 @@ Bookmark tools work with a recursive tree and a flat agent-friendly view. Read `
 
 Bookmark entries accept `title`, `page`/`pageNumber`, `pageIndex`, `namedDest`, `bold`, `italic`, `color`, and nested `items`. Flat rebuild plans may use `entries`, `flat`, or `outline` arrays with `level` (1-based) or `depth` (0-based), so an extracted table of contents can be passed without hand-nesting. Use the style fields to distinguish semantic parts of an outline, for example bold parts/chapters, italic front and back matter, or one color for appendices, and restyle existing entries in bulk with `bookmarks.set_style` instead of rewriting the tree.
 
-When agents rebuild bookmarks, the existing PDF TOC/bookmarks are hints rather than proof. Agents should verify each target with `document.search`, `document.read_pages`, and `document.capture_page_image` for doubtful matches, run `bookmarks.preview_tree`, then inspect the diff/issues/flat paths. Stop at the preview and present the verified plan to the user, who must apply the replacement through the app. The current MCP transport cannot grant the confirmation needed by `bookmarks.apply_plan`. Internal scalar bookmark updates and incremental additions go through the metadata undo stack; after final verification the internal agent should save with `file.save`. External MCP callers retain the write restrictions described above.
+When agents rebuild bookmarks, the existing PDF TOC/bookmarks are hints rather than proof. Agents should verify each target with `document.search`, `document.read_pages`, and `document.capture_page_image` for doubtful matches, run `bookmarks.preview_tree`, inspect the diff/issues/flat paths, then commit with `bookmarks.apply_plan` or incremental calls. Bookmark edits go through the metadata undo stack; after final verification the agent should save with `file.save`.
 
 ### File, Page Operation, And History Capabilities
 
@@ -340,43 +340,43 @@ The renderer builds `IAgentWorkspaceSnapshot` from the workspace shell:
 - `activePaneId`
 - `activeTabId`
 - `summary`
-  - `mode`: `empty-workspace`, `open-document`, or `documents-open-no-active-document`
-  - `activeDocument`
+    - `mode`: `empty-workspace`, `open-document`, or `documents-open-no-active-document`
+    - `activeDocument`
+        - `tabId`
+        - `paneId`
+        - `fileName`
+        - `originalPath`
+        - `kind`
+    - `documentCount`
+    - `recentFileCount`
+    - `recentFilesResolved`
+- `panes`
+    - `paneId`
+    - `tabIds`
+    - `activeTabId`
+- `tabs`
     - `tabId`
     - `paneId`
     - `fileName`
     - `originalPath`
-    - `kind`
-  - `documentCount`
-  - `recentFileCount`
-  - `recentFilesResolved`
-- `panes`
-  - `paneId`
-  - `tabIds`
-  - `activeTabId`
-- `tabs`
-  - `tabId`
-  - `paneId`
-  - `fileName`
-  - `originalPath`
-  - `isDirty`
-  - `kind`: `empty`, `pdf`, `djvu`, `image`, or `unknown`
-  - `workspaceAttached`
-  - `hasPdf`
-  - `isDjvu`
-  - `isOpeningDocument`
-  - `hasOpenError`
-  - `currentPage`
-  - `totalPages`
-  - `readiness`
+    - `isDirty`
+    - `kind`: `empty`, `pdf`, `djvu`, `image`, or `unknown`
+    - `workspaceAttached`
+    - `hasPdf`
+    - `isDjvu`
+    - `isOpeningDocument`
+    - `hasOpenError`
+    - `currentPage`
+    - `totalPages`
+    - `readiness`
 - `recentFiles`
-  - `fileName`
-  - `originalPath`
-  - `kind`
-  - `openedAt`
-  - `fileSize`
+    - `fileName`
+    - `originalPath`
+    - `kind`
+    - `openedAt`
+    - `fileSize`
 - `layout`
-  - cloned pane split tree
+    - cloned pane split tree
 
 Only the word `pane` is used externally and internally for split editor containers. A pane can hold several tabs. A tab can be active in one pane.
 
@@ -488,12 +488,12 @@ Expected dev registration after enabling from Settings:
 
 ```json
 {
-  "name": "evb_viewer_dev",
-  "enabled": true,
-  "transport": {
-    "type": "streamable_http",
-    "url": "http://127.0.0.1:38672"
-  }
+    "name": "evb_viewer_dev",
+    "enabled": true,
+    "transport": {
+        "type": "streamable_http",
+        "url": "http://127.0.0.1:38672"
+    }
 }
 ```
 

@@ -428,11 +428,3 @@ export const ALLOW_INTERNAL_AND_EXTERNAL = {
     internal: 'allow',
     external: 'allow',
 } as const;
-export const CONFIRM_EXTERNAL = {
-    internal: 'allow',
-    external: 'confirm',
-} as const;
-export const CONFIRM_ALL_WRITES = {
-    internal: 'confirm',
-    external: 'confirm',
-} as const;
