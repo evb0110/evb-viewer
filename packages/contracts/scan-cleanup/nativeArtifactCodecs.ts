@@ -37,7 +37,6 @@ const MAX_OUTPUT_METADATA_JSON_LENGTH = 16 * 1024 * 1024;
 
 export class InvalidScanCleanupNativeArtifactError extends Error {
     // Stable typed-error discriminator consumed across process boundaries.
-    // fallow-ignore-next-line unused-class-member
     readonly code = 'native-failure' as const;
     readonly artifact: 'page metadata' | 'output metadata';
 

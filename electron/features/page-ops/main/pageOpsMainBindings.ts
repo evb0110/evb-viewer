@@ -22,7 +22,7 @@ import type {TFeatureMainBindings} from '@contracts/platformFeature';
 import type {IPageMoveRangeSegment} from '@contracts/pageNumbers';
 import {createPageMoveRanges} from '@pdf-core/pdfPageSelection';
 import {te} from '@electron/te';
-import {PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@electron/image/pdfCombineShared';
+import {PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@pdf-core/documentOpenFileTypes';
 import {cropPages, getPageGeometry, removeCropFromPages} from '@electron/features/page-ops/main/crop';
 import {getPdfPageCount, verifyPdfStructureStrict} from '@electron/features/page-ops/main/qpdf';
 import {

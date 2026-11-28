@@ -1,6 +1,5 @@
 import {statSync} from 'fs';
 import {open as openFileHandle, readFile} from 'fs/promises';
-import {MAX_CHUNK} from '@electron/config/constants';
 import type {IFileStatResult} from '@contracts/electronApiDocuments';
 import {requireEpochMs} from '@contracts/timestamps';
 import {
@@ -19,6 +18,9 @@ import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {abortErrorFromSignal} from '@electron/utils/abort';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+
+/** Hard cap per IPC read range to keep memory usage bounded (PDF.js will request more ranges if needed). */
+const MAX_CHUNK = 8 * 1024 * 1024;
 
 const RANGE_READ_GLOBAL_IN_FLIGHT_BYTES = 32 * 1024 * 1024;
 const RANGE_READ_PER_DOCUMENT_IN_FLIGHT_BYTES = 8 * 1024 * 1024;

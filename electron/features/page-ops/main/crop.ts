@@ -12,7 +12,7 @@ import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand'
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
-import {PdfPageOpsCapabilityError, type TPdfPageOpsCapabilityErrorCode} from '@electron/features/page-ops/main/pageOpsErrors';
+import {PdfPageOpsCapabilityError, type TPdfPageOpsCapabilityErrorCode} from '@contracts/pageOpsErrors';
 
 const PAGE_GEOMETRY_NATIVE_TIMEOUT_MS = 2 * 60 * 1000;
 const PAGE_GEOMETRY_MAX_OUTPUT_BYTES = 64 * 1024;

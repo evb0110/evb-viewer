@@ -1,7 +1,7 @@
 import {basename, dirname, extname, join} from 'path';
 import {stageNativeCombineInputs} from '@electron/image/pdfCombineShared';
 import {tryWritePdfFromInputPathsNative} from '@electron/image/tryCreatePdfFromInputPathsNative';
-import {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 export {isPdfPath, isDjvuPath, isPdfOrImagePath, isSupportedOpenPath} from '@electron/utils/documentFileTypes';

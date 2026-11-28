@@ -1,7 +1,9 @@
 import type {BrowserWindow} from 'electron';
 import type {TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
-import {WINDOW_RENDERER_READY_TIMEOUT_MS} from '@electron/config/constants';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
+
+/** Timeout (ms) for waiting for the first renderer to fully signal readiness. */
+const WINDOW_RENDERER_READY_TIMEOUT_MS = 30_000;
 
 /** The window's show lifecycle. */
 export interface IWindowStartupConsumer {

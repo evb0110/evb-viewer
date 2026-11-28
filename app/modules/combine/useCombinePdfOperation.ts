@@ -1,12 +1,12 @@
 import type {Ref} from 'vue';
 import type {IDocumentsBatchProgress, IOpenPdfResult, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {combinePdfFiles, CombinePdfError, isCombineCancellationSupported} from '@app/services/pdf/combinePdfFiles';
+import {combinePdfFiles, CombinePdfError, isCombineCancellationSupported} from '@app/modules/combine/combinePdfFiles';
 import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
 import {
     releaseDocumentOpenWorkingCopyRetention,
     retainDocumentOpenWorkingCopyForRetry,
 } from '@app/modules/workspace-shell/public/documentOpenWorkingCopyRetention';
-import {removeCompletedCombineSnapshot} from '@app/services/pdf/removeCompletedCombineSnapshot';
+import {removeCompletedCombineSnapshot} from '@app/modules/combine/removeCompletedCombineSnapshot';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TTranslateFn} from '@i18n-app';
 import {BrowserLogger} from '@app/utils/browserLogger';

@@ -9,7 +9,7 @@ import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 

@@ -27,8 +27,8 @@ import {
     MCP_TOOLS,
     createMcpToolsForCaller,
     validateMcpToolArguments,
-    type IMcpResourceDefinition,
-} from '@electron/features/agent/mcp/mcpDefinitions';
+} from '@electron/features/agent/mcp/mcpToolDefinitions';
+import type {IMcpResourceDefinition} from '@electron/features/agent/mcp/mcpDefinitionTypes';
 import {createMcpToolExecutionErrorResult, createMcpToolResult} from '@electron/features/agent/mcp/createMcpToolResult';
 import type {ILocalMcpServerIdentity, IProcessMcpRequestOptions, TMcpCallerKind} from '@electron/features/agent/mcp/mcpServerCoreTypes';
 import {enforceCapabilityPolicy, enforceReadActionToolPolicy, getMcpCallerKind} from '@electron/features/agent/mcp/mcpToolPolicy';

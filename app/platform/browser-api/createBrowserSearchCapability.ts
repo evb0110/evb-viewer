@@ -20,7 +20,7 @@ import {
 import {isCacheMissSearchIndexAnswer} from '@app/platform/browser-api/browserSearchWorker.types';
 import {matchBrowserSearchPageWindowInWorker} from '@app/platform/browser-api/matchBrowserSearchPageWindow';
 import type {IBrowserSearchDocumentPageRecord, IExtractedBrowserSearchPage} from '@app/platform/browser-api/browserSearchCore';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {createRequestId, type IOcrWord, type TRequestId} from '@contracts/shared';
 import {BrowserLogger} from '@app/utils/browserLogger';

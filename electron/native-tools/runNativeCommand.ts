@@ -9,12 +9,11 @@ import {pipeline} from 'stream/promises';
 import {
     formatArgForLog,
     formatCommandFailureMessage,
-    createAbortError,
     NativeProcessError,
     type IProcessResult,
     type TProcessLog,
 } from '@electron/native-tools/processResult';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, createAbortError} from '@electron/utils/abort';
 import {getCommandDirectory, prependDirectoryToPath} from '@electron/native-tools/toolRegistry';
 import {getErrorMessage} from '@electron/utils/error';
 import {createTextChunkAccumulator} from '@electron/native-tools/createTextChunkAccumulator';

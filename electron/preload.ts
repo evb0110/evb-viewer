@@ -9,10 +9,12 @@ import {createPreloadMainLogger, exposeStartupTraceFlag, tracePreload} from '@el
 import {installStartupOverlayLifecycle} from '@electron/preload/installStartupOverlayLifecycle';
 import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
 import {UPDATES_STATUS_EVENT_CHANNEL, decodePreloadAppUpdateStatus} from '@electron/preload/preloadDecoders';
-import {readHostResourceProfileArgument} from '@electron/preload/readHostResourceProfileArgument';
-import {readHostEnvironmentArgument} from '@electron/preload/readHostEnvironmentArgument';
-import {readUiScalePreferenceArgument} from '@electron/preload/readUiScalePreferenceArgument';
-import {readDiagnosticsPolicyArgument} from '@electron/preload/readDiagnosticsPolicyArgument';
+import {
+    readDiagnosticsPolicyArgument,
+    readHostEnvironmentArgument,
+    readHostResourceProfileArgument,
+    readUiScalePreferenceArgument,
+} from '@electron/preload/startupArguments';
 import {CORE_IPC_CHANNELS} from '@electron/platform-ipc/coreContract';
 const preloadAlreadyInstalled = markPreloadInstalled();
 if (preloadAlreadyInstalled) {

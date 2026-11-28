@@ -63,9 +63,8 @@ import {
     pruneBaseAnalysisCache,
     removeBaseAnalysisArtifacts,
     runDetailPreview,
-    logScanCleanupMessage,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewRenderingPipeline';
-import {readPreviewBytes} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
+import {logScanCleanupMessage, readPreviewBytes} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
 const logger = createLogger('scan-cleanup-preview-renderer');
 
 function baseAnalysisKey(request: Omit<IScanCleanupPreviewRequest, 'detail'>, documentCanvas: IScanCleanupDocumentCanvasPlan | null) {

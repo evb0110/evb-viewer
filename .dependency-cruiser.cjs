@@ -81,7 +81,6 @@ for (const [source, allowed] of [
     ['packages/pdf-core', ['pdf-core', 'contracts']],
     ['packages/djvu-core', ['djvu-core', 'contracts']],
     ['packages/ocr-core', ['ocr-core', 'contracts']],
-    ['packages/agent-core', ['agent-core', 'contracts']],
     ['packages/i18n-core', ['i18n-core']],
     ['packages/i18n-app', ['i18n-app', 'i18n-core']],
     ['packages/release-selection', ['release-selection', 'contracts', 'node-runtime/waitForBoundedOperation.ts']],
@@ -103,7 +102,6 @@ addZone(
         'pdf-core',
         'djvu-core',
         'ocr-core',
-        'agent-core',
         'release-selection',
         'scan-cleanup',
         'chrome-extension',
@@ -213,11 +211,7 @@ addZone(['app', 'packages'], 'packages/contracts/platformApi.ts');
 // These three aggregate composition roots formerly carried inline exemptions.
 boundaryRules.at(-1).from.pathNot = '^(app/utils/platform\\.ts|app/platform/browserPlatformApi\\.ts|packages/contracts/electronApi\\.ts)$';
 addZone('electron/native-tools', ['electron/pdf', 'electron/features/djvu']);
-const ocrNativeToolPaths = [
-    'electron/features/ocr/main/paths.ts',
-    'electron/features/ocr/main/resolveOcrResourcesBase.ts',
-    'electron/features/ocr/pipeline/dpiDetection.ts',
-];
+const ocrNativeToolPaths = ['electron/features/ocr/main/paths.ts', 'electron/features/ocr/main/resolveOcrResourcesBase.ts'];
 for (const entry of readdirSync('electron/features', {withFileTypes: true})
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)) {

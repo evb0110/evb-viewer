@@ -1,4 +1,4 @@
-import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitions';
+import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitionTypes';
 import type {IProcessMcpRequestOptions, TMcpCallerKind} from '@electron/features/agent/mcp/mcpServerCoreTypes';
 
 export const ASSISTANT_MCP_TOOL_HANDLER_NAMES = [

@@ -10,7 +10,7 @@ import {runtimeConfig} from '@electron/runtimeConfig';
 import {getErrorMessage} from '@electron/utils/error';
 import {isNativePdfImageCombineBitmapPath, tryWritePdfWithNativeImageCombiner} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
 import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
-import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';

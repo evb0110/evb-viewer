@@ -1,7 +1,7 @@
 import {matchPdfSearchPageWindow} from '@pdf-core/pdfSearchCore';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IPdfSearchProgress, IPdfSearchResponse, TSearchResultOffset} from '@contracts/search';
-import type {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import type {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireRequestId} from '@contracts/shared';

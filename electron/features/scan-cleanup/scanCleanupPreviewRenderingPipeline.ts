@@ -19,16 +19,9 @@ import type {
     IBasePreviewAnalysis,
     IScanCleanupRenderingDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
-import {readPreviewBytes} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
+import {logScanCleanupMessage, readPreviewBytes} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
 import {BASE_ANALYSIS_CACHE_PAGE_LIMIT, BASE_ANALYSIS_CACHE_BYTE_LIMIT} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
 const logger = createLogger('scan-cleanup-preview-pipeline');
-export function logScanCleanupMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
-    if (level === 'error') {
-        logger.error(message, {code: 'MAIN_SCAN_CLEANUP_FAILED'});
-        return;
-    }
-    logger[level](message);
-}
 export async function persistBaseAnalysisArtifacts(
     outputs: IBasePreviewAnalysis['outputs'],
     canonicalRasters: Partial<Record<IScanCleanupPreviewMetadata['half'], Uint8Array>>,

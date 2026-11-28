@@ -1,6 +1,6 @@
 import type {IPdfTextContent} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
 import type * as TSearchContractsModule from '@contracts/search';
-import type * as TViMockOriginalModule from '@app/platform/browser-api/browserYield';
+import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {readFileSync} from 'node:fs';
@@ -385,7 +385,7 @@ const pdfjsModule = vi.hoisted(() => ({
     getDocument: vi.fn(),
 }));
 
-vi.mock('@app/platform/browser-api/browserYield', async (importOriginal) => ({
+vi.mock('@app/utils/yieldToBrowser', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     yieldToBrowser: () => yieldToBrowserMock(),
 }));

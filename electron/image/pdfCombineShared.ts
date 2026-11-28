@@ -1,7 +1,6 @@
 import {getInputFileExtension, isImagePath, isDjvuPath} from '@electron/utils/documentFileTypes';
 import {open, stat} from 'fs/promises';
 import {readTiffFrameDimensions} from '@pdf-core/iterateDecodedTiffFrames';
-export {isImagePath, PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@electron/utils/documentFileTypes';
 
 interface IPdfCombineResourceLimits {
     maxInputBytes: number;

@@ -469,8 +469,6 @@ importers:
         specifier: 3.3.11
         version: 3.3.11(typescript@6.0.3)
 
-  packages/agent-core: {}
-
   packages/chrome-extension:
     devDependencies:
       '@types/chrome':

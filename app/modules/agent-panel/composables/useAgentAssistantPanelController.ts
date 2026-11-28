@@ -1,4 +1,4 @@
-import {cloneAssistantScope} from '@agent-core/assistantScope';
+import {cloneAssistantScope} from '@app/modules/agent-panel/utils/assistantScope';
 import type {IAgentAssistantChatScope, TAgentAssistantPresetId} from '@contracts/agent';
 import {assistantSessionKey, type IAssistantEvent, type IAssistantOperationResult, type IAssistantState} from '@contracts/assistant';
 import {defaultWindow, useEventListener} from '@vueuse/core';

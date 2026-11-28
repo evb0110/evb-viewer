@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
     stat: vi.fn(async () => ({size: 1_024})),

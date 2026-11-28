@@ -15,7 +15,7 @@ import type {
     IBeginSerializedPdfPersistenceResult,
     ISerializedPdfPersistenceLimits,
     TPdfPersistenceErrorPhase,
-} from '@electron/features/documents/serializedPdfPersistenceContract';
+} from '@contracts/documentPersistenceFrames';
 import {
     PDF_PERSISTENCE_DEFAULT_ACK_TIMEOUT_MS,
     PDF_PERSISTENCE_DEFAULT_CHUNK_BYTES,
@@ -32,7 +32,7 @@ import {
     getPdfPersistenceChunkBytes,
     isPdfPersistencePreloadToMainPayload,
     normalizePdfPersistencePreloadToMainPayload,
-} from '@electron/features/documents/serializedPdfPersistenceContract';
+} from '@contracts/documentPersistenceFrames';
 import {makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {syncFileHandleForDurability} from '@electron/utils/syncFileHandleForDurability';

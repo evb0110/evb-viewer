@@ -21,7 +21,7 @@ import {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/br
 import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
 import {getErrorMessage} from '@app/utils/error';
 import {captureRendererFailure} from '@app/utils/failureReporter';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {evictCachedBrowserPageOpsDocument, tryRunBrowserPageOpsWithWasm} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';

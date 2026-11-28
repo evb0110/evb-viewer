@@ -16,7 +16,7 @@ import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/br
 import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
 import {toUint8Array} from '@app/platform/browser-api/browserBytes';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {
     BrowserFileWriteOutcomeError,
     openBrowserOutputSink,

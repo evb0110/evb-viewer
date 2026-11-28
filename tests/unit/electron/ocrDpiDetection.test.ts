@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {detectSourceDpi, detectSourceDpiDetails} from '@electron/features/ocr/pipeline/dpiDetection';
+import {detectSourceDpi, detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
 import {detectSourceDpiFromPageSizes} from '@electron/pdf/sourceDpiDetection';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 

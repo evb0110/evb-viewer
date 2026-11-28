@@ -25,7 +25,6 @@ import {
 
 const logger = createLogger('djvu-main-bindings');
 
-// fallow-ignore-next-line unused-export
 const djvuMainBindings = {
     startOpenForViewing: handleDjvuStartOpenForViewingOperation,
     releaseViewingPath: handleDjvuReleaseViewingPath,

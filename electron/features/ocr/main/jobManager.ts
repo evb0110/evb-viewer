@@ -1,6 +1,6 @@
 import {realpathSync} from 'node:fs';
 import {resolve} from 'node:path';
-import type {WebContents} from 'electron';
+import {BrowserWindow, type WebContents} from 'electron';
 import {prepareLanguageModelsForJob} from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
 import {ensureTessdataModels} from '@electron/features/ocr/languageModels';
 import {EARLY_PRINT_MODEL_CODES} from '@contracts/ocrLanguages';
@@ -9,7 +9,7 @@ import type {TOcrPdfPageSelection, TWorkerLog} from '@electron/features/ocr/pipe
 import {runOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
 import {resolveOcrPipelinePaths} from '@electron/features/ocr/main/paths';
 import {runOcrEngine, shutdownOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
-import {getJobWindow, safeSendToWindow} from '@electron/features/ocr/main/ocrProgressDispatch';
+import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
 import type {
     IOcrCancelResult,
     IOcrCompleteResult,
@@ -38,6 +38,7 @@ import {
 } from '@electron/operation-lifecycle/createMainJobRegistry';
 import {buildOcrErrorEnvelope} from '@electron/features/ocr/contracts';
 import {getOcrPageSelectionCount} from '@ocr-core/ocrPageSelection';
+import type {IOcrEventMap} from '@contracts/ocrPlatformFeature';
 
 const log = createLogger('ocr-ipc');
 const pipelineLog: TWorkerLog = (level, message, data) => {
@@ -47,6 +48,15 @@ const pipelineLog: TWorkerLog = (level, message, data) => {
         log[level](message, data);
     }
 };
+
+function getJobWindow(webContentsId: number) {
+    return BrowserWindow.getAllWindows().find((window) => window.webContents.id === webContentsId);
+}
+
+function logOcrEventSendFailure(channel: string) {
+    return (err: unknown) => log.debug(`Failed to send IPC message to channel "${channel}": ${getErrorMessage(err)}`);
+}
+
 const OCR_TERMINAL_EVENT_RETENTION_MS = 30_000;
 /** A finished result waits this long to be applied; then its files go. */
 const OCR_TERMINAL_RECORD_RETENTION_MS = 60 * 60 * 1_000;
@@ -174,7 +184,12 @@ const ocrJobs = createMainJobRegistry<IOcrRegistryProgress, IOcrJobOutcome, IOcr
         channel: OCR_PROGRESS_EVENT_CHANNEL,
         getEventKey: (progress) => progress.requestId,
         send: (sender, _channel, progress) => {
-            safeSendToWindow(getJobWindow(sender.id), OCR_PROGRESS_EVENT_CHANNEL, toPublicOcrProgress(progress));
+            sendPlatformEvent<IOcrEventMap, typeof OCR_PROGRESS_EVENT_CHANNEL>(
+                getJobWindow(sender.id),
+                OCR_PROGRESS_EVENT_CHANNEL,
+                toPublicOcrProgress(progress),
+                logOcrEventSendFailure(OCR_PROGRESS_EVENT_CHANNEL),
+            );
         },
     },
     toError: toOcrJobError,
@@ -361,7 +376,12 @@ export async function handleOcrCreateSearchablePdfAsync(
         void handle.terminal.then(async (snapshot) => {
             started.resolve(createOcrQueueFailure(requestId, 'OCR job was cancelled before it started'));
             if ((await started.promise).started) {
-                safeSendToWindow(getJobWindow(context.senderId), OCR_COMPLETE_EVENT_CHANNEL, toCompleteResult(snapshot));
+                sendPlatformEvent<IOcrEventMap, typeof OCR_COMPLETE_EVENT_CHANNEL>(
+                    getJobWindow(context.senderId),
+                    OCR_COMPLETE_EVENT_CHANNEL,
+                    toCompleteResult(snapshot),
+                    logOcrEventSendFailure(OCR_COMPLETE_EVENT_CHANNEL),
+                );
             }
         });
         return await started.promise;

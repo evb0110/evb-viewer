@@ -4,19 +4,21 @@ import {app} from 'electron';
 import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
 import {uniq, uniqBy} from 'es-toolkit/array';
 import {isEqual} from 'es-toolkit/predicate';
-import type {IRecentFile} from '@contracts/shared';
+import {RECENT_FILES_LIMIT, type IRecentFile} from '@contracts/shared';
 import {STORED_RECENT_READING_VIEW_SCHEMA} from '@contracts/recentReadingView';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {inferDocumentRefBackend, isNativeLegacyDocumentRef, parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {createEpochMs, isEpochMs, parseEpochMs, type TEpochMs} from '@contracts/timestamps';
 import {isErrnoException} from '@contracts/runtimeGuards';
-import {CACHE_TTL_MS, MAX_RECENT_FILES} from '@electron/config/constants';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {runtimeConfig} from '@electron/runtimeConfig';
 import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
 import * as v from 'valibot';
+
+/** Duration (ms) the recent-files in-memory cache is considered fresh. */
+const CACHE_TTL_MS = 5000;
 
 const logger = createLogger('recentFiles');
 const STARTUP_TRACE_ENABLED = runtimeConfig.startupTrace;
@@ -505,7 +507,7 @@ export async function addRecentFile(filePath: string, senderWebContentsId?: numb
                 ...(previous?.readingView ? {readingView: previous.readingView} : {}),
             },
             ...data.files.filter((f) => f.originalPath !== originalPath),
-        ].slice(0, MAX_RECENT_FILES);
+        ].slice(0, RECENT_FILES_LIMIT);
         return true;
     });
 }

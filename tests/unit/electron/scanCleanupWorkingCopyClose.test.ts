@@ -153,10 +153,6 @@ vi.mock('@electron/utils/appTempDir', () => ({
     getLegacyAppTempDirPath: () => join(dirname(state.tempRoot), 'evb-viewer-legacy'),
     getManagedAppTempRoots: () => [state.tempRoot, join(dirname(state.tempRoot), 'evb-viewer-retired')],
 }));
-vi.mock('@electron/file-access/pageIdentityStore', () => ({
-    clearPageIdentityStoreInitializations: vi.fn(),
-    forgetPageIdentityStoreInitialization: vi.fn(),
-}));
 
 // The renderer promotes exactly the error-level main-process logs to runtime
 // application-error reports, so this is the whole set a close is allowed to

@@ -16,7 +16,7 @@ import {createJobId, type TJobId} from '@contracts/shared';
 import {browserDocumentStore, isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
 import type {IDjvuOutlineRawItem, IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
 import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {buildBrowserDjvuCompactPage} from '@app/platform/browser-api/buildBrowserDjvuCompactPage';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {

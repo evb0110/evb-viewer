@@ -332,7 +332,7 @@ describe('host environment zen Escape handling', () => {
 describe('host environment startup argument', () => {
     it('describes the display the window bounds fall on, not the primary one', async () => {
         const {encodeHostEnvironmentArgument} = await import('@electron/hostEnvironment');
-        const {readHostEnvironmentArgument} = await import('@electron/preload/readHostEnvironmentArgument');
+        const {readHostEnvironmentArgument} = await import('@electron/preload/startupArguments');
         const readStartupScaleFactor = (bounds: {x: number}) =>
             readHostEnvironmentArgument([
                 encodeHostEnvironmentArgument({

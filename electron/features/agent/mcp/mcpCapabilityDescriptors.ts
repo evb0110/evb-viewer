@@ -9,7 +9,8 @@ import type {TTabId} from '@contracts/windowTabs';
 import {toJsonSchema} from '@valibot/to-json-schema';
 import {AGENT_CAPABILITY_DOMAINS} from '@contracts/agent';
 import {isOneOf} from '@contracts/runtimeGuards';
-import {AGENT_CAPABILITY_TEMPLATES, type IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitions';
+import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
+import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitionTypes';
 import {getOptionalTabId, getOptionalWindowId, getParamsObject} from '@electron/features/agent/mcp/mcpRequestParams';
 
 const AGENT_CAPABILITY_ALIASES: Record<string, string> = {

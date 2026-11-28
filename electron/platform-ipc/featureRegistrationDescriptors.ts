@@ -1,15 +1,15 @@
-import {BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent} from 'electron';
+import type {IpcMainEvent, IpcMainInvokeEvent} from 'electron';
 import type {TAgentService} from '@electron/features/agent/public';
 import type {scanCleanupMainBindings} from '@electron/features/scan-cleanup/scanCleanupMainBindings';
-import {DOCUMENTS_CHANNELS, DOCUMENTS_EVENT_CHANNELS} from '@electron/features/documents/contract';
+import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
 import {DOCX_EXPORT_STREAM_CHANNELS} from '@contracts/docxExport';
 import {
     DOCUMENT_MENU_PLATFORM_FEATURE,
     DOCUMENT_PLATFORM_FEATURES,
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
-    type DOCUMENT_FILES_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
+import {broadcastDocumentRevisionChanged} from '@electron/features/documents/public/documentRevisionEventBridge';
 import {
     documentMenuMainBindings,
     documentRecentFilesMainBindings,
@@ -27,7 +27,7 @@ import {UPDATES_PLATFORM_FEATURE} from '@contracts/updatesPlatformFeature';
 import {HOST_PLATFORM_FEATURE} from '@contracts/hostPlatformFeature';
 import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
 import {WINDOW_TABS_PLATFORM_FEATURE} from '@contracts/windowTabsPlatformFeature';
-import type {TAnyDefinedPlatformFeature, TFeatureEventMap, TFeatureMainBindings} from '@contracts/platformFeature';
+import type {TAnyDefinedPlatformFeature, TFeatureMainBindings} from '@contracts/platformFeature';
 import type {ICoreIpcHandlerOptions} from '@electron/platform-ipc/registerCoreIpcHandlers';
 import {registerCoreIpcHandlers} from '@electron/platform-ipc/registerCoreIpcHandlers';
 import {RAW_IPC_HANDLER_DESCRIPTORS} from '@electron/platform-ipc/rawIpcRegistration';
@@ -74,25 +74,12 @@ let documentsRuntimePromise: Promise<ILoadedDocumentsRuntime> | null = null;
 let loadedDocumentsRuntime: ILoadedDocumentsRuntime | null = null;
 let unsubscribePreloadRevisionBridge: (() => void) | null = null;
 
-type TDocumentRevisionChangedPayload = TFeatureEventMap<
-    typeof DOCUMENT_FILES_PLATFORM_FEATURE
->[typeof DOCUMENTS_EVENT_CHANNELS.documentRevisionChanged];
-
 function installPreloadDocumentRevisionBridge(context: IFeatureRegistrationContext) {
     if (unsubscribePreloadRevisionBridge || loadedDocumentsRuntime) {
         return;
     }
     unsubscribePreloadRevisionBridge = onDocumentRevisionChanged((event) => {
-        for (const window of BrowserWindow.getAllWindows?.() ?? []) {
-            if (window.isDestroyed() || window.webContents.isDestroyed()) {
-                continue;
-            }
-            try {
-                window.webContents.send(DOCUMENTS_EVENT_CHANNELS.documentRevisionChanged, event satisfies TDocumentRevisionChangedPayload);
-            } catch (error) {
-                featureRegistrationLogger.debug(`Failed to send document revision event: ${getErrorMessage(error)}`);
-            }
-        }
+        broadcastDocumentRevisionChanged(event);
         const reason = `Document revision changed: ${event.reason}`;
         if (context.isSubsystemLoaded?.('ocr')) {
             void import('@electron/features/ocr/public')

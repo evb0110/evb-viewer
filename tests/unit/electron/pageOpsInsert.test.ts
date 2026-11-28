@@ -6,7 +6,7 @@ import {tmpdir} from 'os';
 import {dirname, join} from 'path';
 import type * as NodeCrypto from 'node:crypto';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 
 const randomUuidMock = vi.hoisted(() => vi.fn(() => 'fixed-output-id'));
 const runNativeToolCommandMock = vi.hoisted(() => vi.fn());

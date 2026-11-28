@@ -47,7 +47,7 @@ const mocks = vi.hoisted(() => ({
     pruneStaleDjvuArtifactJobs: vi.fn(),
     getRecentFiles: vi.fn(),
     readDjvuPageText: vi.fn(),
-    safeSendToWindow: vi.fn(),
+    sendPlatformEvent: vi.fn(),
     senderSend: vi.fn(),
     hostResourceTier: 'high' as 'low' | 'medium' | 'high',
     embedBookmarksIntoPdfFile: null as
@@ -113,7 +113,7 @@ vi.mock('@electron/features/djvu/main/textSearch', () => ({
     detectDjvuHasText: mocks.detectDjvuHasText,
     readDjvuPageText: mocks.readDjvuPageText,
 }));
-vi.mock('@electron/features/djvu/main/safeSendToWindow', () => ({safeSendToWindow: mocks.safeSendToWindow}));
+vi.mock('@electron/utils/sendPlatformEvent', () => ({sendPlatformEvent: mocks.sendPlatformEvent}));
 vi.mock('@electron/resources/hostResourceProfile', () => ({
     getHostResourceProfileSnapshot: () => ({
         logicalCpus: 8,
@@ -1700,7 +1700,7 @@ describe('native DjVu open admission', async () => {
                 ...createIpcEvent(senderId),
                 senderId,
             };
-            mocks.safeSendToWindow.mockClear();
+            mocks.sendPlatformEvent.mockClear();
             startDurableDjvuOpenJob(
                 context as never,
                 requireJobId(`djvu-open-${senderId}-${requestId}`),
@@ -1709,7 +1709,7 @@ describe('native DjVu open admission', async () => {
                 (signal) => handleDjvuOpenForViewing(context as never, djvuPath as never, signal, false),
             );
             const completion = await vi.waitFor(() => {
-                const sent = mocks.safeSendToWindow.mock.calls.find(
+                const sent = mocks.sendPlatformEvent.mock.calls.find(
                     ([, channel]) => channel === DJVU_PLATFORM_FEATURE.eventChannels.onOpenComplete,
                 );
                 expect(sent).toBeDefined();

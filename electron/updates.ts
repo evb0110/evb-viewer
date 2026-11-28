@@ -1174,7 +1174,6 @@ export async function installDownloadedUpdate(requester: IUpdateRequester | null
     return {started: true};
 }
 
-// fallow-ignore-next-line unused-export
 export function deferDownloadedUpdate() {
     const candidateVersion = downloadedVersion ?? pendingVersion;
     if (!candidateVersion) {
@@ -1192,7 +1191,6 @@ export function deferDownloadedUpdate() {
     });
 }
 
-// fallow-ignore-next-line unused-export
 export async function skipUpdateVersion(version: string) {
     const normalized = normalizeVersion(version);
     if (!normalized) {
