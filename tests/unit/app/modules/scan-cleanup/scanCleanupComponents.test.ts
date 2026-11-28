@@ -4612,10 +4612,39 @@ describe('Scan cleanup components', () => {
             expect(caption?.dataset.processingStage).toBe('deskew');
             expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Straightening page');
             expect(caption?.querySelector('.preview-viewport-elapsed')?.textContent).toBe('0:00');
+            expect(caption?.querySelector('.preview-viewport-elapsed-slot .scan-cleanup-stable-width-sizer')?.textContent).toBe('88:88');
+            expect(
+                caption?.querySelector('.preview-viewport-stage-slot .scan-cleanup-stable-width-sizer')?.textContent?.length,
+            ).toBeGreaterThanOrEqual('Normalizing background'.length);
 
             await vi.advanceTimersByTimeAsync(5_000);
             await nextTick();
             expect(caption?.querySelector('.preview-viewport-elapsed')?.textContent).toBe('0:05');
+
+            // Keep the provisional notice separated in its own element while cleaning during detection.
+            activity.value = resolveScanCleanupActivity({
+                detection: {
+                    pending: true,
+                    progress: {
+                        stage: 'detecting',
+                        completedUnits: 1,
+                        totalUnits: 3,
+                        percent: 33,
+                        activeSubPageStage: 'background',
+                    },
+                    analyzedPages: 1,
+                    totalPages: 3,
+                    calibrating: false,
+                },
+                run: {
+                    waitingForDetection: true,
+                    starting: false,
+                    progress: null,
+                    committing: false,
+                },
+            });
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Normalizing background');
 
             activity.value = null;
             activityTimeline.value = {

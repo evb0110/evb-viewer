@@ -1285,4 +1285,166 @@ describe('browser Scan Cleanup workspace', () => {
         },
         scanCleanupUiTimeoutMs * 2,
     );
+
+    it(
+        'keeps the preview viewport status caption horizontally anchored across live sub-page stage changes',
+        async () => {
+            const sampleViewport = async (viewport: {width: number; height: number}) => {
+                const context = await lifecycle.browser.newContext({
+                    viewport: {
+                        width: 1440,
+                        height: 1000,
+                    },
+                });
+                const page = await context.newPage();
+                const problems = collectConsoleProblems(page);
+                try {
+                    await installProbe(page);
+                    await openWorkspace(page, await fixture());
+                    if (viewport.width !== 1440 || viewport.height !== 1000) {
+                        await page.setViewportSize(viewport);
+                    }
+                    await page.evaluate(() => {
+                        type TSample = {
+                            stage: string;
+                            label: string;
+                            hasNotice: boolean;
+                            spinnerCenterX: number | null;
+                            stageLeft: number | null;
+                            elapsedLeft: number | null;
+                            noticeLeft: number | null;
+                            noticeRight: number | null;
+                        };
+                        const samples: TSample[] = [];
+                        let lastKey = '';
+                        const record = () => {
+                            const caption = document.querySelector<HTMLElement>('.preview-viewport-caption.is-cleaning');
+                            if (!caption) {
+                                return;
+                            }
+                            const stageEl = caption.querySelector<HTMLElement>('.preview-viewport-stage');
+                            const spinnerEl = caption.querySelector<HTMLElement>('.preview-viewport-spinner');
+                            const elapsedEl = caption.querySelector<HTMLElement>('.preview-viewport-elapsed');
+                            const noticeEl = caption.querySelector<HTMLElement>('.preview-viewport-notice');
+                            const label = stageEl?.textContent?.trim() ?? '';
+                            const stage = caption.dataset.processingStage ?? '';
+                            if (!label || !spinnerEl || !stageEl) {
+                                return;
+                            }
+                            const spinnerRect = spinnerEl.getBoundingClientRect();
+                            const stageRect = stageEl.getBoundingClientRect();
+                            if (spinnerRect.width === 0 || stageRect.width === 0) {
+                                return;
+                            }
+                            const elapsedRect = elapsedEl ? elapsedEl.getBoundingClientRect() : null;
+                            const noticeRect = noticeEl ? noticeEl.getBoundingClientRect() : null;
+                            const key = `${stage}|${label}|${String(Boolean(noticeRect))}|${elapsedEl?.textContent?.trim() ?? ''}`;
+                            if (key === lastKey) {
+                                return;
+                            }
+                            lastKey = key;
+                            samples.push({
+                                stage,
+                                label,
+                                hasNotice: Boolean(noticeRect && noticeRect.width > 0),
+                                // Rotating the spinner changes its AABB width by ~2.9 px,
+                                // while its center stays fixed when the caption is anchored.
+                                spinnerCenterX: (spinnerRect.left + spinnerRect.right) / 2,
+                                stageLeft: stageRect.left,
+                                elapsedLeft: elapsedRect && elapsedRect.width > 0 ? elapsedRect.left : null,
+                                noticeLeft: noticeRect && noticeRect.width > 0 ? noticeRect.left : null,
+                                noticeRight: noticeRect && noticeRect.width > 0 ? noticeRect.right : null,
+                            });
+                        };
+                        const observer = new MutationObserver(record);
+                        observer.observe(document.body, {
+                            subtree: true,
+                            childList: true,
+                            characterData: true,
+                            attributes: true,
+                            attributeFilter: ['class', 'data-processing-stage', 'data-canvas-notice'],
+                        });
+                        Reflect.set(window, '__viewportCaptionSamples', samples);
+                        Reflect.set(window, '__viewportCaptionObserver', observer);
+                        record();
+                    });
+
+                    const tabCount = await page.locator('.tab[data-tab-id]').count();
+                    const cleanUp = page.locator('.scan-cleanup-toolbar button').filter({hasText: /^Clean up/u});
+                    await expect.poll(() => cleanUp.isEnabled(), {timeout: 30_000}).toBe(true);
+                    await cleanUp.click();
+                    await expect.poll(() => page.locator('.tab[data-tab-id]').count(), {timeout: 90_000}).toBe(tabCount + 1);
+                    await settleActiveOpen(page);
+
+                    const samples = await page.evaluate(() => {
+                        const observer = Reflect.get(window, '__viewportCaptionObserver') as MutationObserver | undefined;
+                        observer?.disconnect();
+                        return (Reflect.get(window, '__viewportCaptionSamples') ?? []) as Array<{
+                            stage: string;
+                            label: string;
+                            hasNotice: boolean;
+                            spinnerCenterX: number | null;
+                            stageLeft: number | null;
+                            elapsedLeft: number | null;
+                            noticeLeft: number | null;
+                            noticeRight: number | null;
+                        }>;
+                    });
+                    expect(problems).toEqual([]);
+                    return samples;
+                } finally {
+                    await context.close();
+                }
+            };
+
+            const range = (values: number[]) => Math.max(...values) - Math.min(...values);
+            for (const viewport of [
+                {
+                    width: 1440,
+                    height: 1000,
+                },
+                {
+                    width: 900,
+                    height: 700,
+                },
+            ]) {
+                const samples = await sampleViewport(viewport);
+                const distinctLabels = new Set(samples.map((sample) => sample.label));
+                expect(
+                    distinctLabels.size,
+                    `expected multiple live stage labels at ${String(viewport.width)}x${String(viewport.height)}, got ${JSON.stringify([...distinctLabels])}`,
+                ).toBeGreaterThanOrEqual(2);
+
+                const spinnerCenters = samples.map((sample) => sample.spinnerCenterX).filter((value): value is number => value !== null);
+                const stageLefts = samples.map((sample) => sample.stageLeft).filter((value): value is number => value !== null);
+                const elapsedLefts = samples.map((sample) => sample.elapsedLeft).filter((value): value is number => value !== null);
+                expect(
+                    range(spinnerCenters),
+                    `spinner jumped horizontally at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(samples)}`,
+                ).toBeLessThanOrEqual(1);
+                expect(
+                    range(stageLefts),
+                    `stage label start jumped horizontally at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(samples)}`,
+                ).toBeLessThanOrEqual(1);
+                if (elapsedLefts.length >= 2) {
+                    expect(
+                        range(elapsedLefts),
+                        `elapsed clock jumped horizontally at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(samples)}`,
+                    ).toBeLessThanOrEqual(1);
+                }
+                const noticeSamples = samples.filter((sample) => sample.noticeLeft !== null && sample.noticeRight !== null);
+                if (noticeSamples.length >= 2) {
+                    expect(
+                        range(noticeSamples.map((sample) => sample.noticeLeft!)),
+                        `provisional notice left edge jumped at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(noticeSamples)}`,
+                    ).toBeLessThanOrEqual(1);
+                    expect(
+                        range(noticeSamples.map((sample) => sample.noticeRight!)),
+                        `provisional notice right edge jumped at ${String(viewport.width)}x${String(viewport.height)}: ${JSON.stringify(noticeSamples)}`,
+                    ).toBeLessThanOrEqual(1);
+                }
+            }
+        },
+        scanCleanupUiTimeoutMs * 2,
+    );
 });
