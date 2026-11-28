@@ -1,5 +1,18 @@
-import {clampRgbChannel} from '@app/modules/pdf-viewer/engine/text-markup-color/clampRgbChannel';
-import type {IRgbColor} from '@app/modules/pdf-viewer/engine/text-markup-color/rgbColor';
+import {clamp} from 'es-toolkit/math';
+
+export interface IRgbColor {
+    b: number;
+    g: number;
+    r: number;
+}
+
+function clampRgbChannel(value: number) {
+    return clamp(Math.round(value), 0, 255);
+}
+
+export function rgbToHex(color: IRgbColor) {
+    return `#${[color.r, color.g, color.b].map((channel) => clampRgbChannel(channel).toString(16).padStart(2, '0')).join('')}`;
+}
 
 export function parseCssRgbColor(value: string | null | undefined): IRgbColor | null {
     if (!value) {

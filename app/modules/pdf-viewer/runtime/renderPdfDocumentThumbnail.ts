@@ -2,7 +2,7 @@ import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/pdf-hidden-annotations/toPdfjsHiddenAnnotationIds';
+import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfjsHiddenAnnotationIds';
 import type {
     IWorkspaceSurfaceBudgetController,
     IDocumentPageRenderRequest,

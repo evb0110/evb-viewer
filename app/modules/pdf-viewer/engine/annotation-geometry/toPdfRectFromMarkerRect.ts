@@ -1,8 +1,7 @@
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
+import {type TPageRotation, normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {getPageRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/getPageRectBounds';
 import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizePageRotation';
 import {toPdfPointInPageBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/toPdfPointFromMarkerPoint';
 
 export function toPdfRectFromMarkerRect(

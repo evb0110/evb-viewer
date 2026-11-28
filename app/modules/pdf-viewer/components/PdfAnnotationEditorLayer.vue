@@ -170,7 +170,7 @@ import {isReleasedMouseCapture} from '@app/modules/pdf-viewer/annotations/editor
 import {rectForMovableEntity, useAnnotationPointerGesture} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
 import {useAnnotationKeyboardCommands} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
 import type {IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool} from '@app/types/annotations';
-import {isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isShapeTool';
+import {isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {BrowserLogger} from '@app/utils/browserLogger';
 
 const {pageIndex} = defineProps<{pageIndex: number}>();

@@ -1,5 +1,5 @@
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/clamp01';
+import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {toCanonicalTextMarkupGeometry} from '@app/modules/pdf-viewer/engine/annotation-geometry/canonicalTextMarkupGeometry';
 import type {
     ITextLineBox,

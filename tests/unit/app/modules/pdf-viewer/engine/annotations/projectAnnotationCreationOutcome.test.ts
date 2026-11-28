@@ -3,8 +3,8 @@ import {
     getAnnotationCreationExpectedOutcome,
     type TAnnotationCreationFailureReason,
     type TAnnotationCreationOutcome,
-} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
-import {projectAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/projectAnnotationCreationOutcome';
+    projectAnnotationCreationOutcome,
+} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 
 const CANCELLED_REASON = 'The document changed before the annotation was created.';
 

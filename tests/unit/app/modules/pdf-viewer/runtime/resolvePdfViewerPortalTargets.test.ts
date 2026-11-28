@@ -1,6 +1,6 @@
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {describe, expect, it} from 'vitest';
-import {resolvePdfViewerPortalTargets} from '@app/modules/pdf-viewer/runtime/portal/resolvePdfViewerPortalTargets';
+import {resolvePdfViewerPortalTargets} from '@app/modules/pdf-viewer/runtime/resolvePdfViewerPortalTargets';
 
 function toElement<T extends object>(value: T) {
     return value as HTMLElement;

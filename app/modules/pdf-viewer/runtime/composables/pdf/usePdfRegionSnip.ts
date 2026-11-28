@@ -12,9 +12,11 @@ import {
     createKeyboardSelection as createKeyboardSelectionInBounds,
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
 } from '@app/modules/document-viewer/public';
-import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdf-region-drag/snipPointerPayload';
-import {createSelectionPointerDragHandlers} from '@app/modules/pdf-viewer/engine/pdf-region-drag/createSelectionPointerDragHandlers';
-import {createSelectionRectFromPointerDrag} from '@app/modules/pdf-viewer/engine/pdf-region-drag/createSelectionRectFromPointerDrag';
+import {
+    type ISnipPointerPayload,
+    createSelectionPointerDragHandlers,
+    createSelectionRectFromPointerDrag,
+} from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
 import {
     capturePdfRegionAsPngBlob,
     freezePdfRegionCapture,

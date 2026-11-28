@@ -1,4 +1,4 @@
-import type {IPoint2D} from '@app/types/point2D';
+import type {IPoint2D} from '@contracts/geometry';
 import type {IImagePlacementRectPx} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
 
 function toRadians(degrees: number) {

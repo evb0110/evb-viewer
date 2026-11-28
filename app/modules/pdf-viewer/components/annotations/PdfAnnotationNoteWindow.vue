@@ -80,16 +80,16 @@ import {useEventListener, useResizeObserver} from '@vueuse/core';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
 import type {IAnnotationNotePosition} from '@app/types/annotationNoteWindow';
 import {NOTE_WINDOW} from '@app/constants/pdfLayout';
-import type {IAnnotationNoteWindowBounds} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/annotationNoteWindowBounds';
-import {clampAnnotationNoteWindowPosition} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/clampAnnotationNoteWindowPosition';
-import {clampAnnotationNoteWindowSize} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/clampAnnotationNoteWindowSize';
 import {
+    type IAnnotationNoteWindowBounds,
+    clampAnnotationNoteWindowPosition,
+    clampAnnotationNoteWindowSize,
     captureAnnotationNoteWindowPageAnchor,
     isAnnotationNoteWindowPageVisible,
     resolveAnnotationNoteWindowClipPath,
     resolveAnnotationNoteWindowPagePosition,
     type IAnnotationNoteWindowPageAnchor,
-} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/annotationNoteWindowPageAnchor';
+} from '@app/modules/pdf-viewer/engine/annotationNoteWindowBounds';
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
 import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
 

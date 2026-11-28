@@ -1,7 +1,7 @@
-import type {IBackendAnnotationMutation} from '@app/modules/pdf-viewer/engine/annotations/persistence/backendAnnotationMutation';
+import type {IBackendAnnotationMutation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
 import type {IAnnotationMutationStep, ISerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import {SERIALIZATION_MUTATION_ORDER} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-export type {IBackendAnnotationMutation} from '@app/modules/pdf-viewer/engine/annotations/persistence/backendAnnotationMutation';
+export type {IBackendAnnotationMutation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
 
 export const ANNOTATION_PERSISTENCE_BACKENDS = ['native-append'] as const;
 

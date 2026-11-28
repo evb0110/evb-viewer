@@ -12,11 +12,10 @@ import {
     type AnnotationEntity,
     type ITextBoxEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizePageRotation';
+import {normalizePageRotation, type TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {toPdfRectFromMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/toPdfRectFromMarkerRect';
 import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
-import {parseCssRgbColor} from '@app/modules/pdf-viewer/engine/text-markup-color/parseCssRgbColor';
+import {parseCssRgbColor} from '@app/modules/pdf-viewer/engine/textMarkupColor';
 import type {ISerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
 import {formatPdfJsAnnotationRef, parsePdfAnnotationRef, normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';

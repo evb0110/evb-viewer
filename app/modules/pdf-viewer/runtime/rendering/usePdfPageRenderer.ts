@@ -16,8 +16,7 @@ import type {IPdfPage, IPdfAnnotation} from '@app/modules/pdf-viewer/engine/pdf-
 import type {IAcceptedNativeTextBox} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import {usePdfRendererSearchController} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchController';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/findPdfPageContainer';
-import {pdfViewerDomSelectors} from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/pdfViewerDomSelectors';
+import {findPdfPageContainer, pdfViewerDomSelectors} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {
     isRenderCancellation,
     usePdfRendererTextLayerController,

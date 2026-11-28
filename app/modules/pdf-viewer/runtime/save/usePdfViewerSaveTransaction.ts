@@ -19,7 +19,7 @@ import {
     mapPdfAnnotationParseEntity,
     mapPdfAnnotationParseForeign,
 } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
-import {isPdfDocumentUsable} from '@app/utils/isPdfDocumentUsable';
+import {isPdfDocumentOperational} from '@app/services/pdfjs/isPdfDocumentOperational';
 import {measureOperationPhase} from '@contracts/measureOperationPhase';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
@@ -166,7 +166,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
             if (options.pdfDocument && (!capturedTarget.pdfDocument || getPdfDocument() !== capturedTarget.pdfDocument)) {
                 throw staleTargetError('PDF document changed after the save frontier was captured');
             }
-            if (capturedTarget.pdfDocument && !isPdfDocumentUsable(capturedTarget.pdfDocument)) {
+            if (capturedTarget.pdfDocument && !isPdfDocumentOperational(capturedTarget.pdfDocument)) {
                 throw staleTargetError('Captured PDF document is no longer usable');
             }
             if (options.documentRevisionToken && options.documentRevisionToken.value !== capturedTarget.documentRevisionToken) {

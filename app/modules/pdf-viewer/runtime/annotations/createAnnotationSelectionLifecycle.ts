@@ -1,6 +1,6 @@
 import type {TAnnotationTool, TMarkupSubtype} from '@app/types/annotations';
 import type {IAnnotationTextSelectionSnapshot} from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
-import type {TAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
+import type {TAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 
 export interface IAnnotationMarkupStyle {
     color: string | null;

@@ -265,8 +265,7 @@
 import type {IAnnotationSettings, IAnnotationPropertyUpdate, TAnnotationTool} from '@app/types/annotations';
 import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
 import {ANNOTATION_PROPERTY_RANGES} from '@app/constants/annotationDefaults';
-import {isAuthoringAnnotationTool} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isAuthoringAnnotationTool';
-import {isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isShapeTool';
+import {isAuthoringAnnotationTool, isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {isReadOnlyAnnotation, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 type TDrawStyle = 'pen' | 'pencil' | 'marker';

@@ -278,7 +278,7 @@ import {
     matchesCommentQuery,
     splitByQueryMatches,
 } from '@app/utils/pdfAnnotationComments';
-import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isNoteEligibleComment';
+import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {annotationKindLabelFromSubtype, isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 

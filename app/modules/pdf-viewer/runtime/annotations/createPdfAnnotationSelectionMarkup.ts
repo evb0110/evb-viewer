@@ -1,5 +1,5 @@
 import type {TAnnotationTool, TMarkupSubtype} from '@app/types/annotations';
-import type {TAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
+import type {TAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import type {IHighlightPageGeometry} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
 import type {IAnnotationMarkupStyle} from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
 import type {TSelectionGeometryResolution} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';

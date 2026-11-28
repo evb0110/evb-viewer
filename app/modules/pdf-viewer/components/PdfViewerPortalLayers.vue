@@ -19,7 +19,7 @@
 import {useMutationObserver} from '@vueuse/core';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import PdfLinkOverlayLayer from '@app/modules/pdf-viewer/components/annotations/PdfLinkOverlayLayer.vue';
-import {resolvePdfViewerPortalTargets} from '@app/modules/pdf-viewer/runtime/portal/resolvePdfViewerPortalTargets';
+import {resolvePdfViewerPortalTargets} from '@app/modules/pdf-viewer/runtime/resolvePdfViewerPortalTargets';
 import type {ILinkAnnotation} from '@app/types/annotations';
 
 interface IProps {

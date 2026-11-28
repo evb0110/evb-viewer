@@ -9,7 +9,7 @@ import {runCoordinatedPdfPageOperation} from '@app/modules/pdf-viewer/engine/pdf
 import {getShellCapability} from '@app/utils/getShellCapability';
 import {normalizeAllowedExternalUrl} from '@contracts/externalUrl';
 import type {ILinkAnnotation} from '@app/types/annotations';
-import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizePageRotation';
+import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {toMarkerRectFromPdfRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
 
 interface IAnnotationLayerRenderOptions {

@@ -1,14 +1,14 @@
 import {describe, expect, it} from 'vitest';
 import {NOTE_WINDOW} from '@app/constants/pdfLayout';
-import type {IAnnotationNoteWindowBounds} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/annotationNoteWindowBounds';
-import {clampAnnotationNoteWindowPosition} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/clampAnnotationNoteWindowPosition';
-import {clampAnnotationNoteWindowSize} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/clampAnnotationNoteWindowSize';
 import {
+    type IAnnotationNoteWindowBounds,
+    clampAnnotationNoteWindowPosition,
+    clampAnnotationNoteWindowSize,
     captureAnnotationNoteWindowPageAnchor,
     isAnnotationNoteWindowPageVisible,
     resolveAnnotationNoteWindowClipPath,
     resolveAnnotationNoteWindowPagePosition,
-} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/annotationNoteWindowPageAnchor';
+} from '@app/modules/pdf-viewer/engine/annotationNoteWindowBounds';
 
 const PDF_VIEWER_BOUNDS: IAnnotationNoteWindowBounds = {
     left: 40,

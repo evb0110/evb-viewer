@@ -27,14 +27,14 @@ import {setupPagePlaceholderSizes} from '@app/modules/pdf-viewer/engine/pdf-page
 import {getViewportVisibility} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
 import {resolvePdfProtectedVisibleRange} from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
 import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import {createPdfPageSlotRegistry} from '@app/modules/pdf-viewer/runtime/page-slots/pdfPageSlotRegistry';
+import {createDocumentPageSlotRegistry as createPdfPageSlotRegistry} from '@app/modules/document-viewer/public';
 import {resolvePdfRasterResidencyPlan} from '@app/modules/pdf-viewer/runtime/rendering/resolvePdfRasterResidencyPlan';
 import type {IRenderVisiblePagesOptions} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import {usePdfScale} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
 import {usePdfScroll} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
 import {usePdfSkeletonInsets} from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import {usePdfViewerReloadTransition} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerReloadTransition';
-import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/pdf-viewer-metrics/summarizeViewerMetrics';
+import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
 import {usePdfViewportViewModel} from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
 import {usePdfOpenVirtualSurfaceGeometry} from '@app/modules/pdf-viewer/runtime/viewport/usePdfOpenVirtualSurfaceGeometry';
 import {usePdfSinglePageNavigationController} from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
@@ -43,8 +43,8 @@ import {createPdfOpenSurfaceViewportCallbacks} from '@app/modules/pdf-viewer/run
 import {getRequestAnchor} from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
 import {rotateAnnotationPoint} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import {resolvePdfPreparedOpeningFitScale} from '@app/modules/pdf-viewer/runtime/lifecycle/resolvePdfPreparedOpeningFitScale';
-import {resolveCustomReloadZoomMultiplier} from '@app/modules/pdf-viewer/runtime/reload-zoom/resolveCustomReloadZoomMultiplier';
-import {resolvePdfFlingBackdrop} from '@app/modules/pdf-viewer/engine/pdf-page-layout/resolvePdfFlingBackdrop';
+import {resolveCustomReloadZoomMultiplier} from '@app/modules/pdf-viewer/runtime/resolveCustomReloadZoomMultiplier';
+import {resolvePdfFlingBackdrop} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import type {IPdfDocumentTransition, TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type {IPdfReloadAdmission, TPdfReloadOutcome} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
 export interface IPdfViewportDemand {

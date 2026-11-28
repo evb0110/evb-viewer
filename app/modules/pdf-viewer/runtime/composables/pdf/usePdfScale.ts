@@ -13,7 +13,7 @@ import {
     resolvePdfFitWidthRowWidths,
     DOCUMENT_PAGE_GUTTER_PX,
 } from '@app/modules/document-viewer/public';
-import {resolveDocumentBaseMetric} from '@app/modules/pdf-viewer/engine/pdf-page-layout/resolveDocumentBaseMetric';
+import {resolveDocumentBaseMetric} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import {clampPdfFitScale, resolvePdfZoomScale} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
 
 interface IFitScalePageOptions {

@@ -86,7 +86,7 @@ import PdfViewerPortalLayers from '@app/modules/pdf-viewer/components/PdfViewerP
 import PdfViewerViewport from '@app/modules/pdf-viewer/components/PdfViewerViewport.vue';
 import PdfRegionSnipOverlay from '@app/modules/pdf-viewer/components/PdfRegionSnipOverlay.vue';
 import PdfCropOverlay from '@app/modules/pdf-viewer/components/PdfCropOverlay.vue';
-import {PdfInitialSurfacePlaceholder} from '@app/modules/pdf-viewer/public/component-exports/pdfInitialSurfacePlaceholder';
+import PdfInitialSurfacePlaceholder from '@app/modules/pdf-viewer/components/PdfInitialSurfacePlaceholder.vue';
 import {buildPdfInitialSurfacePlaceholderStyle} from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/buildPdfInitialSurfacePlaceholderStyle';
 import {buildPdfCommittedOpenPageShellStyle} from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/buildPdfCommittedOpenPageShellStyle';
 import {shouldApplyPdfOpeningPageFrame} from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/shouldApplyPdfOpeningPageFrame';

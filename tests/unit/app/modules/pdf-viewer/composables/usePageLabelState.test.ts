@@ -6,7 +6,7 @@ import {effectScope, nextTick, ref} from 'vue';
 import type {Ref} from 'vue';
 import {usePageLabelState} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
 import {recordPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/engine/page-labels/resolveVisiblePageLabelsDuringMetadataRefresh';
+import {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/engine/resolveVisiblePageLabelsDuringMetadataRefresh';
 import type {IPdfPageLabelRange} from '@app/types/pdfContracts';
 import {PAGE_LABEL_DENSE_READ_MAX_PAGES} from '@app/modules/document-viewer/pageLabels';
 import {cast} from '@tests/helpers/cast';

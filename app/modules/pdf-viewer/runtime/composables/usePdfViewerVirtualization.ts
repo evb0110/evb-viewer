@@ -16,12 +16,14 @@ import {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     createAnchorPageWindow,
 } from '@app/modules/document-viewer/public';
-import {getLeadingSpacerHeightForPage} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getLeadingSpacerHeightForPage';
-import {getInterSegmentSpacerHeight} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getInterSegmentSpacerHeight';
-import {getPageRowBounds} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getPageRowBounds';
-import {getTrailingSpacerHeightForPage} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getTrailingSpacerHeightForPage';
-import {getPageHeight} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getPageHeight';
-import {getPageTop} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getPageTop';
+import {
+    getLeadingSpacerHeightForPage,
+    getInterSegmentSpacerHeight,
+    getPageRowBounds,
+    getTrailingSpacerHeightForPage,
+    getPageHeight,
+    getPageTop,
+} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import {buildPdfPageScaleStyle, createPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 

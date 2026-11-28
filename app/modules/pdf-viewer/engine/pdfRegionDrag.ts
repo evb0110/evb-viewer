@@ -1,7 +1,33 @@
-import type {IClientPoint} from '@app/modules/document-viewer/public';
-import {hasActiveSelectionDrag} from '@app/modules/pdf-viewer/engine/pdf-region-drag/hasActiveSelectionDrag';
-import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdf-region-drag/snipPointerPayload';
-import {toClientPoint} from '@app/modules/pdf-viewer/engine/pdf-region-drag/toClientPoint';
+import type {IClientPoint, IClientRect, IOverlayRect} from '@app/modules/document-viewer/public';
+import {clampClientPointToRect, normalizeClientRect, toLocalRect} from '@app/modules/document-viewer/public';
+
+export interface ISnipPointerPayload {
+    clientX: number;
+    clientY: number;
+    overlayRect: IOverlayRect;
+}
+
+function toClientPoint(payload: IClientPoint): IClientPoint {
+    return {
+        clientX: payload.clientX,
+        clientY: payload.clientY,
+    };
+}
+
+function hasActiveSelectionDrag(state: string, startPoint: IClientPoint | null): startPoint is IClientPoint {
+    return state === 'selecting' && startPoint !== null;
+}
+
+export function createSelectionRectFromPointerDrag(payload: ISnipPointerPayload, startPoint: IClientPoint, clampRect?: IClientRect) {
+    const start = clampRect ? clampClientPointToRect(startPoint, clampRect) : startPoint;
+    const end = clampRect ? clampClientPointToRect(payload, clampRect) : payload;
+    const clientRect = normalizeClientRect(start.clientX, start.clientY, end.clientX, end.clientY);
+
+    return {
+        clientRect,
+        localRect: toLocalRect(clientRect, payload.overlayRect),
+    };
+}
 
 interface ISelectionPointerDragHandlersOptions {
     getState: () => string;

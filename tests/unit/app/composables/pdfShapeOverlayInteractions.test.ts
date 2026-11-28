@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import {describe, expect, it} from 'vitest';
-import {hasPointerMovedPastThreshold} from '@app/modules/pdf-viewer/engine/pdf-shape-overlay-interactions/hasPointerMovedPastThreshold';
+import {hasPointerMovedPastThreshold} from '@app/modules/pdf-viewer/engine/hasPointerMovedPastThreshold';
 
 describe('pdfShapeOverlayInteractions', () => {
     it('uses pixel movement when deciding whether a drag should start', () => {
