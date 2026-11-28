@@ -616,6 +616,9 @@ const documentViewContextKey: InjectionKey<TDocumentViewContext> = Symbol('docum
 export type TDocumentViewDetach = (tabId: string, open: (workspace: IWorkspaceExpose) => Promise<boolean>) => Promise<void>;
 export const documentViewDetachKey: InjectionKey<TDocumentViewDetach> = Symbol('documentViewDetach');
 
+/** Whether a tab is staged behind its pane's shown tab, to be shown once its open presents. */
+export const documentViewStagedKey: InjectionKey<(tabId: string) => boolean> = Symbol('documentViewStaged');
+
 export const provideDocumentViewContext = (context: TDocumentViewContext) => {
     provide(documentViewContextKey, context);
 };

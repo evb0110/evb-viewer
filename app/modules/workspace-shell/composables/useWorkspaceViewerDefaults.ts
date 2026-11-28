@@ -6,6 +6,8 @@ import type {ISettingsData, TPdfViewMode, TPdfViewRotation, TPdfZoomState} from 
 import type {IAnnotationSettings} from '@app/types/annotations';
 import type {IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
 import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
+import {DOCUMENT_PAGE_GUTTER_PX, getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
+import type {TPageNumber} from '@contracts/pageNumbers';
 
 type TSavedView = Pick<IWorkspaceCheckpointTab, 'zoom' | 'zoomMode' | 'continuousScroll' | 'viewMode' | 'viewRotation'>;
 
@@ -160,6 +162,47 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
         handleActualSize: () => zoomAsReader(1),
         setCustomZoomFromDisplay,
         applyView,
+        /**
+         * The fit that shows the whole opening row, a page or a spread under
+         * the default view mode, in a viewport of that size, when the
+         * reader's default zoom is a fit; a default percentage stays theirs
+         * (null). `pageSize` gives each page's size (null while a page is not
+         * measured, which also yields null). Fit-height shows the row whole
+         * when its scale, set by the row's tallest page, does not exceed
+         * fit-width's, set by its pages' widths, with the gutters the viewer
+         * fits with. An unknown opening fits the height, as a portrait page needs.
+         */
+        resolveWholePageFit: (
+            opening: {
+                pageNumber: TPageNumber;
+                pageCount: number;
+                pageSize: (pageNumber: number) => {width: number; height: number} | null;
+            } | null,
+            viewport: {width: number; height: number} | null,
+        ): 'fit-width' | 'fit-height' | null => {
+            const preset = options.appSettings.value.defaultZoomPreset;
+            if (preset !== 'fit-width' && preset !== 'fit-height') {
+                return null;
+            }
+            if (!opening || !viewport) {
+                return 'fit-height';
+            }
+            const row = getPageRowBoundsForViewMode({
+                pageNumber: opening.pageNumber,
+                viewMode: options.appSettings.value.defaultViewMode,
+                totalPages: opening.pageCount,
+            });
+            const pages = Array.from({length: row.end - row.start + 1}, (_, index) => opening.pageSize(row.start + index));
+            if (pages.some((page) => !page)) {
+                return null;
+            }
+            const sizes = pages.filter((page) => page !== null);
+            const rowWidth = sizes.reduce((width, page) => width + page.width, 0);
+            const rowHeight = Math.max(...sizes.map((page) => page.height));
+            const fitHeightScale = (viewport.height - DOCUMENT_PAGE_GUTTER_PX * 2) / rowHeight;
+            const fitWidthScale = (viewport.width - DOCUMENT_PAGE_GUTTER_PX * (sizes.length + 1)) / rowWidth;
+            return fitHeightScale <= fitWidthScale ? 'fit-height' : 'fit-width';
+        },
         /**
          * Applies a seed to its current source or an empty view; otherwise
          * keeps it for the source's activation (null: whichever comes next).

@@ -86,6 +86,7 @@
                 <!-- The document chassis stays laid out while Start covers it, so an
             open presents its first frame at the final geometry. -->
                 <div
+                    ref="viewerHost"
                     class="workspace-viewer-host"
                     :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
                 >
@@ -174,7 +175,8 @@ import WorkspaceToolbarHost from '@app/modules/workspace-shell/components/layout
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
 import {runDetached} from '@app/utils/asyncGuard';
 import {useDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
-import {createDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
+import {createDocumentViewContext, documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
+import {requirePageNumber} from '@contracts/pageNumbers';
 import {useWorkspacePresentation} from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
 import {useWorkspaceHostTeleportAvailability} from '@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability';
 import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
@@ -382,11 +384,37 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     readAgentResource,
 });
 const workspaceToolbarSnapshot = computed(workspaceExpose.getToolbarSnapshot);
+const isTabStaged = inject(documentViewStagedKey, () => false);
+const viewerHost = useTemplateRef<HTMLElement>('viewerHost');
+function readViewerViewport() {
+    const viewport = viewerHost.value?.getBoundingClientRect();
+    return viewport && viewport.width > 0 && viewport.height > 0 ? viewport : null;
+}
 const documentLifecycle = useWorkspaceDocumentLifecycle({
     documentSession,
     documentView,
     openSurface: documentOpenSurface,
     isShown: () => isActive || isRenderActive,
+    isStaged: () => isTabStaged(tabId),
+    resolveWholePageFit: (shape) =>
+        context.viewerDefaults.resolveWholePageFit(shape && {...shape, pageSize: () => shape}, readViewerViewport()),
+    measuredWholePageFit: () => {
+        const viewer = context.view.pdfViewerRef.value;
+        const pageCount = context.view.totalPages.value;
+        if (!viewer?.pageMetrics || viewer.pageMetricsVersion === undefined || pageCount < 1) {
+            return null;
+        }
+        const metrics = viewer.pageMetrics;
+        const pageSize = (pageNumber: number) => {
+            const metric = metrics[pageNumber - 1];
+            if (metric && metric.width > 0 && metric.height > 0) {
+                return metric;
+            }
+            void viewer.ensurePageMetricsInRange?.(pageNumber, pageNumber);
+            return null;
+        };
+        return context.viewerDefaults.resolveWholePageFit({pageNumber: requirePageNumber(1), pageCount, pageSize}, readViewerViewport());
+    },
     isDjvuMode: file.isDjvuMode,
     documentOpenSettled: presentation.documentOpenSettled,
     readOpenFailure: workspaceExpose.getOpenFailure,

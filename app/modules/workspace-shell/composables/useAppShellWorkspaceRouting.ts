@@ -6,7 +6,7 @@ import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 import {readPdfPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import {reportStartupFirstView} from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
 import type {IEditorPaneState} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
+import type {ICreateTabOptions, ITab, ITabPlacement} from '@app/types/tabs';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {TWindowTabsAction} from '@contracts/windowTabs';
@@ -25,7 +25,7 @@ interface IUseAppShellWorkspaceRoutingOptions {
     activeTabId: Ref<string | null>;
     documentSessions: TWorkspaceDocumentSessions;
     tabLifecycleById: Readonly<Ref<Record<string, ITabLifecycleState>>>;
-    createTab: (options: {paneId?: string | null; activate?: boolean}) => ITab;
+    createTab: (options: ICreateTabOptions) => ITab;
     getTabById: (tabId: string | null | undefined) => ITab | null;
     removeTabFromState: (tabId: string) => void;
     resolveTabForAction: (tabId: string | undefined) => {
@@ -237,14 +237,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
 
     // The new tab shows its own opening, as an open in the current tab does.
     // A document that does not open takes its tab with it and says why.
-    async function handleOpenInNewTab(
-        target: TWorkspaceOpenDocumentTarget,
-        paneId?: string,
-        placement: {
-            activate: boolean;
-            signal?: AbortSignal;
-        } = {activate: true},
-    ) {
+    async function handleOpenInNewTab(target: TWorkspaceOpenDocumentTarget, paneId?: string, placement: ITabPlacement = {activate: true}) {
         if (placement.signal?.aborted) {
             return false;
         }

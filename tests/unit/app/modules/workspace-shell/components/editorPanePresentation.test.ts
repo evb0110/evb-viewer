@@ -174,6 +174,27 @@ describe('editor pane presentation', () => {
         expect(readHost(host, 'tab-idle').style.display).toBe('none');
     });
 
+    it('lays out a staged tab behind the shown one, inert to input until it is shown', async () => {
+        const {host} = await mountEditorPane({
+            activeTabId: 'tab-shown',
+            tabIds: ['tab-shown', 'tab-staged'],
+            tabLifecycleById: {
+                'tab-staged': {
+                    tabId: 'tab-staged',
+                    temperature: 'hot',
+                    viewerResidency: 'active',
+                    isReclaimCandidate: false,
+                    shouldMountHost: true,
+                },
+            },
+        });
+
+        const staged = readHost(host, 'tab-staged');
+        expect(staged.style.display).not.toBe('none');
+        expect(staged.hasAttribute('inert')).toBe(true);
+        expect(readHost(host, 'tab-shown').hasAttribute('inert')).toBe(false);
+    });
+
     it('drops released hosts and zen-hidden tabs from the pane', async () => {
         const {host} = await mountEditorPane({
             activeTabId: 'tab-new',

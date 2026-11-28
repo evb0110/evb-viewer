@@ -13,12 +13,13 @@ import {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {admitOpenedDocument, didPresent, type TDocumentOpenOutcome, type TWorkspaceOpenFinish} from '@app/types/documentOpenOutcome';
 import {useRecentFiles} from '@app/composables/useRecentFiles';
-import {rememberReadingView, seedOpeningPreflight} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import {rememberReadingView, seedOpeningPreflight, seedOpeningView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import {
     beginOpenSurfaceWithPageShape,
     readPdfPageShape,
 } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {IDocumentDirectOpenOptions} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import type {IPdfOpeningGeometry} from '@contracts/electronApiDocuments';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -27,6 +28,12 @@ interface IUseWorkspaceDocumentLifecycleOptions {
     documentView: IWorkspaceDocumentView;
     openSurface: IDocumentOpenSurfaceSession;
     isShown: () => boolean;
+    /** The tab is staged behind its pane's shown tab, which it replaces once its open presents. */
+    isStaged: () => boolean;
+    /** The fit that shows the whole opening row of pages of this shape here, or null to keep the reader's default. */
+    resolveWholePageFit: (shape: IPdfOpeningGeometry | null) => 'fit-width' | 'fit-height' | null;
+    /** The same fit for the opening row the renderer measured, null until it is measured. */
+    measuredWholePageFit: () => 'fit-width' | 'fit-height' | null;
     isDjvuMode: TReadableRef<boolean>;
     /** The first page is on screen, or the document failed. */
     documentOpenSettled: TReadableRef<boolean>;
@@ -114,10 +121,14 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
             }
         }
         const hadDocument = identityHasDocument(snapshot.value.identity);
+        // A generated document staged behind the page that made it is shown
+        // only once its first page is painted, and opens whole.
+        const staged = request.kind === 'open' && request.acceptDocumentWithoutVisual === true && options.isStaged();
         const path = request.target?.originalPath ?? null;
         const shapeSource = request.pageShapeSource === undefined ? path : request.pageShapeSource;
         const pageShape = request.pageShape?.path === shapeSource ? request.pageShape : readPdfPageShape(shapeSource);
         let transactionId = null as string | null;
+        let stopMeasuredFit = () => {};
         let finish: TWorkspaceOpenFinish = {status: 'cancelled'};
         try {
             finish = await session.runOpen(
@@ -127,6 +138,36 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                 },
                 async (shape, id) => {
                     transactionId = id;
+                    let fit = staged ? options.resolveWholePageFit(shape) : null;
+                    const seedFit = (zoomMode: 'fit-width' | 'fit-height') =>
+                        seedOpeningView(
+                            session,
+                            {
+                                currentPage: null,
+                                zoom: null,
+                                zoomMode,
+                                continuousScroll: null,
+                                viewMode: null,
+                                viewRotation: null,
+                            },
+                            request.pageShapeSource ?? null,
+                        );
+                    if (fit) {
+                        seedFit(fit);
+                        // The rows the renderer measures, before it paints them
+                        // behind the page that made the document, correct a
+                        // guess from the preflight shape or from none.
+                        stopMeasuredFit = watch(
+                            options.measuredWholePageFit,
+                            (measured) => {
+                                if (measured && measured !== fit) {
+                                    fit = measured;
+                                    seedFit(measured);
+                                }
+                            },
+                            {flush: 'sync'},
+                        );
+                    }
                     const surface = options.openSurface.snapshot.value;
                     if (surface.phase === 'idle' || surface.phase === 'ready' || surface.phase === 'failed') {
                         beginOpenSurfaceWithPageShape(
@@ -154,13 +195,14 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                     if (!admission && activeOpen.value?.id === id) {
                         session.markFailed(options.readOpenFailure());
                     }
-                    // A generated or recovered document needs no paint, only its source job's load.
+                    // A generated or recovered document needs no paint, only its
+                    // source job's load, unless it is staged to be shown painted.
                     return (
                         admission && {
                             presentation: (admission.presentation ?? Promise.resolve({status: 'presented'})).then((finish) =>
                                 finish.status !== 'presented'
                                     ? finish
-                                    : request.acceptDocumentWithoutVisual
+                                    : request.acceptDocumentWithoutVisual && !staged
                                       ? {status: 'accepted-without-visual'}
                                       : presentInView(id),
                             ),
@@ -169,6 +211,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                 },
             ).finished;
         } finally {
+            stopMeasuredFit();
             // However the open ends (shown, failed, cancelled, superseded or
             // thrown), it gives back its surface claim.
             if (

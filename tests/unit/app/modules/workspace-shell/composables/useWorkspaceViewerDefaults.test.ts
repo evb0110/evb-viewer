@@ -4,6 +4,7 @@ import type {Ref} from 'vue';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import {requirePageNumber} from '@contracts/pageNumbers';
 import {useWorkspaceViewerDefaults} from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {ISettingsData, TPdfViewRotation} from '@contracts/shared';
@@ -289,6 +290,48 @@ describe('useWorkspaceViewerDefaults', () => {
             setup.stop();
         }
     });
+
+    const letter = {width: 612, height: 792};
+    const foldOut = {width: 1224, height: 792};
+    it.each([
+        {preset: 'fit-width', viewMode: 'single', pages: [letter, letter], viewport: {width: 1600, height: 860}, fit: 'fit-height'},
+        {preset: 'fit-height', viewMode: 'single', pages: [letter, letter], viewport: {width: 1000, height: 800}, fit: 'fit-height'},
+        {
+            preset: 'fit-height',
+            viewMode: 'single',
+            pages: [{width: 1900, height: 800}],
+            viewport: {width: 1600, height: 860},
+            fit: 'fit-width',
+        },
+        // Two facing leaves at fit-height would be 1170 px wide in a 1000 px viewport.
+        {preset: 'fit-height', viewMode: 'facing', pages: [letter, letter], viewport: {width: 1000, height: 800}, fit: 'fit-width'},
+        {preset: 'fit-height', viewMode: 'facing', pages: [letter], viewport: {width: 1000, height: 800}, fit: 'fit-height'},
+        // A mixed-size spread is as wide as its own pages: twice the first
+        // page's width would fit the height here, and the other way below.
+        {preset: 'fit-height', viewMode: 'facing', pages: [letter, foldOut], viewport: {width: 1400, height: 800}, fit: 'fit-width'},
+        {preset: 'fit-width', viewMode: 'facing', pages: [foldOut, letter], viewport: {width: 2000, height: 800}, fit: 'fit-height'},
+        // A row with a page not yet measured has no fit to choose.
+        {preset: 'fit-height', viewMode: 'facing', pages: [letter, null], viewport: {width: 1000, height: 800}, fit: null},
+        // Without an opening (no preflight shape, as in Browser) the height fits.
+        {preset: 'fit-width', viewMode: 'facing', pages: null, viewport: {width: 1000, height: 800}, fit: 'fit-height'},
+        {preset: 'fit-width', viewMode: 'single', pages: [letter], viewport: null, fit: 'fit-height'},
+        {preset: '100', viewMode: 'single', pages: [letter], viewport: {width: 1600, height: 860}, fit: null},
+    ] as const)(
+        'fits the whole opening $viewMode row of $pages in $viewport.width x $viewport.height under the $preset default as $fit',
+        ({preset, viewMode, pages, viewport, fit}) => {
+            const setup = createDefaultsSetup({defaultZoomPreset: preset, defaultViewMode: viewMode});
+            const opening = pages && {
+                pageNumber: requirePageNumber(1),
+                pageCount: pages.length,
+                pageSize: (pageNumber: number) => pages[pageNumber - 1] ?? null,
+            };
+            try {
+                expect(setup.defaults.resolveWholePageFit(opening, viewport)).toBe(fit);
+            } finally {
+                setup.stop();
+            }
+        },
+    );
 
     it('zooms from the renderer scale after requesting a fit mode', () => {
         const setup = createDefaultsSetup({defaultZoomPreset: '150'});

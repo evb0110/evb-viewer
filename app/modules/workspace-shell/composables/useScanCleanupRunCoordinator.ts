@@ -11,6 +11,7 @@ import {createRequestId} from '@contracts/shared';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TTranslateFn} from '@i18n-app';
 import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type {ITabPlacement} from '@app/types/tabs';
 
 export function resolveScanCleanupEntryViewState(viewState: ITabViewSessionState): ITabViewSessionState {
     if (viewState.surfaceMode === 'scan-cleanup') {
@@ -89,16 +90,11 @@ function isGeneratedDocumentOpenInTab(
 export async function openScanCleanupGeneratedPdf(
     documentRef: TDocumentRef,
     signal: AbortSignal,
-    handleOpenInNewTab: (
-        result: TOpenFileResult,
-        paneId?: string,
-        placement?: {
-            activate: boolean;
-            signal?: AbortSignal;
-        },
-    ) => Promise<boolean>,
+    handleOpenInNewTab: (result: TOpenFileResult, paneId?: string, placement?: ITabPlacement) => Promise<boolean>,
     isDocumentOpen?: (documentRef: TDocumentRef) => boolean,
     isWorkingCopyOwned?: (workingPath: TDocumentRef) => boolean,
+    // Whether the pane and tab in front when this began are still in front.
+    isForegroundKept: () => boolean = () => true,
 ) {
     const documentOpen = getDocumentOpenCapability();
     const requestId = createRequestId('scan-cleanup-open');
@@ -155,14 +151,27 @@ export async function openScanCleanupGeneratedPdf(
                       ...settled.result,
                       isGenerated: true,
                   };
-        const opened = await handleOpenInNewTab(generatedResult, undefined, {
-            activate: true,
-            signal,
-        });
-        if (opened) {
-            return true;
+        // The output's tab is staged behind the cleanup page, which keeps
+        // showing its result until the output's first page is painted; the
+        // tab is shown then, unless the reader moved to another tab or pane
+        // since the run's output began opening, and stays behind if the open
+        // fails.
+        const presented = Promise.withResolvers<boolean>();
+        // A failed open can keep its working copy for Retry and Save As, which
+        // leaves the output in a tab without this open having shown it. The
+        // output counts as shown only when it was open before, or when the
+        // handoff's deadline cut off an open that had already shown it.
+        const openBefore = isDocumentOpen?.(documentRef) === true;
+        let opened = false;
+        try {
+            opened = await handleOpenInNewTab(generatedResult, undefined, {
+                activate: presented.promise,
+                signal,
+            });
+        } finally {
+            presented.resolve(opened && isForegroundKept());
         }
-        if (isDocumentOpen?.(documentRef) === true) {
+        if (opened || openBefore || (signal.aborted && isDocumentOpen?.(documentRef) === true)) {
             return true;
         }
         const workingCopyOwned =
@@ -183,19 +192,13 @@ export async function openScanCleanupGeneratedPdf(
 
 export const useScanCleanupRunCoordinator = (
     _activeWorkspace: ComputedRef<IWorkspaceExpose | null>,
-    handleOpenInNewTab: (
-        target: TDocumentRef | TOpenFileResult,
-        paneId?: string,
-        placement?: {
-            activate: boolean;
-            signal?: AbortSignal;
-        },
-    ) => Promise<boolean>,
+    handleOpenInNewTab: (target: TDocumentRef | TOpenFileResult, paneId?: string, placement?: ITabPlacement) => Promise<boolean>,
     isStartupOpenClaimPending: Ref<boolean>,
     t: TTranslateFn,
     documentSessionsByTabId: ComputedRef<Record<string, IWorkspaceDocumentController>>,
     activateTab: (tabId: string) => void,
     persistCheckpointNow: () => Promise<void>,
+    captureForeground: () => () => boolean,
 ) => {
     const toast = useToast();
     const {locale} = useTypedI18n();
@@ -222,6 +225,7 @@ export const useScanCleanupRunCoordinator = (
                       handleOpenInNewTab,
                       (ref) => isGeneratedDocumentOpenInTab(ref, documentSessionsByTabId.value),
                       (workingPath) => isWorkingCopyOwnedByAnyTab(workingPath, documentSessionsByTabId.value),
+                      captureForeground(),
                   )
                 : (tabId !== null ||
                       (await handleOpenInNewTab(documentRef, undefined, {

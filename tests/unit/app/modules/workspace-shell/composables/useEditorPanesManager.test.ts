@@ -48,6 +48,169 @@ describe('useEditorPanesManager', () => {
         installUseStateStub();
     });
 
+    it.each([
+        {presented: true, shownTab: 'staged'},
+        {presented: false, shownTab: 'outgoing'},
+    ])('stages a tab behind the shown one until its open settles (presented: $presented)', async ({presented, shownTab}) => {
+        const manager = useEditorPanesManager({isTabEmpty});
+        manager.ensureAtLeastOneTab();
+        const pane = manager.panes.value[0]!;
+        const outgoing = manager.createTab({paneId: pane.paneId, activate: true});
+        const open = Promise.withResolvers<boolean>();
+
+        const staged = manager.createTab({paneId: pane.paneId, activate: open.promise});
+
+        expect({
+            activeTabId: manager.activeTabId.value,
+            stagedTabIds: [...manager.stagedTabIds.value],
+            paneTabIds: manager.getPaneById(pane.paneId)?.tabIds.includes(requireTabId(staged.id)),
+        }).toEqual({
+            activeTabId: outgoing.id,
+            stagedTabIds: [staged.id],
+            paneTabIds: true,
+        });
+
+        open.resolve(presented);
+        await Promise.resolve();
+
+        expect({
+            activeTabId: manager.activeTabId.value,
+            stagedTabIds: [...manager.stagedTabIds.value],
+        }).toEqual({
+            activeTabId: shownTab === 'staged' ? staged.id : outgoing.id,
+            stagedTabIds: [],
+        });
+    });
+
+    it('keeps a staged tab out of selection and close replacement until it is shown', async () => {
+        const manager = useEditorPanesManager({isTabEmpty});
+        manager.ensureAtLeastOneTab();
+        const pane = manager.panes.value[0]!;
+        const left = manager.activeTabId.value!;
+        const outgoing = manager.createTab({paneId: pane.paneId, activate: true});
+        const open = Promise.withResolvers<boolean>();
+        const staged = manager.createTab({paneId: pane.paneId, activate: open.promise});
+
+        manager.activateTab(pane.paneId, staged.id);
+        expect(manager.activeTabId.value).toBe(outgoing.id);
+        // Ctrl+Tab cycles the selectable tabs, which leave the staged one out.
+        expect(manager.selectableTabs.value.map((tab) => tab.id)).toEqual([left, outgoing.id]);
+
+        // The staged tab is the right neighbour; the left one replaces the closed tab.
+        manager.closeTab(pane.paneId, outgoing.id);
+        expect(manager.activeTabId.value).toBe(left);
+
+        // A pane left with only its staged tab shows a new tab meanwhile.
+        manager.closeTab(pane.paneId, left);
+        const placeholder = manager.activeTabId.value;
+        expect(placeholder).not.toBeNull();
+        expect(placeholder).not.toBe(staged.id);
+        expect(manager.getPaneById(pane.paneId)?.tabIds).toEqual([staged.id, placeholder]);
+
+        // A staged tab that closes leaves the staged set, and its late reveal does nothing.
+        manager.closeTab(pane.paneId, staged.id);
+        expect([...manager.stagedTabIds.value]).toEqual([]);
+        open.resolve(true);
+        await Promise.resolve();
+        expect(manager.activeTabId.value).toBe(placeholder);
+    });
+
+    it.each(['tab', 'pane'] as const)(
+        'publishes a staged tab without taking focus from a %s the reader selected before it was shown',
+        async (selected) => {
+            const manager = useEditorPanesManager({isTabEmpty});
+            manager.ensureAtLeastOneTab();
+            const pane = manager.panes.value[0]!;
+            const other = manager.activeTabId.value!;
+            manager.createTab({paneId: pane.paneId, activate: true});
+            // The opener captures what is in front when its open begins.
+            const isForegroundKept = manager.captureForeground();
+            const open = Promise.withResolvers<boolean>();
+            const staged = manager.createTab({paneId: pane.paneId, activate: open.promise.then((shown) => shown && isForegroundKept())});
+
+            let selectedPaneId = pane.paneId;
+            if (selected === 'tab') {
+                manager.activateTab(pane.paneId, other);
+            } else {
+                selectedPaneId = manager.splitPane(pane.paneId, 'right')!;
+                manager.createTab({paneId: selectedPaneId, activate: true});
+            }
+            const selectedTabId = manager.activeTabId.value;
+
+            open.resolve(true);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect({
+                activePaneId: manager.activePaneId.value,
+                activeTabId: manager.activeTabId.value,
+                stagedTabIds: [...manager.stagedTabIds.value],
+            }).toEqual({
+                activePaneId: selectedPaneId,
+                activeTabId: selectedTabId,
+                stagedTabIds: [],
+            });
+            // The shown tab is an ordinary tab now: the reader can select it.
+            manager.activateTab(pane.paneId, staged.id);
+            expect(manager.activeTabId.value).toBe(staged.id);
+        },
+    );
+
+    it('moves the only shown tab out of a pane with a staged tab without showing the staged tab', () => {
+        const manager = useEditorPanesManager({isTabEmpty});
+        manager.ensureAtLeastOneTab();
+        const source = manager.panes.value[0]!;
+        const shown = manager.activeTabId.value!;
+        const open = Promise.withResolvers<boolean>();
+        const staged = manager.createTab({paneId: source.paneId, activate: open.promise});
+        const targetPaneId = manager.splitPane(source.paneId, 'right')!;
+        occupiedTabIds.add(manager.createTab({paneId: targetPaneId, activate: false}).id);
+
+        expect(manager.moveTabToPane(shown, targetPaneId)).toBe(true);
+
+        const sourcePane = manager.getPaneById(source.paneId);
+        expect(sourcePane?.activeTabId).not.toBe(staged.id);
+        expect(sourcePane?.activeTabId).not.toBeNull();
+        expect(sourcePane?.tabIds).toEqual([staged.id, sourcePane?.activeTabId]);
+        expect([...manager.stagedTabIds.value]).toEqual([staged.id]);
+        expect({activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value}).toEqual({
+            activePaneId: targetPaneId,
+            activeTabId: shown,
+        });
+    });
+
+    it.each(['close', 'move'] as const)(
+        'keeps the pane in front when the shown tab of another pane with a staged tab leaves it (%s)',
+        (leave) => {
+            const manager = useEditorPanesManager({isTabEmpty});
+            manager.ensureAtLeastOneTab();
+            const background = manager.panes.value[0]!;
+            const shown = manager.activeTabId.value!;
+            const open = Promise.withResolvers<boolean>();
+            const staged = manager.createTab({paneId: background.paneId, activate: open.promise});
+            const frontPaneId = manager.splitPane(background.paneId, 'right')!;
+            const frontTab = manager.createTab({paneId: frontPaneId, activate: true});
+            occupiedTabIds.add(frontTab.id);
+            const thirdPaneId = manager.splitPane(frontPaneId, 'down')!;
+            occupiedTabIds.add(manager.createTab({paneId: thirdPaneId, activate: false}).id);
+            manager.activateTab(frontPaneId, frontTab.id);
+
+            if (leave === 'close') {
+                manager.closeTab(background.paneId, shown);
+            } else {
+                manager.moveTabToPane(shown, thirdPaneId, false);
+            }
+
+            const backgroundPane = manager.getPaneById(background.paneId);
+            expect({activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value}).toEqual({
+                activePaneId: frontPaneId,
+                activeTabId: frontTab.id,
+            });
+            expect(backgroundPane?.activeTabId).not.toBe(staged.id);
+            expect(backgroundPane?.tabIds).toEqual([staged.id, backgroundPane?.activeTabId]);
+        },
+    );
+
     it('repairs duplicate tab assignment and invalid active tab references', async () => {
         const manager = useEditorPanesManager({isTabEmpty});
         manager.ensureAtLeastOneTab();
