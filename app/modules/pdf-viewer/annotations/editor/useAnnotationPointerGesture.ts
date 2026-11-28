@@ -14,7 +14,7 @@ import type {
     TAnnotationResizeHandle,
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import {textNotePosition} from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
-import {hasPointerMovedPastThreshold} from '@app/modules/pdf-viewer/engine/pdf-shape-overlay-interactions/hasPointerMovedPastThreshold';
+import {hasPointerMovedPastThreshold} from '@app/modules/pdf-viewer/engine/hasPointerMovedPastThreshold';
 
 const ANNOTATION_POINTER_DRAG_THRESHOLD_PX = 6;
 

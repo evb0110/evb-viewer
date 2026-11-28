@@ -1,7 +1,7 @@
 import {clamp} from 'es-toolkit/math';
 import type {IShapeEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
+import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 export type TAnnotationResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 

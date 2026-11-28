@@ -91,7 +91,7 @@ tester.run('no-core-correctness-timers', rules['no-core-correctness-timers']!, {
         },
         {
             code: 'setInterval(poll, 10);',
-            filename: 'app/modules/pdf-viewer/runtime/page-slots/wait.ts',
+            filename: 'app/modules/document-viewer/viewport/wait.ts',
             errors: 1,
         },
         {

@@ -1,4 +1,4 @@
-import type {IPoint2D} from '@app/types/point2D';
+import type {IPoint2D} from '@contracts/geometry';
 import {normalizeImagePlacementRotationDegrees} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/normalizeImagePlacementRotationDegrees';
 import type {IImagePlacementRectPx} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
 import {snapImagePlacementRotationDegrees} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/snapImagePlacementRotationDegrees';

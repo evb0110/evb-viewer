@@ -9,7 +9,7 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPdfPageRenderContentIntent} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import type {MaybeRefOrGetter} from 'vue';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
-import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/pdf-hidden-annotations/toPdfjsHiddenAnnotationIds';
+import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfjsHiddenAnnotationIds';
 import {formatPdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import {PDF_PAGE_RENDER_TIMEOUT_MS} from '@app/constants/timeouts';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';

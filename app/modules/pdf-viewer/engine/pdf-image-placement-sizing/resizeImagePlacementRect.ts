@@ -1,4 +1,4 @@
-import type {IPoint2D} from '@app/types/point2D';
+import type {IPoint2D} from '@contracts/geometry';
 import type {
     IImagePlacementContainerRect,
     IImagePlacementRectPx,

@@ -2,9 +2,11 @@ import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import {describe, expect, it} from 'vitest';
 import type {TPdfViewMode} from '@contracts/shared';
 import {buildPageLayoutMetrics, getLayoutContentHeight, getLayoutPageTop, getLayoutRowHeight} from '@app/modules/document-viewer/public';
-import {getInterSegmentSpacerHeight} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getInterSegmentSpacerHeight';
-import {getLeadingSpacerHeightForPage} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getLeadingSpacerHeightForPage';
-import {getTrailingSpacerHeightForPage} from '@app/modules/pdf-viewer/engine/pdf-page-layout/getTrailingSpacerHeightForPage';
+import {
+    getInterSegmentSpacerHeight,
+    getLeadingSpacerHeightForPage,
+    getTrailingSpacerHeightForPage,
+} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 
 const GAP = 20;
 const PAGE_HEIGHT = 100;

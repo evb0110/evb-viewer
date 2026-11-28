@@ -9,7 +9,7 @@ export type {
     TAgentTextMarkupKind,
     TPdfSidebarTab,
 } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
-export type {IAnnotationCreationFailureReport} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
+export type {IAnnotationCreationFailureReport} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 export {useBookmarkState} from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
 export {useOcrTextContent} from '@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent';
 export {usePageContextMenu} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageContextMenu';
@@ -53,15 +53,13 @@ export type {
 } from '@app/modules/pdf-viewer/runtime/save/pdfViewerSaveTransaction.types';
 export {escapeCssAttr} from '@app/modules/pdf-viewer/engine/annotation-css-utils/escapeCssAttr';
 export {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-export {isAuthoringAnnotationTool} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isAuthoringAnnotationTool';
-export {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isNoteEligibleComment';
+export {isAuthoringAnnotationTool, isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 export {markerRectFromPoint} from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
-export {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/engine/page-labels/resolveVisiblePageLabelsDuringMetadataRefresh';
+export {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/engine/resolveVisiblePageLabelsDuringMetadataRefresh';
 export {capturePdfRegionAsPngBlob} from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
 export {resolvePdfReloadPage} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/resolvePdfReloadPage';
 export {createPdfReloadWaiter} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/createPdfReloadWaiter';
-export {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/findPdfPageContainer';
-export {pdfViewerDomSelectors} from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/pdfViewerDomSelectors';
+export {findPdfPageContainer, pdfViewerDomSelectors} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 export {clampPdfManualZoom} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
 export {isPathPdfSource} from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
 export type {IPdfThumbnailPageGeometry} from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';

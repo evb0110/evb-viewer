@@ -4,7 +4,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/public';
 import {getPerformanceProfile} from '@app/utils/performanceProfile';
 import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/pdf-viewer-metrics/summarizeViewerMetrics';
+import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
 import {isStandaloneSpreadPage} from '@app/utils/pdfViewMode';
 import {usePdfRenderViewModel} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
 import {createPdfRenderPagePredicate} from '@app/modules/pdf-viewer/runtime/rendering/createPdfRenderPagePredicate';

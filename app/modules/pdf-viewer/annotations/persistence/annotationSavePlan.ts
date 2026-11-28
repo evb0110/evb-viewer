@@ -2,10 +2,10 @@ import type {TPageIndex} from '@contracts/pageNumbers';
 
 import type {AnnotationEntity, AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {IAnnotationSaveFrontier} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import type {TAnnotationMutationOperation} from '@app/modules/pdf-viewer/engine/annotations/persistence/backendAnnotationMutation';
+import type {TAnnotationMutationOperation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
 import type {IPdfBookmarkEntry, IPdfPageLabelRange} from '@app/types/pdfContracts';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
-export type {TAnnotationMutationOperation} from '@app/modules/pdf-viewer/engine/annotations/persistence/backendAnnotationMutation';
+export type {TAnnotationMutationOperation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
 
 export type TSerializationBackend = 'native-append';
 export type TSaveMutationPhase = 'page-tree' | 'metadata' | 'ocr' | 'annotations' | 'postconditions';

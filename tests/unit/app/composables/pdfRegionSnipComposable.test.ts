@@ -4,7 +4,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createApp, defineComponent, h, inject, nextTick, ref, watch} from 'vue';
 import {usePdfRegionSnip, pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
 import {capturePdfRegionAsPngBlob} from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
-import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdf-region-drag/snipPointerPayload';
+import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
 import type {IFailurePresentation} from '@app/composables/useFailureToast';
 
 const output = vi.hoisted(() => ({

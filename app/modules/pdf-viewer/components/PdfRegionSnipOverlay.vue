@@ -86,7 +86,7 @@ import type {
 import {pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
 import {useEmittedPdfRegionSelectionOverlay} from '@app/modules/pdf-viewer/runtime/composables/pdf/useEmittedPdfRegionSelectionOverlay';
 import {usePdfSelectionOverlayFocus} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
-import {regionRectStyle} from '@app/modules/pdf-viewer/engine/region-selection/regionRectStyle';
+import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
 
 interface IProps {
     active: IRegionSelectionOverlayBaseProps['active'];

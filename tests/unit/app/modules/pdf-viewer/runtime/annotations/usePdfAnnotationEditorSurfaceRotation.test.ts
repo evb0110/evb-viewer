@@ -18,7 +18,7 @@ import {useAnnotationPointerGesture} from '@app/modules/pdf-viewer/annotations/e
 import {textNoteIconRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
 import {nativeNoteGeometryProjection} from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteGeometryProjection';
 import {createComment} from '@tests/unit/app/services/pdf-save/createComment';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
+import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 const rect: IAnnotationMarkerRect = {
     left: 0.1,

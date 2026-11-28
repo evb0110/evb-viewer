@@ -7,8 +7,10 @@ import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pd
 import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 import type {TPdfAnnotationSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession';
 import type {IPdfViewerExpose} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
-import type {TAnnotationCreationFailureReason} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
-import {projectAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/projectAnnotationCreationOutcome';
+import {
+    type TAnnotationCreationFailureReason,
+    projectAnnotationCreationOutcome,
+} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';

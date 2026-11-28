@@ -37,12 +37,20 @@ import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {MAX_EAGER_PDF_CONFORMANCE_BYTES} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
-import {getAnnotationAuthor} from '@app/services/pdf/getAnnotationAuthor';
 import {requirePageIndex} from '@contracts/pageNumbers';
 
 const FIXTURE_ROOT_DIR = resolve(process.cwd(), '.devkit', 'tmp', 'e2e-fixtures');
 
 /** Imported objects whose raw dictionaries carry more than the editable model. */
+function getAnnotationAuthor(annotation: {titleObj?: {str?: string | null}; title?: string}) {
+    const withObj = annotation.titleObj?.str?.trim();
+    if (withObj) {
+        return withObj;
+    }
+    const direct = annotation.title?.trim();
+    return direct && direct.length > 0 ? direct : null;
+}
+
 export async function createAnnotationFidelityFixtureBytes() {
     const document = await PDFDocument.create();
     const page = document.addPage([200, 200]);

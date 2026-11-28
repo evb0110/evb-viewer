@@ -1,6 +1,6 @@
 import {rotateAnnotationRect} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizePageRotation';
+import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {getTextLayerTextMapping} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {buildTextLineBoxesFromTextContent} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
 import {mergeLineBoxesOnBaseline} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';

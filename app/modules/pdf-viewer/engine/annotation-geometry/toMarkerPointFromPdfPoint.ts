@@ -1,5 +1,5 @@
 import {type IPageRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/getPageRectBounds';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
+import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 export function toMarkerPointInPageBounds(x: number, y: number, bounds: IPageRectBounds, pageRotation: TPageRotation) {
     const normX = (x - bounds.xMin) / bounds.width;

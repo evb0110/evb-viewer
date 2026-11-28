@@ -1,11 +1,11 @@
 import type {Ref, ShallowRef} from 'vue';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
 import type {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import type {
-    IAnnotationCreationFailureReport,
-    TAnnotationCreationOutcome,
-} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
-import {getAnnotationCreationExpectedOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
+import {
+    type IAnnotationCreationFailureReport,
+    type TAnnotationCreationOutcome,
+    getAnnotationCreationExpectedOutcome,
+} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 

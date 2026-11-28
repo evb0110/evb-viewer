@@ -21,7 +21,7 @@ import type {
     IPdfViewerSaveTransactionResult,
 } from '@app/modules/pdf-viewer/runtime/save/pdfViewerSaveTransaction.types';
 import type {IWorkspaceCommandSink} from '@app/types/workspaceCommand';
-import type {TAnnotationCreationFailureReason} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
+import type {TAnnotationCreationFailureReason} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IPdfReloadWaiterViewer} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
 import type {AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';

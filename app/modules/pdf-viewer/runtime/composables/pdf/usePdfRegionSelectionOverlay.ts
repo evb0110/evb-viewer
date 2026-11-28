@@ -1,5 +1,5 @@
 import type {ILocalRect} from '@app/modules/document-viewer/public';
-import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdf-region-drag/snipPointerPayload';
+import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
 import {getEventCurrentTarget} from '@app/utils/getEventCurrentTarget';
 
 interface IRegionSelectionOverlayOptions {

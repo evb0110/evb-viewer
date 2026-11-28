@@ -1,6 +1,59 @@
-import type {IAnnotationNoteWindowBounds} from '@app/modules/pdf-viewer/engine/annotation-note-window-bounds/annotationNoteWindowBounds';
-
+import {NOTE_WINDOW} from '@app/constants/pdfLayout';
+import {clamp} from 'es-toolkit/math';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
+
+export interface IAnnotationNoteWindowBounds {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+}
+
+export function clampAnnotationNoteWindowPosition(
+    x: number,
+    y: number,
+    nextWidth: number,
+    nextHeight: number,
+    bounds: IAnnotationNoteWindowBounds | null,
+) {
+    if (!bounds) {
+        return {
+            x,
+            y,
+        };
+    }
+
+    const minX = bounds.left + NOTE_WINDOW.MARGIN;
+    const minY = bounds.top + NOTE_WINDOW.MARGIN;
+    const maxX = Math.max(minX, bounds.right - nextWidth - NOTE_WINDOW.MARGIN);
+    const maxY = Math.max(minY, bounds.bottom - nextHeight - NOTE_WINDOW.MARGIN);
+
+    return {
+        x: Math.round(clamp(x, minX, maxX)),
+        y: Math.round(clamp(y, minY, maxY)),
+    };
+}
+
+export function clampAnnotationNoteWindowSize(nextWidth: number, nextHeight: number, bounds: IAnnotationNoteWindowBounds | null) {
+    if (!bounds) {
+        return {
+            width: Math.max(NOTE_WINDOW.MIN_WIDTH, Math.round(nextWidth)),
+            height: Math.max(NOTE_WINDOW.MIN_HEIGHT, Math.round(nextHeight)),
+        };
+    }
+
+    const maxWidth = Math.max(1, Math.round(bounds.width - NOTE_WINDOW.MARGIN * 2));
+    const maxHeight = Math.max(1, Math.round(bounds.height - NOTE_WINDOW.MARGIN * 2));
+    const minWidth = Math.min(NOTE_WINDOW.MIN_WIDTH, maxWidth);
+    const minHeight = Math.min(NOTE_WINDOW.MIN_HEIGHT, maxHeight);
+
+    return {
+        width: clamp(Math.round(nextWidth), minWidth, maxWidth),
+        height: clamp(Math.round(nextHeight), minHeight, maxHeight),
+    };
+}
 
 type TPageRect = Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
 

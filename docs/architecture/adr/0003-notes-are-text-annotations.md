@@ -3,7 +3,7 @@
 - Status: accepted (2026-08-30)
 - Evidence: issue #151; `native/pdf-page-ops/src/annotations.rs` (note
   writes and marker rewrites);
-  `app/modules/pdf-viewer/engine/annotations/annotation-rules/pointNoteMarkerPolicy.ts`
+  `native/pdf-page-ops/src/annotation_parse.rs`
 
 ## Context
 
@@ -50,11 +50,13 @@ a FreeText parent needed the note text in `/Contents` for the Popup, and a blank
 appearance stream so that text did not paint on the page. The reader still
 recognizes that form:
 
-- `pointNoteMarkerPolicy.ts` owns the threshold and `isPointNoteMarkerSizedRect`.
-  A FreeText with a linked Popup is a marker when both normalized sides are
-  greater than zero and at most 0.02 (inclusive, with a `Number.EPSILON * 16`
-  rounding tolerance). Nothing else may hold the constant. Larger third-party
-  FreeText annotations stay FreeText content.
+- `annotation_parse.rs` owns the threshold and `is_free_text_note_marker`.
+  A FreeText with a linked Popup is a marker only when its normal appearance
+  (`/AP /N`) is a stream known to be empty and its PDF rect normalizes to valid
+  in-bounds page coordinates whose width and height are greater than zero and
+  at most 0.02 (inclusive, with a `f64::EPSILON * 16` rounding tolerance).
+  Nothing else may hold the constant. Larger or visible third-party FreeText
+  annotations stay FreeText content.
 - Old saves left `\u200B` or `\uFEFF` in `/Contents`. The canonical ingestion
   boundary (`annotationEntity.ts`) strips both before text enters the store, so
   an invisible character never counts as note text.

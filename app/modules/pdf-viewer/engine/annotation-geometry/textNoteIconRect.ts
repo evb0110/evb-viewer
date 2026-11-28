@@ -1,6 +1,6 @@
 import {clamp} from 'es-toolkit/math';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/pageRotation';
+import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 /** The native writer's note icon edge, `TEXT_NOTE_ICON_SIZE_PT` in native/pdf-page-ops/src/annotations.rs. */
 const TEXT_NOTE_ICON_SIZE_PT = 20;

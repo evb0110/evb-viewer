@@ -1,6 +1,6 @@
 import type {ComputedRef, Ref} from 'vue';
 import type {TAnnotationTool} from '@app/types/annotations';
-import {isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isSelectionMarkupTool';
+import {isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {runGuardedTask} from '@app/utils/asyncGuard';
 
 interface IAnnotationSelectionCachePort {

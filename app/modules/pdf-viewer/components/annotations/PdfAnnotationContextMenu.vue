@@ -171,10 +171,9 @@ import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMen
 import type {TAnnotationTool} from '@app/types/annotations';
 import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {parseCssRgbColor} from '@app/modules/pdf-viewer/engine/text-markup-color/parseCssRgbColor';
-import {rgbToHex} from '@app/modules/pdf-viewer/engine/text-markup-color/rgbToHex';
+import {parseCssRgbColor, rgbToHex} from '@app/modules/pdf-viewer/engine/textMarkupColor';
 import type {IAnnotationContextMenuState} from '@app/types/pdfContextMenu';
-import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isNoteEligibleComment';
+import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 
 const {
     menu,

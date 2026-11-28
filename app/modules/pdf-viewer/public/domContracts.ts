@@ -4,5 +4,4 @@
  * observer can read the viewer's own definitions without pulling the runtime.
  */
 export { HORIZONTAL_SCROLL_CLAMP_EPSILON_PX } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';
-export { pdfViewerDomClasses } from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/pdfViewerDomClasses';
-export { pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/pdfViewerDomSelectors';
+export {pdfViewerDomClasses, pdfViewerDomSelectors} from '@app/modules/pdf-viewer/dom/pdfViewerDom';

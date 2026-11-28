@@ -31,7 +31,7 @@ import type {
     IAnnotationCreationFailureReport,
     TAnnotationCreationFailureReason,
     TAnnotationCreationOutcome,
-} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/annotationCreationOutcome.types';
+} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import {
     asAnnotationId,
     isReadOnlyAnnotation,
@@ -52,8 +52,7 @@ import {
     createPdfAnnotationSelectionMarkup,
     type ICreatePdfAnnotationSelectionMarkupRequest,
 } from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationSelectionMarkup';
-import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isNoteEligibleComment';
-import {isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotation-rules/isSelectionMarkupTool';
+import {isNoteEligibleComment, isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {
     createAnnotationCreationFailureReporter,
     emitCanonicalAnnotationOpenNote,
@@ -72,7 +71,7 @@ import {
 import {buildRangeFromPageText} from '@app/modules/pdf-viewer/engine/annotations/pdf-text-anchor-resolver/buildRangeFromPageText';
 import {resolvePdfAnnotationSelectionGeometry} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
 import {resolvePdfAnnotationPreviewTextFromMarkerRects} from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/resolvePdfAnnotationPreviewText';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdf-viewer-dom/findPdfPageContainer';
+import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {subtypeForAnnotationTool} from '@app/modules/pdf-viewer/runtime/sessions/subtypeForAnnotationTool';
 import type {
     ICreateTextMarkupFromTextOptions,
