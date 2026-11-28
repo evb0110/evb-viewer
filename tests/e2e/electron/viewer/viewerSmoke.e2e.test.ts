@@ -4715,12 +4715,21 @@ describe('Electron E2E - Viewer Smoke', () => {
             await input!.evaluate((element) => element.select());
             await session.page.keyboard.type(query);
             await session.page.keyboard.press('Enter');
+            // Provisional matches stream in while the index is still being
+            // built; the spinner clears only once the search, and with it the
+            // persisted index, is complete.
             await waitForFunctionInPage(
                 session.page,
-                (root: string, text: string) =>
-                    Array.from(document.querySelectorAll<HTMLElement>(`${root} .document-search-result`)).some((result) =>
-                        result.textContent?.includes(text),
-                    ),
+                (root: string, text: string) => {
+                    const panel = document.querySelector(`${root} .document-search-results`);
+                    return Boolean(
+                        panel &&
+                        !panel.querySelector('.document-search-results-spinner') &&
+                        Array.from(panel.querySelectorAll<HTMLElement>('.document-search-result')).some((result) =>
+                            result.textContent?.includes(text),
+                        ),
+                    );
+                },
                 {timeout: 15_000},
                 sidebar,
                 query,

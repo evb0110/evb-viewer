@@ -5,8 +5,6 @@
 import type {TPdfSaveMode} from '@app/types/pdfContracts';
 import type {IPdfPersistFailure, IPdfPersistResult} from '@app/types/pdfUi';
 import type {TDocumentRef} from '@contracts/documentRef';
-import {createFailedPdfPersistResult} from '@app/services/pdf-file/createFailedPdfPersistResult';
-import {createPdfPersistResult} from '@app/services/pdf-file/createPdfPersistResult';
 
 export function createDocumentPersistResults(getOriginalPath: () => TDocumentRef | null) {
     function createPersistResult(
@@ -17,7 +15,18 @@ export function createDocumentPersistResults(getOriginalPath: () => TDocumentRef
         abortReason?: IPdfPersistResult['abortReason'],
         failure?: IPdfPersistFailure,
     ): IPdfPersistResult {
-        return createPdfPersistResult(success, saveMode, didSaveAs, outPath, abortReason, failure);
+        return {
+            success,
+            outPath,
+            saveMode,
+            didSaveAs,
+            ...(abortReason ? {abortReason} : {}),
+            ...(failure === undefined ? {} : {failure}),
+        };
+    }
+
+    function createFailedPersistResult(saveMode: TPdfSaveMode, didSaveAs: boolean, failure?: IPdfPersistFailure): IPdfPersistResult {
+        return createPersistResult(false, saveMode, didSaveAs, null, undefined, failure);
     }
 
     /**
@@ -40,7 +49,7 @@ export function createDocumentPersistResults(getOriginalPath: () => TDocumentRef
 
     return {
         createPersistResult,
-        createFailedPersistResult: createFailedPdfPersistResult,
+        createFailedPersistResult,
         createStalePersistResult,
         createCancelledPersistResult,
     };

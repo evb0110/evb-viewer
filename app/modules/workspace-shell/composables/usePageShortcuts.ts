@@ -6,7 +6,7 @@ import type {TFitMode} from '@app/types/pdfContracts';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {TPdfViewMode} from '@contracts/shared';
 import {getSpreadStartForPage, stepBySpread} from '@app/utils/pdfViewMode';
-import {shouldHandleRendererMenuAccelerators} from '@app/utils/shouldHandleRendererMenuAccelerators';
+import {isBrowserPlatformActive} from '@app/utils/platform';
 import {hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
 import {readPageAnnotationImageFileFromPasteData} from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
 
@@ -287,7 +287,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         // OS menu accelerator delivers these shortcuts via menu:save / menu:print
         // IPC and we MUST NOT preventDefault here — doing so suppresses
         // the menu accelerator and makes Cmd+S a no-op in the desktop app.
-        if (!shouldHandleRendererMenuAccelerators() || !hasCommandShortcutModifiers(event)) {
+        if (!isBrowserPlatformActive() || !hasCommandShortcutModifiers(event)) {
             return;
         }
         const key = readShortcutKey(event);
@@ -304,7 +304,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     function handleCapturedWebMenuAccelerator(event: KeyboardEvent) {
-        if (!shouldHandleRendererMenuAccelerators() || event.isComposing || isInDialog(event.target)) {
+        if (!isBrowserPlatformActive() || event.isComposing || isInDialog(event.target)) {
             return;
         }
         if (!hasCommandShortcutModifiers(event)) {
@@ -358,7 +358,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
 
         const hasCommandMod = hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, {shift: true});
         const key = readShortcutKey(event);
-        const shouldHandleRendererAccelerators = shouldHandleRendererMenuAccelerators();
+        const shouldHandleRendererAccelerators = isBrowserPlatformActive();
         if (hasCommandMod) {
             if (handleSaveShortcut(event, key, shouldHandleRendererAccelerators)) {
                 return;

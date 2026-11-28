@@ -7,12 +7,13 @@ import {createKeyboardEventFixture, type IKeyboardEventFixtureOptions} from '@te
 
 const pageShortcutsMocks = vi.hoisted(() => ({
     useEventListener: vi.fn(),
-    shouldHandleRendererMenuAccelerators: vi.fn(),
+    isBrowserPlatformActive: vi.fn(),
 }));
 
 vi.mock('@vueuse/core', () => ({useEventListener: pageShortcutsMocks.useEventListener}));
-vi.mock('@app/utils/shouldHandleRendererMenuAccelerators', () => ({
-    shouldHandleRendererMenuAccelerators: pageShortcutsMocks.shouldHandleRendererMenuAccelerators,
+vi.mock('@app/utils/platform', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@app/utils/platform')>()),
+    isBrowserPlatformActive: pageShortcutsMocks.isBrowserPlatformActive,
 }));
 
 export function getPageShortcutsMocks() {
@@ -88,7 +89,7 @@ export function resetPageShortcutsTest() {
     capturedPointerDown = undefined;
     capturedKeyDown = undefined;
     capturedPaste = undefined;
-    pageShortcutsMocks.shouldHandleRendererMenuAccelerators.mockReturnValue(false);
+    pageShortcutsMocks.isBrowserPlatformActive.mockReturnValue(false);
     pageShortcutsMocks.useEventListener.mockImplementation(
         (
             target: {addEventListener?: (...args: unknown[]) => void} | null,

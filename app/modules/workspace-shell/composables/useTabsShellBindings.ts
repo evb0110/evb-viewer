@@ -6,7 +6,7 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import type {IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState} from '@app/types/evbTestApi';
 import type {IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {shouldPreferDesktopPlatform} from '@app/utils/platform';
+import {isBrowserPlatformActive, shouldPreferDesktopPlatform} from '@app/utils/platform';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {useFatalRuntimeError} from '@app/composables/useFatalRuntimeError';
 import {useFailureToast} from '@app/composables/useFailureToast';
@@ -21,7 +21,6 @@ import {getSettingsCapability} from '@app/utils/getSettingsCapability';
 import {getUpdatesCapability} from '@app/utils/platformUpdates';
 import {getDjvuCapability} from '@app/utils/getDjvuCapability';
 import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {shouldHandleRendererMenuAccelerators} from '@app/utils/shouldHandleRendererMenuAccelerators';
 import {guardAsync} from '@app/utils/asyncGuard';
 import type {ITab} from '@app/types/tabs';
 import {preserveBrowserExtensionLaunchForRecovery} from '@app/platform/browserExtensionLaunch';
@@ -360,7 +359,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function resolveRendererDocumentShortcutAction(event: KeyboardEvent): TRendererDocumentShortcutAction | null {
-        if (!shouldHandleRendererMenuAccelerators()) {
+        if (!isBrowserPlatformActive()) {
             return null;
         }
 
@@ -404,7 +403,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     function resolveTabKeyboardShortcutAction(event: KeyboardEvent): TTabKeyboardShortcutAction | null {
         // In Electron these accelerators are handled by the app menu.
         // Keep renderer-level handlers only as a non-Electron fallback.
-        if (shouldHandleRendererMenuAccelerators()) {
+        if (isBrowserPlatformActive()) {
             const rendererAction = resolveRendererMenuShortcutAction(event);
             if (rendererAction) {
                 return rendererAction;

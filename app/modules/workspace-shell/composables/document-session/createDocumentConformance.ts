@@ -6,7 +6,6 @@ import type {IDocumentSessionState} from '@app/modules/workspace-shell/composabl
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
 import {getDocumentPdfCapability} from '@app/utils/platformDocuments';
-import {shouldForcePdfSaveAs} from '@app/services/pdf-file/shouldForcePdfSaveAs';
 
 interface IConformanceProfileRequest {
     path: TDocumentRef;
@@ -271,7 +270,10 @@ export function createDocumentConformance(
                 message: 'Document changed during PDF save restriction analysis',
             });
         }
-        return !profile || shouldForcePdfSaveAs(mode, profile, state.requiresSaveAsOnFirstSave.value);
+        if (!profile || state.requiresSaveAsOnFirstSave.value) {
+            return true;
+        }
+        return profile.isSigned && (mode === 'rewrite' || mode === 'save_as_rewrite');
     }
 
     return {
