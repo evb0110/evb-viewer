@@ -94,18 +94,21 @@ https://github.com/evb0110/evb-viewer.
 ## T3 Code provider handling and chat UI
 
 - Upstream: https://github.com/pingdotgg/t3code
-- Revision: `0b6f482dc5d5ee64d7e90d1bac342756db9bfe68`.
+- Revision: `1feecb371338c3fc3bbb3f0d859d837f5b0ed020`.
 - License: MIT, Copyright (c) 2026 T3 Tools Inc.
   Full text: `licenses/T3-Code-MIT.txt`.
 - Adapted modules: `packages/provider-core/src/server/{failure,instanceEnvironment,pathExpansion}.ts`,
-  `packages/shared/src/{cliArgs,shell}.ts`, `apps/desktop/src/shell/DesktopShellEnvironment.ts`, `apps/server/src/provider/{CodexProvider,ClaudeProvider}.ts`,
+  `packages/shared/src/{cliArgs,shell}.ts`, `apps/desktop/src/shell/DesktopShellEnvironment.ts`,
+  `apps/server/src/provider/{CodexProvider,ClaudeProvider,ProviderInstanceRegistryHydration,model-manifest.json}`,
   `apps/server/src/provider/Drivers/{ClaudeExecutable,ClaudeHome,CodexHomeLayout}.ts`,
-  and `apps/server/src/{codexModelOptions,claudeModelOptions}.ts`.
+  `apps/server/src/{codexModelOptions,claudeModelOptions}.ts`,
+  `packages/client-runtime/src/{providerInstanceIds.ts,state/providerInstanceDisplay.ts}`, and
+  `apps/web/src/components/settings/{ProviderSettingsPanel.tsx,ProviderInstanceCard.tsx,AddProviderInstanceDialog.tsx,ProviderModelsSection.tsx,providerStatus.ts}`.
 - Claude message identity and tool completion adapt `assistantTextFromSdkMessage`,
   `emitAssistantTextArtifacts`, `claudeToolResultEntriesFromMessage` and `settleToolCall`
   in `apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts` at that revision.
 - EVB uses installed provider executables, preserves its own app-server transport,
-  document tools and lifecycle, and adds independent PATH launcher discovery.
+  document tools and lifecycle, and keeps provider configuration independent in EVB's own settings.
 - Adapted chat UI areas, rewritten as Vue in `app/modules/agent-panel`: work-log
   state labels and group summaries (`packages/client-runtime/src/work-log/presentation.ts`),
   timeline follow and new-turn anchoring (`apps/web/src/components/chat/{timelineViewport,useTimelineFollow}.ts`),

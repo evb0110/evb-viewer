@@ -36,40 +36,39 @@ Disabling the setting hides the panel and shuts down the embedded runtime.
 
 ## Provider instances
 
-Settings lists the provider instances the assistant can use. EVB discovers
-executables on `PATH` named `codex`, `claude`, `codex-<name>` or
-`claude-<name>`, such as `codex-proxy`. It checks the provider's version and
-probes its models without sending a prompt. Default instances use `~/.codex`
-and `~/.claude`; wrappers run as their own executable with the inherited
-environment. EVB bundles and downloads neither CLI. Disable a discovered setup
-with its Enabled switch; deleting an explicit override allows discovery to offer
-the installed setup again.
+Settings lists the provider instances the assistant can use in a master-detail
+**Providers** panel. Out of the box, EVB provides one default slot for **Codex**
+and one for **Claude**, using each CLI's installed executable on `PATH` and
+native home (`~/.codex` and `~/.claude`). EVB does not scan `PATH` for wrapper
+scripts, never reads another application's settings, and bundles or downloads
+neither CLI.
 
-Version checks close stdin and terminate their process tree before returning.
-Unidentified or timed-out PATH helpers are silently ignored. EVB's retired
-managed `codex/bin` folder is excluded from automatic discovery; existing files
-there are left in place.
+Toggle any provider's **Enabled** switch to turn it on or off immediately.
+Modified default slots can be restored with **Reset**; custom instances can be
+removed with **Delete**.
 
-On Windows, named Claude `.cmd`, `.bat` and `.ps1` wrappers are not discovered:
-the SDK cannot run them while preserving their identity. Add the setup's native
-executable in Settings. The standard `claude` launcher is supported.
+Use **Add provider** to add another account, proxy route, or custom setup:
 
-A setup known only to another application's settings is not discovered
-automatically. Add it in Settings, for example a second account or proxy:
+- **Display name** and optional **Accent color**: label and badge shown in
+  Settings and in the model picker.
+- **Binary path**: the `codex` or `claude` executable to run. Empty uses the
+  default executable found on `PATH`. On Windows, named Claude `.cmd`, `.bat`,
+  and `.ps1` wrappers are not supported by the SDK; point to the native
+  executable instead.
+- **CODEX_HOME path / CLAUDE_CONFIG_DIR path**: the directory holding that
+  instance's login and settings. Codex also supports a **Shadow home path**,
+  which shares sessions and configuration with `CODEX_HOME` while keeping its
+  own `auth.json` login.
+- **Launch arguments** and **Environment variables**: such as a proxy's
+  `model_provider` override or `ANTHROPIC_BASE_URL`. Mark a value sensitive
+  (lock icon) and EVB encrypts it with your system's credential store and never
+  shows it again.
+- **Models**: star favorites, hide reported models from the picker, or add
+  custom model slugs for this instance.
 
-- **Executable**: the `codex` or `claude` to run. Empty means the one EVB finds.
-- **Home**: the directory that holds that instance's login and settings
-  (`CODEX_HOME` or `CLAUDE_CONFIG_DIR`). Codex can also use a **shadow home**,
-  which shares sessions and settings with the home but keeps its own login.
-- **Launch arguments** and **environment** variables, such as a proxy's
-  `model_provider` override or `ANTHROPIC_BASE_URL`. Mark a value secret and
-  EVB encrypts it with your system's credential store and never shows it again.
-
-Existing EVB instances keep their IDs and take precedence over discovered
-setups. EVB never reads another application's provider settings or copies a login.
-
-Whatever the instance's own configuration adds, such as MCP servers, plugins
-or shell access, the assistant gets only EVB's document tools.
+EVB never copies or links logins from other tools. Whatever an instance's own
+configuration adds—such as MCP servers, plugins, or shell access—the assistant
+receives only EVB's document tools.
 
 ## Choosing a provider and a model
 

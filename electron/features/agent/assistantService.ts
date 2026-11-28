@@ -46,7 +46,6 @@ import {
     getAssistantInstanceFingerprints,
     onAssistantInstancesChanged,
     resolveAssistantLaunchContext,
-    refreshAssistantLocalSetups,
     type IAssistantBinaryResolvers,
 } from '@electron/features/agent/assistantInstances';
 import {
@@ -87,9 +86,10 @@ export interface IAgentAssistantSendOptions {
 interface IInstanceEntry {
     config: IAssistantInstanceConfig;
     status: IAssistantInstanceStatus;
+    reportedModels: IAgentAssistantModelOption[];
     probe: Promise<void> | null;
     codex: CodexInstanceRuntime | null;
-    /** The stored configuration this entry was built from, secrets included as ciphertext. */
+    /** The stored runtime configuration this entry was built from, secrets included as ciphertext. */
     fingerprint: string;
 }
 
@@ -166,22 +166,89 @@ async function embeddedMcp() {
 // Instance status
 // ---------------------------------------------------------------------------
 
+function mergeInstanceModels(
+    reported: readonly IAgentAssistantModelOption[],
+    customModels: IAssistantInstanceConfig['customModels'],
+): IAgentAssistantModelOption[] {
+    if (!customModels?.length) {
+        return [...reported];
+    }
+    const customBySlug = new Map(customModels.map((custom) => [custom.slug, custom]));
+    const seen = new Set<string>();
+    const merged: IAgentAssistantModelOption[] = reported.map((model) => {
+        seen.add(model.id);
+        const custom = customBySlug.get(model.id);
+        if (!custom) {
+            return model;
+        }
+        const customName = custom.name?.trim();
+        return {
+            ...model,
+            ...(customName ? {label: customName, shortLabel: customName} : {}),
+            isCustom: true,
+        };
+    });
+    for (const custom of customModels) {
+        if (seen.has(custom.slug)) {
+            continue;
+        }
+        seen.add(custom.slug);
+        merged.push({
+            id: custom.slug,
+            label: custom.name?.trim() || custom.slug,
+            isCustom: true,
+        });
+    }
+    return merged;
+}
+
+function visibleModelsOf(models: readonly IAgentAssistantModelOption[], hiddenModels?: readonly string[]) {
+    if (!hiddenModels?.length) {
+        return models;
+    }
+    const hidden = new Set(hiddenModels);
+    return models.filter((model) => model.isCustom || !hidden.has(model.id));
+}
+
+function defaultModelOf(models: readonly IAgentAssistantModelOption[], declared: string | null, hiddenModels?: readonly string[]) {
+    const visible = visibleModelsOf(models, hiddenModels);
+    return declared && visible.some((model) => model.id === declared) ? declared : (visible[0]?.id ?? null);
+}
+
+function codexAuthLabel(account: IAssistantInstanceStatus['account']) {
+    if (!account) {
+        return undefined;
+    }
+    if (account.type === 'apiKey') {
+        return 'OpenAI API Key';
+    }
+    if (account.type === 'chatgpt') {
+        const plan = account.planType?.trim();
+        return plan ? `ChatGPT ${plan.charAt(0).toUpperCase()}${plan.slice(1)}` : 'ChatGPT';
+    }
+    return account.email;
+}
+
 function initialStatus(config: IAssistantInstanceConfig, previous?: IAssistantInstanceStatus): IAssistantInstanceStatus {
+    const models = mergeInstanceModels([], config.customModels);
     return {
         id: config.id,
         driver: config.driver,
         label: assistantInstanceLabel(config),
+        ...(config.accentColor ? {accentColor: config.accentColor} : {}),
         enabled: config.enabled,
         state: config.enabled ? (previous?.state ?? 'checking') : 'disabled',
         auth: previous?.auth ?? 'unknown',
+        ...(previous?.authLabel ? {authLabel: previous.authLabel} : {}),
         ...(config.enabled && previous?.message ? {message: previous.message} : {}),
         binaryPath: previous?.binaryPath ?? null,
         version: previous?.version ?? null,
         homePath: previous?.homePath ?? null,
         customEndpoint: previous?.customEndpoint ?? false,
         account: previous?.account ?? null,
-        models: previous?.models ?? [],
-        defaultModel: previous?.defaultModel ?? null,
+        models: previous?.models ?? models,
+        ...(config.hiddenModels?.length ? {hiddenModels: [...config.hiddenModels]} : {}),
+        defaultModel: previous?.defaultModel ?? defaultModelOf(models, null, config.hiddenModels),
         checkedAt: previous?.checkedAt ?? null,
         canSignIn: config.driver === 'codex',
         loginPending: false,
@@ -210,6 +277,9 @@ function updateStatus(entry: IInstanceEntry, patch: Partial<IAssistantInstanceSt
     };
     if (patch.message === undefined && 'message' in patch) {
         delete next.message;
+    }
+    if (patch.authLabel === undefined && 'authLabel' in patch) {
+        delete next.authLabel;
     }
     entry.status = next;
     publishInstances();
@@ -247,18 +317,43 @@ function syncInstances() {
 }
 
 async function syncInstancesNow() {
-    const configs = await getAssistantInstanceConfigs('known');
-    const fingerprints = await getAssistantInstanceFingerprints('known');
+    const configs = await getAssistantInstanceConfigs();
+    const fingerprints = await getAssistantInstanceFingerprints();
     for (const [id, entry] of instances) {
         if (!fingerprints.has(id)) {
             instances.delete(id);
             await retireInstance(entry);
         }
     }
+    const ordered = new Map<string, IInstanceEntry>();
     for (const config of configs) {
         const fingerprint = fingerprints.get(config.id) ?? JSON.stringify(config);
         const existing = instances.get(config.id);
         if (existing?.fingerprint === fingerprint) {
+            existing.config = config;
+            const mergedModels = mergeInstanceModels(existing.reportedModels, config.customModels);
+            const nextStatus: IAssistantInstanceStatus = {
+                ...existing.status,
+                label: assistantInstanceLabel(config),
+                models: mergedModels,
+                defaultModel: defaultModelOf(
+                    mergedModels,
+                    existing.reportedModels.find((model) => model.isDefault)?.id ?? existing.status.defaultModel,
+                    config.hiddenModels,
+                ),
+            };
+            if (config.accentColor) {
+                nextStatus.accentColor = config.accentColor;
+            } else {
+                delete nextStatus.accentColor;
+            }
+            if (config.hiddenModels?.length) {
+                nextStatus.hiddenModels = [...config.hiddenModels];
+            } else {
+                delete nextStatus.hiddenModels;
+            }
+            existing.status = nextStatus;
+            ordered.set(config.id, existing);
             continue;
         }
         if (existing) {
@@ -267,6 +362,7 @@ async function syncInstancesNow() {
         const entry: IInstanceEntry = {
             config,
             status: initialStatus(config),
+            reportedModels: [],
             probe: null,
             codex: null,
             fingerprint,
@@ -284,12 +380,12 @@ async function syncInstancesNow() {
                 },
             });
         }
-        instances.set(config.id, entry);
+        ordered.set(config.id, entry);
     }
-}
-
-function defaultModelOf(models: readonly IAgentAssistantModelOption[], declared: string | null) {
-    return declared && models.some((model) => model.id === declared) ? declared : (models[0]?.id ?? null);
+    instances.clear();
+    for (const [id, entry] of ordered) {
+        instances.set(id, entry);
+    }
 }
 
 async function probeEntry(entry: IInstanceEntry) {
@@ -323,6 +419,7 @@ async function probeEntry(entry: IInstanceEntry) {
         updateStatus(entry, {
             state: 'missing',
             auth: 'unknown',
+            authLabel: undefined,
             message: te(config.driver === 'codex' ? 'dialogs.agentAssistant.codexMissing' : 'dialogs.agentAssistant.claudeMissing'),
             checkedAt: nowIso(),
         });
@@ -335,17 +432,25 @@ async function probeEntry(entry: IInstanceEntry) {
         }
         if (config.driver === 'codex' && entry.codex) {
             const result = await entry.codex.probe(undefined, Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)));
+            entry.reportedModels = result.models;
+            const mergedModels = mergeInstanceModels(result.models, entry.config.customModels);
+            const authLabel = codexAuthLabel(result.account);
             updateStatus(entry, {
-                state: result.auth === 'unauthenticated' ? 'error' : result.warning || !result.models.length ? 'warning' : 'ready',
+                state: result.auth === 'unauthenticated' ? 'error' : result.warning || !mergedModels.length ? 'warning' : 'ready',
                 auth: result.auth,
+                authLabel,
                 account: result.account,
                 version,
                 message:
                     result.auth === 'unauthenticated'
                         ? te('dialogs.agentAssistant.codexSignIn')
-                        : (result.warning ?? (result.models.length ? undefined : te('dialogs.agentAssistant.modelListEmpty'))),
-                models: result.models,
-                defaultModel: defaultModelOf(result.models, result.models.find((model) => model.isDefault)?.id ?? null),
+                        : (result.warning ?? (mergedModels.length ? undefined : te('dialogs.agentAssistant.modelListEmpty'))),
+                models: mergedModels,
+                defaultModel: defaultModelOf(
+                    mergedModels,
+                    result.models.find((model) => model.isDefault)?.id ?? null,
+                    entry.config.hiddenModels,
+                ),
                 checkedAt: nowIso(),
             });
             return;
@@ -358,11 +463,13 @@ async function probeEntry(entry: IInstanceEntry) {
             context.claudeExtraArgs,
             Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)),
         );
-        const models = result.models;
+        entry.reportedModels = result.models;
+        const models = mergeInstanceModels(result.models, entry.config.customModels);
         updateStatus(entry, {
             state: models.length ? 'ready' : 'warning',
             version,
-            auth: result.account ? 'authenticated' : 'unknown',
+            auth: result.account || context.customEndpoint ? 'authenticated' : 'unknown',
+            authLabel: result.account?.email,
             account: result.account?.email
                 ? {
                       type: 'other',
@@ -371,7 +478,7 @@ async function probeEntry(entry: IInstanceEntry) {
                 : null,
             message: models.length ? undefined : te('dialogs.agentAssistant.modelListEmpty'),
             models,
-            defaultModel: defaultModelOf(models, models.find((model) => model.isDefault)?.id ?? null),
+            defaultModel: defaultModelOf(models, result.models.find((model) => model.isDefault)?.id ?? null, entry.config.hiddenModels),
             checkedAt: nowIso(),
         });
     } catch (error) {
@@ -1085,16 +1192,30 @@ function claudeCallbacks(session: IChatSession) {
 
 function resolveSelection(requested: IAssistantSelection | undefined): IAssistantSelection | null {
     const enabled = [...instances.values()].filter((entry) => entry.config.enabled);
-    const entry = (requested && enabled.find((candidate) => candidate.config.id === requested.instanceId)) ?? enabled[0];
+    const hasUsableModels = (entry: IInstanceEntry) =>
+        entry.status.models.length === 0 || visibleModelsOf(entry.status.models, entry.config.hiddenModels).length > 0;
+    const entry =
+        (requested && enabled.find((candidate) => candidate.config.id === requested.instanceId)) ??
+        enabled.find(hasUsableModels) ??
+        enabled[0];
     if (!entry) {
         return null;
     }
     const {models} = entry.status;
+    const visibleModels = visibleModelsOf(models, entry.config.hiddenModels);
+    if (models.length > 0 && visibleModels.length === 0) {
+        return {
+            instanceId: entry.config.id,
+            model: '',
+            effort: requested?.effort ?? ASSISTANT_DEFAULT_EFFORT,
+            speedMode: 'standard',
+        };
+    }
     const model =
-        requested && requested.instanceId === entry.config.id && models.some((candidate) => candidate.id === requested.model)
+        requested && requested.instanceId === entry.config.id && visibleModels.some((candidate) => candidate.id === requested.model)
             ? requested.model
-            : (entry.status.defaultModel ?? models[0]?.id ?? '');
-    const option = models.find((candidate) => candidate.id === model);
+            : (entry.status.defaultModel ?? visibleModels[0]?.id ?? '');
+    const option = visibleModels.find((candidate) => candidate.id === model);
     const efforts = option?.reasoningEfforts?.map((effort) => effort.id) ?? [];
     const requestedEffort = requested?.effort ?? ASSISTANT_DEFAULT_EFFORT;
     const effort =
@@ -1176,21 +1297,15 @@ onAssistantInstancesChanged(() => {
 });
 
 /**
- * Returns the known instances and cached statuses at once; only a setup that
- * discovery has yet to find waits for it. Each status check publishes its own result.
+ * Returns the configured instances and cached statuses at once. Each enabled
+ * instance's metadata probe runs in the background and publishes its result.
  */
 export async function getAgentAssistantState(request?: IAssistantStateRequest): Promise<IAssistantState> {
     if (!(await isAssistantEnabled())) {
         await shutdownAgentAssistant();
         return disabledState();
     }
-    if (request?.probe) {
-        refreshAssistantLocalSetups();
-    }
     await syncInstances();
-    if (request?.selection && !instances.has(request.selection.instanceId)) {
-        await getAssistantInstanceConfigs().then(syncInstances);
-    }
     for (const entry of instances.values()) {
         if (entry.config.enabled) {
             startProbe(entry, request?.probe === true);
@@ -1449,6 +1564,10 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         return errorResult(await fallbackState(), te('dialogs.agentAssistant.instanceUnavailable'));
     }
     const selection = resolveSelection(request.selection) ?? request.selection;
+    const visibleModels = visibleModelsOf(entry.status.models, entry.config.hiddenModels);
+    if (entry.status.models.length > 0 && (!selection.model || !visibleModels.some((model) => model.id === selection.model))) {
+        return errorResult(await fallbackState(), te('dialogs.agentAssistant.modelListEmpty'));
+    }
     let normalized: ReturnType<typeof normalizeOutgoingMessageRequest>;
     try {
         normalized = normalizeOutgoingMessageRequest(request);
@@ -1496,7 +1615,7 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
     });
     const owns = () => session.turn?.id === turnId && isTurnActive(session);
     try {
-        if (!entry.status.models.some((model) => model.id === selection.model)) {
+        if (!visibleModelsOf(entry.status.models, entry.config.hiddenModels).some((model) => model.id === selection.model)) {
             throw new Error(entry.status.message ?? te('dialogs.agentAssistant.modelListEmpty'));
         }
         session.binding = createBinding(session, options.windowId ?? -1);

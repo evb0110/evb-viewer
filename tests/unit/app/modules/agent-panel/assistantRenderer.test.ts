@@ -1134,6 +1134,35 @@ describe('model picker keyboard', () => {
         expect(host.querySelector('.picker-trigger')?.textContent).toBe('Other model');
         expect(host.querySelector('[data-effort-level]')).toBeNull();
     });
+
+    it('hides hidden models from the picker and renders accent color badges', async () => {
+        const host = mount(AssistantProviderModelPicker, {
+            instances: [
+                createAssistantInstance({
+                    label: 'ClaudeProx',
+                    accentColor: '#2563eb',
+                    models: [
+                        {id: 'gpt-visible', label: 'Visible Model'},
+                        {id: 'gpt-hidden', label: 'Hidden Model'},
+                    ],
+                    hiddenModels: ['gpt-hidden'],
+                    defaultModel: 'gpt-visible',
+                }),
+            ],
+            selection: {
+                instanceId: 'codex',
+                model: 'gpt-visible',
+                effort: 'medium',
+                speedMode: 'standard',
+            },
+            onSelect: () => {},
+        });
+        await settle();
+        expect(host.querySelector('.assistant-provider-badge')?.textContent).toBe('CP');
+        expect((host.querySelector('.assistant-provider-badge') as HTMLElement | null)?.style.backgroundColor).toBeTruthy();
+        const optionNames = [...host.querySelectorAll('[role="option"] .row-name')].map((node) => node.firstChild?.textContent);
+        expect(optionNames).toEqual(['Visible Model']);
+    });
 });
 
 describe('timeline viewport', () => {
@@ -1283,5 +1312,37 @@ describe('timeline viewport', () => {
                 Reflect.deleteProperty(document, 'execCommand');
             }
         }
+    });
+
+    it('clears model selection instead of falling back to hidden models when all models on a provider are hidden', async () => {
+        const {resolveAssistantSelection} = await import('@app/modules/agent-panel/utils/assistantSelectionPreference');
+        const codexHidden = createAssistantInstance({
+            id: 'codex',
+            models: [
+                {id: 'gpt-6', label: 'GPT-6'},
+                {id: 'gpt-6-mini', label: 'GPT-6 Mini'},
+            ],
+            hiddenModels: ['gpt-6', 'gpt-6-mini'],
+            defaultModel: null,
+        });
+        const claudeVisible = createAssistantInstance({
+            id: 'claude',
+            driver: 'claude',
+            models: [{id: 'sonnet', label: 'Sonnet'}],
+            defaultModel: 'sonnet',
+        });
+        // Explicit selection on codex with all models hidden clears model instead of picking a hidden model.
+        expect(
+            resolveAssistantSelection(
+                {instanceId: 'codex', model: 'gpt-6', effort: 'medium', speedMode: 'standard'},
+                [codexHidden, claudeVisible],
+                null,
+            ),
+        ).toMatchObject({instanceId: 'codex', model: ''});
+        // Unspecified selection prefers the provider that has visible models.
+        expect(resolveAssistantSelection(null, [codexHidden, claudeVisible], null)).toMatchObject({
+            instanceId: 'claude',
+            model: 'sonnet',
+        });
     });
 });

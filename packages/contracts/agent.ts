@@ -329,6 +329,7 @@ const agentAssistantModelOptionSchema = v.object({
     // Listed under "Show more" until it is a favorite.
     isLegacy: v.optional(v.boolean()),
     isDefault: v.optional(v.boolean()),
+    isCustom: v.optional(v.boolean()),
     resolvedModel: v.optional(v.string()),
     reasoningEfforts: v.optional(v.pipe(v.array(agentAssistantEffortOptionSchema), v.readonly())),
     defaultReasoningEffort: v.optional(v.nullable(v.string())),

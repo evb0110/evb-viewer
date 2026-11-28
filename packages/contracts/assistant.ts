@@ -29,11 +29,18 @@ export const ASSISTANT_SPEED_MODES = ['fast', 'standard'] as const;
 export const ASSISTANT_ITEM_KINDS = ['user', 'assistant', 'reasoning', 'tool', 'system'] as const;
 export const ASSISTANT_ITEM_STATUSES = ['streaming', 'completed', 'interrupted', 'failed'] as const;
 export const ASSISTANT_INSTANCE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+export const ASSISTANT_ACCENT_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/u;
 
 const instanceIdSchema = v.pipe(v.string(), v.regex(ASSISTANT_INSTANCE_ID_PATTERN, 'assistant instance id must be a lowercase slug'));
 const driverSchema = v.picklist(ASSISTANT_DRIVERS);
 const speedModeSchema = v.picklist(ASSISTANT_SPEED_MODES);
 const nonBlankString = v.pipe(v.string(), v.trim(), v.nonEmpty());
+const accentColorSchema = v.pipe(v.string(), v.trim(), v.regex(ASSISTANT_ACCENT_COLOR_PATTERN, 'invalid accent color'));
+
+const customModelSchema = v.object({
+    slug: v.pipe(v.string(), v.trim(), v.nonEmpty(), v.maxLength(128)),
+    name: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(128))),
+});
 
 /**
  * One environment row of an instance. A secret row never travels to the
@@ -47,20 +54,36 @@ const environmentEntrySchema = v.object({
     configured: v.optional(v.boolean()),
 });
 
-const instanceConfigSchema = v.object({
-    id: instanceIdSchema,
-    driver: driverSchema,
-    displayName: nonBlankString,
-    enabled: v.boolean(),
-    binaryPath: v.optional(v.string()),
-    homePath: v.optional(v.string()),
-    shadowHomePath: v.optional(v.string()),
-    launchArgs: v.optional(v.string()),
-    launchArgsSecret: v.optional(v.boolean()),
-    launchArgsConfigured: v.optional(v.boolean()),
-    environment: v.optional(v.array(environmentEntrySchema)),
-    importedFrom: v.optional(v.literal('t3code')),
-});
+const instanceConfigSchema = v.pipe(
+    v.object({
+        id: instanceIdSchema,
+        driver: driverSchema,
+        displayName: nonBlankString,
+        accentColor: v.optional(accentColorSchema),
+        enabled: v.boolean(),
+        customized: v.optional(v.boolean()),
+        binaryPath: v.optional(v.string()),
+        homePath: v.optional(v.string()),
+        shadowHomePath: v.optional(v.string()),
+        launchArgs: v.optional(v.string()),
+        launchArgsSecret: v.optional(v.boolean()),
+        launchArgsConfigured: v.optional(v.boolean()),
+        environment: v.optional(v.array(environmentEntrySchema)),
+        customModels: v.optional(v.array(customModelSchema)),
+        hiddenModels: v.optional(v.array(nonBlankString)),
+        importedFrom: v.optional(v.literal('t3code')),
+    }),
+    v.check(
+        (instance) =>
+            !ASSISTANT_DRIVERS.some((driver) => driver !== instance.driver && ASSISTANT_DEFAULT_INSTANCE_IDS[driver] === instance.id),
+        'assistant instance id is reserved for another driver',
+    ),
+    v.check(
+        (instance) =>
+            !instance.environment || new Set(instance.environment.map((entry) => entry.name)).size === instance.environment.length,
+        'assistant environment variable names must be unique',
+    ),
+);
 
 const instancesSchema = v.pipe(
     v.array(instanceConfigSchema),
@@ -71,9 +94,11 @@ const instanceStatusSchema = v.object({
     id: instanceIdSchema,
     driver: driverSchema,
     label: v.string(),
+    accentColor: v.optional(accentColorSchema),
     enabled: v.boolean(),
     state: v.picklist(ASSISTANT_INSTANCE_STATES),
     auth: v.picklist(ASSISTANT_AUTH_STATES),
+    authLabel: v.optional(v.string()),
     // The instance's own words: the probe or startup failure, never a
     // generic placeholder. Present for warning, error and missing states.
     message: v.optional(v.string()),
@@ -83,6 +108,7 @@ const instanceStatusSchema = v.object({
     customEndpoint: v.boolean(),
     account: v.nullable(AGENT_ASSISTANT_ACCOUNT_SCHEMA),
     models: v.array(AGENT_ASSISTANT_MODEL_OPTION_SCHEMA),
+    hiddenModels: v.optional(v.array(v.string())),
     defaultModel: v.nullable(v.string()),
     checkedAt: v.nullable(AGENT_ISO_TIMESTAMP_SCHEMA),
     canSignIn: v.boolean(),
@@ -229,6 +255,7 @@ export const ASSISTANT_EVENT_SCHEMA = v.message(eventSchema, 'invalid assistant 
 
 export type TAssistantDriver = (typeof ASSISTANT_DRIVERS)[number];
 export type TAssistantItemStatus = (typeof ASSISTANT_ITEM_STATUSES)[number];
+export type IAssistantCustomModel = v.InferOutput<typeof customModelSchema>;
 export type IAssistantEnvironmentEntry = v.InferOutput<typeof environmentEntrySchema>;
 export type IAssistantInstanceConfig = v.InferOutput<typeof instanceConfigSchema>;
 export type IAssistantInstanceStatus = v.InferOutput<typeof instanceStatusSchema>;
@@ -247,6 +274,93 @@ export type IAssistantLoginResult = v.InferOutput<typeof loginResultSchema>;
 export type IAssistantInstancesResult = v.InferOutput<typeof instancesResultSchema>;
 export type IAssistantEvent = v.InferOutput<typeof eventSchema>;
 
+export const ASSISTANT_DRIVER_LABELS: Readonly<Record<TAssistantDriver, string>> = {
+    codex: 'Codex',
+    claude: 'Claude',
+};
+
 export function assistantSessionKey(instanceId: string, scopeKey: string) {
     return `${instanceId}:${scopeKey}`;
+}
+
+export function isDefaultAssistantInstanceId(driver: TAssistantDriver, instanceId: string) {
+    return instanceId === ASSISTANT_DEFAULT_INSTANCE_IDS[driver];
+}
+
+/** Adapted from T3 Code packages/client-runtime/src/providerInstanceIds.ts (1feecb3713), MIT. */
+function slugifyAssistantLabel(value: string) {
+    return value
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gu, '_')
+        .replace(/^_+|_+$/gu, '')
+        .slice(0, 48);
+}
+
+/** Adapted from T3 Code packages/client-runtime/src/providerInstanceIds.ts (1feecb3713), MIT. */
+export function deriveAssistantInstanceId(driver: TAssistantDriver, label: string) {
+    const slug = slugifyAssistantLabel(label);
+    return slug ? `${driver}_${slug}` : '';
+}
+
+/** Adapted from T3 Code packages/client-runtime/src/providerInstanceIds.ts (1feecb3713), MIT. */
+export function deriveAvailableAssistantInstanceId(driver: TAssistantDriver, label: string, existingIds: ReadonlySet<string>) {
+    const trimmed = label.trim();
+    const defaultLabel = ASSISTANT_DRIVER_LABELS[driver];
+    const base = !trimmed || trimmed === defaultLabel ? driver : deriveAssistantInstanceId(driver, trimmed);
+    if (!base || !existingIds.has(base)) {
+        return base;
+    }
+    for (let suffix = 2; ; suffix += 1) {
+        const suffixText = `_${suffix}`;
+        const candidate = `${base.slice(0, 64 - suffixText.length)}${suffixText}`;
+        if (!existingIds.has(candidate)) {
+            return candidate;
+        }
+    }
+}
+
+/** Adapted from T3 Code packages/client-runtime/src/state/providerInstanceDisplay.ts (1feecb3713), MIT. */
+export function normalizeAssistantAccentColor(value: string | undefined) {
+    const trimmed = value?.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    return ASSISTANT_ACCENT_COLOR_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+/** Adapted from T3 Code packages/client-runtime/src/state/providerInstanceDisplay.ts (1feecb3713), MIT. */
+export function assistantAccentForegroundColor(accentColor: string) {
+    const linearChannel = (offset: number) => {
+        const value = Number.parseInt(accentColor.slice(offset, offset + 2), 16) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = 0.2126 * linearChannel(1) + 0.7152 * linearChannel(3) + 0.0722 * linearChannel(5);
+    const blackContrast = (luminance + 0.05) / 0.05;
+    const whiteContrast = 1.05 / (luminance + 0.05);
+    return blackContrast >= whiteContrast ? '#000000' : '#ffffff';
+}
+
+function humanizeAssistantSlug(slug: string) {
+    return slug
+        .replace(/([a-z])([A-Z])/gu, '$1 $2')
+        .replace(/[_-]+/gu, ' ')
+        .trim()
+        .replace(/\b\w/gu, (char) => char.toUpperCase());
+}
+
+/** Adapted from T3 Code packages/client-runtime/src/state/providerInstanceDisplay.ts (1feecb3713), MIT. */
+export function resolveAssistantInstanceDisplayName(instance: {id: string; driver: TAssistantDriver; displayName?: string | undefined}) {
+    const trimmed = instance.displayName?.trim();
+    const kindLabel = ASSISTANT_DRIVER_LABELS[instance.driver];
+    if (trimmed && trimmed !== kindLabel) {
+        return trimmed;
+    }
+    if (!isDefaultAssistantInstanceId(instance.driver, instance.id)) {
+        const humanized = humanizeAssistantSlug(instance.id);
+        if (humanized.length > 0) {
+            return humanized;
+        }
+    }
+    return trimmed || kindLabel;
 }

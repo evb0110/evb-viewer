@@ -15,7 +15,34 @@
                 @update:model-value="emit('update:assistantPanelEnabled', $event)"
             />
         </div>
-        <h3 class="settings-section-title">{{ t('assistant.providerInstances') }}</h3>
+
+        <div class="providers-header">
+            <div class="providers-header-left">
+                <h3 class="providers-title">{{ t('assistant.providers') }}</h3>
+                <AppTooltip :text="t('assistant.addProvider')">
+                    <UButton
+                        :aria-label="t('assistant.addProvider')"
+                        icon="i-ph-plus"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        :disabled="!!activeAction"
+                        @click="addModalOpen = true"
+                    />
+                </AppTooltip>
+            </div>
+            <UButton
+                :label="refreshHeaderLabel"
+                icon="i-ph-arrows-clockwise"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :loading="activeAction === 'refresh'"
+                :disabled="!!activeAction"
+                @click="refreshAllProviders"
+            />
+        </div>
+
         <p
             v-if="instanceError"
             class="instance-error"
@@ -29,54 +56,135 @@
             role="status"
             >{{ notice }}</p
         >
-        <!-- Edits pause while a save or refresh runs, so its reply cannot overwrite them. -->
-        <fieldset
-            :disabled="!!activeAction"
-            class="instance-editor"
-        >
-            <SettingsAgentInstanceCard
-                v-for="card in instanceCards"
-                :key="card.instance.id"
-                :card="card"
-                :disabled="!!activeAction"
-                @refresh="refreshInstance(card.instance.id)"
-                @login="loginInstance(card.instance.id, $event)"
-                @cancel-login="cancelInstanceLogin(card.instance.id)"
-                @remove="removeInstance(card.instance.id)"
-                @update-instance="updateInstance(card.instance.id, $event)"
-                @add-environment="addEnvironmentEntry(card.instance)"
-                @update-environment="(uiId, patch) => updateEnvironmentEntry(card.instance, uiId, patch)"
-                @remove-environment="removeEnvironmentEntry(card.instance, $event)"
-            />
-        </fieldset>
-        <div class="instance-add">
-            <USelect
-                v-model="newDriver"
-                :items="drivers"
-                :aria-label="t('assistant.driver')"
-            />
-            <UInput
-                v-model="newId"
-                :placeholder="t('assistant.instanceId')"
-                :aria-label="t('assistant.instanceId')"
-            />
+
+        <div class="providers-split-host">
+            <div class="providers-split">
+                <div
+                    class="providers-rail"
+                    role="list"
+                    :aria-label="t('assistant.providers')"
+                >
+                    <div
+                        v-for="card in instanceCards"
+                        :key="card.instance.id"
+                        class="provider-rail-row"
+                        :class="{
+                            'is-selected': selectedCard?.instance.id === card.instance.id,
+                            'is-disabled': !card.instance.enabled && selectedCard?.instance.id !== card.instance.id,
+                        }"
+                        role="listitem"
+                    >
+                        <div class="provider-rail-main">
+                            <button
+                                type="button"
+                                class="provider-rail-select"
+                                :aria-label="t('assistant.selectProvider', {name: card.displayName})"
+                                :aria-pressed="selectedCard?.instance.id === card.instance.id"
+                                @click="selectedInstanceId = card.instance.id"
+                            />
+                            <AssistantProviderIcon
+                                class="provider-rail-icon"
+                                :provider="card.instance.driver"
+                                :badge="card.badge"
+                                :accent-color="card.instance.accentColor"
+                            />
+                            <div class="provider-rail-copy">
+                                <div class="provider-rail-heading">
+                                    <span class="provider-rail-name">{{ card.displayName }}</span>
+                                    <code
+                                        v-if="card.versionLabel"
+                                        class="provider-rail-version"
+                                        >{{ card.versionLabel }}</code
+                                    >
+                                </div>
+                                <div class="provider-rail-status">
+                                    <span
+                                        class="rail-status-dot"
+                                        :class="`is-${card.statusTone}`"
+                                        aria-hidden="true"
+                                    />
+                                    <span class="rail-status-text">{{ card.statusHeadline }}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <USwitch
+                            :model-value="card.instance.enabled"
+                            :aria-label="t('assistant.enableProvider', {name: card.displayName})"
+                            size="sm"
+                            :disabled="!!activeAction"
+                            @update:model-value="toggleInstanceEnabled(card.instance.id, $event)"
+                        />
+                    </div>
+                    <button
+                        type="button"
+                        class="providers-add-row"
+                        :disabled="!!activeAction"
+                        @click="addModalOpen = true"
+                    >
+                        <UIcon name="i-ph-plus" />
+                        <span>{{ t('assistant.addProvider') }}</span>
+                    </button>
+                </div>
+
+                <div
+                    class="providers-detail-pane"
+                    data-provider-detail
+                >
+                    <SettingsAgentInstanceCard
+                        v-if="selectedCard"
+                        :card="selectedCard"
+                        :disabled="!!activeAction"
+                        @refresh="refreshInstance(selectedCard.instance.id)"
+                        @login="loginInstance(selectedCard.instance.id, $event)"
+                        @cancel-login="cancelInstanceLogin(selectedCard.instance.id)"
+                        @reset="requestConfirm('reset', selectedCard)"
+                        @remove="requestConfirm('delete', selectedCard)"
+                        @commit-instance="commitInstancePatch(selectedCard.instance.id, $event)"
+                        @add-environment="addEnvironmentEntry(selectedCard.instance.id)"
+                        @update-environment="handleSelectedEnvironmentUpdate"
+                        @commit-environment="commitEnvironmentEntries(selectedCard.instance.id)"
+                        @remove-environment="removeEnvironmentEntry(selectedCard.instance.id, $event)"
+                    />
+                </div>
+            </div>
+        </div>
+    </fieldset>
+
+    <SettingsAgentAddProviderModal
+        v-model:open="addModalOpen"
+        :existing-ids="existingInstanceIds"
+        :disabled="!!activeAction"
+        @create="createInstance"
+    />
+
+    <UModal
+        :open="confirmAction !== null"
+        :title="confirmAction?.kind === 'reset' ? t('assistant.resetProviderTitle') : t('assistant.deleteProviderTitle')"
+        :ui="{footer: 'justify-end'}"
+        @update:open="if (!$event) confirmAction = null;"
+    >
+        <template #description>
+            <span class="sr-only">{{ confirmDescription }}</span>
+        </template>
+        <template #body>
+            <p class="confirm-copy">{{ confirmDescription }}</p>
+        </template>
+        <template #footer>
             <UButton
-                :label="t('assistant.addInstance')"
-                icon="i-ph-plus"
+                :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 :disabled="!!activeAction"
-                @click="addInstance"
+                @click="confirmAction = null"
             />
-        </div>
-        <div class="settings-agent-actions settings-agent-actions--assistant">
             <UButton
-                :label="t('assistant.saveInstances')"
+                :label="confirmAction?.kind === 'reset' ? t('assistant.resetProvider') : t('assistant.deleteInstance')"
+                :color="confirmAction?.kind === 'reset' ? 'neutral' : 'error'"
                 :disabled="!!activeAction"
-                @click="saveInstances"
+                @click="executeConfirmedAction"
             />
-        </div>
-    </fieldset>
+        </template>
+    </UModal>
 
     <fieldset class="settings-section flex flex-col gap-2.5">
         <legend class="settings-section-title">{{ t('settings.agentMcp') }}</legend>
@@ -252,26 +360,32 @@
 </template>
 
 <script setup lang="ts">
-import {useClipboard, useTimeoutFn} from '@vueuse/core';
+import {useClipboard, useIntervalFn, useTimeoutFn} from '@vueuse/core';
 import type {IAgentMcpIntegrationStatus} from '@contracts/agent';
 import {getSettingsAssistantStatusModel, runSettingsAssistantAction} from '@app/modules/workspace-shell/public/settingsAssistant';
 import {
-    ASSISTANT_INSTANCE_ID_PATTERN,
+    ASSISTANT_DRIVER_LABELS,
+    isDefaultAssistantInstanceId,
+    resolveAssistantInstanceDisplayName,
     type IAssistantInstanceConfig,
     type IAssistantInstanceStatus,
     type IAssistantInstancesResult,
     type IAssistantOperationResult,
     type IAssistantState,
-    type TAssistantDriver,
 } from '@contracts/assistant';
+import {instanceInitials} from '@app/modules/agent-panel/public/providerPresentation';
+import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
 import {getAgentCapability} from '@app/utils/getAgentCapability';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import SettingsAgentAddProviderModal from '@app/components/settings/SettingsAgentAddProviderModal.vue';
 import SettingsAgentInstanceCard, {
     type IEditableAssistantEnvironmentEntry,
     type IEditableAssistantInstanceConfig,
     type ISettingsAgentInstanceCardModel,
 } from '@app/components/settings/SettingsAgentInstanceCard.vue';
+
+const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
 const {assistantPanelEnabled, status, isBusy} = defineProps<{
     assistantPanelEnabled: boolean;
@@ -289,109 +403,428 @@ const emit = defineEmits<{
 const {t} = useTypedI18n();
 const {copy: copyClipboardText} = useClipboard();
 const setupGuideOpen = ref(false);
+const addModalOpen = ref(false);
+const confirmAction = ref<{kind: 'reset' | 'delete'; instanceId: string; displayName: string} | null>(null);
 const instances = ref<IEditableAssistantInstanceConfig[]>([]);
+const environmentDrafts = ref(new Map<string, IEditableAssistantEnvironmentEntry[]>());
+const selectedInstanceId = ref<string | null>(null);
 const liveState = ref<IAssistantState | null>(null);
 const instanceError = ref('');
 const notices = ref<string[]>([]);
 const activeAction = ref<'refresh' | 'login' | 'cancel' | 'save' | null>(null);
-const newDriver = ref<TAssistantDriver>('codex');
-const newId = ref('');
 const loginCodes = ref<Record<string, string>>({});
 const loginUrls = ref<Record<string, string>>({});
-const drivers = [
-    {
-        value: 'codex',
-        label: 'Codex',
-    },
-    {
-        value: 'claude',
-        label: 'Claude',
-    },
-];
+const nowMs = ref(Date.now());
+useIntervalFn(() => {
+    nowMs.value = Date.now();
+}, 30_000);
+
 let disposed = false;
 let nextEnvironmentEntryUiId = 0;
 function createEnvironmentEntryUiId() {
     nextEnvironmentEntryUiId += 1;
     return `env-${nextEnvironmentEntryUiId}`;
 }
+
 const liveInstancesById = computed(() => new Map((liveState.value?.instances ?? []).map((instance) => [instance.id, instance])));
+const existingInstanceIds = computed(() => new Set(instances.value.map((instance) => instance.id)));
+
+const latestCheckedAtMs = computed(() => {
+    let latest: number | null = null;
+    for (const live of liveState.value?.instances ?? []) {
+        if (!live.checkedAt) {
+            continue;
+        }
+        const timestamp = Date.parse(live.checkedAt);
+        if (Number.isFinite(timestamp) && (latest === null || timestamp > latest)) {
+            latest = timestamp;
+        }
+    }
+    return latest;
+});
+
+const refreshHeaderLabel = computed(() => {
+    if (activeAction.value === 'refresh') {
+        return t('assistant.refreshingProviders');
+    }
+    if (latestCheckedAtMs.value === null) {
+        return t('assistant.refreshProviders');
+    }
+    const deltaSeconds = Math.max(0, Math.floor((nowMs.value - latestCheckedAtMs.value) / 1000));
+    if (deltaSeconds < 60) {
+        return t('assistant.checkedJustNow');
+    }
+    const minutes = Math.floor(deltaSeconds / 60);
+    if (minutes < 60) {
+        return t('assistant.checkedMinutesAgo', {count: minutes});
+    }
+    return t('assistant.checkedHoursAgo', {count: Math.floor(minutes / 60)});
+});
+
 const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
     instances.value.map((instance) => {
         const live = liveInstancesById.value.get(instance.id) ?? null;
-        const instanceStatus = getSettingsAssistantStatusModel(live);
+        const effectiveStatus: IAssistantInstanceStatus | null = live
+            ? {
+                  ...live,
+                  enabled: instance.enabled,
+                  state: instance.enabled ? live.state : 'disabled',
+              }
+            : instance.enabled
+              ? null
+              : {
+                    id: instance.id,
+                    driver: instance.driver,
+                    label: resolveAssistantInstanceDisplayName(instance),
+                    enabled: false,
+                    state: 'disabled',
+                    auth: 'unknown',
+                    binaryPath: null,
+                    version: null,
+                    homePath: null,
+                    customEndpoint: false,
+                    account: null,
+                    models: [],
+                    defaultModel: null,
+                    checkedAt: null,
+                    canSignIn: false,
+                    loginPending: false,
+                };
+        const statusModel = getSettingsAssistantStatusModel(effectiveStatus);
+        const displayName = resolveAssistantInstanceDisplayName(instance);
+        const authMethod = statusModel.authMethodKey ? t(statusModel.authMethodKey) : statusModel.authMethod;
+        const statusHeadline =
+            statusModel.label.key === 'assistant.statusAuthenticatedWith'
+                ? authMethod
+                    ? t('assistant.statusAuthenticatedWith', {method: authMethod})
+                    : t('assistant.statusAuthenticated')
+                : t(statusModel.label.key);
+        const resolvedParts = [live?.binaryPath || instance.binaryPath, live?.homePath || instance.homePath].filter(Boolean);
         const loginPending = Boolean(live?.loginPending);
+        const effectiveInstance: IEditableAssistantInstanceConfig = {
+            ...instance,
+            environment: environmentDrafts.value.get(instance.id) ?? instance.environment,
+        };
         return {
-            instance,
-            icon: instance.driver === 'codex' ? 'i-ph-terminal' : 'i-ph-brain',
-            statusLabelKey: instanceStatus.label.key,
-            statusMessage: instanceStatus.message,
-            binaryPath: live?.binaryPath || instance.binaryPath,
-            version: live?.version,
-            homePath: live?.homePath || instance.homePath,
+            instance: effectiveInstance,
+            displayName,
+            driverLabel: ASSISTANT_DRIVER_LABELS[instance.driver],
+            badge: instance.accentColor ? instanceInitials(displayName) : '',
+            isDefault: isDefaultAssistantInstanceId(instance.driver, instance.id),
+            isDirty: instance.customized === true,
+            statusTone: statusModel.tone,
+            statusHeadline,
+            statusMessage: statusModel.message,
+            resolvedSummary: resolvedParts.join(' · '),
+            versionLabel: statusModel.versionLabel,
+            models: live?.models ?? [],
             loginCode: loginCodes.value[instance.id] ?? '',
             loginUrl: loginUrls.value[instance.id] ?? '',
-            canSignIn: Boolean(live?.canSignIn) && !loginPending,
+            canSignIn: Boolean(live?.canSignIn) && !loginPending && instance.enabled,
             loginPending,
             launchArgsHint: instance.launchArgsSecret && instance.launchArgsConfigured ? t('assistant.secretConfigured') : '',
         };
     }),
 );
-function removeInstance(id: string) {
-    instances.value = instances.value.filter((item) => item.id !== id);
-}
-function updateInstance(id: string, patch: Partial<IEditableAssistantInstanceConfig>) {
-    const target = instances.value.find((item) => item.id === id);
-    if (target) {
-        Object.assign(target, patch);
+
+const selectedCard = computed(
+    () => instanceCards.value.find((card) => card.instance.id === selectedInstanceId.value) ?? instanceCards.value[0] ?? null,
+);
+
+const confirmDescription = computed(() => {
+    if (!confirmAction.value) {
+        return '';
     }
+    return t(confirmAction.value.kind === 'reset' ? 'assistant.resetProviderConfirm' : 'assistant.deleteProviderConfirm', {
+        name: confirmAction.value.displayName,
+    });
+});
+
+function isWindowsRuntime() {
+    return typeof navigator !== 'undefined' && /win/iu.test(navigator.platform || navigator.userAgent);
 }
-function addEnvironmentEntry(instance: IEditableAssistantInstanceConfig) {
-    instance.environment.push({
-        uiId: createEnvironmentEntryUiId(),
-        name: '',
-        value: '',
-        secret: false,
+
+function normalizeEnvComparisonKey(name: string) {
+    return isWindowsRuntime() ? name.toUpperCase() : name;
+}
+
+function mergeEnvironmentRows(
+    previousRows: readonly IEditableAssistantEnvironmentEntry[] | undefined,
+    incoming: IAssistantInstanceConfig['environment'],
+): IEditableAssistantEnvironmentEntry[] {
+    const previousByName = new Map<string, IEditableAssistantEnvironmentEntry[]>();
+    for (const row of previousRows ?? []) {
+        const trimmed = row.name.trim();
+        if (!trimmed) {
+            continue;
+        }
+        const bucket = previousByName.get(trimmed);
+        if (bucket) {
+            bucket.push(row);
+        } else {
+            previousByName.set(trimmed, [row]);
+        }
+    }
+    return (incoming ?? []).map((entry) => {
+        const existing = previousByName.get(entry.name)?.shift();
+        return {
+            ...entry,
+            uiId: existing?.uiId ?? createEnvironmentEntryUiId(),
+        };
     });
 }
-function updateEnvironmentEntry(
-    instance: IEditableAssistantInstanceConfig,
-    uiId: string,
-    patch: Partial<Omit<IEditableAssistantEnvironmentEntry, 'uiId'>>,
-) {
-    const entry = instance.environment.find((item) => item.uiId === uiId);
-    if (entry) {
-        Object.assign(entry, patch);
-    }
-}
-function removeEnvironmentEntry(instance: IEditableAssistantInstanceConfig, uiId: string) {
-    const index = instance.environment.findIndex((item) => item.uiId === uiId);
-    if (index >= 0) {
-        instance.environment.splice(index, 1);
-    }
-}
-function applyInstances(result: IAssistantInstancesResult) {
+
+function applyInstances(result: IAssistantInstancesResult, preserveExistingError = false) {
     if (disposed) {
         return;
     }
     notices.value = result.notices;
-    instanceError.value = result.error ?? '';
+    if (!preserveExistingError || result.error) {
+        instanceError.value = result.error ?? '';
+    }
     if (result.ok) {
+        const previousById = new Map(instances.value.map((item) => [item.id, item]));
         instances.value = result.instances.map((instance) => ({
             ...instance,
-            environment:
-                instance.environment?.map((entry) => ({
-                    ...entry,
-                    uiId: createEnvironmentEntryUiId(),
-                })) ?? [],
+            environment: mergeEnvironmentRows(
+                environmentDrafts.value.get(instance.id) ?? previousById.get(instance.id)?.environment,
+                instance.environment,
+            ),
         }));
+        const validIds = new Set(instances.value.map((item) => item.id));
+        for (const id of environmentDrafts.value.keys()) {
+            if (!validIds.has(id)) {
+                environmentDrafts.value.delete(id);
+            }
+        }
+        if (!selectedInstanceId.value || !instances.value.some((item) => item.id === selectedInstanceId.value)) {
+            selectedInstanceId.value = instances.value[0]?.id ?? null;
+        }
     }
 }
-function serializeInstanceForSave(instance: IEditableAssistantInstanceConfig): IAssistantInstanceConfig {
+
+function stripTransientFields(instance: IAssistantInstanceConfig): IAssistantInstanceConfig {
+    const {customized: _customized, environment, ...rest} = instance;
     return {
-        ...instance,
-        environment: instance.environment.map(({uiId: _uiId, ...entry}) => ({...entry})),
+        ...rest,
+        ...(environment?.length ? {environment} : {}),
     };
 }
+
+function buildExplicitPayloadFromConfigs(list: readonly IAssistantInstanceConfig[]): IAssistantInstanceConfig[] {
+    return list.filter((item) => item.customized === true || !isDefaultAssistantInstanceId(item.driver, item.id)).map(stripTransientFields);
+}
+
+function mutateStoredInstances(
+    mutator: (latest: readonly IAssistantInstanceConfig[]) => IAssistantInstanceConfig[],
+    nextSelectedId?: string | null,
+    onSuccess?: () => void,
+) {
+    void run('save', async () => {
+        const latest = await getAgentCapability().getAssistantInstances();
+        if (disposed) {
+            return;
+        }
+        if (!latest.ok) {
+            applyInstances(latest);
+            return;
+        }
+        const payload = buildExplicitPayloadFromConfigs(mutator(latest.instances));
+        const result = await getAgentCapability().saveAssistantInstances(payload);
+        applyInstances(result);
+        if (result.ok) {
+            onSuccess?.();
+        }
+        if (result.ok && nextSelectedId) {
+            selectedInstanceId.value = nextSelectedId;
+        }
+        const state = await getAgentCapability().getAssistantState();
+        if (!disposed) {
+            liveState.value = state;
+        }
+    });
+}
+
+function toggleInstanceEnabled(id: string, enabled: boolean) {
+    const target = instances.value.find((item) => item.id === id);
+    if (!target || target.enabled === enabled) {
+        return;
+    }
+    mutateStoredInstances((latest) => latest.map((item) => (item.id === id ? {...item, enabled, customized: true} : item)));
+}
+
+function commitInstancePatch(id: string, patch: Partial<IEditableAssistantInstanceConfig>) {
+    if (!instances.value.some((item) => item.id === id)) {
+        return;
+    }
+    const {environment: _ignoredEnvironment, ...safePatch} = patch;
+    mutateStoredInstances((latest) => latest.map((item) => (item.id === id ? {...item, ...safePatch, customized: true} : item)));
+}
+
+function ensureEnvironmentDraft(id: string): IEditableAssistantEnvironmentEntry[] {
+    const existing = environmentDrafts.value.get(id);
+    if (existing) {
+        return existing;
+    }
+    const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
+    const cloned = acknowledged.map((entry) => ({...entry}));
+    environmentDrafts.value.set(id, cloned);
+    return cloned;
+}
+
+function addEnvironmentEntry(id: string) {
+    ensureEnvironmentDraft(id).push({
+        uiId: createEnvironmentEntryUiId(),
+        name: '',
+        value: '',
+        secret: false,
+        isNew: true,
+    });
+}
+
+function updateEnvironmentEntry(
+    id: string,
+    uiId: string,
+    patch: Partial<Omit<IEditableAssistantEnvironmentEntry, 'uiId'>>,
+    commit: boolean,
+) {
+    const draft = ensureEnvironmentDraft(id);
+    const entry = draft.find((item) => item.uiId === uiId);
+    if (!entry) {
+        return;
+    }
+    Object.assign(entry, patch);
+    if (commit) {
+        commitEnvironmentEntries(id);
+    }
+}
+
+function handleSelectedEnvironmentUpdate(uiId: string, patch: Partial<Omit<IEditableAssistantEnvironmentEntry, 'uiId'>>, commit: boolean) {
+    if (selectedCard.value) {
+        updateEnvironmentEntry(selectedCard.value.instance.id, uiId, patch, commit);
+    }
+}
+
+function areEnvironmentListsEqual(
+    acknowledged: readonly IEditableAssistantEnvironmentEntry[],
+    candidate: NonNullable<IAssistantInstanceConfig['environment']>,
+) {
+    if (acknowledged.length !== candidate.length) {
+        return false;
+    }
+    return acknowledged.every((entry, index) => {
+        const next = candidate[index];
+        return (
+            next !== undefined &&
+            entry.name === next.name &&
+            entry.value === next.value &&
+            entry.secret === next.secret &&
+            entry.configured === next.configured
+        );
+    });
+}
+
+function commitEnvironmentEntries(id: string) {
+    const draft = environmentDrafts.value.get(id);
+    if (!draft) {
+        return;
+    }
+    const seen = new Set<string>();
+    const nextEnvironment: NonNullable<IAssistantInstanceConfig['environment']> = [];
+    for (const entry of draft) {
+        const trimmedName = entry.name.trim();
+        if (!trimmedName) {
+            if (entry.isNew && !entry.value) {
+                continue;
+            }
+            instanceError.value = t('assistant.invalidEnvironmentName', {name: entry.name});
+            return;
+        }
+        if (!ENV_NAME_PATTERN.test(trimmedName)) {
+            instanceError.value = t('assistant.invalidEnvironmentName', {name: trimmedName});
+            return;
+        }
+        const key = normalizeEnvComparisonKey(trimmedName);
+        if (seen.has(key)) {
+            instanceError.value = t('assistant.duplicateEnvironmentName', {name: trimmedName});
+            return;
+        }
+        seen.add(key);
+        nextEnvironment.push({
+            name: trimmedName,
+            value: entry.value,
+            secret: entry.secret,
+            ...(entry.configured !== undefined ? {configured: entry.configured} : {}),
+        });
+    }
+    const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
+    if (areEnvironmentListsEqual(acknowledged, nextEnvironment)) {
+        instanceError.value = '';
+        return;
+    }
+    instanceError.value = '';
+    mutateStoredInstances(
+        (latest) =>
+            latest.map((item) =>
+                item.id === id
+                    ? {
+                          ...item,
+                          customized: true,
+                          ...(nextEnvironment.length ? {environment: nextEnvironment} : {environment: undefined}),
+                      }
+                    : item,
+            ),
+        undefined,
+        () => {
+            environmentDrafts.value.delete(id);
+        },
+    );
+}
+
+function removeEnvironmentEntry(id: string, uiId: string) {
+    const draft = ensureEnvironmentDraft(id);
+    const index = draft.findIndex((item) => item.uiId === uiId);
+    if (index < 0) {
+        return;
+    }
+    const [removed] = draft.splice(index, 1);
+    if (removed?.isNew && !removed.name.trim()) {
+        const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
+        if (draft.length === acknowledged.length && draft.every((entry, idx) => entry.uiId === acknowledged[idx]?.uiId)) {
+            environmentDrafts.value.delete(id);
+        }
+        return;
+    }
+    commitEnvironmentEntries(id);
+}
+
+function createInstance(next: IAssistantInstanceConfig) {
+    mutateStoredInstances((latest) => [...latest, {...next, customized: true}], next.id);
+}
+
+function requestConfirm(kind: 'reset' | 'delete', card: ISettingsAgentInstanceCardModel) {
+    confirmAction.value = {
+        kind,
+        instanceId: card.instance.id,
+        displayName: card.displayName,
+    };
+}
+
+function executeConfirmedAction() {
+    const pending = confirmAction.value;
+    if (!pending) {
+        return;
+    }
+    confirmAction.value = null;
+    mutateStoredInstances(
+        (latest) => latest.filter((item) => item.id !== pending.instanceId),
+        pending.kind === 'reset' ? pending.instanceId : undefined,
+        () => {
+            environmentDrafts.value.delete(pending.instanceId);
+        },
+    );
+}
+
 function applyOperation(result: IAssistantOperationResult) {
     if (disposed) {
         return;
@@ -401,6 +834,7 @@ function applyOperation(result: IAssistantOperationResult) {
         instanceError.value = result.error?.message ?? '';
     }
 }
+
 function run(action: NonNullable<typeof activeAction.value>, callback: () => Promise<void>) {
     return runSettingsAssistantAction({
         action,
@@ -410,6 +844,7 @@ function run(action: NonNullable<typeof activeAction.value>, callback: () => Pro
         isActive: () => !disposed,
     });
 }
+
 async function loadInstances() {
     await run('refresh', async () => {
         // The configuration and the live status load independently: a failed
@@ -439,32 +874,16 @@ async function loadInstances() {
         }
     });
 }
-function addInstance() {
-    const id = newId.value.trim();
-    if (!ASSISTANT_INSTANCE_ID_PATTERN.test(id) || instances.value.some((instance) => instance.id === id)) {
-        instanceError.value = t('assistant.invalidInstanceId');
-        return;
-    }
-    instances.value.push({
-        id,
-        driver: newDriver.value,
-        displayName: id,
-        enabled: true,
-        environment: [],
-    });
-    newId.value = '';
-    instanceError.value = '';
-}
-function saveInstances() {
-    void run('save', async () => {
-        // IPC needs plain objects, not the reactive rows the editor binds to.
-        applyInstances(await getAgentCapability().saveAssistantInstances(instances.value.map(serializeInstanceForSave)));
-        const state = await getAgentCapability().getAssistantState();
+
+function refreshAllProviders() {
+    void run('refresh', async () => {
+        const state = await getAgentCapability().getAssistantState({probe: true});
         if (!disposed) {
             liveState.value = state;
         }
     });
 }
+
 function refreshInstance(instanceId: string) {
     void run('refresh', async () => {
         const state = await getAgentCapability().getAssistantState({
@@ -481,6 +900,7 @@ function refreshInstance(instanceId: string) {
         }
     });
 }
+
 function loginInstance(instanceId: string, mode: 'chatgpt' | 'device-code') {
     void run('login', async () => {
         const result = await getAgentCapability().startAssistantLogin({
@@ -495,6 +915,7 @@ function loginInstance(instanceId: string, mode: 'chatgpt' | 'device-code') {
         loginUrls.value[instanceId] = result.verificationUrl ?? result.authUrl ?? '';
     });
 }
+
 function cancelInstanceLogin(instanceId: string) {
     void run('cancel', async () => {
         const state = await getAgentCapability().cancelAssistantLogin({instanceId});
@@ -506,6 +927,7 @@ function cancelInstanceLogin(instanceId: string) {
         loginUrls.value[instanceId] = '';
     });
 }
+
 let unsubscribe: (() => void) | undefined;
 let pendingInstances: IAssistantInstanceStatus[] | null = null;
 onMounted(() => {
@@ -522,6 +944,23 @@ onMounted(() => {
         }
         if (event.type === 'instances') {
             liveState.value.instances = event.instances;
+            const currentSig = instances.value
+                .map(
+                    (item) =>
+                        `${item.id}|${item.enabled}|${resolveAssistantInstanceDisplayName(item)}|${item.accentColor ?? ''}|${(item.hiddenModels ?? []).join(',')}`,
+                )
+                .join(';');
+            const incomingSig = event.instances
+                .map((item) => `${item.id}|${item.enabled}|${item.label}|${item.accentColor ?? ''}|${(item.hiddenModels ?? []).join(',')}`)
+                .join(';');
+            if (!activeAction.value && currentSig !== incomingSig) {
+                void getAgentCapability()
+                    .getAssistantInstances()
+                    .then((result) => {
+                        applyInstances(result, true);
+                    })
+                    .catch(() => undefined);
+            }
         }
     });
     void loadInstances();
@@ -530,6 +969,7 @@ onBeforeUnmount(() => {
     disposed = true;
     unsubscribe?.();
 });
+
 type TSetupSnippetId = 'codex' | 'claude' | 'cursor';
 const copiedSetupSnippet = ref<TSetupSnippetId | null>(null);
 const {start: startCopiedSnippetReset, stop: stopCopiedSnippetReset} = useTimeoutFn(
@@ -687,6 +1127,223 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 </script>
 
 <style scoped>
+.providers-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-6xl);
+    padding-top: var(--app-space-6xl);
+}
+
+.providers-header-left {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.providers-title {
+    margin: 0;
+    color: var(--ui-text);
+    font-size: var(--app-text-size-panel-title);
+    font-weight: var(--app-font-weight-semibold);
+}
+
+.providers-split-host {
+    container-type: inline-size;
+    min-width: 0;
+}
+
+.providers-split {
+    display: grid;
+    grid-template-columns: var(--app-assistant-provider-rail-width) minmax(0, 1fr);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--app-radius-2xl);
+    background: var(--ui-bg-elevated);
+    overflow: hidden;
+}
+
+.providers-rail {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--ui-border);
+    background: color-mix(in oklab, var(--ui-bg-muted) 35%, transparent);
+    min-width: 0;
+}
+
+.provider-rail-row {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    min-height: var(--app-assistant-provider-rail-row-min-height);
+    padding: var(--app-space-6xl) var(--app-space-9xl);
+    border-bottom: 1px solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    transition: background-color var(--app-transition-fast);
+}
+
+.provider-rail-row:hover {
+    background: color-mix(in oklab, var(--ui-text) 4%, transparent);
+}
+
+.provider-rail-row.is-selected {
+    background: color-mix(in oklab, var(--ui-text) 7%, transparent);
+}
+
+.provider-rail-row.is-disabled .provider-rail-main {
+    opacity: var(--app-opacity-muted);
+}
+
+.provider-rail-row.is-disabled:hover .provider-rail-main {
+    opacity: 1;
+}
+
+.provider-rail-main {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--app-space-6xl);
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.provider-rail-select {
+    position: absolute;
+    inset: calc(var(--app-space-6xl) * -1) calc(var(--app-space-3xl) * -1);
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+}
+
+.provider-rail-select:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: -2px;
+    border-radius: var(--app-radius-md);
+}
+
+.provider-rail-icon {
+    margin-top: var(--app-space-3xs);
+    font-size: var(--app-text-size-title-sm);
+    pointer-events: none;
+}
+
+.provider-rail-copy {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xs);
+    flex: 1 1 auto;
+    min-width: 0;
+    pointer-events: none;
+}
+
+.provider-rail-heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+}
+
+.provider-rail-name {
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.provider-rail-version {
+    flex-shrink: 0;
+    color: var(--ui-text-dimmed);
+    font-family: var(--app-font-mono);
+    font-size: var(--app-text-size-caption);
+}
+
+.provider-rail-status {
+    display: flex;
+    align-items: baseline;
+    gap: var(--app-space-sm);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-text);
+}
+
+.rail-status-dot {
+    width: var(--app-space-lg);
+    height: var(--app-space-lg);
+    border-radius: var(--app-radius-full);
+    flex-shrink: 0;
+    background: var(--ui-text-dimmed);
+}
+
+.rail-status-dot.is-ready {
+    background: var(--ui-success);
+}
+
+.rail-status-dot.is-warning {
+    background: var(--ui-warning);
+}
+
+.rail-status-dot.is-error {
+    background: var(--ui-error);
+}
+
+.rail-status-dot.is-disabled,
+.rail-status-dot.is-checking {
+    background: var(--ui-text-dimmed);
+}
+
+.rail-status-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.providers-add-row {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-6xl);
+    width: 100%;
+    padding: var(--app-space-9xl);
+    border: 0;
+    background: transparent;
+    color: var(--ui-text-muted);
+    cursor: pointer;
+    font-size: var(--app-text-size-body-sm);
+    text-align: left;
+    transition:
+        background-color var(--app-transition-fast),
+        color var(--app-transition-fast);
+}
+
+.providers-add-row:hover {
+    background: color-mix(in oklab, var(--ui-text) 4%, transparent);
+    color: var(--ui-text);
+}
+
+.providers-add-row:disabled {
+    cursor: not-allowed;
+    opacity: var(--app-opacity-disabled);
+}
+
+.providers-detail-pane {
+    container-type: inline-size;
+    min-width: 0;
+}
+
+.confirm-copy {
+    margin: 0;
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body-sm);
+    line-height: var(--app-line-height-body);
+}
+
+.instance-error {
+    margin: 0;
+    color: var(--ui-error);
+    font-size: var(--app-text-size-body-sm);
+}
+
 .settings-agent-card {
     display: flex;
     align-items: flex-start;
@@ -743,11 +1400,6 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     flex-shrink: 0;
 }
 
-.settings-agent-actions--assistant {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-}
-
 .settings-agent-details {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -789,6 +1441,69 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     gap: var(--app-space-9xl);
 }
 
+.settings-agent-guide {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-10xl);
+}
+
+.settings-agent-guide-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+}
+
+.settings-agent-guide-section h3 {
+    margin: 0;
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
+    color: var(--ui-text);
+}
+
+.settings-agent-guide-section ol {
+    margin: 0;
+    padding-inline-start: var(--app-space-14xl);
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-xs);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-body-sm);
+}
+
+.settings-agent-code-block {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-sm);
+}
+
+.settings-agent-code-block pre {
+    margin: 0;
+    padding: var(--app-space-6xl);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius);
+    background: var(--ui-bg-muted);
+    color: var(--ui-text);
+    font-family: var(--app-font-mono);
+    font-size: var(--app-text-size-kicker);
+    overflow-x: auto;
+}
+
+.settings-agent-copy-button {
+    align-self: flex-end;
+}
+
+@container (max-width: 44rem) {
+    .providers-split {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .providers-rail {
+        border-right: 0;
+        border-bottom: 1px solid var(--ui-border);
+    }
+}
+
 @container (max-width: 42rem) {
     .settings-agent-card-row,
     .settings-agent-install {
@@ -798,78 +1513,12 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     .settings-agent-actions,
     .settings-agent-install {
         width: 100%;
-    }
-
-    .settings-agent-actions {
         justify-content: flex-start;
     }
 }
 
-.settings-agent-guide {
-    display: flex;
-    flex-direction: column;
-    gap: var(--app-space-11xl);
-}
-
-.settings-agent-guide-section {
-    display: flex;
-    flex-direction: column;
-    gap: var(--app-space-2xl);
-}
-
-.settings-agent-guide-section h3 {
-    margin: 0;
-    color: var(--ui-text);
-    font-size: var(--app-text-size-body);
-    font-weight: var(--app-font-weight-heading);
-}
-
-.settings-agent-guide-section ol {
-    margin: 0;
-    padding-left: var(--app-space-15xl);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-body-sm);
-    line-height: var(--app-line-height-body);
-}
-
-.settings-agent-code-block {
-    display: flex;
-    align-items: stretch;
-    flex-direction: column;
-    gap: var(--app-space-3xl);
-    min-width: 0;
-}
-
-.settings-agent-code-block pre {
-    flex: 1 1 auto;
-    min-width: 0;
-    margin: 0;
-    padding: var(--app-space-7xl);
-    overflow-x: auto;
-    border: 1px solid var(--ui-border);
-    border-radius: var(--ui-radius);
-    background: var(--ui-bg-elevated);
-    color: var(--ui-text);
-    font-size: var(--app-text-size-kicker);
-    line-height: var(--app-line-height-body);
-    user-select: text;
-}
-
-.settings-agent-code-block code {
-    display: block;
-    width: max-content;
-    min-width: 100%;
-    user-select: text;
-}
-
-.settings-agent-copy-button {
-    order: -1;
-    align-self: flex-end;
-}
-
 @container (max-width: 36rem) {
-    .settings-agent-card,
-    .settings-agent-install {
+    .settings-agent-card {
         flex-direction: column;
         align-items: stretch;
     }
@@ -878,26 +1527,5 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
         justify-content: flex-start;
         flex-wrap: wrap;
     }
-
-    .settings-agent-copy-button {
-        align-self: flex-start;
-    }
-}
-
-.instance-error {
-    color: var(--ui-error);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-}
-
-.instance-editor {
-    width: 100%;
-}
-
-.instance-add {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--app-space-3xl);
 }
 </style>

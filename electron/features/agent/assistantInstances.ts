@@ -4,20 +4,25 @@ import {homedir} from 'node:os';
 import {isAbsolute, join, resolve} from 'node:path';
 import electron from 'electron';
 import * as v from 'valibot';
-import {ASSISTANT_INSTANCES_SCHEMA, type IAssistantInstanceConfig, type IAssistantInstancesResult} from '@contracts/assistant';
+import {
+    ASSISTANT_DEFAULT_INSTANCE_IDS,
+    ASSISTANT_DRIVER_LABELS,
+    ASSISTANT_DRIVERS,
+    ASSISTANT_INSTANCES_SCHEMA,
+    deriveAvailableAssistantInstanceId,
+    normalizeAssistantAccentColor,
+    resolveAssistantInstanceDisplayName,
+    type IAssistantCustomModel,
+    type IAssistantInstanceConfig,
+    type IAssistantInstancesResult,
+} from '@contracts/assistant';
 import {isRecord} from '@contracts/runtimeGuards';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {te} from '@electron/te';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {ASSISTANT_MODEL_CONFIG_DIR} from '@electron/features/agent/codexAssistantConfig';
-
-import {
-    assistantSetupIdentity,
-    defaultAssistantLocalSetups,
-    discoverAssistantLocalSetups,
-    resolveDefaultAssistantSetups,
-} from '@electron/features/agent/assistantLocalSetups';
+import {defaultAssistantInstances} from '@electron/features/agent/assistantLocalSetups';
 import {getAssistantShellEnvironment} from '@electron/features/agent/assistantShellEnvironment';
 const logger = createLogger('assistant-instances');
 const STORE_VERSION = 1;
@@ -50,10 +55,15 @@ interface IStoredEnvironmentEntry {
     encrypted?: string;
 }
 
-interface IStoredInstance extends Omit<IAssistantInstanceConfig, 'environment' | 'launchArgs' | 'launchArgsConfigured'> {
+interface IStoredInstance extends Omit<IAssistantInstanceConfig, 'customized' | 'environment' | 'launchArgs' | 'launchArgsConfigured'> {
     environment?: IStoredEnvironmentEntry[];
     launchArgs?: string;
     launchArgsEncrypted?: string;
+}
+
+interface IDerivedStoredInstance {
+    stored: IStoredInstance;
+    customized: boolean;
 }
 
 interface IStoredInstances {
@@ -223,10 +233,11 @@ async function writeStore(store: IStoredInstances) {
     }
 }
 
-function redact(stored: IStoredInstance): IAssistantInstanceConfig {
+function redact(stored: IStoredInstance, customized: boolean): IAssistantInstanceConfig {
     const {environment, launchArgsEncrypted, launchArgs, ...rest} = stored;
     return {
         ...rest,
+        customized,
         ...(launchArgs !== undefined || launchArgsEncrypted !== undefined
             ? {
                   launchArgs: stored.launchArgsSecret ? '' : (launchArgs ?? ''),
@@ -256,73 +267,159 @@ function loadStore() {
     return cachedStore;
 }
 
-/** `known` answers with the setups found so far; discovery announces what it finds to the listeners. */
-type TDiscovery = boolean | 'known';
+function dedupeLegacyEnvironment(environment: readonly IStoredEnvironmentEntry[] | undefined): IStoredEnvironmentEntry[] | undefined {
+    if (!environment?.length) {
+        return undefined;
+    }
+    const caseInsensitive = process.platform === 'win32';
+    const lastIndexByKey = new Map<string, number>();
+    environment.forEach((entry, index) => {
+        lastIndexByKey.set(caseInsensitive ? entry.name.toUpperCase() : entry.name, index);
+    });
+    if (lastIndexByKey.size === environment.length) {
+        return [...environment];
+    }
+    return environment.filter((entry, index) => lastIndexByKey.get(caseInsensitive ? entry.name.toUpperCase() : entry.name) === index);
+}
+
+function normalizeHydratedInstance(instance: IStoredInstance, id: string): IStoredInstance {
+    const environment = dedupeLegacyEnvironment(instance.environment);
+    if (id === instance.id && environment?.length === instance.environment?.length) {
+        return instance;
+    }
+    const {environment: _prevEnv, ...rest} = instance;
+    return {
+        ...rest,
+        id,
+        ...(environment?.length ? {environment} : {}),
+    };
+}
+
+/**
+ * Derives the effective provider instances in T3 Code order: each built-in
+ * driver's default slot (`codex`, `claude`) followed by that driver's explicit
+ * custom instances. Untouched default slots are synthesized without writing to
+ * `providers.json`; disabling or customizing a default slot persists an
+ * explicit override, and removing it reverts to the default slot.
+ * Adapted from T3 Code ProviderInstanceRegistryHydration.ts &
+ * ProviderSettingsPanel.tsx (1feecb3713), MIT.
+ */
+function deriveStoredInstances(explicit: readonly IStoredInstance[]): IDerivedStoredInstance[] {
+    const reservedIds = new Set<string>(Object.values(ASSISTANT_DEFAULT_INSTANCE_IDS));
+    const usedIds = new Set<string>(reservedIds);
+    for (const instance of explicit) {
+        if (!reservedIds.has(instance.id)) {
+            usedIds.add(instance.id);
+        }
+    }
+    const derived: IDerivedStoredInstance[] = [];
+    for (const driver of ASSISTANT_DRIVERS) {
+        const defaultId = ASSISTANT_DEFAULT_INSTANCE_IDS[driver];
+        const explicitDefault = explicit.find((instance) => instance.id === defaultId && instance.driver === driver);
+        if (explicitDefault) {
+            derived.push({
+                stored: normalizeHydratedInstance(explicitDefault, explicitDefault.id),
+                customized: true,
+            });
+        } else {
+            derived.push({
+                stored: {
+                    id: defaultId,
+                    driver,
+                    displayName: ASSISTANT_DRIVER_LABELS[driver],
+                    enabled: true,
+                },
+                customized: false,
+            });
+        }
+        for (const instance of explicit) {
+            if (instance.driver !== driver || instance === explicitDefault) {
+                continue;
+            }
+            // Legacy stores could hold a record under another driver's reserved default ID.
+            // Normalize its derived ID so it never duplicates or occupies the wrong default slot.
+            const normalizedId = reservedIds.has(instance.id)
+                ? deriveAvailableAssistantInstanceId(driver, instance.displayName || instance.id, usedIds) ||
+                  deriveAvailableAssistantInstanceId(driver, 'legacy', usedIds)
+                : instance.id;
+            usedIds.add(normalizedId);
+            derived.push({
+                stored: normalizeHydratedInstance(instance, normalizedId),
+                customized: true,
+            });
+        }
+    }
+    return derived;
+}
+
+async function getDerivedStoredInstances(): Promise<IDerivedStoredInstance[]> {
+    const store = await loadStore();
+    return deriveStoredInstances(store?.instances ?? []);
+}
 
 /** The configured instances for the renderer: secrets are never included. */
-export async function getAssistantInstanceConfigs(discover: TDiscovery = true): Promise<IAssistantInstanceConfig[]> {
-    return (await getStoredInstances(discover)).map(redact);
+export async function getAssistantInstanceConfigs(): Promise<IAssistantInstanceConfig[]> {
+    return (await getDerivedStoredInstances()).map(({stored, customized}) => redact(stored, customized));
 }
 
-let discovered: Promise<IAssistantInstanceConfig[]> | null = null;
-let known: IAssistantInstanceConfig[] | undefined;
-/** Only the current discovery publishes: a superseded one neither replaces `known` nor clears its successor. */
-function localSetups() {
-    if (discovered) {
-        return discovered;
+function normalizeCustomModels(models: readonly IAssistantCustomModel[] | undefined) {
+    if (!models?.length) {
+        return undefined;
     }
-    const pending: Promise<IAssistantInstanceConfig[]> = getAssistantShellEnvironment()
-        .then(discoverAssistantLocalSetups)
-        .then(
-            (setups) => {
-                if (discovered === pending) {
-                    known = setups;
-                    for (const listener of listeners) {
-                        listener();
-                    }
-                }
-                return setups;
-            },
-            (error: unknown) => {
-                if (discovered === pending) {
-                    discovered = null;
-                }
-                logger.warn(`Local assistant discovery failed: ${sanitizeAssistantProviderText(getErrorMessage(error))}`);
-                return defaultAssistantLocalSetups();
-            },
-        );
-    discovered = pending;
-    return pending;
-}
-export function refreshAssistantLocalSetups() {
-    discovered = null;
+    const seen = new Set<string>();
+    const normalized: IAssistantCustomModel[] = [];
+    for (const model of models) {
+        const slug = model.slug.trim();
+        if (!slug || seen.has(slug)) {
+            continue;
+        }
+        seen.add(slug);
+        const name = model.name?.trim();
+        normalized.push({
+            slug,
+            ...(name && name !== slug ? {name} : {}),
+        });
+    }
+    return normalized.length ? normalized : undefined;
 }
 
-async function getStoredInstances(discover: TDiscovery = true): Promise<IStoredInstance[]> {
-    const store = await loadStore();
-    const explicit = store?.instances ?? [];
-    const discovering = discover ? localSetups() : null;
-    const local =
-        discover === 'known'
-            ? (known ?? (await resolveDefaultAssistantSetups(await getAssistantShellEnvironment())))
-            : ((await discovering) ?? defaultAssistantLocalSetups());
-    const identities = new Set(
-        explicit.map((instance) =>
-            assistantSetupIdentity({...redact(instance), launchArgs: instance.launchArgsEncrypted ?? instance.launchArgs}),
-        ),
-    );
-    const ids = new Set(explicit.map((instance) => instance.id));
-    return [
-        ...explicit,
-        ...local
-            .filter((instance) => !ids.has(instance.id) && !identities.has(assistantSetupIdentity(instance)))
-            .map((instance) => storeInstance(instance, undefined)),
-    ];
+function normalizeHiddenModels(models: readonly string[] | undefined) {
+    if (!models?.length) {
+        return undefined;
+    }
+    const unique = [...new Set(models.map((model) => model.trim()).filter(Boolean))];
+    return unique.length ? unique : undefined;
 }
 
 function storeInstance(next: IAssistantInstanceConfig, previous: IStoredInstance | undefined): IStoredInstance {
-    const {environment, launchArgs, launchArgsConfigured: _launchArgsConfigured, ...rest} = next;
-    const stored: IStoredInstance = {...rest};
+    const {
+        customized: _customized,
+        environment,
+        launchArgs,
+        launchArgsConfigured: _launchArgsConfigured,
+        accentColor,
+        binaryPath,
+        homePath,
+        shadowHomePath,
+        customModels,
+        hiddenModels,
+        ...rest
+    } = next;
+    const normalizedAccent = normalizeAssistantAccentColor(accentColor);
+    const trimmedBinary = binaryPath?.trim();
+    const trimmedHome = homePath?.trim();
+    const trimmedShadow = shadowHomePath?.trim();
+    const normalizedCustomModels = normalizeCustomModels(customModels);
+    const normalizedHiddenModels = normalizeHiddenModels(hiddenModels);
+    const stored: IStoredInstance = {
+        ...rest,
+        ...(normalizedAccent ? {accentColor: normalizedAccent} : {}),
+        ...(trimmedBinary ? {binaryPath: trimmedBinary} : {}),
+        ...(trimmedHome ? {homePath: trimmedHome} : {}),
+        ...(trimmedShadow ? {shadowHomePath: trimmedShadow} : {}),
+        ...(normalizedCustomModels ? {customModels: normalizedCustomModels} : {}),
+        ...(normalizedHiddenModels ? {hiddenModels: normalizedHiddenModels} : {}),
+    };
     if (launchArgs !== undefined) {
         if (next.launchArgsSecret) {
             if (launchArgs.length > 0) {
@@ -332,11 +429,14 @@ function storeInstance(next: IAssistantInstanceConfig, previous: IStoredInstance
             } else if (previous?.launchArgs) {
                 stored.launchArgsEncrypted = encrypt(previous.launchArgs);
             }
+        } else if (previous?.launchArgsEncrypted && next.launchArgsConfigured === true) {
+            stored.launchArgsSecret = true;
+            stored.launchArgsEncrypted = previous.launchArgsEncrypted;
         } else if (launchArgs.length > 0) {
             stored.launchArgs = launchArgs;
         }
     }
-    if (environment) {
+    if (environment?.length) {
         stored.environment = environment.map((entry): IStoredEnvironmentEntry => {
             if (!entry.secret) {
                 return {
@@ -378,15 +478,37 @@ export function onAssistantInstancesChanged(listener: TInstancesListener) {
     return () => listeners.delete(listener);
 }
 
-export async function saveAssistantInstanceConfigs(input: unknown): Promise<IAssistantInstancesResult> {
+let saveQueue: Promise<unknown> = Promise.resolve();
+
+export function saveAssistantInstanceConfigs(input: unknown): Promise<IAssistantInstancesResult> {
+    const run = saveQueue.then(
+        () => saveAssistantInstanceConfigsNow(input),
+        () => saveAssistantInstanceConfigsNow(input),
+    );
+    saveQueue = run.catch(() => undefined);
+    return run;
+}
+
+async function saveAssistantInstanceConfigsNow(input: unknown): Promise<IAssistantInstancesResult> {
     try {
         const next = v.parse(ASSISTANT_INSTANCES_SCHEMA, input);
         for (const instance of next) {
             if (instance.driver !== 'codex' && instance.shadowHomePath?.trim()) {
                 throw new Error(te('dialogs.agentAssistant.shadowCodexOnly', {label: instance.displayName}));
             }
+            if (instance.environment?.length && process.platform === 'win32') {
+                const seen = new Set<string>();
+                for (const entry of instance.environment) {
+                    const key = entry.name.toUpperCase();
+                    if (seen.has(key)) {
+                        throw new Error(`Duplicate environment variable name: ${entry.name}`);
+                    }
+                    seen.add(key);
+                }
+            }
         }
-        const previous = new Map((await getStoredInstances()).map((instance) => [instance.id, instance]));
+        const existingStore = await loadStore();
+        const previous = new Map(deriveStoredInstances(existingStore?.instances ?? []).map(({stored}) => [stored.id, stored]));
         const store: IStoredInstances = {
             version: STORE_VERSION,
             instances: next.map((instance) => storeInstance(instance, previous.get(instance.id))),
@@ -398,13 +520,13 @@ export async function saveAssistantInstanceConfigs(input: unknown): Promise<IAss
         }
         return {
             ok: true,
-            instances: store.instances.map(redact),
+            instances: deriveStoredInstances(store.instances).map(({stored, customized}) => redact(stored, customized)),
             notices: [],
         };
     } catch (error) {
         return {
             ok: false,
-            instances: await getAssistantInstanceConfigs().catch(() => defaultAssistantLocalSetups()),
+            instances: await getAssistantInstanceConfigs().catch(() => defaultAssistantInstances()),
             notices: [],
             error: getErrorMessage(error),
         };
@@ -560,9 +682,8 @@ export interface IAssistantBinaryResolvers {
     claude: (env: NodeJS.ProcessEnv) => Promise<string | null>;
 }
 
-export function assistantInstanceLabel(instance: Pick<IAssistantInstanceConfig, 'driver' | 'displayName'>) {
-    const driverLabel = instance.driver === 'codex' ? 'Codex' : 'Claude';
-    return instance.displayName === driverLabel ? driverLabel : `${driverLabel} · ${instance.displayName}`;
+export function assistantInstanceLabel(instance: Pick<IAssistantInstanceConfig, 'id' | 'driver' | 'displayName'>) {
+    return resolveAssistantInstanceDisplayName(instance);
 }
 
 /**
@@ -574,13 +695,12 @@ export async function resolveAssistantLaunchContext(
     instanceId: string,
     resolvers: IAssistantBinaryResolvers,
 ): Promise<IAssistantLaunchContext> {
-    // A known setup launches at once; only an id discovery has yet to report waits for it.
-    const matches = (instance: IStoredInstance) => instance.id === instanceId;
-    const stored = (await getStoredInstances('known')).find(matches) ?? (await getStoredInstances()).find(matches);
-    if (!stored) {
+    const match = (await getDerivedStoredInstances()).find((entry) => entry.stored.id === instanceId);
+    if (!match) {
         throw new Error(te('dialogs.agentAssistant.instanceNotConfigured', {id: instanceId}));
     }
-    const instance = redact(stored);
+    const {stored, customized} = match;
+    const instance = redact(stored, customized);
     const label = assistantInstanceLabel(instance);
     const instanceEnv = decryptEnvironment(stored.environment, label);
     const env = {...(await getAssistantShellEnvironment())};
@@ -662,9 +782,25 @@ function refuseCodexEnableFlags(tokens: readonly string[], label: string) {
 }
 
 /**
- * One fingerprint per instance from its stored form, secrets included as
- * ciphertext, so a runtime restarts when anything it was started with changes.
+ * One runtime fingerprint per instance from its stored launch settings,
+ * secrets included as ciphertext, so a runtime restarts only when what it was
+ * started with changes (not on display-name, accent-color or model-list edits).
  */
-export async function getAssistantInstanceFingerprints(discover: TDiscovery = true) {
-    return new Map((await getStoredInstances(discover)).map((instance) => [instance.id, JSON.stringify(instance)]));
+export async function getAssistantInstanceFingerprints() {
+    return new Map(
+        (await getDerivedStoredInstances()).map(({stored}) => [
+            stored.id,
+            JSON.stringify({
+                driver: stored.driver,
+                enabled: stored.enabled,
+                binaryPath: stored.binaryPath,
+                homePath: stored.homePath,
+                shadowHomePath: stored.shadowHomePath,
+                launchArgs: stored.launchArgs,
+                launchArgsSecret: stored.launchArgsSecret,
+                launchArgsEncrypted: stored.launchArgsEncrypted,
+                environment: stored.environment,
+            }),
+        ]),
+    );
 }

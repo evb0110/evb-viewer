@@ -61,6 +61,7 @@
                         class="rail-icon"
                         :provider="item.driver"
                         :badge="item.badge"
+                        :accent-color="item.accentColor"
                     />
                 </button>
             </AppTooltip>
@@ -119,6 +120,7 @@
                                 class="row-icon"
                                 :provider="row.item.instance.driver"
                                 :badge="row.badge"
+                                :accent-color="row.item.instance.accentColor"
                             />
                             <span
                                 class="row-name"
@@ -188,6 +190,7 @@ import {
     modelJumpLabel,
     modelPickerKey,
     rankModelSearch,
+    visibleInstanceModels,
     type IModelPickerItem,
     type TModelPickerTab,
 } from '@app/modules/agent-panel/utils/assistantModelPicker';
@@ -249,7 +252,7 @@ const railInstances = computed(() => instances.filter((instance) => instance.ena
 const activeKey = computed(() => (selection ? modelPickerKey(selection.instanceId, selection.model) : null));
 const items = computed(() =>
     instances.filter(isPickableInstance).flatMap((instance) =>
-        instance.models.map((model): IModelPickerItem => {
+        visibleInstanceModels(instance).map((model): IModelPickerItem => {
             const key = modelPickerKey(instance.id, model.id);
             return {
                 key,
@@ -325,6 +328,7 @@ const railItems = computed(() =>
             id: instance.id,
             driver: instance.driver,
             badge: instanceBadge(instance, instances),
+            accentColor: instance.accentColor,
             description: describeInstance(instance),
             isSelected,
             disabled: !isPickableInstance(instance),

@@ -2,7 +2,7 @@ import type * as AssistantInstancesModule from '@electron/features/agent/assista
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {chmod, mkdtemp, mkdir, readFile, readdir, readlink, rm, writeFile} from 'node:fs/promises';
 import {homedir, tmpdir} from 'node:os';
-import {delimiter, join, sep} from 'node:path';
+import {join} from 'node:path';
 import type {IAssistantInstanceConfig} from '@contracts/assistant';
 
 const state = vi.hoisted(() => ({
@@ -10,18 +10,6 @@ const state = vi.hoisted(() => ({
     shellEnv: undefined as NodeJS.ProcessEnv | undefined,
     encryptionAvailable: true,
     decryptionAvailable: true,
-    discoveryFails: false,
-    local: [] as IAssistantInstanceConfig[],
-    discoveries: [] as Promise<IAssistantInstanceConfig[]>[],
-}));
-vi.mock('@electron/features/agent/assistantLocalSetups', async (importOriginal) => ({
-    ...(await importOriginal()),
-    discoverAssistantLocalSetups: async () => {
-        if (state.discoveryFails) {
-            throw new Error('fixture discovery unavailable');
-        }
-        return state.discoveries.shift() ?? state.local;
-    },
 }));
 vi.mock('@electron/features/agent/assistantShellEnvironment', async (importOriginal) => ({
     ...(await importOriginal()),
@@ -64,9 +52,6 @@ beforeEach(async () => {
     state.root = await mkdtemp(join(tmpdir(), 'assistant-instances-'));
     state.encryptionAvailable = true;
     state.decryptionAvailable = true;
-    state.discoveryFails = false;
-    state.local = [];
-    state.discoveries = [];
     state.shellEnv = undefined;
     instances = await import('@electron/features/agent/assistantInstances');
 });
@@ -79,9 +64,10 @@ afterEach(async () => {
 });
 
 async function save(config: Partial<IAssistantInstanceConfig> = {}) {
+    const id = config.id ?? 'codex';
     const result = await instances.saveAssistantInstanceConfigs([
         {
-            id: 'codex',
+            id,
             driver: 'codex',
             displayName: 'Codex',
             enabled: true,
@@ -89,15 +75,15 @@ async function save(config: Partial<IAssistantInstanceConfig> = {}) {
         },
     ]);
     expect(result.ok, result.error).toBe(true);
-    return result.instances[0]!;
+    return result.instances.find((item) => item.id === id)!;
 }
 
 describe('assistant instance configuration', () => {
     it('launches both drivers with the shell environment underneath setup overrides', async () => {
         state.shellEnv = {PATH: join(state.root, 'login-bin'), EVB_SHELL_FIXTURE: 'synthetic'};
         for (const driver of ['codex', 'claude'] as const) {
-            await save({driver, environment: [{name: 'EVB_OVERRIDE', value: 'setup', secret: false}]});
-            const context = await instances.resolveAssistantLaunchContext('codex', resolvers);
+            await save({id: driver, driver, environment: [{name: 'EVB_OVERRIDE', value: 'setup', secret: false}]});
+            const context = await instances.resolveAssistantLaunchContext(driver, resolvers);
             expect(context.env.PATH === state.shellEnv.PATH).toBe(true);
             expect(context.env.EVB_SHELL_FIXTURE === 'synthetic').toBe(true);
             expect(context.env.EVB_OVERRIDE === 'setup').toBe(true);
@@ -272,12 +258,7 @@ describe('assistant instance configuration', () => {
         expect(context.env.CLAUDE_CONFIG_DIR).toBeUndefined();
     });
     it('uses fallback binary resolvers when an instance has no configured executable', async () => {
-        await save();
         expect((await instances.resolveAssistantLaunchContext('codex', resolvers)).binaryPath).toBe('/resolved/codex');
-        await save({
-            id: 'claude',
-            driver: 'claude',
-        });
         expect((await instances.resolveAssistantLaunchContext('claude', resolvers)).binaryPath).toBe('/resolved/claude');
     });
     it('redacts secrets and preserves their ciphertext when saving empty redacted values', async () => {
@@ -348,7 +329,108 @@ describe('assistant instance configuration', () => {
     });
 });
 
-describe('local assistant setups', () => {
+describe('T3-style provider registry lifecycle', () => {
+    it('synthesizes only the built-in default slots when unconfigured and never scans PATH for wrappers', async () => {
+        const bin = join(state.root, 'bin');
+        await mkdir(bin);
+        const wrapper = join(bin, 'codex-proxy');
+        await writeFile(wrapper, '#!/bin/sh\nprintf "codex-cli 0.169.0\\n"\n');
+        await chmod(wrapper, 0o700);
+        state.shellEnv = {PATH: bin, HOME: state.root};
+
+        const configs = await instances.getAssistantInstanceConfigs();
+        expect(configs).toEqual([
+            {
+                id: 'codex',
+                driver: 'codex',
+                displayName: 'Codex',
+                enabled: true,
+                customized: false,
+            },
+            {
+                id: 'claude',
+                driver: 'claude',
+                displayName: 'Claude',
+                enabled: true,
+                customized: false,
+            },
+        ]);
+    });
+
+    it('persists disabled defaults, resets modified defaults cleanly, and permanently deletes custom instances', async () => {
+        const saved = await instances.saveAssistantInstanceConfigs([
+            {
+                id: 'codex',
+                driver: 'codex',
+                displayName: 'A',
+                enabled: false,
+            },
+            {
+                id: 'codex_b',
+                driver: 'codex',
+                displayName: 'B',
+                accentColor: '#2563eb',
+                enabled: true,
+                binaryPath: '/bin/codex-proxy',
+                customModels: [{slug: 'gpt-custom', name: 'GPT Custom'}],
+                hiddenModels: ['gpt-5.5'],
+            },
+        ]);
+        expect(saved.ok).toBe(true);
+        expect(saved.instances.map((item) => [item.id, item.enabled, item.customized])).toEqual([
+            ['codex', false, true],
+            ['codex_b', true, true],
+            ['claude', true, false],
+        ]);
+        expect(saved.instances[1]).toMatchObject({
+            accentColor: '#2563eb',
+            customModels: [{slug: 'gpt-custom', name: 'GPT Custom'}],
+            hiddenModels: ['gpt-5.5'],
+        });
+
+        // Reset codex (omit from explicit list) and delete codex_b (omit from explicit list).
+        const reset = await instances.saveAssistantInstanceConfigs([]);
+        expect(reset.ok).toBe(true);
+        expect(reset.instances.map((item) => [item.id, item.displayName, item.enabled, item.customized])).toEqual([
+            ['codex', 'Codex', true, false],
+            ['claude', 'Claude', true, false],
+        ]);
+    });
+
+    it('keeps runtime fingerprints stable across presentation and model-list edits', async () => {
+        await save({
+            id: 'codex',
+            driver: 'codex',
+            displayName: 'Work',
+            enabled: true,
+            binaryPath: '/bin/codex',
+        });
+        const before = (await instances.getAssistantInstanceFingerprints()).get('codex');
+
+        await save({
+            id: 'codex',
+            driver: 'codex',
+            displayName: 'Renamed',
+            accentColor: '#059669',
+            enabled: true,
+            binaryPath: '/bin/codex',
+            customModels: [{slug: 'custom-1'}],
+            hiddenModels: ['old-1'],
+        });
+        const afterPresentation = (await instances.getAssistantInstanceFingerprints()).get('codex');
+        expect(afterPresentation).toBe(before);
+
+        await save({
+            id: 'codex',
+            driver: 'codex',
+            displayName: 'Renamed',
+            enabled: true,
+            binaryPath: '/bin/codex-2',
+        });
+        const afterRuntime = (await instances.getAssistantInstanceFingerprints()).get('codex');
+        expect(afterRuntime).not.toBe(before);
+    });
+
     it('keeps two explicit homes and their IDs for the same executable', async () => {
         const configs: IAssistantInstanceConfig[] = ['one', 'two'].map((name) => ({
             id: `account-${name}`,
@@ -359,11 +441,12 @@ describe('local assistant setups', () => {
             homePath: join(state.root, name),
         }));
         expect((await instances.saveAssistantInstanceConfigs(configs)).ok).toBe(true);
-        state.local = [
-            {...configs[0]!, id: 'discovered-duplicate', environment: [{name: 'FIXTURE_MODE', value: 'different', secret: false}]},
-        ];
-        instances.refreshAssistantLocalSetups();
-        expect((await instances.getAssistantInstanceConfigs()).map((config) => config.id)).toEqual(['account-one', 'account-two']);
+        expect((await instances.getAssistantInstanceConfigs()).map((config) => config.id)).toEqual([
+            'codex',
+            'account-one',
+            'account-two',
+            'claude',
+        ]);
         for (const config of configs) {
             expect(await instances.resolveAssistantLaunchContext(config.id, resolvers)).toMatchObject({
                 binaryPath: '/installed/codex',
@@ -372,6 +455,7 @@ describe('local assistant setups', () => {
             });
         }
     });
+
     it('keeps other setups available when one instance’s encrypted launch arguments cannot be read', async () => {
         expect(
             (
@@ -389,173 +473,145 @@ describe('local assistant setups', () => {
             ).ok,
         ).toBe(true);
         state.decryptionAvailable = false;
-        expect((await instances.getAssistantInstanceConfigs()).map((config) => config.id)).toEqual(['locked', 'working']);
+        expect((await instances.getAssistantInstanceConfigs()).map((config) => config.id)).toEqual([
+            'codex',
+            'locked',
+            'claude',
+            'working',
+        ]);
         expect((await instances.resolveAssistantLaunchContext('working', resolvers)).binaryPath).toBe('/configured/claude');
         await expect(instances.resolveAssistantLaunchContext('locked', resolvers)).rejects.toThrow();
     });
-    it('keeps explicit setups usable after discovery fails and allows a later discovery request', async () => {
-        await save({id: 'explicit', binaryPath: '/configured/codex'});
-        state.discoveryFails = true;
-        instances.refreshAssistantLocalSetups();
-        expect((await instances.resolveAssistantLaunchContext('explicit', resolvers)).binaryPath).toBe('/configured/codex');
-        state.discoveryFails = false;
-        state.local = [
-            {id: 'later-wrapper', driver: 'codex', displayName: 'codex-proxy', enabled: true, binaryPath: '/installed/codex-proxy'},
-        ];
-        expect((await instances.getAssistantInstanceConfigs()).map((config) => config.id)).toEqual(['explicit', 'later-wrapper']);
-        expect((await instances.getAssistantInstanceConfigs(false)).map((config) => config.id)).toEqual(['explicit', 'codex', 'claude']);
-    });
-    it('keeps the newer discovery when a superseded one finishes last', async () => {
-        const setup = (id: string): IAssistantInstanceConfig[] => [
-            {id, driver: 'codex', displayName: id, enabled: true, binaryPath: `/installed/${id}`},
-        ];
-        let finishOlder!: (setups: IAssistantInstanceConfig[]) => void;
-        let finishNewer!: (setups: IAssistantInstanceConfig[]) => void;
-        state.discoveries = [
-            new Promise((resolve) => {
-                finishOlder = resolve;
-            }),
-            new Promise((resolve) => {
-                finishNewer = resolve;
-            }),
-        ];
-        let announcements = 0;
-        instances.onAssistantInstancesChanged(() => {
-            announcements += 1;
-        });
-        const older = instances.getAssistantInstanceConfigs();
-        await vi.waitFor(() => expect(state.discoveries).toHaveLength(1));
-        instances.refreshAssistantLocalSetups();
-        const newer = instances.getAssistantInstanceConfigs();
-        await vi.waitFor(() => expect(state.discoveries).toHaveLength(0));
-        finishNewer(setup('newer-wrapper'));
-        expect((await newer).map((config) => config.id)).toEqual(['newer-wrapper']);
-        finishOlder(setup('older-wrapper'));
-        await older;
-        expect((await instances.getAssistantInstanceConfigs('known')).map((config) => config.id)).toEqual(['newer-wrapper']);
-        expect(announcements).toBe(1);
-    });
+
     it('reports an absent installed executable without creating an installer fallback', async () => {
         await save();
         expect(
             (await instances.resolveAssistantLaunchContext('codex', {codex: async () => null, claude: async () => null})).binaryPath,
         ).toBeNull();
     });
-    it('names a second plain launcher by its folder, whatever the case of its name', async () => {
-        const {discoverAssistantLocalSetups} = await vi.importActual<typeof import('@electron/features/agent/assistantLocalSetups')>(
-            '@electron/features/agent/assistantLocalSetups',
-        );
-        async function launcher(directory: string, name: string) {
-            await mkdir(directory, {recursive: true});
-            const path = join(directory, process.platform === 'win32' ? `${name}.cmd` : name);
-            if (process.platform === 'win32') {
-                await writeFile(path, '@echo off');
-                await writeFile(path.replace(/\.cmd$/u, '.ps1'), "Write-Output 'codex-cli 0.169.0'");
-            } else {
-                await writeFile(path, "#!/bin/sh\nprintf '%s\\n' 'codex-cli 0.169.0'\n");
-                await chmod(path, 0o700);
-            }
-            return path;
-        }
-        const first = await launcher(join(state.root, 'bin'), 'codex');
-        // A second install, named as Windows writes it: Codex.exe is the plain launcher.
-        const second = await launcher(join(state.root, 'other-bin'), 'Codex');
-        const env = {
-            ...process.env,
-            PATH: [join(state.root, 'bin'), join(state.root, 'other-bin')].join(delimiter),
-            HOME: state.root,
-            USERPROFILE: state.root,
-            CODEX_CLI_PATH: first,
-        };
-        const extra = (await discoverAssistantLocalSetups(env)).find((config) => config.binaryPath === second);
-        expect(extra).toMatchObject({
-            displayName: `Codex (~${sep}other-bin)`,
-            homePath: join(state.root, '.codex'),
-        });
-    });
 
-    it('discovers independently named wrappers and preserves each executable and inherited environment', async () => {
-        const {discoverAssistantLocalSetups} = await vi.importActual<typeof import('@electron/features/agent/assistantLocalSetups')>(
-            '@electron/features/agent/assistantLocalSetups',
-        );
-        const bin = join(state.root, 'bin');
-        await mkdir(bin);
-        async function launcher(name: string, version: string) {
-            const path = join(bin, process.platform === 'win32' ? `${name}.cmd` : name);
-            if (process.platform === 'win32') {
-                await writeFile(path, '@echo off');
-                await writeFile(path.replace(/\.cmd$/u, '.ps1'), `Write-Output '${version}'`);
-            } else {
-                await writeFile(path, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`);
-                await chmod(path, 0o700);
-            }
-            return path;
-        }
-        const codex = await launcher('codex', 'codex-cli 0.169.0');
-        const claude = await launcher('claude', '2.1.325 (Claude Code)');
-        const wrapper = await launcher('codex-proxy', 'codex-cli 0.169.0');
-        const claudeWrapper = await launcher('claude-proxy', '2.1.325 (Claude Code)');
-        if (process.platform !== 'win32') {
-            const helper = join(bin, 'assistant-fixture-version');
-            await writeFile(helper, '#!/bin/sh\nprintf "codex-cli 0.169.0\\n"\n');
-            await chmod(helper, 0o700);
-            await writeFile(wrapper, '#!/bin/sh\nexec assistant-fixture-version\n');
-        }
-        await launcher('codex-unrelated', 'unrelated program 1.0.0');
-        const env = {...process.env, PATH: bin, HOME: state.root, CODEX_CLI_PATH: codex, CLAUDE_CODE_PATH: claude};
-        state.local = await discoverAssistantLocalSetups(env);
-        expect(state.local.map((config) => config.displayName).sort()).toEqual(
-            process.platform === 'win32' ? ['Claude', 'Codex', 'codex-proxy'] : ['Claude', 'Codex', 'claude-proxy', 'codex-proxy'],
-        );
-        expect(state.local.find((config) => config.id === 'codex')).toMatchObject({
-            binaryPath: codex,
-            homePath: join(state.root, '.codex'),
-        });
-        const config = state.local.find((config) => config.binaryPath === wrapper)!;
-        state.shellEnv = env;
-        expect((await instances.resolveAssistantLaunchContext(config.id, resolvers)).env.PATH === env.PATH).toBe(true);
-        state.shellEnv = undefined;
-        vi.stubEnv('EVB_DISCOVERY_FIXTURE', 'inherited-fixture');
-        expect(await instances.resolveAssistantLaunchContext(config.id, resolvers)).toMatchObject({
-            binaryPath: wrapper,
-            env: {EVB_DISCOVERY_FIXTURE: 'inherited-fixture'},
-        });
-        if (process.platform === 'win32') {
-            expect(state.local.some((config) => config.binaryPath === claudeWrapper)).toBe(false);
-        } else {
-            expect(
-                (
-                    await instances.resolveAssistantLaunchContext(
-                        state.local.find((config) => config.binaryPath === claudeWrapper)!.id,
-                        resolvers,
-                    )
-                ).binaryPath,
-            ).toBe(claudeWrapper);
-        }
-        expect((await discoverAssistantLocalSetups(env)).map((config) => config.id)).toEqual(state.local.map((config) => config.id));
-        // A PATH name can match the wrapper convention while being a hung helper.
-        if (process.platform !== 'win32') {
-            const helper = join(bin, 'codex-code-mode-host');
-            const pidFile = join(state.root, 'helper-pids');
-            await writeFile(helper, `#!/bin/sh\ntrap 'wait; exit' TERM\n/bin/sleep 60 &\nprintf '%s %s' "$$" "$!" > '${pidFile}'\nwait\n`);
-            await chmod(helper, 0o700);
-            const started = Date.now();
-            const found = await discoverAssistantLocalSetups(env);
-            expect(found.map((config) => config.id)).toEqual(state.local.map((config) => config.id));
-            expect(Date.now() - started).toBeLessThan(5_000);
-            for (const pid of (await readFile(pidFile, 'utf8')).split(' ').map(Number)) {
-                expect(() => process.kill(pid, 0)).toThrow();
-            }
-        }
+    it('excludes the retired EVB-managed codex directory from default executable lookup', async () => {
+        const {resolveInstalledAssistantExecutable} = await import('@electron/features/agent/assistantLocalSetups');
         const managed = join(state.root, 'codex', 'bin');
         await mkdir(managed, {recursive: true});
-        const retired = join(managed, 'codex-retired');
+        const retired = join(managed, 'codex');
         await writeFile(retired, '#!/bin/sh\nprintf "codex-cli 0.157.1\\n"\n');
         await chmod(retired, 0o700);
-        expect((await discoverAssistantLocalSetups({...env, PATH: managed})).map((config) => config.displayName)).toEqual([
-            'Codex',
-            'Claude',
-        ]);
+        expect(
+            await resolveInstalledAssistantExecutable('codex', {
+                PATH: managed,
+                HOME: state.root,
+                USERPROFILE: state.root,
+            }),
+        ).toBeNull();
         expect(await readFile(retired, 'utf8')).toContain('0.157.1');
+    });
+
+    it('normalizes legacy reserved-ID collisions without duplication and rejects mismatched reserved IDs on save', async () => {
+        const storeDir = join(state.root, 'assistant');
+        await mkdir(storeDir, {recursive: true});
+        await writeFile(
+            join(storeDir, 'providers.json'),
+            JSON.stringify({
+                version: 1,
+                instances: [
+                    {
+                        id: 'codex',
+                        driver: 'claude',
+                        displayName: 'Legacy Claude',
+                        enabled: true,
+                    },
+                ],
+            }),
+        );
+        const derived = await instances.getAssistantInstanceConfigs();
+        expect(derived.map((item) => [item.id, item.driver])).toEqual([
+            ['codex', 'codex'],
+            ['claude', 'claude'],
+            ['claude_legacy_claude', 'claude'],
+        ]);
+        const rejected = await instances.saveAssistantInstanceConfigs([
+            {
+                id: 'codex',
+                driver: 'claude',
+                displayName: 'Bad',
+                enabled: true,
+            },
+        ]);
+        expect(rejected.ok).toBe(false);
+    });
+
+    it('preserves credentials across legacy ID normalization, handles non-ASCII names, and deduplicates legacy env rows', async () => {
+        const storeDir = join(state.root, 'assistant');
+        await mkdir(storeDir, {recursive: true});
+        const encryptedLaunch = Buffer.from(`encrypted:${Buffer.from('--token legacy-secret').toString('base64')}`).toString('base64');
+        await writeFile(
+            join(storeDir, 'providers.json'),
+            JSON.stringify({
+                version: 1,
+                instances: [
+                    {
+                        id: 'codex',
+                        driver: 'claude',
+                        displayName: '代理',
+                        enabled: true,
+                        launchArgsSecret: true,
+                        launchArgsEncrypted: encryptedLaunch,
+                        environment: [
+                            {name: 'DUP_KEY', secret: false, value: 'old'},
+                            {name: 'DUP_KEY', secret: false, value: 'latest'},
+                        ],
+                    },
+                ],
+            }),
+        );
+        const derived = await instances.getAssistantInstanceConfigs();
+        const legacy = derived.find((item) => item.driver === 'claude' && item.id !== 'claude')!;
+        expect(legacy.id).toBe('claude_legacy');
+        expect(legacy.environment).toEqual([{name: 'DUP_KEY', secret: false, value: 'latest'}]);
+        // Saving the normalized instance preserves its encrypted launch args without dropping ciphertext.
+        const saved = await instances.saveAssistantInstanceConfigs([legacy]);
+        expect(saved.ok, saved.error).toBe(true);
+        const context = await instances.resolveAssistantLaunchContext(legacy.id, resolvers);
+        expect(context.launchArgs).toEqual(['--token', 'legacy-secret']);
+    });
+
+    it('rejects duplicate environment names and preserves configured secret launch args unless explicitly cleared', async () => {
+        const dup = await instances.saveAssistantInstanceConfigs([
+            {
+                id: 'codex',
+                driver: 'codex',
+                displayName: 'Codex',
+                enabled: true,
+                environment: [
+                    {name: 'TOKEN', value: '1', secret: false},
+                    {name: 'TOKEN', value: '2', secret: false},
+                ],
+            },
+        ]);
+        expect(dup.ok).toBe(false);
+
+        const configured = await save({
+            launchArgs: '--secret-token fixture-xyz',
+            launchArgsSecret: true,
+        });
+        expect(configured.launchArgsConfigured).toBe(true);
+        // Accidental unlock carrying configured=true with empty launchArgs preserves the secret.
+        const preserved = await save({
+            launchArgs: '',
+            launchArgsSecret: false,
+            launchArgsConfigured: true,
+        });
+        expect(preserved.launchArgsSecret).toBe(true);
+        expect(preserved.launchArgsConfigured).toBe(true);
+        expect((await instances.resolveAssistantLaunchContext('codex', resolvers)).launchArgs).toEqual(['--secret-token', 'fixture-xyz']);
+        // Explicit clear drops the secret.
+        const cleared = await save({
+            launchArgs: '',
+            launchArgsSecret: false,
+            launchArgsConfigured: false,
+        });
+        expect(cleared.launchArgsConfigured).toBeUndefined();
+        expect((await instances.resolveAssistantLaunchContext('codex', resolvers)).launchArgs).toEqual([]);
     });
 });

@@ -13,6 +13,7 @@
         <span
             v-if="badge"
             class="assistant-provider-badge"
+            :style="badgeStyle"
             aria-hidden="true"
             >{{ badge }}</span
         >
@@ -20,13 +21,26 @@
 </template>
 
 <script setup lang="ts">
-import type {TAssistantDriver} from '@contracts/assistant';
+import {assistantAccentForegroundColor, normalizeAssistantAccentColor, type TAssistantDriver} from '@contracts/assistant';
 
-defineProps<{
+const props = defineProps<{
     provider: TAssistantDriver;
     /** Initials that tell a second instance of the provider apart. */
     badge?: string | undefined;
+    accentColor?: string | undefined;
 }>();
+
+const badgeStyle = computed(() => {
+    const accent = normalizeAssistantAccentColor(props.accentColor);
+    if (!accent) {
+        return undefined;
+    }
+    return {
+        backgroundColor: accent,
+        borderColor: accent,
+        color: assistantAccentForegroundColor(accent),
+    };
+});
 </script>
 
 <style scoped>
