@@ -1,28 +1,21 @@
 <template>
-    <aside
+    <div
         class="zone-editor-controls"
+        role="group"
         :aria-label="t('scanCleanup.zones.controlsLabel')"
     >
-        <div class="zone-editor-controls-row">
-            <strong>{{ t('scanCleanup.zones.title') }}</strong>
-            <ScanCleanupSegmented
-                :model-value="zoneKind"
-                :items="kindItems"
-                :group-label="t('scanCleanup.zones.kindLabel')"
-                @update:model-value="emit('update:zoneKind', $event as TScanCleanupZoneKind)"
-            />
-        </div>
-
+        <ScanCleanupSegmented
+            :model-value="zoneKind"
+            :items="kindItems"
+            :group-label="t('scanCleanup.zones.kindLabel')"
+            @update:model-value="emit('update:zoneKind', $event as TScanCleanupZoneKind)"
+        />
         <p
-            v-if="zoneCount === 0"
-            class="zone-editor-hint"
+            v-if="outputMode !== undefined && outputMode !== 'mixed'"
+            class="zone-editor-message"
         >
-            {{ t('scanCleanup.zones.emptyHint') }}
-        </p>
-        <p class="zone-editor-note">
             {{ t('scanCleanup.zones.mixedNote') }}
             <UButton
-                v-if="outputMode !== 'mixed'"
                 type="button"
                 color="primary"
                 variant="link"
@@ -31,23 +24,22 @@
                 @click="emit('use-mixed-output')"
             />
         </p>
-
-        <details
-            v-if="selectedLayer"
-            class="zone-editor-advanced"
+        <p
+            v-else-if="zoneCount === 0"
+            class="zone-editor-message"
         >
-            <summary>{{ t('scanCleanup.zones.advanced.title') }}</summary>
-            <UFormField :label="t('scanCleanup.zones.advanced.layerLabel')">
-                <USelect
-                    :model-value="selectedLayer"
-                    :items="layerItems"
-                    :aria-label="t('scanCleanup.zones.advanced.layerLabel')"
-                    @update:model-value="updateLayer"
-                />
-            </UFormField>
-            <p>{{ t('scanCleanup.zones.advanced.layerHint') }}</p>
-        </details>
-    </aside>
+            {{ t('scanCleanup.zones.emptyHint') }}
+        </p>
+        <USelect
+            v-if="selectedLayer !== null"
+            class="zone-editor-layer"
+            size="sm"
+            :model-value="selectedLayer"
+            :items="layerItems"
+            :aria-label="t('scanCleanup.zones.advanced.layerLabel')"
+            @update:model-value="updateLayer"
+        />
+    </div>
 </template>
 
 <script setup lang="ts">
@@ -56,7 +48,8 @@ import ScanCleanupSegmented from '@app/modules/scan-cleanup/components/ScanClean
 import type {TScanCleanupZoneKind} from '@app/modules/scan-cleanup/geometry/zoneGeometry';
 
 const {outputMode, selectedLayer, zoneCount, zoneKind} = defineProps<{
-    outputMode: TScanCleanupOutputMode;
+    /** Undefined while the page's output mode is still being resolved. */
+    outputMode: TScanCleanupOutputMode | undefined;
     selectedLayer: TScanCleanupPictureZoneLayer | null;
     zoneCount: number;
     zoneKind: TScanCleanupZoneKind;
@@ -93,56 +86,28 @@ function updateLayer(value: string | number) {
 
 <style scoped>
 .zone-editor-controls {
-    position: absolute;
-    z-index: var(--app-z-local-overlay);
-    inset-inline-start: var(--app-space-16xl);
-    inset-block-start: var(--app-space-16xl);
     display: flex;
-    width: min(var(--app-scan-zone-controls-width), calc(100% - var(--app-space-16xl) - var(--app-space-16xl)));
-    flex-direction: column;
-    gap: var(--app-space-5xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
-    border-radius: var(--app-radius-lg);
-    background: var(--ui-bg-elevated);
-    box-shadow: var(--shadow-md);
-    padding: var(--app-space-7xl);
-}
-
-.zone-editor-controls-row {
-    display: flex;
+    flex: none;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--app-space-7xl);
+    gap: var(--app-space-sm) var(--app-space-7xl);
+    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    padding: var(--app-space-sm) var(--app-space-12xl);
 }
 
-.zone-editor-hint,
-.zone-editor-note,
-.zone-editor-advanced p {
+.zone-editor-message {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 16rem;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-sm);
     margin: 0;
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 
-.zone-editor-note {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--app-space-sm);
-}
-
-.zone-editor-advanced {
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
-    padding-block-start: var(--app-space-5xl);
-}
-
-.zone-editor-advanced summary {
-    margin-block-end: var(--app-space-5xl);
-    color: var(--ui-text-muted);
-    cursor: pointer;
-    font-size: var(--app-text-size-kicker);
-}
-
-.zone-editor-advanced p {
-    margin-block-start: var(--app-space-5xl);
+.zone-editor-layer {
+    max-width: 100%;
 }
 </style>

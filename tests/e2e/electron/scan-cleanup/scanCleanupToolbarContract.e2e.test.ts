@@ -15,7 +15,6 @@ import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {installCommittedSurfaceSampler, stopCommittedSurfaceSampler} from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
 import {
     clickVisibleToolbarButton,
-    dismissScanCleanupFirstRunGuidance,
     openPdfInApp,
     setTabMemoryPolicyForE2E,
     waitForPdfLoaded,
@@ -243,7 +242,6 @@ describe('scan cleanup toolbar contract', () => {
             timeout: 10_000,
             visible: true,
         });
-        await dismissScanCleanupFirstRunGuidance(session.page);
 
         // Detection in flight: counter exposes a completed/total pair, the
         // detection is cancellable, and the primary action stays enabled so

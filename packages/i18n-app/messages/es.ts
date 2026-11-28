@@ -5,15 +5,7 @@ export default {
         button: 'Limpieza de escaneos',
         noDocument: 'Abre un PDF para usar la limpieza de escaneos',
         workspaceTitle: 'Limpieza de escaneos',
-        done: 'Listo',
         description: 'Divide, endereza, recorta y limpia páginas PDF escaneadas para crear un nuevo PDF.',
-        firstRun: {
-            title: 'Cómo funciona la limpieza del escaneo',
-            detect: 'Las páginas se detectan automáticamente.',
-            review: 'Revisa las páginas: arrastra la línea divisoria o los cuadros y ajusta la configuración de cada página.',
-            cleanUp: 'La limpieza crea un nuevo PDF; el original está intacto.',
-            dismiss: 'Lo tengo',
-        },
         settingsBadges: {
             reset: 'Restablecer valores predeterminados',
             values: {
@@ -119,7 +111,6 @@ export default {
         zones: {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
-            title: 'Zonas manuales',
             controlsLabel: 'Herramientas de zonas manuales',
             editorLabel: 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona.',
             kindLabel: 'Tipo de zona nueva',
@@ -139,10 +130,7 @@ export default {
                 sw: 'esquina inferior izquierda',
             },
             advanced: {
-                title: 'Comportamiento avanzado de la zona',
                 layerLabel: 'Paso de procesamiento',
-                layerHint:
-                    'El paso de imagen predeterminado es adecuado para la mayoría de las zonas. Los pasos anterior y posterior fuerzan el área seleccionada a texto o fondo en esa etapa.',
                 layers: {
                     eraser1: 'Antes de las imágenes — texto o fondo',
                     painter2: 'Paso de imagen — conservar imagen (predeterminado)',
@@ -313,9 +301,8 @@ export default {
             cleanedImageDecodeFailed: 'No se pudo decodificar la imagen de vista previa limpia.',
             title: 'Vista previa en tiempo real de la limpieza',
             page: 'Página {page} de {total}',
-            previous: 'Vista previa de la página anterior',
-            next: 'Vista previa de la página siguiente',
             comparison: 'Comparación de vista previa',
+            comparisonHint: 'Comparar el original y la página limpiada (mantén pulsada C)',
             original: 'Original',
             cleaned: 'Limpia',
             zoomControls: 'Zoom de la vista previa',
@@ -323,7 +310,6 @@ export default {
             zoomOut: 'Alejar',
             zoomFit: 'Ajustar',
             zoomValue: '{zoom}%',
-            fitPage: 'Ajustar la página completa',
             toggleZoom: 'Zoom {zoom}; alternar entre ajustar y 100 %',
             loading: 'Creando la vista previa de la limpieza…',
             loadingPage: 'Cargando página {page}…',
@@ -339,10 +325,6 @@ export default {
                 right: 'mitad derecha',
                 full: 'página completa',
             },
-            legend: 'Vista previa de la leyenda superpuesta',
-            contentBox: 'Contenido detectado',
-            marginBox: 'Recorte y márgenes',
-            canvas: 'Lienzo de página ajustado',
             excluded: 'Esta página está excluida del resultado.',
             blankSkipped: 'Esta página está en blanco y se omitirá.',
             matchedCanvasUnavailable:

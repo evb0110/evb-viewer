@@ -5,15 +5,7 @@ export default {
         button: 'Pulizia delle scansioni',
         noDocument: 'Apri un PDF per usare la pulizia delle scansioni',
         workspaceTitle: 'Pulizia delle scansioni',
-        done: 'Fatto',
         description: 'Dividi, raddrizza, ritaglia e pulisci le pagine PDF scansionate per creare un nuovo PDF.',
-        firstRun: {
-            title: 'Come funziona la pulizia delle scansioni',
-            detect: 'Le pagine vengono rilevate automaticamente.',
-            review: 'Controlla le pagine: sposta la linea divisoria o i riquadri e regola le impostazioni di ogni pagina.',
-            cleanUp: 'La pulizia crea un nuovo PDF; l’originale rimane invariato.',
-            dismiss: 'Capito',
-        },
         settingsBadges: {
             reset: 'Ripristina predefiniti',
             values: {
@@ -119,7 +111,6 @@ export default {
         zones: {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
-            title: 'Zone manuali',
             controlsLabel: 'Strumenti per le zone manuali',
             editorLabel: 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona.',
             kindLabel: 'Tipo di nuova zona',
@@ -139,10 +130,7 @@ export default {
                 sw: 'angolo inferiore sinistro',
             },
             advanced: {
-                title: 'Comportamento avanzato della zona',
                 layerLabel: 'Passaggio di elaborazione',
-                layerHint:
-                    'Il passaggio immagine predefinito è adatto alla maggior parte delle zone. I passaggi precedente e successivo riportano forzatamente l’area selezionata a testo o sfondo in quella fase.',
                 layers: {
                     eraser1: 'Prima delle immagini — testo o sfondo',
                     painter2: 'Passaggio immagine — conserva immagine (predefinito)',
@@ -312,9 +300,8 @@ export default {
             cleanedImageDecodeFailed: 'Non è stato possibile decodificare l’immagine pulita dell’anteprima.',
             title: 'Anteprima della pulizia in tempo reale',
             page: 'Pagina {page} di {total}',
-            previous: 'Anteprima della pagina precedente',
-            next: 'Anteprima della pagina successiva',
             comparison: 'Confronto in anteprima',
+            comparisonHint: 'Confronta la pagina originale e quella pulita (tieni premuto C)',
             original: 'Originale',
             cleaned: 'Pulito',
             zoomControls: 'Zoom anteprima',
@@ -322,7 +309,6 @@ export default {
             zoomOut: 'Riduci zoom',
             zoomFit: 'Adatta',
             zoomValue: '{zoom}%',
-            fitPage: 'Adatta l’intera pagina',
             toggleZoom: 'Zoom {zoom}, alterna tra adattamento e 100%',
             loading: 'Creazione dell’anteprima della pulizia…',
             loadingPage: 'Caricamento pagina {page}…',
@@ -338,10 +324,6 @@ export default {
                 right: 'metà destra',
                 full: 'pagina intera',
             },
-            legend: 'Legenda della sovrapposizione di anteprima',
-            contentBox: 'Contenuto rilevato',
-            marginBox: 'Ritaglio e margini',
-            canvas: 'Area pagina adattata',
             excluded: "Questa pagina è esclusa dall'output.",
             blankSkipped: 'Questa pagina è vuota e verrà saltata.',
             matchedCanvasUnavailable:

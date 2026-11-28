@@ -5,15 +5,7 @@ export default {
         button: 'Limpeza de digitalização',
         noDocument: 'Abra um PDF para usar a limpeza de digitalização',
         workspaceTitle: 'Limpeza de digitalização',
-        done: 'Concluído',
         description: 'Divida, endireite, corte e limpe páginas PDF digitalizadas para criar um novo PDF.',
-        firstRun: {
-            title: 'Como funciona a limpeza de digitalização',
-            detect: 'As páginas são detectadas automaticamente.',
-            review: 'Revise as páginas — mova a linha divisória ou as caixas e ajuste as configurações de cada página.',
-            cleanUp: 'A limpeza cria um novo PDF; o original permanece inalterado.',
-            dismiss: 'Entendi',
-        },
         settingsBadges: {
             reset: 'Restaurar padrões',
             values: {
@@ -119,7 +111,6 @@ export default {
         zones: {
             toggle: 'Editar zonas de imagem e preenchimento',
             toggleHint: 'Desenhe e edite zonas de imagem ou de preenchimento do fundo para cada página.',
-            title: 'Zonas manuais',
             controlsLabel: 'Ferramentas de zonas manuais',
             editorLabel: 'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona.',
             kindLabel: 'Tipo da nova zona',
@@ -139,10 +130,7 @@ export default {
                 sw: 'canto inferior esquerdo',
             },
             advanced: {
-                title: 'Comportamento avançado da zona',
                 layerLabel: 'Etapa de processamento',
-                layerHint:
-                    'A etapa de imagem padrão é adequada para a maioria das zonas. As etapas anterior e posterior forçam a área selecionada a voltar a texto ou fundo nessa fase.',
                 layers: {
                     eraser1: 'Antes das imagens — texto ou fundo',
                     painter2: 'Etapa de imagem — preservar imagem (padrão)',
@@ -313,9 +301,8 @@ export default {
             cleanedImageDecodeFailed: 'Não foi possível decodificar a imagem limpa da pré-visualização.',
             title: 'Pré-visualização em tempo real da limpeza',
             page: 'Página {page} de {total}',
-            previous: 'Pré-visualizar a página anterior',
-            next: 'Pré-visualizar a próxima página',
             comparison: 'Comparação da pré-visualização',
+            comparisonHint: 'Comparar a página original e a limpa (mantenha C pressionada)',
             original: 'Original',
             cleaned: 'Limpo',
             zoomControls: 'Zoom da pré-visualização',
@@ -323,7 +310,6 @@ export default {
             zoomOut: 'Reduzir',
             zoomFit: 'Ajustar',
             zoomValue: '{zoom}%',
-            fitPage: 'Ajustar a página inteira',
             toggleZoom: 'Zoom {zoom}; alternar entre ajustar e 100%',
             loading: 'Criando a pré-visualização da limpeza…',
             loadingPage: 'Carregando página {page}…',
@@ -339,10 +325,6 @@ export default {
                 right: 'metade direita',
                 full: 'página inteira',
             },
-            legend: 'Legenda da sobreposição da pré-visualização',
-            contentBox: 'Conteúdo detectado',
-            marginBox: 'Corte e margens',
-            canvas: 'Área de página ajustada',
             excluded: 'Esta página está excluída da saída.',
             blankSkipped: 'Esta página está em branco e será ignorada.',
             matchedCanvasUnavailable:

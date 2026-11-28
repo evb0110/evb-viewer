@@ -14,12 +14,11 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {createJobId, parseJobId, type TJobId} from '@contracts/shared';
 import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {createFailureToastPresenter, type IFailureToastTarget} from '@app/composables/useFailureToast';
+import {createFailureToastPresenter, FAILURE_TOAST_DURATION_MS, type IFailureToastTarget} from '@app/composables/useFailureToast';
 import {formatScanCleanupErrorByCode} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
 import {formatScanCleanupProgress} from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import {toBridgeSafeScanCleanupPayload} from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {dismissScanCleanupFirstRunGuidanceInStore} from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
 
 const ACTIVE_JOB_KEY = 'evb.scanCleanup.activeJobId';
 const ACTIVE_JOB_DOCUMENT_KEY = 'evb.scanCleanup.activeDocumentRef';
@@ -639,7 +638,6 @@ async function handleTerminalState(state: TScanCleanupJobState) {
     rememberTerminalJob(state.jobId);
 
     if (state.status === 'completed') {
-        dismissScanCleanupFirstRunGuidanceInStore();
         // The run guard, active job id, and session persistence stay in place
         // until the generated PDF finishes opening: releasing them earlier
         // lets source-document detection and preview restart mid-handoff and
@@ -733,13 +731,16 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             if (state.summary.sourceLayersReconstructed) {
                 notices.push(t('scanCleanup.sourceLayersReconstructed'));
             }
+            // A completion that lost something stays as long as a failure, so
+            // the reader has time to read what changed.
+            const lostSourceContent = Boolean(
+                state.summary.sourceTextOmission?.count ||
+                state.summary.accessibilityTagsRemoved ||
+                state.summary.sourceLayersReconstructed,
+            );
             terminalDependencies.toast.add({
-                color:
-                    state.summary.sourceTextOmission?.count ||
-                    state.summary.accessibilityTagsRemoved ||
-                    state.summary.sourceLayersReconstructed
-                        ? 'warning'
-                        : 'success',
+                color: lostSourceContent ? 'warning' : 'success',
+                ...(lostSourceContent ? {duration: FAILURE_TOAST_DURATION_MS} : {}),
                 title: terminalDependencies.t(state.partial ? 'scanCleanup.completedPartialTitle' : 'scanCleanup.completedTitle'),
                 description: notices.join(' '),
                 actions: [

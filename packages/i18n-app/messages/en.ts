@@ -533,15 +533,7 @@ export default {
         button: 'Scan cleanup',
         noDocument: 'Open a PDF to use scan cleanup',
         workspaceTitle: 'Scan cleanup',
-        done: 'Done',
         description: 'Split, straighten, crop, and clean scanned PDF pages into a new PDF.',
-        firstRun: {
-            title: 'How scan cleanup works',
-            detect: 'Pages are detected automatically.',
-            review: 'Review pages — drag the cutter or boxes, and adjust per-page settings.',
-            cleanUp: 'Clean up creates a new PDF; the original is untouched.',
-            dismiss: 'Got it',
-        },
         settingsBadges: {
             reset: 'Reset to defaults',
             values: {
@@ -646,7 +638,6 @@ export default {
         zones: {
             toggle: 'Edit picture and fill zones',
             toggleHint: 'Draw and edit per-page picture or background-fill zones.',
-            title: 'Manual zones',
             controlsLabel: 'Manual zone tools',
             editorLabel: 'Manual zone editor. Drag on the page to draw a zone.',
             kindLabel: 'New zone type',
@@ -666,10 +657,7 @@ export default {
                 sw: 'bottom-left corner',
             },
             advanced: {
-                title: 'Advanced zone behavior',
                 layerLabel: 'Processing pass',
-                layerHint:
-                    'The default picture pass is right for most zones. The before/after passes force the selected area back to text or background at that stage.',
                 layers: {
                     eraser1: 'Before pictures — text or background',
                     painter2: 'Picture pass — preserve image (default)',
@@ -837,9 +825,8 @@ export default {
         preview: {
             title: 'Live cleanup preview',
             page: 'Page {page} of {total}',
-            previous: 'Preview previous page',
-            next: 'Preview next page',
             comparison: 'Preview comparison',
+            comparisonHint: 'Compare original and cleaned (hold C)',
             original: 'Original',
             cleaned: 'Cleaned',
             zoomControls: 'Preview zoom',
@@ -847,7 +834,6 @@ export default {
             zoomOut: 'Zoom out',
             zoomFit: 'Fit',
             zoomValue: '{zoom}%',
-            fitPage: 'Fit whole page in view',
             toggleZoom: 'Zoom {zoom}, toggle fit and 100%',
             loading: 'Building cleanup preview…',
             loadingPage: 'Loading page {page}…',
@@ -864,10 +850,6 @@ export default {
                 right: 'right half',
                 full: 'full page',
             },
-            legend: 'Preview overlay legend',
-            contentBox: 'Detected content',
-            marginBox: 'Crop and margins',
-            canvas: 'Matched page canvas',
             excluded: 'This page is excluded from the output.',
             blankSkipped: 'This page is blank and will be skipped.',
             matchedCanvasUnavailable:

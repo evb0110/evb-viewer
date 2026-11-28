@@ -57,7 +57,7 @@ describe('scan cleanup copied spread evidence', () => {
         await waitForViewerInteractive(app.page, 90_000);
         await clickAsUser(app.page, 'button[aria-label="Scan cleanup"]');
         await app.page.waitForSelector('.scan-cleanup-surface', {visible: true});
-        await clickText(app, 'button', 'Got it');
+
         let analyzed: TScanCleanupDetectionJobState | undefined;
         await vi.waitFor(
             () => {

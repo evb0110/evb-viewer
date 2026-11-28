@@ -58,10 +58,7 @@ describe('public catalog cleanup proof', () => {
             {timeout: 60000},
             sourceText.length,
         );
-        if (await page.$('.scan-cleanup-first-run-guidance')) {
-            await clickAsUser(page, '.scan-cleanup-first-run-guidance button');
-            await page.waitForSelector('.scan-cleanup-first-run-guidance', {hidden: true});
-        }
+
         await clickAsUser(page, '[data-settings-tab="document"]');
         await clickAsUser(page, '[aria-label="Page layout"]');
         await clickFoundAsUser(
@@ -218,10 +215,7 @@ describe('public catalog cleanup proof', () => {
                         document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed',
                     {timeout: 90000},
                 );
-                if (await page.$('.scan-cleanup-first-run-guidance')) {
-                    await clickAsUser(page, '.scan-cleanup-first-run-guidance button');
-                    await page.waitForSelector('.scan-cleanup-first-run-guidance', {hidden: true});
-                }
+
                 const choices: Record<string, string> = {};
                 async function toggle(control: string, wanted: boolean) {
                     if ((await page.$eval(control, (el) => el.getAttribute('aria-checked') === 'true')) !== wanted) {

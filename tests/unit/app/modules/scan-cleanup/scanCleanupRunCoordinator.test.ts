@@ -2039,6 +2039,14 @@ describe('scan cleanup run coordinator', () => {
             description: ['scanCleanup.sourceTextOmitted:', 'sourceTextOmittedMorePages', 'remaining', '25'],
         },
         {
+            name: 'reconstructed source layers',
+            partial: false,
+            summary: {sourceLayersReconstructed: true},
+            color: 'warning',
+            title: 'scanCleanup.completedTitle',
+            description: ['scanCleanup.sourceLayersReconstructed'],
+        },
+        {
             name: 'removed accessibility tags',
             partial: false,
             summary: {accessibilityTagsRemoved: true},
@@ -2069,6 +2077,12 @@ describe('scan cleanup run coordinator', () => {
             });
             listener({...completedState('completion-message', '/managed/book-cleaned.pdf', summary), partial});
             await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({color, title})));
+            const toast = toastAdd.mock.calls[0]![0];
+            if (color === 'warning') {
+                expect(toast.duration).toBe(10_000);
+            } else {
+                expect(toast).not.toHaveProperty('duration');
+            }
             for (const text of description) {
                 expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({description: toastDescriptionContaining(text)}));
             }
