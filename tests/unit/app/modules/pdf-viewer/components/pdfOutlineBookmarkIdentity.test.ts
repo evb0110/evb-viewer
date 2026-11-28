@@ -1,3 +1,4 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
@@ -6,7 +7,6 @@ import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {PropType} from 'vue';
 import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
 import type {IDocumentBookmarkTreeItem} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
 import PdfOutline from '@app/modules/pdf-viewer/components/PdfOutline.vue';

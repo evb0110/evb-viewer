@@ -1,8 +1,10 @@
+import type {TPdfSaveMode} from '@contracts/pdfConformance';
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {ComputedRef, Ref} from 'vue';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TRequestId} from '@contracts/shared';
-import type {IPdfBookmarkEntry, IPdfPageLabelRange, TPdfSaveMode} from '@app/types/pdfContracts';
 import type {
     IPdfNativeAnnotationIdentityBinding,
     IPdfNativeMutationSet,

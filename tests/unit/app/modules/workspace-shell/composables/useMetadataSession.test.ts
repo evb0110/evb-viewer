@@ -1,8 +1,8 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it, vi} from 'vitest';
 import {ref, shallowRef} from 'vue';
 import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';

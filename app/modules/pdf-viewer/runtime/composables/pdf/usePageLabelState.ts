@@ -1,8 +1,8 @@
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {Ref} from 'vue';
 import {tryOnScopeDispose} from '@vueuse/core';
 import {isEqual} from 'es-toolkit/predicate';
-import type {IPdfPageLabelRange} from '@app/types/pdfContracts';
 import type {IWorkspaceMetadataRecovery} from '@contracts/workspaceCheckpoint';
 import {
     createPageLabelModel,

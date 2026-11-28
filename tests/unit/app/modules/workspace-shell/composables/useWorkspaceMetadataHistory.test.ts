@@ -1,3 +1,5 @@
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {describe, expect, it, vi} from 'vitest';
 import {ref, toRaw} from 'vue';
 import {useWorkspaceMetadataHistory} from '@app/modules/workspace-shell/composables/useWorkspaceMetadataHistory';
@@ -5,7 +7,6 @@ import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composable
 import type {IWorkspaceCommandRegistration} from '@app/types/workspaceCommand';
 import {usePageLabelState} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
 import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IPdfBookmarkEntry, IPdfPageLabelRange} from '@app/types/pdfContracts';
 
 function createHistory() {
     const ledger = useWorkspaceCommandLedger();

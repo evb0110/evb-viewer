@@ -155,8 +155,7 @@
 </template>
 
 <script setup lang="ts">
-import {admitPdfPageLabelStartNumber} from '@contracts/pdfPageLabels';
-import type {IPdfPageLabelRange, TPageLabelStyle} from '@app/types/pdfContracts';
+import {admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
 import type {IPdfPageRange} from '@app/types/pdfUi';
 import {
     applyPageLabelRange,
@@ -214,7 +213,7 @@ const target = shallowRef<INumberingTarget>({
     rangeDraft: null,
     selection: null,
 });
-const pageLabelStyle = ref<'' | Exclude<TPageLabelStyle, null>>('D');
+const pageLabelStyle = ref<'' | Exclude<TPdfPageLabelStyle, null>>('D');
 const pageLabelPrefix = ref('');
 const pageLabelStartNumber = ref(1);
 const PAGE_LABEL_STYLE_PREFIX_ONLY_VALUE = '__prefix_only__';
@@ -248,7 +247,7 @@ const numberingScopeOptions = computed<
 
 const pageLabelStyleOptions = computed<
     Array<{
-        value: Exclude<TPageLabelStyle, null> | typeof PAGE_LABEL_STYLE_PREFIX_ONLY_VALUE;
+        value: Exclude<TPdfPageLabelStyle, null> | typeof PAGE_LABEL_STYLE_PREFIX_ONLY_VALUE;
         label: string;
     }>
 >(() => [
@@ -295,7 +294,7 @@ const normalizedPageLabelRanges = computed(() =>
     ),
 );
 
-function normalizePageLabelStyleSelectValue(value: string): Exclude<TPageLabelStyle, null> {
+function normalizePageLabelStyleSelectValue(value: string): Exclude<TPdfPageLabelStyle, null> {
     return value === 'D' || value === 'r' || value === 'R' || value === 'a' || value === 'A' ? value : 'D';
 }
 
@@ -465,7 +464,7 @@ function updateRangeText(text: string) {
     };
 }
 
-function getConfiguredPageLabelStyle(): TPageLabelStyle {
+function getConfiguredPageLabelStyle(): TPdfPageLabelStyle {
     return pageLabelStyle.value === '' ? null : pageLabelStyle.value;
 }
 

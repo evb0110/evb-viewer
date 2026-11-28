@@ -1,6 +1,5 @@
 import type {IAnnotationSettings, TAnnotationTool} from '@app/types/annotations';
-import type {TFitMode, TPdfViewRotation, TPdfViewMode} from '@app/types/pdfContracts';
-import {DETACHED_ZOOM_ACCESS, getZoomMode} from '@contracts/shared';
+import {DETACHED_ZOOM_ACCESS, getZoomMode, type TFitMode, type TPdfViewRotation, type TPdfViewMode} from '@contracts/shared';
 import {parseDocumentRef} from '@contracts/documentRef';
 import type {IPdfPageMatches} from '@app/types/pdfUi';
 import type {IPdfViewerProps} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';

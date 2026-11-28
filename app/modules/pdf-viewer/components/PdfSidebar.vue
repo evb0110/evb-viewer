@@ -109,6 +109,8 @@
 </template>
 
 <script setup lang="ts">
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {whenever} from '@vueuse/core';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 
@@ -117,7 +119,6 @@ import type {IResolvedSearchMatchOptions} from '@contracts/search';
 import {PDF_SEARCH_MIN_QUERY_LENGTH} from '@contracts/search';
 import type {TPageMoveOperation, TPageSelection} from '@pdf-core/pdfPageSelection';
 import {pageSelectionCount} from '@pdf-core/pdfPageSelection';
-import type {IPdfBookmarkEntry, IPdfPageLabelRange} from '@app/types/pdfContracts';
 import type {IPdfBookmarkChangePayload, IPdfSearchMatch} from '@app/types/pdfUi';
 import type {
     IAnnotationCommentSummary,

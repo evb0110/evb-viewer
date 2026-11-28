@@ -1,6 +1,6 @@
+import type {TFitMode, TPdfViewMode} from '@contracts/shared';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import type {TFitMode, TPdfViewMode} from '@app/types/pdfContracts';
 import {getCurrentSpreadRenderedBoundsFromDom} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromDom';
 import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
 import {resolvePageBoundedHorizontalScroll} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';

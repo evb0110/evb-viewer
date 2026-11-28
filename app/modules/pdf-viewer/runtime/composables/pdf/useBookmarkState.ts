@@ -1,5 +1,5 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {isEqual} from 'es-toolkit/predicate';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
 import type {IWorkspaceMetadataRecovery} from '@contracts/workspaceCheckpoint';
 

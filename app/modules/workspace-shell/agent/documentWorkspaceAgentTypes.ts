@@ -1,10 +1,11 @@
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {Ref} from 'vue';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {TPdfViewMode} from '@contracts/shared';
 import type {TPageSelection} from '@contracts/pageNumbers';
 import type {ICropMargins} from '@app/types/crop';
-import type {IPdfBookmarkEntry, IPdfPageLabelRange} from '@app/types/pdfContracts';
 import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
 import type {
     IAnnotationCommentSummary,

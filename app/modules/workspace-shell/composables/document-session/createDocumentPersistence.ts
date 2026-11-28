@@ -1,7 +1,7 @@
+import type {IPdfValidationResult, TPdfSaveMode} from '@contracts/pdfConformance';
 import {isAbortError} from '@contracts/isAbortError';
 import {SavePublicationError} from '@document-store/saveDocument';
 import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import type {IPdfValidationResult, TPdfSaveMode} from '@app/types/pdfContracts';
 import type {IPdfPersistFailure, IPdfPersistResult} from '@app/types/pdfUi';
 import type {TTranslateFn} from '@i18n-app';
 import type {TDocumentRef} from '@contracts/documentRef';

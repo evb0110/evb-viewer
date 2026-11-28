@@ -1,3 +1,4 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {ref} from 'vue';
 import {describe, expect, it, vi} from 'vitest';
 import type {TDocumentRef} from '@contracts/documentRef';
@@ -9,7 +10,6 @@ import type {
     TAnnotationCommentsStatus,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
 import type {IOcrPopupAgentExpose} from '@app/types/ocrPopupAgentExpose';
 import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';

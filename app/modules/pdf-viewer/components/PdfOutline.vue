@@ -122,12 +122,12 @@
 </template>
 
 <script setup lang="ts">
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {useTimeoutFn} from '@vueuse/core';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {BOOKMARK_INITIAL_SELECTION_BUDGET_MS, BOOKMARK_LOADING_INDICATOR_DELAY_MS} from '@app/constants/timeouts';
 
 import type {IBookmarkItem, IBookmarkDropPayload, IBookmarkIdentityInput, TBookmarkDisplayMode} from '@app/types/pdfOutline';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
 import type {
     IDocumentBookmarkTreeItem,

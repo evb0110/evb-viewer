@@ -1,20 +1,14 @@
+import type {IPdfValidationResult, TPdfSaveMode} from '@contracts/pdfConformance';
+import type {IPdfSearchExcerpt, IPdfSearchResult, ISearchMatchOptions} from '@contracts/search';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import type {IOcrWord} from '@contracts/shared';
 import type {TNativeAnnotationDeleteEffects} from '@contracts/nativePdfSaveReport';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TDocumentSaveFailureReason, IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
 import type {TOcrIndexRotation} from '@contracts/ocrIndex';
-import {pageNumberToPageIndex} from '@contracts/pageNumbers';
+import {pageNumberToPageIndex, type TPageIndex} from '@contracts/pageNumbers';
 import type {IDocumentPageRange} from '@app/modules/document-viewer/public';
-import type {
-    IOcrWord,
-    IPdfBookmarkEntry,
-    IPdfSearchExcerpt,
-    IPdfSearchResult,
-    IPdfValidationResult,
-    ISearchMatchOptions,
-    TPageIndex,
-    TPdfSaveMode,
-} from '@app/types/pdfContracts';
 
 export type TPdfBookmarkChangeHistoryMode = 'record' | 'reset';
 

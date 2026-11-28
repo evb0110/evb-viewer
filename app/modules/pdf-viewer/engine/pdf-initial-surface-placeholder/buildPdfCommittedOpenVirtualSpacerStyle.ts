@@ -1,7 +1,7 @@
+import type {TPdfViewMode} from '@contracts/shared';
 import {parsePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import type {TPdfViewMode} from '@app/types/pdfContracts';
 import {
     hasCommittedDocumentOpeningLayout,
     isDocumentOpenEmptySurfaceTransition,

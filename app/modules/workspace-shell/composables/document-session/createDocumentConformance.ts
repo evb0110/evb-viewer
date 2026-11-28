@@ -1,4 +1,4 @@
-import type {IPdfConformanceProfile, TPdfSaveMode} from '@app/types/pdfContracts';
+import type {IPdfConformanceProfile, TPdfSaveMode} from '@contracts/pdfConformance';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';

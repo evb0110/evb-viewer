@@ -1,3 +1,4 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {clamp} from 'es-toolkit/math';
 import {parsePageIndex} from '@contracts/pageNumbers';
@@ -8,7 +9,6 @@ import type {
     TBookmarkStyleFlagState,
     TCreateBookmarkId,
 } from '@app/types/pdfOutline';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getOptionalString, isRecord} from '@app/services/pdfjs/runtime';
 
