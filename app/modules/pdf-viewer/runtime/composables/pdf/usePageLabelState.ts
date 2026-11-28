@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {Ref} from 'vue';
 import {tryOnScopeDispose} from '@vueuse/core';
 import {isEqual} from 'es-toolkit/predicate';

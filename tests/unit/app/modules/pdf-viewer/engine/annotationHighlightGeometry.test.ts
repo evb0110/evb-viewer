@@ -1,4 +1,4 @@
-import type {IPdfTextContent} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfTextContent} from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
 import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';

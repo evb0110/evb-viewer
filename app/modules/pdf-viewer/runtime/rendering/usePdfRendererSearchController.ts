@@ -5,7 +5,7 @@ import {createPdfSearchMatchScroller} from '@app/modules/pdf-viewer/engine/pdf-s
 import type {IPdfRendererSearchNavigationOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import type {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {logPdfNav} from '@app/utils/logPdfNav';
+import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 
 interface IUsePdfRendererSearchControllerOptions extends IPdfRendererSearchNavigationOptions {
     container: Ref<HTMLElement | null>;

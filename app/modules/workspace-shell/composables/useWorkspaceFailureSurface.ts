@@ -6,7 +6,7 @@ import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import {getFailureReceipt, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
-import {isPdfjsAssetVersionMismatch} from '@app/utils/isPdfjsAssetVersionMismatch';
+import {isPdfjsAssetVersionMismatch} from '@app/modules/workspace-shell/composables/isPdfjsAssetVersionMismatch';
 import {
     classifyDocumentOpenError,
     describeBrowserEngineLimit,

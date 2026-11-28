@@ -1,4 +1,4 @@
-import type {IPdfTextContent} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfTextContent} from '@app/types/pdfDocument';
 import type * as TSearchContractsModule from '@contracts/search';
 import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 

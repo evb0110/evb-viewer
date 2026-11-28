@@ -1,4 +1,4 @@
-import type {IPdfOperatorList, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfOperatorList, IPdfPage} from '@app/types/pdfDocument';
 import pdfjsRuntime, {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
 import {renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
 import {

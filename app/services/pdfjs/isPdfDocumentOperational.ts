@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {getOptionalObject, isRecord} from '@app/services/pdfjs/runtime';
 
 function isPdfDocumentDestroyed(pdfDocument: IPdfDocument) {

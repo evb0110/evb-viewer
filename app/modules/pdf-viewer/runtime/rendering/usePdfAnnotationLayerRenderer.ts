@@ -1,4 +1,4 @@
-import type {IPdfAnnotation, IPdfDocument, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfAnnotation, IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import type {AnnotationLayer as TAnnotationLayer} from 'pdfjs-dist/types/src/display/annotation_layer';
 import type {MaybeRefOrGetter, Ref} from 'vue';
 import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';

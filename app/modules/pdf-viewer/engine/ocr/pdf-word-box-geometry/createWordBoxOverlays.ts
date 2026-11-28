@@ -1,6 +1,6 @@
 import type {IOcrWord} from '@contracts/shared';
 import type {TOcrIndexRotation} from '@contracts/ocrIndex';
-import type {IPdfViewport} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfViewport} from '@app/types/pdfDocument';
 import {buildOcrWordKey} from '@contracts/ocrText';
 import {transformWordBox} from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformWordBox';
 import {transformOcrWordToViewport} from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformOcrWordToViewport';

@@ -3,7 +3,8 @@ import type {TWorkspaceFailureSurface} from '@app/modules/workspace-shell/compos
 import {syncRef, useStorage} from '@vueuse/core';
 import {STORAGE_KEYS} from '@app/constants/storageKeys';
 import {getLocalStorageForVueUse} from '@app/utils/localStorage';
-import {annotationIdForSummary, type AnnotationId, type IPdfDocument, type TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
+import {annotationIdForSummary, type AnnotationId, type TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness} from '@app/types/annotations';
 import {useAnnotationNoteWindows} from '@app/modules/workspace-shell/composables/useAnnotationNoteWindows';
 import {usePageAnnotationTools} from '@app/modules/workspace-shell/composables/usePageAnnotationTools';

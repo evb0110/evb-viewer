@@ -60,7 +60,7 @@ import {
     sameStringSet,
 } from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationSessionHelpers';
 import {createPdfAnnotationStampImageResolver} from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationStampImageResolver';
-import type {IPdfPage, IPdfAnnotation} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage, IPdfAnnotation} from '@app/types/pdfDocument';
 import {
     fitNativeTextBox,
     nativeAnnotationPaintIdentity,

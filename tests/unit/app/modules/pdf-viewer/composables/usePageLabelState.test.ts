@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import {BrowserLogger, setBrowserLogSink} from '@app/utils/browserLogger';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it, vi} from 'vitest';
 import {effectScope, nextTick, ref} from 'vue';
 import type {Ref} from 'vue';

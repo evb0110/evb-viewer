@@ -2,7 +2,7 @@ import type * as TViMockOriginalModule from '@app/constants/storageKeys';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {IOcrWord} from '@contracts/shared';
-import type {IPdfViewport} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfViewport} from '@app/types/pdfDocument';
 import {cast} from '@tests/helpers/cast';
 
 vi.mock('@app/constants/storageKeys', async (importOriginal) => ({

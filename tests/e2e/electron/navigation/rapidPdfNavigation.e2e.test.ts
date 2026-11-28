@@ -1,4 +1,4 @@
-import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage} from '@app/types/pdfDocument';
 import {beforeAll, beforeEach, describe, expect, it} from 'vitest';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
@@ -4159,7 +4159,7 @@ async function closePdfPageRenderGate(session: IElectronE2ESession, pageNumber: 
         }
         // The global PDF.js does not always carry the worker configuration in
         // this page; use the worker URL the app configures for its own runtime
-        // (app/utils/viewerAssets.ts).
+        // (app/services/pdfjs/viewerAssets.ts).
         if (!pdfjs.GlobalWorkerOptions.workerSrc) {
             pdfjs.GlobalWorkerOptions.workerSrc = new URL('/pdf/pdf.worker.min.mjs', document.baseURI).href;
         }

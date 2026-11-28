@@ -107,7 +107,7 @@ export async function settleActiveOpen(page: Page) {
 const EXPECTED_DEV_CONSOLE_PROBLEMS = [
     {
         pattern: /^warning: \[[^\]]+\] \[perf\] [\w:-]+ was slow \{/u,
-        reason: 'app/utils/devPerf.ts frame-budget timing: dev builds only, fires when the host is busy',
+        reason: 'app/modules/pdf-viewer/engine/devPerf.ts frame-budget timing: dev builds only, fires when the host is busy',
     },
 ];
 

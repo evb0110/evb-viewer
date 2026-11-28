@@ -1,4 +1,4 @@
-import type {IPdfDocument, IPdfPage, IPdfAnnotation} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument, IPdfPage, IPdfAnnotation} from '@app/types/pdfDocument';
 import type {IPdfNativeTextBoxMutation, IPdfNativeTextBoxAppearanceRequest} from '@contracts/electronApiDocuments';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfMutations';
 import type {IPdfAnnotationParseResult, TPdfAnnotationParseEntity} from '@contracts/pdfAnnotationParseTypes';

@@ -1,4 +1,5 @@
-import {readPdfPageDocumentTeardownSignal, type IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import {readPdfPageDocumentTeardownSignal} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage} from '@app/types/pdfDocument';
 import {isAbortError} from '@contracts/isAbortError';
 import type {TPageNumber} from '@contracts/pageNumbers';
 import type {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';

@@ -10,7 +10,8 @@ import {
 } from '@contracts/shared';
 import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {useDropdownManager} from '@app/modules/workspace-shell/composables/useDropdownManager';
-import type {IDocumentViewerExpose, IPdfDocument, IPdfViewerExpose} from '@app/modules/pdf-viewer/public';
+import type {IDocumentViewerExpose, IPdfViewerExpose} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {
     resolveDocumentViewportCurrentPage,
     type IDocumentOpenSurfaceSession,

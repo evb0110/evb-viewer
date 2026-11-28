@@ -440,7 +440,7 @@
 
     /*
      * Virtualized annotation comment rows own their height and bottom margin in
-     * `pdfAnnotationCommentRowMetrics.ts`: the stride the list scrolls by and the
+     * `app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics.ts`: the stride the list scrolls by and the
      * box the row paints have to be one number, resolved against the effective
      * root font size, so they are applied inline rather than declared here.
      */

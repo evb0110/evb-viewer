@@ -21,7 +21,7 @@ import {
     createSettingsPersistenceQueue,
     type ISettingsPersistenceQueue,
     type TSettingsPersistenceStatus,
-} from '@app/modules/settings/public';
+} from '@app/composables/settingsPersistenceQueue';
 
 const PERSISTENT_SETTINGS_COOKIE_OPTIONS = {
     watch: false,

@@ -12,7 +12,7 @@ import {
     usePdfAnnotationLayerRenderer,
     getParsedPageAnnotations,
 } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
-import type {IPdfPage, IPdfAnnotation} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage, IPdfAnnotation} from '@app/types/pdfDocument';
 import type {IAcceptedNativeTextBox} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import {usePdfRendererSearchController} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchController';

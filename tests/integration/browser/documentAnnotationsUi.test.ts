@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, StandardFonts} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
-import {resolveAnnotationCommentRowMetrics} from '@app/utils/pdfAnnotationCommentRowMetrics';
+import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {
     lifecycle,

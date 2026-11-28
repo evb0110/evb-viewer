@@ -1,7 +1,7 @@
 import {clamp} from 'es-toolkit/math';
 import {parsePageNumber, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
-import {measureDevPerf} from '@app/utils/devPerf';
+import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
 import type {
     IViewportVisibilityResult,
     IVisiblePageRange,

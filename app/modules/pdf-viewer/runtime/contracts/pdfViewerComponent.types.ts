@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {IAnnotationContextMenuPayload} from '@app/modules/pdf-viewer/engine/annotationContextMenuPayload';
 import type {IAnnotationCreationFailureReport} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import type {

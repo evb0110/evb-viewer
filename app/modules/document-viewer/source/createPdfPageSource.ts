@@ -1,5 +1,5 @@
 import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPdfDocument, IPdfPage} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {
     assertDocumentPageNumber,
     type IDocumentPageMetrics,

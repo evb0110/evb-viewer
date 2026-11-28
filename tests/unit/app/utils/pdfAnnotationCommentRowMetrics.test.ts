@@ -7,7 +7,7 @@ import {
     ANNOTATION_COMMENT_REPLY_TEXT_LINE_HEIGHT_REM,
     ANNOTATION_COMMENT_ROW_STRIDE_REM,
     resolveAnnotationCommentRowMetrics,
-} from '@app/utils/pdfAnnotationCommentRowMetrics';
+} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
 import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
 
 // The four first-class UI-scale presets (`useUiScale.ts`) plus the extremes of

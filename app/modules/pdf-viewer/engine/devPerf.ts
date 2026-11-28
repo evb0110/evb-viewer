@@ -53,23 +53,3 @@ export function measureDevPerf<T>(
         logDevPerf(label, startedAt, options.thresholdMs ?? 16, options.details);
     }
 }
-
-export async function measureDevPerfAsync<T>(
-    label: string,
-    run: () => Promise<T>,
-    options: {
-        thresholdMs?: number;
-        details?: IDevPerfDetails;
-    } = {},
-): Promise<T> {
-    if (!isDevPerfEnabled()) {
-        return run();
-    }
-
-    const startedAt = performance.now();
-    try {
-        return await run();
-    } finally {
-        logDevPerf(label, startedAt, options.thresholdMs ?? 16, options.details);
-    }
-}

@@ -1,4 +1,4 @@
-import pdfjsAssetIds from '../../public/pdf/assets.json';
+import pdfjsAssetIds from '../../../public/pdf/assets.json';
 
 interface IViewerAssetResolver {
     pdfWorkerUrl(): string;

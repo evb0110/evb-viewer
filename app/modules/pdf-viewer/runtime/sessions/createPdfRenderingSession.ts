@@ -42,7 +42,7 @@ import {createPdfInitialVisualCommit} from '@app/modules/pdf-viewer/runtime/life
 import {createPdfRasterQualityRefineGate} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
 import {createPdfDetailRaster} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
 import {getParsedPageAnnotations} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
-import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfPage} from '@app/types/pdfDocument';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import {PDF_PAGE_RENDER_TIMEOUT_MS, PDF_PAGE_TEXT_LAYER_TIMEOUT_MS} from '@app/constants/timeouts';
 import {resolvePdfRasterJobPages} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';

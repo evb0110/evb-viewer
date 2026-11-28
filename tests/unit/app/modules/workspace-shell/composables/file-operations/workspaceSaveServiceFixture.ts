@@ -1,7 +1,7 @@
 import {expect, vi} from 'vitest';
 import {ref, shallowRef, type Ref, type ShallowRef} from 'vue';
 import type {IAnnotationCommentSummary, IShapeAnnotation} from '@app/types/annotations';
-import type {IPdfDocument} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {IWorkspaceSaveDependencies} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import {useWorkspaceSaveService} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';

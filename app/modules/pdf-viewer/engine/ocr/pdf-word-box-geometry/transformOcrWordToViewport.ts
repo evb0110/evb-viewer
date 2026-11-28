@@ -1,4 +1,4 @@
-import type {IPdfViewport} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfViewport} from '@app/types/pdfDocument';
 import type {IOcrWord} from '@contracts/shared';
 
 interface IOcrPageRenderGeometry {

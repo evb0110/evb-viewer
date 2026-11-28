@@ -8,7 +8,7 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {computed, nextTick, ref, shallowRef, effectScope, isReactive, watch} from 'vue';
-import type {IPdfRenderTask} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfRenderTask} from '@app/types/pdfDocument';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 
 const loggerError = vi.fn();
@@ -617,7 +617,7 @@ describe('PdfDocumentSession range loading', () => {
         ]);
         expect(documentState.isLoading.value).toBe(false);
 
-        const {getPdfjsAssetDir} = await import('@app/utils/viewerAssets');
+        const {getPdfjsAssetDir} = await import('@app/services/pdfjs/viewerAssets');
         expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
         expect(pdfjsState.getDocument).toHaveBeenCalledWith(
             expect.objectContaining({

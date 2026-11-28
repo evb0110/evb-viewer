@@ -1,4 +1,4 @@
-import type {IPdfTextContent, IPdfTextItem, IPdfTextStyle} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfTextContent, IPdfTextItem, IPdfTextStyle} from '@app/types/pdfDocument';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
 import {normalizePageRotation, type TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {toMarkerRectFromPdfRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';

@@ -1,6 +1,6 @@
 import {clamp} from 'es-toolkit/math';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {normalizeMarkerRectBounds} from '@app/utils/pdfMarkerRect';
+import {normalizeMarkerRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/pdfMarkerRect';
 import {MIN_MARKER_RECT_SIZE} from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
 
 /**

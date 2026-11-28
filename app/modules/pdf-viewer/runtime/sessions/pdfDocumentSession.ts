@@ -1,9 +1,5 @@
 import {getErrorMessage} from '@contracts/getErrorMessage';
-import type {
-    IPdfDocument,
-    IPdfPage,
-    TPdfDocumentPageLeaseRetention,
-} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocument, IPdfPage, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
 import {clamp} from 'es-toolkit/math';
 import type {ComputedRef, Ref} from 'vue';
 import type {TaggedUnion} from 'type-fest';

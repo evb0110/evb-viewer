@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it, vi} from 'vitest';
 import {ref, shallowRef} from 'vue';
 import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';

@@ -1,4 +1,4 @@
-import type {IPdfDocumentPageLease, IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocumentPageLease, IPdfPage} from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {ref} from 'vue';

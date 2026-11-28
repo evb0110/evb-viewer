@@ -1,10 +1,5 @@
-import {
-    readPdfPageDocumentTeardownSignal,
-    type IPdfDocumentPageLease,
-    type IPdfPage,
-    type IPdfTextContent,
-    type IPdfViewport,
-} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import {readPdfPageDocumentTeardownSignal} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfDocumentPageLease, IPdfPage, IPdfTextContent, IPdfViewport} from '@app/types/pdfDocument';
 import {isAbortError} from '@contracts/isAbortError';
 import {pageNumberToPageIndex, requirePageNumber, type TPageIndex, type TPageNumber} from '@contracts/pageNumbers';
 import type {TDocumentRef} from '@contracts/documentRef';
@@ -34,8 +29,8 @@ import {
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {measureDevPerf} from '@app/utils/devPerf';
-import {logPdfNav} from '@app/utils/logPdfNav';
+import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
+import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {guardAsync} from '@app/utils/asyncGuard';
 import {
     createPdfjsStructTreeLayer,

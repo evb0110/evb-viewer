@@ -1,6 +1,6 @@
 import type {Ref} from 'vue';
 import {onClickOutside, useEventListener} from '@vueuse/core';
-import {clampElementToViewport} from '@app/composables/useContextMenuPosition';
+import {clamp} from 'es-toolkit/math';
 
 interface IPositionedMenuState {
     visible: boolean;
@@ -24,6 +24,17 @@ interface IPositionedMenuAutoDismissOptions {
 
 interface IUsePositionedMenuOptions {
     autoDismiss?: IPositionedMenuAutoDismissOptions;
+}
+
+const viewportMargin = 8;
+
+function clampElementToViewport(x: number, y: number, menuElement: HTMLElement | null, fallbackWidth: number, fallbackHeight: number) {
+    const menuWidth = menuElement?.offsetWidth ?? fallbackWidth;
+    const menuHeight = menuElement?.offsetHeight ?? fallbackHeight;
+    return {
+        x: clamp(x, viewportMargin, Math.max(viewportMargin, window.innerWidth - menuWidth - viewportMargin)),
+        y: clamp(y, viewportMargin, Math.max(viewportMargin, window.innerHeight - menuHeight - viewportMargin)),
+    };
 }
 
 export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(

@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/modules/pdf-viewer/public';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import {uniq} from 'es-toolkit/array';
 import {isAbortError} from '@contracts/isAbortError';
 import {createRequestId} from '@contracts/shared';

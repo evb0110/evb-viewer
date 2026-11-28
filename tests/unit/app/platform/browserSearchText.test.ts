@@ -1,6 +1,6 @@
 import type * as PdfCore from '@pdf-core';
 import {findPdfSearchMatches, normalizeSearchText} from '@pdf-core';
-import type {IPdfTextContent, IPdfTextItem} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type {IPdfTextContent, IPdfTextItem} from '@app/types/pdfDocument';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {extractBrowserSearchPageData, extractBrowserSearchPageText} from '@app/platform/browser-api/extractBrowserSearchPageText';
 
