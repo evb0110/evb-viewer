@@ -431,7 +431,15 @@ export async function openBrowserExtensionDocument(session: IBrowserExtensionLau
             session.resolveDocument(null);
             return null;
         }
-        if (!session.canAutoHandBack() || (await hasWindowRecovery())) {
+        const keepWorkspace = !session.canAutoHandBack() || (await hasWindowRecovery()) || !session.canAutoHandBack();
+        if (session.isOpeningInChromeRequested()) {
+            return null;
+        }
+        if (session.abortSignal.aborted || session.isUserCancelled()) {
+            session.resolveDocument(null);
+            return null;
+        }
+        if (keepWorkspace) {
             BrowserLogger.warn('browserExtensionLaunch', 'Keeping workspace instead of handing back to Chrome', error);
             session.fail(error);
             return null;

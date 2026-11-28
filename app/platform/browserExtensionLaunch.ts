@@ -45,7 +45,7 @@ export interface IBrowserExtensionLaunchHandle {
     cancel(): void;
     openInChrome(): Promise<boolean>;
     abort(owner?: symbol): void;
-    markOpened(ref: TDocumentRef): void;
+    markOpened(ref: TDocumentRef, owner?: symbol): void;
     markOpenFailed(ref: TDocumentRef, owner?: symbol): void;
 }
 
@@ -330,6 +330,15 @@ export function createBrowserExtensionLaunchSession(options?: {
         abortPrefetchedExtensionResponse(prefetched);
     }
 
+    function cleanupUnopenedCreatedDocument() {
+        if (openedInWorkspace || !createdRef) {
+            return;
+        }
+        const refToRemove = createdRef;
+        createdRef = null;
+        void cleanupNewDocument?.(refToRemove);
+    }
+
     const session: IBrowserExtensionLaunchSession = {
         snapshot: readonly(snapshotState),
         document: deferred.promise,
@@ -391,6 +400,8 @@ export function createBrowserExtensionLaunchSession(options?: {
             userCancelled = true;
             stopNetwork();
             clearBrowserExtensionLaunchUrl();
+            clearLiveSlots(true);
+            cleanupUnopenedCreatedDocument();
             settleResolve(null, true);
         },
         openInChrome() {
@@ -418,10 +429,16 @@ export function createBrowserExtensionLaunchSession(options?: {
                 return;
             }
             stopNetwork();
+            clearLiveSlots(true);
+            cleanupUnopenedCreatedDocument();
             settleResolve(null, true);
         },
-        markOpened(ref) {
+        markOpened(ref, owner?: symbol) {
+            if (owner !== undefined && owner !== currentOwner) {
+                return;
+            }
             openedInWorkspace = true;
+            createdRef = null;
             if (activeLaunch === session) {
                 activeLaunch = null;
             }
@@ -503,6 +520,9 @@ export function preserveBrowserExtensionLaunchForRecovery(): {resume(): boolean;
                 return false;
             }
             preservedLaunch = null;
+            if (!ownershipControls.get(current)?.isPreservable()) {
+                return false;
+            }
             pendingLaunch = current;
             return true;
         },

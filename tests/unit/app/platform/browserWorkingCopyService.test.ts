@@ -1999,4 +1999,192 @@ describe('Chrome extension launch', () => {
             cleanupGuard();
         }
     });
+
+    it('aborts an in-flight ReadableStream transfer cleanly on Cancel and Open in Chrome without leaving a stored copy', async () => {
+        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const store = await recordingStore();
+        const sendMessage = chromeRuntime();
+        const prefix = new TextEncoder().encode('%PDF-1.7\n');
+
+        function createInFlightStream(signal: AbortSignal) {
+            const firstPullStarted = Promise.withResolvers<void>();
+            let streamCancelled = false;
+            let pulledPrefix = false;
+            const body = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    if (!pulledPrefix) {
+                        pulledPrefix = true;
+                        controller.enqueue(prefix);
+                        firstPullStarted.resolve();
+                        return;
+                    }
+                    return new Promise<void>((_resolve, reject) => {
+                        if (signal.aborted) {
+                            streamCancelled = true;
+                            reject(new DOMException('aborted', 'AbortError'));
+                            return;
+                        }
+                        signal.addEventListener(
+                            'abort',
+                            () => {
+                                streamCancelled = true;
+                                reject(new DOMException('aborted', 'AbortError'));
+                            },
+                            {once: true},
+                        );
+                    });
+                },
+                cancel() {
+                    streamCancelled = true;
+                },
+            });
+            return {
+                body,
+                firstPullStarted: firstPullStarted.promise,
+                wasCancelled: () => streamCancelled,
+            };
+        }
+
+        // Case 1: Cancel during active body stream pull.
+        const cancelController = new AbortController();
+        const cancelStream = createInFlightStream(cancelController.signal);
+        const cancelSession = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller: cancelController,
+                response: Promise.resolve(
+                    new Response(cancelStream.body, {
+                        status: 200,
+                        headers: {
+                            'content-type': 'application/pdf',
+                            'content-length': '65536',
+                        },
+                    }),
+                ),
+            },
+        });
+        const cancelRun = openBrowserExtensionDocument(cancelSession);
+        await cancelStream.firstPullStarted;
+        cancelSession.cancel();
+        expect(await cancelRun).toBeNull();
+        expect(await cancelSession.document).toBeNull();
+        expect(cancelStream.wasCancelled()).toBe(true);
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(await store.documents()).toEqual([]);
+
+        // Case 2: Explicit Open in Chrome during active body stream pull.
+        const handBackController = new AbortController();
+        const handBackStream = createInFlightStream(handBackController.signal);
+        const handBackSession = createBrowserExtensionLaunchSession({
+            documentUrl: DOCUMENT_URL,
+            rememberedRef: null,
+            prefetched: {
+                url: DOCUMENT_URL,
+                controller: handBackController,
+                response: Promise.resolve(
+                    new Response(handBackStream.body, {
+                        status: 200,
+                        headers: {
+                            'content-type': 'application/pdf',
+                            'content-length': '65536',
+                        },
+                    }),
+                ),
+            },
+        });
+        const handBackRun = openBrowserExtensionDocument(handBackSession);
+        await handBackStream.firstPullStarted;
+        expect(await handBackSession.openInChrome()).toBe(true);
+        expect(await handBackRun).toBeNull();
+        expect(await handBackSession.document).toBeNull();
+        expect(handBackStream.wasCancelled()).toBe(true);
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(await store.documents()).toEqual([]);
+    });
+
+    it('enforces single-owner markOpened across recovery and removes settled unopened copies on discard/cancel', async () => {
+        const {
+            preserveBrowserExtensionLaunchForRecovery,
+            readRememberedExtensionDocumentRef,
+            startBrowserExtensionLaunch,
+            takePendingBrowserExtensionLaunch,
+        } = await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const store = await recordingStore();
+        const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(1_000)}\n%%EOF\n`);
+
+        // 1. Revoked owner calling markOpened after recovery preservation must not write history state.
+        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        const launchA = startBrowserExtensionLaunch()!;
+        const oldOwner = Symbol('old-tab');
+        const oldClaim = takePendingBrowserExtensionLaunch(oldOwner)!;
+        const stagedA = preserveBrowserExtensionLaunchForRecovery()!;
+        const refA = await openBrowserExtensionDocument(launchA);
+        expect(refA).not.toBeNull();
+        oldClaim.markOpened(refA!, oldOwner);
+        expect(readRememberedExtensionDocumentRef()).toBeNull();
+        // Discarding a settled preserved launch removes its unopened OPFS copy.
+        stagedA.discard();
+        await Promise.resolve();
+        expect(await serviceState.store!.exists(refA!)).toBe(false);
+        expect(stagedA.resume()).toBe(false);
+
+        // 2. Cancelling a settled unopened launch also removes its OPFS copy, while an already-opened copy is preserved.
+        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        const launchB = startBrowserExtensionLaunch()!;
+        const refB = await openBrowserExtensionDocument(launchB);
+        expect(refB).not.toBeNull();
+        launchB.cancel();
+        await Promise.resolve();
+        expect(await serviceState.store!.exists(refB!)).toBe(false);
+
+        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        const launchC = startBrowserExtensionLaunch()!;
+        const ownerC = Symbol('owner-c');
+        const claimC = takePendingBrowserExtensionLaunch(ownerC)!;
+        const refC = await openBrowserExtensionDocument(launchC);
+        expect(refC).not.toBeNull();
+        claimC.markOpened(refC!, ownerC);
+        expect(readRememberedExtensionDocumentRef()).toBe(refC);
+        claimC.abort(ownerC);
+        await Promise.resolve();
+        expect(await serviceState.store!.exists(refC!)).toBe(true);
+    });
+
+    it('re-checks cancellation and auto hand-back guard after checkpoint lookup before automatic Chrome hand-back', async () => {
+        const {createBrowserExtensionLaunchSession, setBrowserExtensionAutoHandBackGuard} =
+            await import('@app/platform/browserExtensionLaunch');
+        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        await recordingStore();
+        const sendMessage = chromeRuntime();
+
+        // Guard flips to false while hasWindowRecovery() is pending.
+        let guardChecks = 0;
+        const cleanupGuard = setBrowserExtensionAutoHandBackGuard(() => {
+            guardChecks += 1;
+            return guardChecks === 1;
+        });
+        try {
+            const rejectedPrefetch = Promise.reject(new TypeError('network down'));
+            void rejectedPrefetch.catch(() => undefined);
+            const session = createBrowserExtensionLaunchSession({
+                documentUrl: DOCUMENT_URL,
+                rememberedRef: null,
+                prefetched: {
+                    url: DOCUMENT_URL,
+                    controller: new AbortController(),
+                    response: rejectedPrefetch,
+                },
+            });
+            await openBrowserExtensionDocument(session);
+            expect(guardChecks).toBe(2);
+            expect(sendMessage).not.toHaveBeenCalled();
+            await expect(session.document).rejects.toThrow('network down');
+        } finally {
+            cleanupGuard();
+        }
+    });
 });

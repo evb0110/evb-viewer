@@ -267,9 +267,9 @@ if (activeExtensionLaunch.value) {
                 snapshot.value.activeTransaction?.id === transactionId
                     ? workspace.handleOpenFileDirectWithPersist(documentRef)
                     : Promise.resolve(false),
-            );
+            ).catch(() => false);
             if (opened) {
-                launch.markOpened(documentRef);
+                launch.markOpened(documentRef, extensionLaunchOwner);
             } else {
                 launch.markOpenFailed(documentRef, extensionLaunchOwner);
             }
