@@ -129,6 +129,79 @@ describe('usePageShortcuts', () => {
     });
 
     it.each([
+        {name: 'Shift+Cmd+B', key: 'B', code: 'KeyB', modifiers: {metaKey: true, shiftKey: true}},
+        {name: 'Shift+Ctrl+B', key: 'B', code: 'KeyB', modifiers: {ctrlKey: true, shiftKey: true}},
+        {name: 'Ctrl+Cmd+B', key: 'b', code: 'KeyB', modifiers: {ctrlKey: true, metaKey: true}},
+        {name: 'Alt+Cmd+B', key: 'b', code: 'KeyB', modifiers: {metaKey: true, altKey: true}},
+    ])('ignores $name instead of toggling the sidebar', async ({key, code, modifiers}) => {
+        const deps = createDeps();
+        await mountShortcuts(deps);
+
+        const preventDefault = pressShortcut(key, {code, ...modifiers});
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(deps.handleToggleSidebar).not.toHaveBeenCalled();
+    });
+
+    it('ignores extra modifiers on web zoom, fit, and conflicting accelerator shortcuts', async () => {
+        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        const deps = createDeps();
+        await mountShortcuts(deps);
+
+        for (const chord of [
+            {key: ')', code: 'Digit0', metaKey: true, shiftKey: true},
+            {key: '!', code: 'Digit1', metaKey: true, shiftKey: true},
+            {key: '@', code: 'Digit2', metaKey: true, shiftKey: true},
+            {key: '_', code: 'Minus', metaKey: true, shiftKey: true},
+            {key: '+', code: 'NumpadAdd', metaKey: true, shiftKey: true},
+            {key: '-', code: 'NumpadSubtract', metaKey: true, shiftKey: true},
+            {key: '=', code: 'Equal', ctrlKey: true, metaKey: true},
+            {key: 'P', code: 'KeyP', metaKey: true, shiftKey: true},
+            {key: 'O', code: 'KeyO', metaKey: true, shiftKey: true},
+            {key: 'S', code: 'KeyS', metaKey: true, shiftKey: true},
+        ]) {
+            const captureStop = vi.fn();
+            const capturePrevent = pressShortcut(chord.key, {...chord, stopPropagation: captureStop}, getCapturedKeyDown());
+            expect(capturePrevent, `capture ${chord.code}`).not.toHaveBeenCalled();
+            expect(captureStop, `capture stop ${chord.code}`).not.toHaveBeenCalled();
+
+            const bubblePrevent = pressShortcut(chord.key, chord);
+            expect(bubblePrevent, `bubble ${chord.code}`).not.toHaveBeenCalled();
+        }
+
+        expect(deps.handleActualSize).not.toHaveBeenCalled();
+        expect(deps.handleFitMode).not.toHaveBeenCalled();
+        expect(deps.handleZoomIn).not.toHaveBeenCalled();
+        expect(deps.handleZoomOut).not.toHaveBeenCalled();
+        expect(deps.handlePrint).not.toHaveBeenCalled();
+        expect(deps.handleSave).not.toHaveBeenCalled();
+
+        // US/ANSI Cmd+Shift+= ('+' on Equal) still triggers Zoom In.
+        expect(pressShortcut('+', {code: 'Equal', metaKey: true, shiftKey: true})).toHaveBeenCalledOnce();
+        expect(deps.handleZoomIn).toHaveBeenCalledOnce();
+
+        // Capture leaves plain Cmd/Ctrl+O to the shell's open-file handler (which may reattach
+        // behind this listener after KeepAlive navigation); bubble still suppresses browser Open.
+        const openStop = vi.fn();
+        expect(pressShortcut('o', {code: 'KeyO', metaKey: true, stopPropagation: openStop}, getCapturedKeyDown())).not.toHaveBeenCalled();
+        expect(openStop).not.toHaveBeenCalled();
+        expect(pressShortcut('o', {code: 'KeyO', metaKey: true})).toHaveBeenCalledOnce();
+    });
+
+    it('ignores modified Delete, Backspace, and Escape shortcuts', async () => {
+        const deps = createDeps();
+        deps.annotationTool.value = 'draw';
+        await mountShortcuts(deps);
+
+        for (const modifiers of [{shiftKey: true}, {altKey: true}, {ctrlKey: true}, {metaKey: true}]) {
+            expect(pressShortcut('Delete', {code: 'Delete', ...modifiers})).not.toHaveBeenCalled();
+            expect(pressShortcut('Backspace', {code: 'Backspace', ...modifiers})).not.toHaveBeenCalled();
+            expect(pressShortcut('Escape', {code: 'Escape', ...modifiers})).not.toHaveBeenCalled();
+        }
+        expect(deps.pdfViewerRef.value?.deleteSelectedShape).not.toHaveBeenCalled();
+        expect(deps.handleAnnotationToolChange).not.toHaveBeenCalled();
+    });
+
+    it.each([
         {layout: 'Cyrillic', key: 'а', code: 'KeyF', opens: true},
         {layout: 'Greek', key: 'φ', code: 'KeyF', opens: true},
         // AZERTY types F on the F key; Dvorak types U there.

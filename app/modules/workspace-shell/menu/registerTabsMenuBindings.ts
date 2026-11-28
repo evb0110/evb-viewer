@@ -11,7 +11,7 @@ import type {IDjvuCapability} from '@contracts/djvuPlatformFeature';
 import type {IWindowTabsCapability} from '@contracts/windowTabsPlatformFeature';
 import {isMacClientPlatform} from '@app/utils/clientPlatform';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {readShortcutKey} from '@app/utils/shortcutKey';
+import {hasCommandShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
 import {subscribeBrowserMenuEvent} from '@app/platform/browserMenuBar';
 
 // Menu items that run a command on the active tab's workspace:
@@ -201,9 +201,10 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
     const handleSelectAllKeyDown = (event: KeyboardEvent) => {
         if (
             !deps.isActive.value ||
+            event.defaultPrevented ||
+            event.isComposing ||
+            !hasCommandShortcutModifiers(event) ||
             !(isMacClientPlatform() ? event.metaKey : event.ctrlKey) ||
-            event.altKey ||
-            event.shiftKey ||
             readShortcutKey(event) !== 'a'
         ) {
             return;

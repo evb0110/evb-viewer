@@ -1,3 +1,26 @@
+export interface IShortcutModifierEvent {
+    readonly altKey?: boolean;
+    readonly ctrlKey?: boolean;
+    readonly metaKey?: boolean;
+    readonly shiftKey?: boolean;
+}
+
+/** True when no modifier key (Alt, Ctrl, Meta, Shift) is held. */
+export function hasNoShortcutModifiers(event: IShortcutModifierEvent) {
+    return !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+/**
+ * True when exactly one command modifier (Ctrl or Meta) is held, Alt is not
+ * held, and Shift matches `shift` (default false). Rejecting simultaneous
+ * Ctrl+Meta and unexpected Shift keeps renderer shortcuts aligned with native
+ * menu accelerators.
+ */
+export function hasCommandShortcutModifiers(event: IShortcutModifierEvent, options: {readonly shift?: boolean} = {}) {
+    const shift = options.shift ?? false;
+    return Boolean(event.ctrlKey) !== Boolean(event.metaKey) && !event.altKey && Boolean(event.shiftKey) === shift;
+}
+
 /**
  * The key a Ctrl/Cmd shortcut names, lower-cased. Chromium reports the active
  * layout's character in `event.key`, so with a Cyrillic or Greek layout Ctrl+F

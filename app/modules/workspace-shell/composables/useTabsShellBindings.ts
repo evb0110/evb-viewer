@@ -40,7 +40,7 @@ import {
     waitForAutomationEvent,
 } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
 import {isAutomationSession} from '@app/utils/isAutomationSession';
-import {readShortcutKey} from '@app/utils/shortcutKey';
+import {hasCommandShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
 
 const STARTUP_OPEN_CLAIMED_EVENT_NAME = 'evb:startup-open-claimed';
 const STARTUP_FAILED_EVENT_NAME = 'evb:startup-failed';
@@ -336,8 +336,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     function resolveRendererMenuShortcutAction(event: KeyboardEvent) {
         // Alt-modified keys type characters (AltGr is Ctrl+Alt on Windows), as
         // desktop's accelerators do not match them either.
-        const mod = (event.metaKey || event.ctrlKey) && !event.altKey;
-        const action = mod && !event.shiftKey ? (RENDERER_MENU_SHORTCUT_ACTIONS[readShortcutKey(event)] ?? null) : null;
+        const action = hasCommandShortcutModifiers(event) ? (RENDERER_MENU_SHORTCUT_ACTIONS[readShortcutKey(event)] ?? null) : null;
         if (action !== 'new-pane-right') {
             return action;
         }
@@ -364,48 +363,41 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             return null;
         }
 
-        const mod = event.metaKey || event.ctrlKey;
-        if (!mod || event.altKey) {
+        const key = readShortcutKey(event);
+        if (hasCommandShortcutModifiers(event)) {
+            if (key === 'o') {
+                return 'open-file';
+            }
+            if (key === 'z' && !isEditableShortcutTarget(event.target)) {
+                return 'undo';
+            }
+            if (event.ctrlKey && !event.metaKey && key === 'y' && !isEditableShortcutTarget(event.target)) {
+                return 'redo';
+            }
             return null;
         }
 
-        const key = readShortcutKey(event);
-        if (key === 'o' && !event.shiftKey) {
-            return 'open-file';
-        }
-
-        if (key === 's' && event.shiftKey) {
-            return 'save-as';
-        }
-
-        if (key === 'e' && event.shiftKey) {
-            return 'export-docx';
-        }
-
-        if (key === 'z') {
-            if (isEditableShortcutTarget(event.target)) {
-                return null;
+        if (hasCommandShortcutModifiers(event, {shift: true})) {
+            if (key === 's') {
+                return 'save-as';
             }
-            return event.shiftKey ? 'redo' : 'undo';
-        }
-
-        if (key === 'y' && !event.shiftKey && !isEditableShortcutTarget(event.target)) {
-            return 'redo';
+            if (key === 'e') {
+                return 'export-docx';
+            }
+            if (key === 'z' && !isEditableShortcutTarget(event.target)) {
+                return 'redo';
+            }
         }
 
         return null;
     }
 
     function resolveCtrlTabShortcutAction(event: KeyboardEvent): TTabKeyboardShortcutAction | null {
-        if (event.ctrlKey && event.key === 'Tab' && !event.shiftKey) {
-            return 'next-tab';
+        if (!event.ctrlKey || event.altKey || event.metaKey || event.key !== 'Tab') {
+            return null;
         }
 
-        if (event.ctrlKey && event.key === 'Tab' && event.shiftKey) {
-            return 'previous-tab';
-        }
-
-        return null;
+        return event.shiftKey ? 'previous-tab' : 'next-tab';
     }
 
     function resolveTabKeyboardShortcutAction(event: KeyboardEvent): TTabKeyboardShortcutAction | null {
@@ -464,6 +456,10 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function handleTabKeyboardShortcut(event: KeyboardEvent) {
+        if (event.defaultPrevented || event.isComposing) {
+            return;
+        }
+
         const documentAction = resolveRendererDocumentShortcutAction(event);
         if (documentAction) {
             event.preventDefault();

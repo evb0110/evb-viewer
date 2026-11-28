@@ -655,6 +655,10 @@ describe('assistant renderer on instance contract', () => {
         host.querySelector<HTMLButtonElement>('.message-images button')?.click();
         await settle();
         expect(document.querySelector('[role="dialog"]')?.textContent).toContain('one.png');
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', shiftKey: true}));
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', metaKey: true}));
+        await settle();
+        expect(document.querySelector('[role="dialog"]')?.textContent).toContain('one.png');
         window.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight'}));
         await settle();
         expect(document.querySelector('[role="dialog"]')?.textContent).toContain('two.png');
@@ -1215,6 +1219,69 @@ describe('timeline viewport', () => {
             expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('300px');
         } finally {
             rect.mockRestore();
+        }
+    });
+
+    it('only intercepts plain Cmd/Ctrl+C for selected assistant text, ignoring Shift+Cmd+C and Ctrl+Cmd+C', async () => {
+        current = createAssistantState({chat: chat([item('answer', 'assistant', 'Selectable assistant text')])});
+        const write = vi.fn(async () => {});
+        const execCommand = vi.fn(() => true);
+        const previousClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard');
+        const previousExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
+        Object.defineProperty(window.navigator, 'clipboard', {
+            configurable: true,
+            value: {write},
+        });
+        Object.defineProperty(document, 'execCommand', {
+            configurable: true,
+            value: execCommand,
+        });
+        const host = mount();
+        await settle();
+        try {
+            const message = host.querySelector('.assistant-message')!;
+            const range = document.createRange();
+            range.selectNodeContents(message);
+            const selectionObj = document.getSelection();
+            selectionObj?.removeAllRanges();
+            selectionObj?.addRange(range);
+
+            for (const init of [
+                {key: 'C', code: 'KeyC', metaKey: true, shiftKey: true},
+                {key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true},
+                {key: 'c', code: 'KeyC', ctrlKey: true, metaKey: true},
+                {key: 'c', code: 'KeyC', metaKey: true, altKey: true},
+            ]) {
+                const event = new KeyboardEvent('keydown', {...init, bubbles: true, cancelable: true});
+                message.dispatchEvent(event);
+                expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
+            }
+            expect(write).not.toHaveBeenCalled();
+            expect(execCommand).not.toHaveBeenCalled();
+
+            const copyEvent = new KeyboardEvent('keydown', {
+                key: 'c',
+                code: 'KeyC',
+                metaKey: true,
+                bubbles: true,
+                cancelable: true,
+            });
+            message.dispatchEvent(copyEvent);
+            expect(copyEvent.defaultPrevented).toBe(true);
+            await settle();
+            expect(write.mock.calls.length + execCommand.mock.calls.length).toBeGreaterThan(0);
+        } finally {
+            document.getSelection()?.removeAllRanges();
+            if (previousClipboard) {
+                Object.defineProperty(window.navigator, 'clipboard', previousClipboard);
+            } else {
+                Reflect.deleteProperty(window.navigator, 'clipboard');
+            }
+            if (previousExecCommand) {
+                Object.defineProperty(document, 'execCommand', previousExecCommand);
+            } else {
+                Reflect.deleteProperty(document, 'execCommand');
+            }
         }
     });
 });

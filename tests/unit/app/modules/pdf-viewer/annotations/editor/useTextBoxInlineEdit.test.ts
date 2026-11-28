@@ -94,6 +94,51 @@ describe('useTextBoxInlineEdit', () => {
         expect(cancel).toHaveBeenCalledOnce();
         expect(commit).not.toHaveBeenCalled();
     });
+
+    it('requires exact modifiers for Escape cancel and Cmd/Ctrl+Enter commit', async () => {
+        const editing = ref(true);
+        const commit = vi.fn();
+        const cancel = vi.fn();
+        const scope = effectScope();
+        scopes.add(scope);
+        const editor = scope.run(() =>
+            useTextBoxInlineEdit({
+                entity: computed(() => entity.value),
+                editing,
+                onCommit: commit,
+                onCancel: cancel,
+            }),
+        )!;
+        await Promise.resolve();
+
+        for (const event of [
+            {key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: true},
+            {key: 'Escape', ctrlKey: false, metaKey: true},
+            {key: 'Escape', ctrlKey: false, metaKey: false, altKey: true},
+            {key: 'Enter', ctrlKey: false, metaKey: true, shiftKey: true},
+            {key: 'Enter', ctrlKey: true, metaKey: false, altKey: true},
+            {key: 'Enter', ctrlKey: true, metaKey: true},
+        ]) {
+            const preventDefault = vi.fn();
+            editor.handleKeydown({
+                ...event,
+                preventDefault,
+            });
+            expect(preventDefault).not.toHaveBeenCalled();
+        }
+        expect(cancel).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+
+        const preventDefault = vi.fn();
+        editor.handleKeydown({
+            key: 'Enter',
+            ctrlKey: false,
+            metaKey: true,
+            preventDefault,
+        });
+        expect(preventDefault).toHaveBeenCalledOnce();
+        expect(commit).toHaveBeenCalledWith('before', {restoreFocus: true});
+    });
     it('retains the latest completed input while ignoring an IME composition update', async () => {
         const editing = ref(true);
         const scope = effectScope();

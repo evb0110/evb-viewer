@@ -64,6 +64,7 @@ import {
     type TDocumentBookmarkDisplayMode,
 } from '@app/modules/document-viewer/public';
 import DocumentBookmarkTreeItem from '@app/components/document-viewer/DocumentBookmarkTreeItem.vue';
+import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 
 const {
     items,
@@ -312,10 +313,13 @@ async function handleKeydown(event: KeyboardEvent) {
         return;
     }
     if (event.key === 'Tab') {
+        if (event.altKey || event.ctrlKey || event.metaKey) {
+            return;
+        }
         await handleTabKeydown(event, currentRow, index);
         return;
     }
-    if (event.target !== currentRow) {
+    if (event.target !== currentRow || !hasNoShortcutModifiers(event)) {
         return;
     }
     const shouldToggleExpand =

@@ -45,7 +45,14 @@ interface IViewerInvariantWindow extends Window {
 let installed: IViewerInvariantMonitorHandle | null = null;
 
 function isBugReportShortcut(event: KeyboardEvent) {
-    return event.code === BUG_REPORT_SHORTCUT_CODE && event.altKey && (event.metaKey || event.ctrlKey) && !event.shiftKey;
+    return (
+        !event.isComposing &&
+        !event.repeat &&
+        event.code === BUG_REPORT_SHORTCUT_CODE &&
+        event.altKey &&
+        event.metaKey !== event.ctrlKey &&
+        !event.shiftKey
+    );
 }
 
 /**

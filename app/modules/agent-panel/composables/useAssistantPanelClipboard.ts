@@ -1,7 +1,7 @@
 import type {TTranslateFn} from '@i18n-app';
 import {useRuntimeErrorReports} from '@app/composables/useRuntimeErrorReports';
 import {captureAssistantFailure} from '@app/modules/agent-panel/utils/assistantFailure';
-import {readShortcutKey} from '@app/utils/shortcutKey';
+import {hasCommandShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
 import {defaultDocument, tryOnScopeDispose, useClipboard, useTimeoutFn} from '@vueuse/core';
 
 export const useAssistantPanelClipboard = (options: {t: TTranslateFn}) => {
@@ -18,7 +18,7 @@ export const useAssistantPanelClipboard = (options: {t: TTranslateFn}) => {
     );
 
     const isCopyShortcut = (event: KeyboardEvent) =>
-        [event.metaKey, event.ctrlKey].some(Boolean) && !event.altKey && readShortcutKey(event) === 'c';
+        !event.defaultPrevented && !event.isComposing && hasCommandShortcutModifiers(event) && readShortcutKey(event) === 'c';
     const isEditableCopyTarget = (target: EventTarget | null) => {
         if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
             return false;

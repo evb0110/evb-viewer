@@ -91,6 +91,7 @@ import type {
 import {resizeImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resizeImagePlacementRect';
 import {rotateImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/rotateImagePlacementRect';
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
+import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 
 const {placement, busy = false} = defineProps<{
     placement: IPdfImagePlacementDraft | null;
@@ -478,11 +479,11 @@ function isEditableTarget(target: EventTarget | null) {
 }
 
 function handlePlacementKeydown(event: KeyboardEvent) {
-    if (!placement || busy || event.defaultPrevented || isEditableTarget(event.target)) {
+    if (!placement || busy || event.defaultPrevented || event.isComposing || isEditableTarget(event.target)) {
         return;
     }
 
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && hasNoShortcutModifiers(event)) {
         event.preventDefault();
         stopInteraction();
         emit('cancel');
@@ -494,9 +495,7 @@ function handlePlacementKeydown(event: KeyboardEvent) {
     if (
         (event.key === 'Enter' || event.key === 'NumpadEnter') &&
         (control === null || control.closest('.pdf-image-placement__transform') !== null) &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey
+        hasNoShortcutModifiers(event)
     ) {
         event.preventDefault();
         stopInteraction();

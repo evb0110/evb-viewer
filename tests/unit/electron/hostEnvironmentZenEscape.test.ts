@@ -46,6 +46,10 @@ interface IBeforeInputTestEvent {
 interface IBeforeInputTestInput {
     type: string;
     key: string;
+    alt?: boolean;
+    control?: boolean;
+    meta?: boolean;
+    shift?: boolean;
 }
 
 const mocks = vi.hoisted(() => ({
@@ -252,6 +256,17 @@ describe('host environment zen Escape handling', () => {
         await Promise.resolve();
 
         expect(keyUpEscapeEvent.preventDefault).not.toHaveBeenCalled();
+
+        for (const modifiers of [{shift: true}, {alt: true}, {control: true}, {meta: true}]) {
+            const modifiedEscapeEvent = {preventDefault: vi.fn()};
+            secondBeforeInput?.(modifiedEscapeEvent, {
+                type: 'keyDown',
+                key: 'Escape',
+                ...modifiers,
+            });
+            await Promise.resolve();
+            expect(modifiedEscapeEvent.preventDefault).not.toHaveBeenCalled();
+        }
 
         if (process.platform === 'darwin') {
             expect(secondWindow.setSimpleFullScreen).not.toHaveBeenCalledWith(false);

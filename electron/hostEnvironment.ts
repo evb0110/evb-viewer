@@ -541,7 +541,16 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
         }
     };
     const handleBeforeInputEvent = (event: Event, input: Input) => {
-        if (input.type !== 'keyDown' || input.key !== 'Escape' || !window.isFocused() || !isWindowInHostZenMode(window)) {
+        if (
+            input.type !== 'keyDown' ||
+            input.key !== 'Escape' ||
+            input.alt ||
+            input.control ||
+            input.meta ||
+            input.shift ||
+            !window.isFocused() ||
+            !isWindowInHostZenMode(window)
+        ) {
             return;
         }
 
