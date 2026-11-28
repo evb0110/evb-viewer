@@ -6,6 +6,7 @@ import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeWindowCloseRespon
 import {shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/rendererReady';
 import type {ILogger} from '@electron/utils/createLogger';
 import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
+import {onWindowClosed} from '@electron/window/onWindowClosed';
 
 // Bounds only how long the renderer may take to acknowledge a request. Once
 // acknowledged, the person's choice and its save take as long as they take;
@@ -30,7 +31,8 @@ interface IWindowCloseEvent {
 export function attachNativeWindowCloseHandshake(window: BrowserWindow, options: IWindowCloseHandshakeOptions) {
     const timeoutMs = options.timeoutMs ?? NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS;
     const createRequestId = options.createRequestId ?? randomUUID;
-    const registrationScope = `window:${window.id}`;
+    const windowId = window.id;
+    const registrationScope = `window:${windowId}`;
     // Captured once: by 'closed' the BrowserWindow is destroyed and its
     // webContents getter is no longer safe to read.
     const webContents = window.webContents;
@@ -213,14 +215,16 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             })
             .catch((error: unknown) => {
                 // Failed discard keeps its recovery evidence and forbids byte cleanup.
-                options.logger.warn(`[window-close] Could not retire window resources (windowId=${window.id}): ${String(error)}`);
+                options.logger.warn(`[window-close] Could not retire window resources (windowId=${windowId}): ${String(error)}`);
             });
     }
 
+    let disposeClosed = () => {};
     function cleanup() {
         disposed = true;
         approvedClose = null;
         clearPendingRequest();
+        disposeClosed();
         options.ipcMain.removeListener(CORE_IPC_SEND_CHANNELS.windowCloseResponse, handleResponse);
         webContents.removeListener('render-process-gone', handleRenderProcessGone);
         webContents.removeListener('destroyed', handleWebContentsDestroyed);
@@ -238,7 +242,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
     webContents.on('render-process-gone', handleRenderProcessGone);
     webContents.on('did-start-navigation', handleNavigationStart);
     window.on('close', handleClose);
-    window.once('closed', handleClosed);
+    disposeClosed = onWindowClosed(window, handleClosed);
 
     return cleanup;
 }

@@ -68,6 +68,14 @@ vi.mock('electron', () => {
         on() {
             return this;
         }
+
+        once() {
+            return this;
+        }
+
+        removeListener() {
+            return this;
+        }
     }
 
     return {

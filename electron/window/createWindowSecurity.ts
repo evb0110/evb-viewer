@@ -72,9 +72,6 @@ export function createWindowSecurity(options: ICreateWindowSecurityOptions) {
             event.preventDefault();
             openExternalSafely(window, url, 'navigation');
         });
-        window.once('closed', () => {
-            lastExternalOpenByWindow.delete(window);
-        });
     }
 
     return {

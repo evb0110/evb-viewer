@@ -2,10 +2,16 @@ import type {TWheelDirection} from '@app/modules/document-viewer/single-page-whe
 import {createWheelGestureStream} from '@app/modules/document-viewer/input/createWheelGestureStream';
 import {WHEEL_DELTA_LINE_MODE, WHEEL_DELTA_PAGE_MODE} from '@app/modules/document-viewer/input/documentWheelInteraction';
 
-const SAME_DIRECTION_FLIP_COOLDOWN_MS = 180;
-const SAME_DIRECTION_RENEWED_FLIP_INTERVAL_MS = 260;
-const SAME_DIRECTION_RENEWED_DELTA_MIN_PX = 40;
-const SAME_DIRECTION_RENEWED_DELTA_RATIO = 0.75;
+const COOLDOWN_MS = 180;
+const RENEWED_INTERVAL_MS = 260;
+const RENEWED_DELTA_MIN_PX = 40;
+const RENEWED_DELTA_RATIO = 0.75;
+const VALLEY_PEAK_RATIO = 0.35;
+const REBOUND_RATE_RATIO = 1.5;
+const REBOUND_DELTA_RATIO = 1.25;
+const REBOUND_GAIN_PX = 4;
+const REBOUND_MIN_RATE = 0.4;
+const DEFAULT_DT_MS = 16;
 
 interface IWheelFlipGatePacket {
     readonly timeStamp: number;
@@ -16,51 +22,38 @@ interface IWheelFlipGatePacket {
 }
 
 export interface IWheelFlipGateOptions {
-    /**
-     * Reports whether the host currently holds an open wheel scroll sequence
-     * for this viewport, keeping cancelable tails fenced across delivery gaps.
-     */
-    readonly isHostSequenceOpen?: (() => boolean) | undefined;
     /** Optional viewport write port source for host wheel sequence state. */
     readonly isWheelSequenceOpen?: (() => boolean) | undefined;
 }
 
-function isDiscreteWheelDeltaMode(deltaMode: number | undefined) {
-    return deltaMode === WHEEL_DELTA_LINE_MODE || deltaMode === WHEEL_DELTA_PAGE_MODE;
-}
-
-function isInSameDirectionFlipCooldown(
-    eventTimeMs: number,
-    direction: TWheelDirection,
-    lastFlipAtMs: number,
-    lastFlipDirection: TWheelDirection | 0,
-    hasInteriorScrollSinceLastFlip: boolean,
-) {
-    const sinceLastFlipMs = eventTimeMs - lastFlipAtMs;
-    return (
-        lastFlipAtMs > 0 &&
-        lastFlipDirection === direction &&
-        !hasInteriorScrollSinceLastFlip &&
-        sinceLastFlipMs >= 0 &&
-        sinceLastFlipMs < SAME_DIRECTION_FLIP_COOLDOWN_MS
-    );
-}
-
 /**
- * Prevents one wheel gesture's inertial tail or mid-gesture jitter from
- * flipping more than one page in non-continuous mode, while still allowing
- * distinct gestures, immediate direction reversals, and sustained full-strength
- * notched-wheel spinning.
+ * Keeps one wheel gesture's inertial tail or mid-gesture jitter bounded to one
+ * page in non-continuous mode while allowing reversals, follow-up flicks after
+ * proven decay, and sustained full-strength notched-wheel spinning.
  */
 export function createWheelFlipGate(options: IWheelFlipGateOptions = {}) {
     let wheelGestures = createWheelGestureStream();
-    let lastObservedPacket: IWheelFlipGatePacket | null = null;
-    let lastFlippedGestureId: number | null = null;
+    let lastPacket: IWheelFlipGatePacket | null = null;
+    let flippedGestureId: number | null = null;
     let lastFlipAtMs = 0;
     let lastFlipDirection: TWheelDirection | 0 = 0;
-    let gesturePeakDeltaMagnitude = 0;
-    let lastVerticalDeltaMagnitude = 0;
-    let interiorScrollSinceLastFlip = false;
+    let lastVerticalAtMs: number | null = null;
+    let peakDelta = 0;
+    let valleyDelta = 0;
+    let lastDelta = 0;
+    let peakMetric = 0;
+    let valleyMetric = 0;
+    let lastMetric = 0;
+    let decaySteps = 0;
+    let reboundSteps = 0;
+    let scrolledInside = false;
+
+    function clearMetrics(delta = 0, metric = 0, atMs: number | null = null) {
+        lastVerticalAtMs = atMs;
+        peakDelta = valleyDelta = lastDelta = delta;
+        peakMetric = valleyMetric = lastMetric = metric;
+        decaySteps = reboundSteps = 0;
+    }
 
     function observeVerticalGesture(packet: IWheelFlipGatePacket, deltaY = packet.deltaY) {
         const observation = wheelGestures.observe({
@@ -68,123 +61,127 @@ export function createWheelFlipGate(options: IWheelFlipGateOptions = {}) {
             deltaX: 0,
             deltaY,
             cancelable: packet.cancelable ?? true,
-            hostSequenceOpen: packet.hostSequenceOpen ?? options.isHostSequenceOpen?.() ?? options.isWheelSequenceOpen?.(),
+            hostSequenceOpen: packet.hostSequenceOpen ?? options.isWheelSequenceOpen?.(),
         });
-        lastObservedPacket = packet;
-        if (observation.gestureId !== lastFlippedGestureId) {
-            lastFlippedGestureId = null;
-            gesturePeakDeltaMagnitude = 0;
-            lastVerticalDeltaMagnitude = 0;
+        lastPacket = packet;
+        if (observation.gestureId !== flippedGestureId) {
+            flippedGestureId = null;
+            clearMetrics();
         }
         return observation;
     }
 
-    /**
-     * Records a horizontal-dominant or zero-delta packet so mid-gesture jitter
-     * keeps the active flip gesture alive without causing a false reversal or
-     * wiping the gate. Returns true while the packet belongs to an active
-     * flipped gesture.
-     */
+    /** Records horizontal/zero jitter so mid-gesture wobble stays in the active flip gesture. */
     function consumeGestureJitter(packet: IWheelFlipGatePacket) {
         const observation = observeVerticalGesture(packet, 0);
-        return lastFlippedGestureId !== null && observation.gestureId === lastFlippedGestureId;
+        return flippedGestureId !== null && observation.gestureId === flippedGestureId;
     }
 
     function shouldBlockFlip(direction: TWheelDirection, packet: IWheelFlipGatePacket) {
-        const nowMs = packet.timeStamp;
-        const deltaMagnitude = Math.abs(packet.deltaY);
-        const previousVerticalDeltaMagnitude = lastVerticalDeltaMagnitude;
+        const delta = Math.abs(packet.deltaY);
+        const prevDelta = lastDelta;
+        const prevMetric = lastMetric;
+        const dt = lastVerticalAtMs !== null ? packet.timeStamp - lastVerticalAtMs : DEFAULT_DT_MS;
+        const rate = delta / (dt > 0 ? Math.max(dt, 4) : DEFAULT_DT_MS);
         const observation = observeVerticalGesture(packet);
-        const isSameDirectionCooldown = isInSameDirectionFlipCooldown(
-            nowMs,
-            direction,
-            lastFlipAtMs,
-            lastFlipDirection,
-            interiorScrollSinceLastFlip,
-        );
-        const isSameFlippedGesture =
-            lastFlippedGestureId !== null &&
-            observation.gestureId === lastFlippedGestureId &&
-            lastFlipDirection === direction &&
-            !interiorScrollSinceLastFlip;
+        const sinceFlip = packet.timeStamp - lastFlipAtMs;
+        const inCooldown =
+            lastFlipAtMs > 0 && lastFlipDirection === direction && !scrolledInside && sinceFlip >= 0 && sinceFlip < COOLDOWN_MS;
+        const inSameGesture =
+            flippedGestureId !== null && observation.gestureId === flippedGestureId && lastFlipDirection === direction && !scrolledInside;
+        const isDiscrete = packet.deltaMode === WHEEL_DELTA_LINE_MODE || packet.deltaMode === WHEEL_DELTA_PAGE_MODE;
+        const metric = isDiscrete ? delta : rate;
+        const stableValley = Math.max(prevMetric, metric);
 
-        if (isSameFlippedGesture) {
-            gesturePeakDeltaMagnitude = Math.max(gesturePeakDeltaMagnitude, deltaMagnitude);
-            lastVerticalDeltaMagnitude = deltaMagnitude;
+        const hasProvenDecay = decaySteps >= 2 && valleyMetric <= peakMetric * VALLEY_PEAK_RATIO;
+        const aboveRebound =
+            metric >= valleyMetric * REBOUND_RATE_RATIO &&
+            delta >= valleyDelta * REBOUND_DELTA_RATIO &&
+            (isDiscrete || (delta - valleyDelta >= REBOUND_GAIN_PX && rate >= REBOUND_MIN_RATE));
+        const nextRebound = hasProvenDecay && aboveRebound ? reboundSteps + 1 : 0;
+
+        if (inSameGesture) {
+            if (delta > peakDelta) {
+                peakDelta = delta;
+            }
+            if (metric > peakMetric && (inCooldown || !hasProvenDecay)) {
+                peakMetric = valleyMetric = metric;
+                valleyDelta = delta;
+                decaySteps = reboundSteps = 0;
+            } else {
+                if (delta < valleyDelta) {
+                    valleyDelta = delta;
+                }
+                if (stableValley < valleyMetric) {
+                    valleyMetric = stableValley;
+                    decaySteps += 1;
+                    reboundSteps = 0;
+                } else {
+                    if (metric < prevMetric) {
+                        decaySteps += 1;
+                    }
+                    reboundSteps = nextRebound;
+                }
+            }
+            lastDelta = delta;
+            lastMetric = metric;
+            lastVerticalAtMs = packet.timeStamp;
         }
 
-        if (isSameDirectionCooldown) {
+        if (inCooldown) {
             return true;
         }
-
-        if (!isSameFlippedGesture) {
+        if (!inSameGesture) {
             return false;
         }
-
-        // A non-cancelable packet belongs to a browser-streamed native scroll
-        // sequence (such as inertia after an unprevented packet) and is never a
-        // renewed discrete wheel notch.
         if (packet.cancelable === false) {
             return true;
         }
-
-        const sinceLastFlipMs = nowMs - lastFlipAtMs;
-        if (sinceLastFlipMs < SAME_DIRECTION_RENEWED_FLIP_INTERVAL_MS) {
+        if (nextRebound >= 2) {
+            return false;
+        }
+        if (sinceFlip < RENEWED_INTERVAL_MS) {
             return true;
         }
 
-        // Allow rapid sustained notched-wheel spinning (repeated non-decreasing
-        // cancelable impulses, including 1- and 2-line or page-mode notches
-        // below the pixel-mode 40 px floor) while keeping decaying tails of any
-        // duration bounded to one page.
-        const peakFloor = gesturePeakDeltaMagnitude * SAME_DIRECTION_RENEWED_DELTA_RATIO;
-        const renewedDeltaFloor = isDiscreteWheelDeltaMode(packet.deltaMode)
-            ? peakFloor
-            : Math.max(SAME_DIRECTION_RENEWED_DELTA_MIN_PX, peakFloor);
-        const isStrengthening = previousVerticalDeltaMagnitude <= 0 || deltaMagnitude > previousVerticalDeltaMagnitude;
-        const isSteadyAtPeak = deltaMagnitude >= previousVerticalDeltaMagnitude && deltaMagnitude >= gesturePeakDeltaMagnitude;
-        const isRenewedImpulse = deltaMagnitude > 0 && deltaMagnitude >= renewedDeltaFloor && (isStrengthening || isSteadyAtPeak);
-        return !isRenewedImpulse;
+        const peakFloor = peakDelta * RENEWED_DELTA_RATIO;
+        const floor = isDiscrete ? peakFloor : Math.max(RENEWED_DELTA_MIN_PX, peakFloor);
+        const strengthening = prevDelta <= 0 || delta > prevDelta;
+        const steadyAtPeak = delta >= prevDelta && delta >= peakDelta;
+        return !(delta > 0 && delta >= floor && (strengthening || steadyAtPeak));
     }
 
     function recordFlip(direction: TWheelDirection, packet: IWheelFlipGatePacket) {
         const observation =
-            lastObservedPacket === packet && wheelGestures.hasPackets()
+            lastPacket === packet && wheelGestures.hasPackets()
                 ? {gestureId: wheelGestures.getGestureId()}
                 : observeVerticalGesture(packet);
-        const deltaMagnitude = Math.abs(packet.deltaY);
-        lastFlippedGestureId = observation.gestureId;
+        const delta = Math.abs(packet.deltaY);
+        const isDiscrete = packet.deltaMode === WHEEL_DELTA_LINE_MODE || packet.deltaMode === WHEEL_DELTA_PAGE_MODE;
+        flippedGestureId = observation.gestureId;
         lastFlipAtMs = packet.timeStamp;
         lastFlipDirection = direction;
-        gesturePeakDeltaMagnitude = deltaMagnitude;
-        lastVerticalDeltaMagnitude = deltaMagnitude;
-        interiorScrollSinceLastFlip = false;
+        clearMetrics(delta, isDiscrete ? delta : lastMetric || delta / DEFAULT_DT_MS, packet.timeStamp);
+        scrolledInside = false;
     }
 
     function recordInteriorScroll(packet?: IWheelFlipGatePacket) {
         if (packet) {
             observeVerticalGesture(packet);
         }
-        interiorScrollSinceLastFlip = true;
-        lastFlippedGestureId = null;
+        scrolledInside = true;
+        flippedGestureId = null;
     }
 
     function reset() {
         wheelGestures = createWheelGestureStream();
-        lastObservedPacket = null;
-        lastFlippedGestureId = null;
+        lastPacket = null;
+        flippedGestureId = null;
         lastFlipAtMs = 0;
         lastFlipDirection = 0;
-        gesturePeakDeltaMagnitude = 0;
-        lastVerticalDeltaMagnitude = 0;
-        interiorScrollSinceLastFlip = false;
+        clearMetrics();
+        scrolledInside = false;
     }
 
-    return {
-        consumeGestureJitter,
-        shouldBlockFlip,
-        recordFlip,
-        recordInteriorScroll,
-        reset,
-    };
+    return {consumeGestureJitter, shouldBlockFlip, recordFlip, recordInteriorScroll, reset};
 }
