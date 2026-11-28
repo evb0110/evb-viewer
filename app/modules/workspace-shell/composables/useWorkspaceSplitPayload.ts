@@ -6,7 +6,7 @@ import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {TSplitPayload} from '@contracts/windowTabs';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {createWorkingCopySnapshotFromData} from '@app/services/pdf-file/createWorkingCopySnapshotFromData';
+import {createWorkingCopySnapshotFromData} from '@app/modules/workspace-shell/composables/createWorkingCopySnapshotFromData';
 import {readDocumentBytes} from '@app/utils/documentBytes';
 import type {IWorkspacePdfViewerSplitPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import type {IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';

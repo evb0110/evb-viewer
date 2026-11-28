@@ -67,7 +67,7 @@ describe('usePageShortcuts', () => {
             capture = false,
             argument,
         }) => {
-            mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(renderer);
+            mocks.isBrowserPlatformActive.mockReturnValue(renderer);
             const deps = createDeps();
             if (!hasPdf) {
                 deps.pdfSrc.value = null;
@@ -99,7 +99,7 @@ describe('usePageShortcuts', () => {
     );
 
     it('routes web Cmd/Ctrl+S to save while focus is inside editable annotation UI', async () => {
-        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         await mountShortcuts(deps);
 
@@ -143,7 +143,7 @@ describe('usePageShortcuts', () => {
     });
 
     it('ignores extra modifiers on web zoom, fit, and conflicting accelerator shortcuts', async () => {
-        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         await mountShortcuts(deps);
 
@@ -361,7 +361,7 @@ describe('usePageShortcuts', () => {
     });
 
     it('leaves Delete, paging, Cmd+S and Cmd+B pressed inside a dialog to the dialog', async () => {
-        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         vi.stubGlobal('Element', class ElementStub {});
         const dialogButton = {closest: (selector: string) => (selector.includes('dialog') ? dialogButton : null)};
@@ -402,7 +402,7 @@ describe('usePageShortcuts', () => {
         getCapturedOnEventFired()?.(composing);
         expect(deps.handleGoToPage).not.toHaveBeenCalled();
 
-        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const composingSavePreventDefault = vi.fn();
         const composingSaveStopPropagation = vi.fn();
         const composingSave = createKeyboardEventFixture({
@@ -452,7 +452,7 @@ describe('usePageShortcuts', () => {
         ['i', 'handleInsertImageFromFile'],
         ['v', 'handlePasteImageFromClipboard'],
     ] as const)('routes web Shift+Cmd/Ctrl+%s to the Edit menu image command', async (key, command) => {
-        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         await mountShortcuts(deps);
 
@@ -472,7 +472,7 @@ describe('usePageShortcuts', () => {
         } as const;
 
         getCapturedOnEventFired()?.(createKeyboardEventFixture(pastePlainText));
-        mocks.shouldHandleRendererMenuAccelerators.mockReturnValue(true);
+        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const fakeInput = {
             isContentEditable: false,
             closest: (selector: string) => (selector.includes('input') ? fakeInput : null),
