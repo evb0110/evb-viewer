@@ -66,6 +66,7 @@ const realWorkspaceSession = vi.hoisted(() => ({
     create: null as typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession | null,
     value: null as ReturnType<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession> | null,
 }));
+const realWorkspaceFindings = vi.hoisted(() => ({value: false}));
 const workspaceSessionOptions = vi.hoisted(() => ({
     value: null as Parameters<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession>[0] | null,
 }));
@@ -80,6 +81,13 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
     useScanCleanupWorkspaceSession: (options: Parameters<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession>[0]) => {
         if (realWorkspaceSession.create) {
             realWorkspaceSession.value = realWorkspaceSession.create(options);
+            if (realWorkspaceFindings.value) {
+                Object.assign(realWorkspaceSession.value.detection, {
+                    confidenceByPage: computed(() => new Map([[1, 0.4]])),
+                    textAxisByPage: computed(() => new Map([[1, {sideways: true, confidence: 0.98}]])),
+                    reviewEvidenceByPage: computed(() => new Map()),
+                });
+            }
             return realWorkspaceSession.value;
         }
         workspaceSessionOptions.value = options;
@@ -160,6 +168,7 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                 recommendedOutputModeConfidenceByPage: computed(() => unref(session.recommendedOutputModeConfidenceByPage) ?? new Map()),
                 recommendedOutputModeReasonByPage: computed(() => unref(session.recommendedOutputModeReasonByPage) ?? new Map()),
                 textAxisByPage: computed(() => unref(session.detectedTextAxisByPage) ?? new Map()),
+                reviewEvidenceByPage: computed(() => new Map()),
             },
             preview: {
                 clearDetail: session.clearPreviewDetail,
@@ -952,10 +961,8 @@ function settingsPanelProps(
             selected: 0,
         },
         detectedSkewDegrees: undefined,
-        excluded: single(false),
         hasScopeOverrides: false,
         highlightedScope: null,
-        inclusionItems: [],
         inlineError: '',
         layout: single('auto'),
         layoutItems: [],
@@ -972,7 +979,6 @@ function settingsPanelProps(
         outputModeOverride: single(undefined),
         outputModeOverrideItems: [],
         overrideCounts: {
-            inclusion: 0,
             layout: 0,
             margins: 0,
             outputMode: 0,
@@ -1258,6 +1264,7 @@ function createWorkspaceEntrySession(overrides: Record<string, unknown> = {}) {
         canDetectAll: ref(false),
         canRun: ref(false),
         currentPageOverride: ref({
+            layoutOverride: 'auto',
             manualSplit: null,
             manualContentBoxes: {},
             placementOverrides: {},
@@ -1408,6 +1415,7 @@ afterEach(() => {
     document.body.innerHTML = '';
     localStorage.clear();
     resetScanCleanupPreferencesStore();
+    realWorkspaceFindings.value = false;
     realWorkspaceSession.create = null;
     realWorkspaceSession.value = null;
     vi.useRealTimers();
@@ -1602,15 +1610,85 @@ describe('Scan cleanup components', () => {
             await nextTick();
             expect(harness.host.querySelector('[data-settings-tab="pages"]')?.getAttribute('aria-checked')).toBe('true');
             expect(harness.host.querySelector('[data-settings-tab-panel="pages"]')).not.toBeNull();
-            const findings = harness.host.querySelector('[data-page-findings="2"]');
+            const findings = harness.host.querySelector('[data-settings-tab-panel="pages"]');
             expect(findings?.textContent).toContain('low layout confidence');
             expect(findings?.textContent).toContain('Text appears sideways');
+            for (const action of ['rotate-left', 'rotate-right', 'single', 'spread']) {
+                expect(findings?.querySelector(`[data-page-finding-action="${action}"]`)).not.toBeNull();
+            }
             expect(harness.host.querySelector('[aria-label="Output mode for pages"]')).not.toBeNull();
             harness.unmount();
         } finally {
             width.mockRestore();
             height.mockRestore();
         }
+    });
+
+    it.each([
+        ['single', 'layoutOverride', 'single', 'low layout confidence'],
+        ['spread', 'layoutOverride', 'spread', 'low layout confidence'],
+        ['rotate-left', 'rotationDegrees', 270, 'Text appears sideways'],
+        ['rotate-right', 'rotationDegrees', 90, 'Text appears sideways'],
+    ] as const)('applies and undoes the %s finding action in the workspace', async (action, field, value, finding) => {
+        realWorkspaceFindings.value = true;
+        const ledger = useWorkspaceCommandLedger();
+        const harness = await mountRealWorkspace(`finding-${action}`, ledger);
+        harness.session.selection.setSettingsTab('pages');
+        await nextTick();
+        const findings = () => harness.host.querySelector('[data-settings-tab-panel="pages"]')!;
+        const override = () =>
+            getScanCleanupPageOverride(
+                harness.session.settings.values.pageOverrides,
+                requirePageNumber(1),
+                harness.session.settings.values.pageOverrideDefaults,
+            );
+        const prior = override()[field];
+        expect(findings().textContent).toContain(finding);
+        const button = findings().querySelector<HTMLButtonElement>(`[data-page-finding-action="${action}"]`);
+        expect(button).not.toBeNull();
+        button!.click();
+        await nextTick();
+        expect(override()[field]).toBe(value);
+        expect(findings().textContent).not.toContain(finding);
+        await ledger.undoTimeline();
+        await nextTick();
+        expect(override()[field]).toBe(prior);
+        expect(findings().textContent).toContain(finding);
+        await ledger.redoTimeline();
+        await nextTick();
+        expect(override()[field]).toBe(value);
+        expect(findings().textContent).not.toContain(finding);
+    });
+
+    it('offers the corresponding action for each finding', () => {
+        const onLayout = vi.fn();
+        const onRotate = vi.fn();
+        const harness = mount(
+            defineComponent(
+                () => () =>
+                    h(ScanCleanupPageFindings, {
+                        part: 'hints',
+                        pageNumber: 2,
+                        onLayout,
+                        onRotate,
+                        facts: {
+                            classification: 'single-uncut-page',
+                            layoutConfidence: 0.2,
+                            override: createScanCleanupPageOverride(),
+                            textAxis: {sideways: true, confidence: 0.9},
+                            diagnostics: undefined,
+                            recommendedOutputMode: undefined,
+                            recommendedOutputModeConfidence: undefined,
+                            recommendedOutputModeReason: undefined,
+                        },
+                    }),
+            ),
+        );
+        for (const action of ['rotate-left', 'rotate-right', 'single', 'spread']) {
+            harness.host.querySelector<HTMLButtonElement>(`[data-page-finding-action="${action}"]`)!.click();
+        }
+        expect(onRotate.mock.calls).toEqual([[270], [90]]);
+        expect(onLayout.mock.calls).toEqual([['single'], ['spread']]);
     });
 
     it('omits diagnostic rows the analysis never produced instead of listing them as unavailable', async () => {
@@ -1776,6 +1854,21 @@ describe('Scan cleanup components', () => {
         expect(popover.textContent).toContain('Geometry');
         expect(popover.textContent).toContain('Deskew-0.73°Edge confidence');
         expect(popover.textContent).toContain('Edge confidence');
+    });
+
+    it('undoes a multi-page exclusion in one step', async () => {
+        const ledger = useWorkspaceCommandLedger();
+        const harness = await mountRealWorkspace('group-exclusion-undo', ledger);
+        const {settings, selection} = harness.session;
+        selection.updatePagesExcluded([1, 2], true);
+        expect(settings.values.pageOverrides['1']?.excluded).toBe(true);
+        expect(settings.values.pageOverrides['2']?.excluded).toBe(true);
+        await ledger.undoTimeline();
+        expect(settings.values.pageOverrides['1']?.excluded ?? false).toBe(false);
+        expect(settings.values.pageOverrides['2']?.excluded ?? false).toBe(false);
+        await ledger.redoTimeline();
+        expect(settings.values.pageOverrides['1']?.excluded).toBe(true);
+        expect(settings.values.pageOverrides['2']?.excluded).toBe(true);
     });
 
     it('undoes an All margin edit through the workspace control without losing inherited margins', async () => {

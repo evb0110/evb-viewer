@@ -10,8 +10,10 @@ import type {
     TScanCleanupOutputMode,
     TScanCleanupOutputModeRecommendationReason,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-
-const LOW_LAYOUT_CONFIDENCE = 0.6;
+import {
+    type IScanCleanupPageReviewEvidence,
+    SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE,
+} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 
 type TLayoutClassification = IScanCleanupPreviewMetadata['layoutClassification'];
 
@@ -101,24 +103,73 @@ function formatConfidence(t: TTranslateFn, value: number | null | undefined) {
     return value === null || value === undefined ? t('scanCleanup.pages.diagnostics.unavailable') : `${Math.round(value * 100)}%`;
 }
 
+/** An open question about one page that the person cleaning it should answer. */
+export type TScanCleanupPageFinding = 'low-confidence-layout' | 'sideways-text';
+
+type TScanCleanupPageFindingFacts = Pick<IScanCleanupPageFacts, 'layoutConfidence' | 'override' | 'textAxis'>;
+
 /**
- * The page's open questions for the person cleaning it: a layout detection was
- * unsure about, or text that runs sideways on an unrotated page.
+ * The one test of whether a page needs review: a layout detection was unsure
+ * about while the page still follows it, or text that runs sideways on an
+ * unrotated page. Choosing a layout or a rotation answers the question. It
+ * translates nothing, so the rail can run it over every page detection has
+ * reported on, and the rail's filter, its warning marks and the Pages tab's
+ * findings can never disagree.
  */
+export function scanCleanupPageFindings(facts: TScanCleanupPageFindingFacts): TScanCleanupPageFinding[] {
+    const findings: TScanCleanupPageFinding[] = [];
+    if (
+        facts.layoutConfidence !== undefined &&
+        facts.layoutConfidence < SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE &&
+        facts.override.layoutOverride === 'auto'
+    ) {
+        findings.push('low-confidence-layout');
+    }
+    if (facts.override.rotationDegrees === 0 && facts.textAxis?.sideways === true) {
+        findings.push('sideways-text');
+    }
+    return findings;
+}
+
+/**
+ * The detection facts a page's findings read: its current result, or, while
+ * the page has none, the review evidence detection left for it, so a page that
+ * left the bounded result window or is being measured again keeps its
+ * questions.
+ */
+export function resolveScanCleanupPageFindingEvidence(
+    page: number,
+    confidences: ReadonlyMap<number, number>,
+    textAxes: ReadonlyMap<number, IScanCleanupTextAxis> | undefined,
+    reviewEvidence: ReadonlyMap<number, IScanCleanupPageReviewEvidence> | undefined,
+): Pick<IScanCleanupPageFacts, 'layoutConfidence' | 'textAxis'> {
+    const evidence = confidences.has(page) || textAxes?.has(page) === true ? undefined : reviewEvidence?.get(page);
+    return evidence
+        ? {
+              layoutConfidence: evidence.confidence,
+              textAxis: evidence.textAxis,
+          }
+        : {
+              layoutConfidence: confidences.get(page),
+              textAxis: textAxes?.get(page),
+          };
+}
+
+export function isScanCleanupPageFlagged(facts: TScanCleanupPageFindingFacts) {
+    return scanCleanupPageFindings(facts).length > 0;
+}
+
+/** The page's findings, each with the sentence that tells it. */
 export function scanCleanupPageAttentionHints(
     t: TTranslateFn,
     facts: Pick<IScanCleanupPageFacts, 'classification' | 'layoutConfidence' | 'override' | 'textAxis'>,
 ) {
-    const lowConfidence = facts.layoutConfidence !== undefined && facts.layoutConfidence < LOW_LAYOUT_CONFIDENCE;
-    const sideways = facts.override.rotationDegrees === 0 && (facts.textAxis?.sideways ?? false);
-    const classification = [
-        scanCleanupLayoutLabel(t, facts.override, facts.classification) ?? classificationLabel(t, undefined),
-        formatConfidence(t, facts.layoutConfidence),
-    ].join(' · ');
-    return [
-        lowConfidence ? t('scanCleanup.pages.lowConfidenceHint', {classification}) : '',
-        sideways ? t('scanCleanup.pages.textAxisHint') : '',
-    ].filter(Boolean);
+    const classification = [classificationLabel(t, facts.classification), formatConfidence(t, facts.layoutConfidence)].join(' · ');
+    return scanCleanupPageFindings(facts).map((finding) => ({
+        finding,
+        text:
+            finding === 'sideways-text' ? t('scanCleanup.pages.textAxisHint') : t('scanCleanup.pages.lowConfidenceHint', {classification}),
+    }));
 }
 
 function definedRows(rows: ReadonlyArray<readonly [string, string | null]>) {

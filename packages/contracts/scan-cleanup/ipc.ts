@@ -25,6 +25,7 @@ import type {
     TextToneDiagnostics,
 } from '@contracts/scan-cleanup/nativeWire.generated';
 import type {TScanCleanupProgress} from '@contracts/scan-cleanup/progress';
+import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import type {TJobId, TRequestId} from '@contracts/shared';
 import type {TEpochMs} from '@contracts/timestamps';
 import type {TPageNumber} from '@contracts/pageNumbers';
@@ -335,6 +336,12 @@ export type TScanCleanupDetectionJobState = {
     resultCount?: number;
     /** Final pages recommended as blank, counted over every result, not the window. */
     blankPageCount?: number;
+    /**
+     * Final pages whose detection leaves an open question, in page order and
+     * over every result, not the window, so a large document's review list
+     * still names a page whose full result left the renderer.
+     */
+    reviewEvidence?: IScanCleanupPageReviewEvidence[];
     detectionResultStoreId?: string;
     placementAnchorSummary?: IScanCleanupPlacementAnchorSummary;
     results: IScanCleanupDetectionResult[];

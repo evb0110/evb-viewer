@@ -1,25 +1,46 @@
 <template>
     <aside
+        ref="railRoot"
         class="scan-thumbnail-rail"
         :aria-label="t('scanCleanup.pages.title')"
     >
         <header class="scan-thumbnail-rail-header">
-            <div class="scan-thumbnail-rail-heading">
-                <strong>{{ t('scanCleanup.pages.title') }}</strong>
-                <span :aria-label="t('scanCleanup.pages.count', {count: railPageCount})">{{ railPageCount }}</span>
-            </div>
+            <span
+                class="scan-thumbnail-rail-count"
+                :aria-label="t('scanCleanup.pages.count', {count: railPageCount})"
+                >{{ railPageCount }}</span
+            >
             <div class="scan-thumbnail-rail-actions">
-                <USelect
-                    v-model="sortMode"
-                    class="scan-thumbnail-sort"
-                    :items="sortItems"
-                    value-key="value"
-                    size="xs"
-                    portal="body"
-                    :ui="{content: 'min-w-fit'}"
-                    :disabled="disabled"
-                    :aria-label="t('scanCleanup.pages.sort.label')"
-                />
+                <AppTooltip
+                    v-if="flaggedCount > 0 || needsReviewOnly"
+                    :text="needsReviewLabel"
+                    usefulness="overflow"
+                >
+                    <UButton
+                        class="scan-thumbnail-needs-review"
+                        type="button"
+                        :color="needsReviewOnly ? 'primary' : 'neutral'"
+                        :variant="needsReviewOnly ? 'soft' : 'ghost'"
+                        size="xs"
+                        :aria-label="needsReviewLabel"
+                        :aria-pressed="needsReviewOnly"
+                        :disabled="disabled"
+                        data-needs-review-toggle
+                        @click="needsReviewOnly = !needsReviewOnly"
+                    >
+                        <span class="scan-thumbnail-needs-review-text">{{ needsReviewParts.lead }}</span>
+                        <span
+                            v-if="needsReviewParts.count"
+                            class="scan-thumbnail-needs-review-count"
+                            >{{ needsReviewParts.count }}</span
+                        >
+                        <span
+                            v-if="needsReviewParts.trail"
+                            class="scan-thumbnail-needs-review-text"
+                            >{{ needsReviewParts.trail }}</span
+                        >
+                    </UButton>
+                </AppTooltip>
                 <AppTooltip
                     :text="t('scanCleanup.detectAll.action')"
                     usefulness="always"
@@ -57,6 +78,7 @@
 
         <DocumentThumbnailList
             v-else
+            ref="thumbnailList"
             class="scan-thumbnail-list"
             :source="orderedSource"
             :is-active="active"
@@ -77,7 +99,7 @@
             <template #overlay="{pageNumber: position}">
                 <template
                     v-for="overlay in [resolveOverlayProjection(position)]"
-                    :key="position"
+                    :key="overlay.page"
                 >
                     <div v-bind="overlay.containerAttrs">
                         <div
@@ -92,7 +114,7 @@
                             >
                                 <UButton
                                     v-bind="overlay.toggleProps"
-                                    @click="toggleExcluded(position)"
+                                    @click="toggleExcluded(overlay.page)"
                                 />
                             </AppTooltip>
                         </div>
@@ -102,7 +124,7 @@
             <template #label="{pageNumber: position}">
                 <template
                     v-for="label in [resolveLabelProjection(position)]"
-                    :key="position"
+                    :key="label.page"
                 >
                     <span class="scan-thumbnail-label-band">
                         <span class="scan-thumbnail-label-row">
@@ -139,6 +161,8 @@
                                     <button
                                         type="button"
                                         class="scan-thumbnail-attention"
+                                        data-rail-control="attention"
+                                        :data-rail-page="label.page"
                                         :aria-label="label.attentionText"
                                         :disabled="disabled"
                                         @click.stop="emit('inspect-page', label.page)"
@@ -188,16 +212,15 @@ import type {
     TScanCleanupOutputModeSetting,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {
-    createScanCleanupPageOverride,
-    getScanCleanupPageOverride,
-    isScanCleanupPageOverrideInherited,
-} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import {getScanCleanupPageOverride, isScanCleanupPageOverrideInherited} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
 import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
 import {
+    isScanCleanupPageFlagged,
+    resolveScanCleanupPageFindingEvidence,
     scanCleanupLayoutLabel,
     scanCleanupOutputModeShortLabel,
     scanCleanupPageAttentionHints,
@@ -207,9 +230,11 @@ import type {
     TScanCleanupOrderedPages,
     TScanCleanupSelectionIntent,
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
-import {createScanCleanupSparsePageOrder} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
+import {
+    createScanCleanupListedPageOrder,
+    createScanCleanupNaturalPageOrder,
+} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
 
-type TScanCleanupRailSort = 'natural' | 'classification' | 'confidence';
 const PAGE_KEYBOARD_STEP = 5;
 
 const {
@@ -226,6 +251,7 @@ const {
     preserveOriginalQuality,
     recommendedOutputModes = undefined,
     textAxes = undefined,
+    reviewEvidence = undefined,
     disabled,
     canRedetect = false,
     processedPages = undefined,
@@ -248,6 +274,8 @@ const {
     preserveOriginalQuality: boolean;
     recommendedOutputModes?: ReadonlyMap<number, TScanCleanupOutputMode>;
     textAxes?: ReadonlyMap<number, IScanCleanupTextAxis>;
+    /** Every page detection left a question about, including pages without a current result. */
+    reviewEvidence?: ReadonlyMap<number, IScanCleanupPageReviewEvidence>;
     disabled: boolean;
     canRedetect?: boolean;
     processedPages?: ReadonlySet<number>;
@@ -262,57 +290,88 @@ const emit = defineEmits<{
     'inspect-page': [page: number];
     redetect: [];
     'select-page': [page: number, intent: TScanCleanupSelectionIntent, orderedPages: TScanCleanupOrderedPages];
-    'update:override': [page: number, value: IScanCleanupPageOverride];
+    'update:excluded': [pages: readonly number[], excluded: boolean];
 }>();
 const {t} = useTypedI18n();
-const sortMode = ref<TScanCleanupRailSort>('natural');
-const sortItems = computed(() => [
-    {
-        value: 'natural' as const,
-        label: t('scanCleanup.pages.sort.natural'),
-    },
-    {
-        value: 'classification' as const,
-        label: t('scanCleanup.pages.sort.classification'),
-    },
-    {
-        value: 'confidence' as const,
-        label: t('scanCleanup.pages.sort.confidence'),
-    },
-]);
-const classificationRank: Record<IScanCleanupPreviewMetadata['layoutClassification'], number> = {
-    'single-uncut-page': 0,
-    'page-with-offcut': 1,
-    'two-page-spread': 2,
-};
-// The rendered rows come from the source document, so its page count is the
-// one every row, its order and its override lookup are validated against;
-// while a restored tab reloads, `totalPages` can still describe another state.
+// The rows come from the source document, so its page count is the one every
+// row, its order and its override lookup are validated against; while a
+// restored tab reloads, `totalPages` can still describe another state.
 const railPageCount = computed(() => source?.pageCount ?? totalPages);
+
+function isRailPage(page: number) {
+    return Number.isInteger(page) && page >= 1 && page <= railPageCount.value;
+}
+
+function findingEvidence(page: number) {
+    return resolveScanCleanupPageFindingEvidence(page, confidences, textAxes, reviewEvidence);
+}
+
+// Only pages detection has reported on can need review, so the flag test runs
+// over those entries, never over every page of a large document.
+const flaggedPages = computed(() => {
+    const candidates = new Set<number>();
+    for (const pages of [confidences.keys(), textAxes?.keys() ?? [], reviewEvidence?.keys() ?? []]) {
+        for (const page of pages) {
+            if (isRailPage(page)) {
+                candidates.add(page);
+            }
+        }
+    }
+    return [...candidates]
+        .filter((page) =>
+            isScanCleanupPageFlagged({
+                ...findingEvidence(page),
+                override: pageOverride(page),
+            }),
+        )
+        .sort((left, right) => left - right);
+});
+const flaggedCount = computed(() => flaggedPages.value.length);
+const needsReviewOnly = ref(false);
+const needsReviewLabel = computed(() => t('scanCleanup.pages.needsReview', {count: flaggedCount.value}));
+// The count stays whole while the words give way to a narrow rail, wherever
+// the language puts it in the label.
+const needsReviewParts = computed(() => {
+    const label = needsReviewLabel.value;
+    const count = String(flaggedCount.value);
+    const index = label.lastIndexOf(count);
+    return index < 0
+        ? {
+              lead: label,
+              count: '',
+              trail: '',
+          }
+        : {
+              lead: label.slice(0, index),
+              count,
+              trail: label.slice(index + count.length),
+          };
+});
+// With nothing left to review the filter turns off, so a later detection
+// that finds new questions does not reopen a narrowed rail. While detection is
+// still measuring, an answered page's other question can return, so the
+// filter waits for detection to settle first.
+watch([flaggedCount, () => detectionActive], ([count, detecting]) => {
+    if (count === 0 && !detecting) {
+        needsReviewOnly.value = false;
+    }
+});
+// The filtered rail keeps the page being edited, so answering its question
+// does not pull it out from under the user; it leaves once another page leads.
+const displayedPages = computed<readonly number[] | null>((previous) => {
+    if (!needsReviewOnly.value) {
+        return null;
+    }
+    const pages = new Set(flaggedPages.value);
+    if (isRailPage(selectionLeader)) {
+        pages.add(selectionLeader);
+    }
+    const next = [...pages].sort((left, right) => left - right);
+    return previous && previous.length === next.length && previous.every((page, index) => page === next[index]) ? previous : next;
+});
 const orderedPages = computed<IScanCleanupPageOrder>(() => {
-    const pageCount = railPageCount.value;
-    if (sortMode.value === 'classification') {
-        return createScanCleanupSparsePageOrder(pageCount, classifications.keys(), (left, right) => {
-            const leftValue = classifications.get(left);
-            const rightValue = classifications.get(right);
-            return (
-                (leftValue === undefined ? Number.POSITIVE_INFINITY : classificationRank[leftValue]) -
-                    (rightValue === undefined ? Number.POSITIVE_INFINITY : classificationRank[rightValue]) || left - right
-            );
-        });
-    }
-    if (sortMode.value === 'confidence') {
-        return createScanCleanupSparsePageOrder(pageCount, confidences.keys(), (left, right) => {
-            const leftValue = confidences.get(left);
-            const rightValue = confidences.get(right);
-            return (leftValue ?? Number.POSITIVE_INFINITY) - (rightValue ?? Number.POSITIVE_INFINITY) || left - right;
-        });
-    }
-    return {
-        length: pageCount,
-        pageAt: (position) => (position >= 1 && position <= pageCount ? position : undefined),
-        positionOf: (page) => (page >= 1 && page <= pageCount ? page : -1),
-    };
+    const pages = displayedPages.value;
+    return pages ? createScanCleanupListedPageOrder(pages) : createScanCleanupNaturalPageOrder(railPageCount.value);
 });
 const orderedSource = computed<IDocumentPageSource | null>(() => {
     const currentSource = source;
@@ -348,6 +407,78 @@ const orderedSource = computed<IDocumentPageSource | null>(() => {
     };
 });
 const leaderPosition = computed(() => Math.max(1, orderedPages.value.positionOf(selectionLeader)));
+
+const railRoot = useTemplateRef<HTMLElement>('railRoot');
+const thumbnailList = useTemplateRef<{revealPage?: (position: number) => Promise<unknown>}>('thumbnailList');
+
+// Toggling the filter replaces the rows, and the list keeps its scroll place
+// by position, which now holds another page. Once the list has placed the new
+// rows, the leader is brought into view; the later placement wins.
+watch(
+    needsReviewOnly,
+    async () => {
+        await nextTick();
+        await thumbnailList.value?.revealPage?.(leaderPosition.value);
+    },
+    {flush: 'post'},
+);
+
+interface IRailFocus {
+    page: number;
+    control: string | null;
+}
+
+function readRailFocus(order: IScanCleanupPageOrder): IRailFocus | null {
+    const root = railRoot.value;
+    const focused = document.activeElement;
+    if (!root || !(focused instanceof HTMLElement) || !root.contains(focused)) {
+        return null;
+    }
+    const control = focused.closest<HTMLElement>('[data-rail-control]');
+    if (control) {
+        return {
+            page: Number(control.dataset.railPage),
+            control: control.dataset.railControl ?? null,
+        };
+    }
+    const row = focused.closest<HTMLElement>('[data-thumbnail-page]');
+    const page = row ? order.pageAt(Number(row.dataset.thumbnailPage)) : undefined;
+    return page === undefined
+        ? null
+        : {
+              page,
+              control: null,
+          };
+}
+
+function restoreRailFocus(focus: IRailFocus) {
+    const root = railRoot.value;
+    if (!root) {
+        return;
+    }
+    const position = orderedPages.value.positionOf(focus.page);
+    const target =
+        position < 1
+            ? null
+            : focus.control === null
+              ? root.querySelector<HTMLElement>(`[data-thumbnail-page="${String(position)}"]`)
+              : root.querySelector<HTMLElement>(`[data-rail-control="${focus.control}"][data-rail-page="${String(focus.page)}"]`);
+    (target ?? root.querySelector<HTMLElement>('[role="listbox"]'))?.focus({preventScroll: true});
+}
+
+// Rows sit at positions, so when the filtered order shifts, focus inside the
+// rail follows its page rather than the position: a key press then acts on
+// the page the user had focused, or on the list once that page has left it.
+watch(
+    orderedPages,
+    (_, previous) => {
+        const focus = readRailFocus(previous);
+        if (focus) {
+            void nextTick(() => restoreRailFocus(focus));
+        }
+    },
+    {flush: 'pre'},
+);
 const selectedPositions = computed(() => {
     const positions = new Set<number>();
     for (const page of selectedPages) {
@@ -371,30 +502,18 @@ function isCustomized(override: IScanCleanupPageOverride) {
     return !isScanCleanupPageOverrideInherited(overrides, override);
 }
 
-function updateOverride(page: number, patch: Partial<IScanCleanupPageOverride>, currentOverride = pageOverride(page)) {
+// The eye on a page of a multi-page selection acts on the whole selection,
+// pages the filter hides included; on any other page it acts on that page.
+function eyeTargetsSelection(page: number) {
+    return selectedPages.size >= 2 && selectedPages.has(page);
+}
+
+function toggleExcluded(page: number) {
     if (disabled) {
         return;
     }
-    emit(
-        'update:override',
-        page,
-        createScanCleanupPageOverride({
-            ...currentOverride,
-            ...patch,
-        }),
-    );
-}
-
-function toggleExcluded(position: number) {
-    const page = naturalPage(position);
-    const override = pageOverride(page);
-    updateOverride(
-        page,
-        {
-            excluded: !override.excluded,
-        },
-        override,
-    );
+    const pages = eyeTargetsSelection(page) ? [...selectedPages].sort((left, right) => left - right) : [page];
+    emit('update:excluded', pages, !pageOverride(page).excluded);
 }
 
 function displayedOutputMode(page: number, override: IScanCleanupPageOverride) {
@@ -442,11 +561,12 @@ function statusSummary(page: number, override: IScanCleanupPageOverride) {
 
 function attentionText(page: number, override: IScanCleanupPageOverride) {
     return scanCleanupPageAttentionHints(t, {
+        ...findingEvidence(page),
         classification: classifications.get(page),
-        layoutConfidence: confidences.get(page),
         override,
-        textAxis: textAxes?.get(page),
-    }).join(' ');
+    })
+        .map((hint) => hint.text)
+        .join(' ');
 }
 
 function isPageActive(page: number, override: IScanCleanupPageOverride) {
@@ -460,15 +580,21 @@ function isDetectionPending(page: number) {
     return detectionActive && !classifications.has(page) && settledPages?.has(page) !== true;
 }
 
-function includeLabel(override: IScanCleanupPageOverride) {
+function includeLabel(page: number, override: IScanCleanupPageOverride) {
+    if (eyeTargetsSelection(page)) {
+        return t(override.excluded ? 'scanCleanup.pages.includeSelectedInOutput' : 'scanCleanup.pages.excludeSelectedInOutput', {
+            count: selectedPages.size,
+        });
+    }
     return t(override.excluded ? 'scanCleanup.pages.excludedFromOutput' : 'scanCleanup.pages.includeInOutput');
 }
 
 function resolveOverlayProjection(position: number) {
     const page = naturalPage(position);
     const override = pageOverride(page);
-    const label = includeLabel(override);
+    const label = includeLabel(page, override);
     return {
+        page,
         containerAttrs: {
             class: ['scan-thumbnail-overlay', {'is-excluded': override.excluded}],
             'data-page-number': page,
@@ -484,6 +610,8 @@ function resolveOverlayProjection(position: number) {
             square: true,
             icon: override.excluded ? 'i-ph-eye-slash' : 'i-ph-eye',
             role: 'switch',
+            'data-rail-control': 'exclude',
+            'data-rail-page': page,
             'aria-checked': !override.excluded,
             'aria-label': label,
             disabled,
@@ -561,7 +689,6 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .scan-thumbnail-rail-header,
-.scan-thumbnail-rail-heading,
 .scan-thumbnail-rail-actions,
 .scan-thumbnail-actions {
     display: flex;
@@ -579,40 +706,50 @@ function handleKeydown(event: KeyboardEvent) {
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
 }
 
-.scan-thumbnail-rail-heading,
+/* The Needs review label gives way first, so the header never spills into
+   the preview. */
 .scan-thumbnail-rail-actions {
     min-width: 0;
-    gap: var(--app-space-3xl);
-}
-
-.scan-thumbnail-rail-heading {
-    flex: none;
-}
-
-/* The sort menu gives way first, so the header never spills into the preview. */
-.scan-thumbnail-rail-actions {
     flex: 1 1 auto;
     justify-content: flex-end;
+    gap: var(--app-space-sm);
 }
 
-.scan-thumbnail-rail-heading strong {
-    font-size: var(--app-text-size-secondary);
-    white-space: nowrap;
-}
-
-.scan-thumbnail-rail-heading span {
+.scan-thumbnail-rail-count {
+    flex: none;
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-kicker);
     font-variant-numeric: tabular-nums;
 }
 
-.scan-thumbnail-sort {
+.scan-thumbnail-needs-review {
     min-width: 0;
-    flex: 1;
+    flex: 0 1 auto;
 }
 
+.scan-thumbnail-needs-review-text {
+    min-width: 0;
+
+    @include app.truncate-single-line;
+}
+
+.scan-thumbnail-needs-review-count {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+}
+
+.scan-thumbnail-redetect {
+    flex: none;
+}
+
+/* The rail is narrow, so its cards keep less chrome than the viewer's page
+   sidebar: the page keeps most of the card, and a landscape spread still gets
+   a landscape card. */
 .scan-thumbnail-list {
     --document-thumbnail-disabled-action-opacity: var(--app-scan-disabled-opacity);
+    --app-sidebar-row-padding-block: var(--app-space-sm);
+    --app-thumbnail-row-gap: var(--app-space-3xs);
+    --scan-thumbnail-label-line-height: calc(var(--app-text-size-kicker) * var(--app-line-height-snug));
 
     min-height: 0;
     flex: 1;
@@ -707,8 +844,7 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-label-band {
     display: grid;
     width: 100%;
-    gap: var(--app-space-xs);
-    line-height: var(--app-thumbnail-min-label-height);
+    line-height: var(--scan-thumbnail-label-line-height);
 }
 
 .scan-thumbnail-label-row {
@@ -748,7 +884,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-status {
     display: flex;
-    min-height: var(--app-thumbnail-min-label-height);
+    min-height: var(--scan-thumbnail-label-line-height);
     align-items: center;
     gap: var(--app-space-xs);
     color: var(--ui-text-muted);
@@ -761,28 +897,10 @@ function handleKeydown(event: KeyboardEvent) {
     color: var(--ui-text-dimmed);
 }
 
-@container (width <= 16rem) {
-    .scan-thumbnail-rail-heading strong {
-        display: none;
-    }
-}
-
 @container (width <= 10rem) {
     .scan-thumbnail-rail-header {
         gap: var(--app-space-xs);
         padding-inline: var(--app-space-lg);
-    }
-
-    .scan-thumbnail-rail-heading {
-        flex: none;
-    }
-
-    .scan-thumbnail-rail-heading strong {
-        display: none;
-    }
-
-    .scan-thumbnail-rail-actions {
-        flex: 1;
     }
 
     .scan-thumbnail-actions {

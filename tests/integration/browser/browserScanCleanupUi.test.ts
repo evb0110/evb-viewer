@@ -1046,7 +1046,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.evaluate(() => {
                     (Reflect.get(window, '__sc3bProbe') as IProbe).holdNext = true;
                 });
-                await select(page, 'Output', 'Color');
+                await select(page, 'Output', 'Black and white');
                 await page.waitForFunction(() => (Reflect.get(window, '__sc3bProbe') as IProbe).held.length > 0);
                 await page.screenshot({path: join(evidenceRoot, 'preview-in-flight.png')});
                 await page

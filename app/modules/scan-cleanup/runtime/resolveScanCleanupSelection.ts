@@ -2,7 +2,7 @@ export type TScanCleanupSelectionIntent = 'single' | 'toggle' | 'range';
 
 /**
  * A page order that can answer position lookups without materializing every
- * page. Natural order and a sorted sparse prefix both use this contract.
+ * page. Natural order and a filter's listed pages both use this contract.
  */
 export interface IScanCleanupPageOrder {
     readonly length: number;
@@ -38,13 +38,16 @@ export function resolveScanCleanupSelection(
         };
     }
     if (intent === 'range') {
-        const anchorIndex = pageOrderPositionOf(orderedPages, state.anchor);
+        // A filter can hide the anchor; the range then starts from the
+        // leader, the page the user last acted on, if the list still shows it.
+        const anchor = pageOrderPositionOf(orderedPages, state.anchor) >= 1 ? state.anchor : state.leader;
+        const anchorIndex = pageOrderPositionOf(orderedPages, anchor);
         const pageIndex = pageOrderPositionOf(orderedPages, page);
         if (anchorIndex >= 1 && pageIndex >= 1) {
             const start = Math.min(anchorIndex, pageIndex);
             const end = Math.max(anchorIndex, pageIndex);
             return {
-                anchor: state.anchor,
+                anchor,
                 leader: page,
                 selectedPages: new Set(pageOrderPages(orderedPages, start, end)),
             };
@@ -67,74 +70,17 @@ export function createScanCleanupNaturalPageOrder(pageCount: number): IScanClean
 }
 
 /**
- * Keep the known, sorted pages in memory and leave every other page in its
- * natural position after that prefix. Lookups only inspect the known pages,
- * so a million-page rail can sort the results it has actually loaded without
- * manufacturing a million-entry order.
+ * An order over a few listed pages in ascending page order, such as the pages
+ * a rail filter keeps. Lookups touch only the listed pages, never the whole
+ * document.
  */
-export function createScanCleanupSparsePageOrder(
-    pageCount: number,
-    loadedPages: Iterable<number>,
-    compare: (left: number, right: number) => number,
-): IScanCleanupPageOrder {
-    const length = Math.max(0, Math.trunc(pageCount));
-    const knownByPosition = [...loadedPages].filter((page) => Number.isInteger(page) && page >= 1 && page <= length);
-    knownByPosition.sort(compare);
-    const knownByNaturalPage = [...knownByPosition].sort((left, right) => left - right);
-    const positionByPage = new Map(knownByPosition.map((page, index) => [page, index + 1] as const));
-    const unknownCountBefore = (page: number) => upperBound(knownByNaturalPage, page - 1);
-    const pageAtUnknownPosition = (unknownPosition: number) => {
-        let low = 1;
-        let high = length;
-        while (low < high) {
-            const middle = low + Math.floor((high - low) / 2);
-            const unknownCount = middle - unknownCountBefore(middle + 1);
-            if (unknownCount < unknownPosition) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        return low;
-    };
+export function createScanCleanupListedPageOrder(pages: readonly number[]): IScanCleanupPageOrder {
+    const positionByPage = new Map(pages.map((page, index) => [page, index + 1] as const));
     return {
-        length,
-        pageAt: (position) => {
-            if (position < 1 || position > length) {
-                return undefined;
-            }
-            if (position <= knownByPosition.length) {
-                return knownByPosition[position - 1];
-            }
-            return pageAtUnknownPosition(position - knownByPosition.length);
-        },
-        positionOf: (page) => {
-            if (!Number.isInteger(page) || page < 1 || page > length) {
-                return -1;
-            }
-            const knownPosition = positionByPage.get(page);
-            return knownPosition ?? knownByPosition.length + page - unknownCountBefore(page);
-        },
+        length: pages.length,
+        pageAt: (position) => (Number.isInteger(position) ? pages[position - 1] : undefined),
+        positionOf: (page) => positionByPage.get(page) ?? -1,
     };
-}
-
-function upperBound(values: readonly number[], target: number) {
-    let low = 0;
-    let high = values.length;
-    while (low < high) {
-        const middle = low + Math.floor((high - low) / 2);
-        const value = values[middle];
-        if (value === undefined) {
-            high = middle;
-            continue;
-        }
-        if (value <= target) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    return low;
 }
 
 function isPageNumberArray(orderedPages: TScanCleanupOrderedPages): orderedPages is readonly number[] {

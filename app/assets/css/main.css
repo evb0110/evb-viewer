@@ -300,7 +300,7 @@
     --app-scan-dialog-rail-width: 20rem;
     --app-scan-header-height: 3.5rem;
     --app-scan-settings-affordance-height: var(--app-control-height-xs);
-    --app-scan-page-list-width: 20rem;
+    --app-scan-page-list-width: 12rem;
     --app-scan-page-list-collapsed-width: 3rem;
     --app-scan-reset-confirmation-width: 17rem;
     --app-scan-details-width: 22rem;
