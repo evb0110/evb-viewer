@@ -12,6 +12,13 @@ export default {
     browserExtension: {
         description: 'Открывайте PDF и DjVu в EVB Viewer: чтение, аннотации, правка страниц, распознавание текста и очистка сканов.',
         openViewer: 'Открыть EVB Viewer',
+        downloadingTitle: 'Загрузка {fileName}',
+        connecting: 'Подключение…',
+        downloadingProgress: '{received} из {total}',
+        downloadingBytes: 'Загружено {received}',
+        openInChrome: 'Открыть в Chrome',
+        openFailedTitle: 'Не удалось открыть документ',
+        openFailedDescription: 'Не удалось загрузить файл здесь или передать его Chrome. Перезагрузите вкладку, чтобы попробовать снова.',
     },
     assistant: {
         dismissStatus: 'Скрыть это состояние',

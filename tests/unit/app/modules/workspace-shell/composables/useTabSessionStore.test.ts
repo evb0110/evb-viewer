@@ -235,4 +235,24 @@ describe('tab session memory policy', () => {
 
         expect(states.filter((state) => state.temperature === 'warm').map((state) => state.tabId)).toEqual(expectedWarmTabIds);
     });
+
+    it('keeps an inactive tab with an active open transaction mounted in aggressive mode', () => {
+        const states = resolveTabLifecycleStates({
+            tabs: [tab('a'), tab('b')],
+            dirtyTabIds: new Set(),
+            openingTabIds: new Set(['a']),
+            documentTabIds: new Set(),
+            panes: [pane('pane-1', 'b', ['a', 'b'])],
+            activationOrder: ['b', 'a'],
+            policy: 'aggressive',
+            tier: 'low',
+            targetWarmViewers: 0,
+        });
+
+        expect(states.find((state) => state.tabId === 'a')).toMatchObject({
+            temperature: 'warm',
+            shouldMountHost: true,
+            isReclaimCandidate: false,
+        });
+    });
 });

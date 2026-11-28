@@ -499,10 +499,37 @@ describe('browserPlatformApi lazy capability loading', () => {
             });
 
             expect(events).toEqual(['fetch-started', 'platform-load-started', 'platform-load-finished', 'open-launch-called']);
-            expect(openLaunchSpy.mock.calls[0]?.[0]).toMatchObject({url: documentUrl});
+            expect(openLaunchSpy.mock.calls[0]?.[0]).toMatchObject({
+                sourceUrl: documentUrl,
+                prefetched: expect.objectContaining({url: documentUrl}),
+            });
         } finally {
             vi.doUnmock('@app/utils/platform');
             vi.doUnmock('@app/platform/browserPlatformApi');
+        }
+    });
+
+    it('does not start an extension document fetch on secondary extension routes such as /privacy', async () => {
+        const documentUrl = 'https://papers.example/spec.pdf';
+        vi.stubGlobal('defineNuxtPlugin', (plugin: unknown) => plugin);
+        vi.stubGlobal('useRoute', () => ({path: '/privacy'}));
+        vi.stubGlobal('location', new URL(`${createBrowserExtensionViewerUrl('chrome-extension://evb-test/', documentUrl)}#/privacy`));
+        vi.stubGlobal('history', {state: null});
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+
+        vi.doMock('@app/utils/platform', () => ({
+            shouldPreferDesktopPlatform: () => false,
+            loadBrowserPlatformApi: () => Promise.resolve(),
+        }));
+
+        try {
+            const pluginModule = await import('@app/plugins/browserPlatform');
+            const plugin = pluginModule.default as unknown as {setup: () => Promise<void>};
+            await plugin.setup();
+            expect(fetchMock).not.toHaveBeenCalled();
+        } finally {
+            vi.doUnmock('@app/utils/platform');
         }
     });
 

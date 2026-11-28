@@ -12,6 +12,13 @@ export default {
     browserExtension: {
         description: 'Open PDF and DjVu files in EVB Viewer: read, annotate, edit pages, run OCR and clean up scans.',
         openViewer: 'Open EVB Viewer',
+        downloadingTitle: 'Downloading {fileName}',
+        connecting: 'Connecting…',
+        downloadingProgress: '{received} of {total}',
+        downloadingBytes: '{received} downloaded',
+        openInChrome: 'Open in Chrome',
+        openFailedTitle: 'Could not open document',
+        openFailedDescription: 'The file could not be loaded here or handed back to Chrome. Reload the tab to try again.',
     },
     assistant: {
         dismissStatus: 'Hide this status',

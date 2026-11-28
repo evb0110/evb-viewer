@@ -131,6 +131,25 @@ describe('browserWindowTabsCapability', () => {
         vi.unstubAllGlobals();
     });
 
+    it('ignores evbWindowId inside an extension ?file= URL and preserves raw ?file= bytes when stripping an outer evbWindowId', async () => {
+        const embedded = 'chrome-extension://evb-test/index.html?file=https://host.example/report.pdf?sig=a%2Fb&evbWindowId=42';
+        const embeddedWindow = stubBrowserGlobals(embedded);
+        const mod1 = await import('@app/platform/browserWindowTabs');
+        expect(mod1.getBrowserWindowId()).not.toBe('42');
+        expect(embeddedWindow.history.replaceState).not.toHaveBeenCalled();
+
+        vi.resetModules();
+        const outer = 'chrome-extension://evb-test/index.html?evbWindowId=77&file=https://host.example/report.pdf?sig=a%2Fb';
+        const outerWindow = stubBrowserGlobals(outer);
+        const mod2 = await import('@app/platform/browserWindowTabs');
+        expect(mod2.getBrowserWindowId()).toBe('77');
+        expect(outerWindow.history.replaceState).toHaveBeenCalledWith(
+            outerWindow.history.state,
+            '',
+            'chrome-extension://evb-test/index.html?file=https://host.example/report.pdf?sig=a%2Fb',
+        );
+    });
+
     it('rekeys a duplicated live context before it can share a recovery owner', async () => {
         stubBrowserGlobals('http://localhost:3235/?evbWindowId=321');
         const externalWindow = new MockBroadcastChannel(WINDOW_TABS_CHANNEL);

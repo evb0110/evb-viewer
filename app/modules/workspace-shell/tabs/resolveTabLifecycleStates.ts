@@ -10,6 +10,8 @@ export function resolveTabLifecycleStates(options: {
     tabs: ITab[];
     /** Tabs with unsaved changes stay mounted so they can be saved. */
     dirtyTabIds: ReadonlySet<string>;
+    /** Tabs with an active open transaction stay mounted until the open settles or closes. */
+    openingTabIds?: ReadonlySet<string>;
     documentTabIds: ReadonlySet<string>;
     panes: IEditorPaneState[];
     activationOrder: string[];
@@ -39,15 +41,17 @@ export function resolveTabLifecycleStates(options: {
         const tabId = parseTabId(tab.id);
         const isHot = tabId !== null && visibleTabIds.has(tabId);
         const isSaveProtected = options.dirtyTabIds.has(tab.id);
-        const isWarm = !isHot && ((tabId !== null && warmTabIds.has(tabId)) || isSaveProtected);
+        const isOpenProtected = options.openingTabIds?.has(tab.id) === true;
+        const isProtected = isSaveProtected || isOpenProtected;
+        const isWarm = !isHot && ((tabId !== null && warmTabIds.has(tabId)) || isProtected);
         const temperature: TTabTemperature = isHot ? 'hot' : isWarm ? 'warm' : 'cold';
 
         return {
             tabId: tab.id,
             temperature,
             viewerResidency: resolveTabTemperatureResidency(temperature),
-            isReclaimCandidate: isTabTemperatureReclaimCandidate(temperature, {isSaveProtected}),
-            shouldMountHost: isHot || (isWarm && (options.documentTabIds.has(tab.id) || isSaveProtected)),
+            isReclaimCandidate: isTabTemperatureReclaimCandidate(temperature, {isSaveProtected: isProtected}),
+            shouldMountHost: isHot || (isWarm && (options.documentTabIds.has(tab.id) || isProtected)),
         };
     });
 }

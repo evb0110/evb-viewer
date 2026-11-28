@@ -554,6 +554,14 @@ export default {
         description:
             'PDF- und DjVu-Dateien in EVB Viewer öffnen: lesen, annotieren, Seiten bearbeiten, Texterkennung und Scans bereinigen.',
         openViewer: 'EVB Viewer öffnen',
+        downloadingTitle: '{fileName} wird heruntergeladen',
+        connecting: 'Verbindung wird hergestellt…',
+        downloadingProgress: '{received} von {total}',
+        downloadingBytes: '{received} heruntergeladen',
+        openInChrome: 'In Chrome öffnen',
+        openFailedTitle: 'Dokument konnte nicht geöffnet werden',
+        openFailedDescription:
+            'Die Datei konnte hier nicht geladen oder an Chrome übergeben werden. Laden Sie den Tab neu, um es erneut zu versuchen.',
     },
     assistant: {
         dismissStatus: 'Diesen Status ausblenden',

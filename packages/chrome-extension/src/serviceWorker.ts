@@ -21,11 +21,24 @@ async function readNativeTab(tabId: number) {
 }
 
 async function setNativeTab(tabId: number, url: string | null) {
-    await (url === null ? chrome.storage.session.remove(nativeTabKey(tabId)) : chrome.storage.session.set({[nativeTabKey(tabId)]: url}));
-    await chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: [tabId],
-        addRules: url !== null && !url.startsWith('file:') ? [createOpenNativelyRule(tabId)] : [],
-    });
+    if (url === null) {
+        await chrome.storage.session.remove(nativeTabKey(tabId));
+        await chrome.declarativeNetRequest.updateSessionRules({
+            removeRuleIds: [tabId],
+            addRules: [],
+        });
+        return;
+    }
+    await chrome.storage.session.set({[nativeTabKey(tabId)]: url});
+    try {
+        await chrome.declarativeNetRequest.updateSessionRules({
+            removeRuleIds: [tabId],
+            addRules: !url.startsWith('file:') ? [createOpenNativelyRule(tabId)] : [],
+        });
+    } catch (error) {
+        await chrome.storage.session.remove(nativeTabKey(tabId)).catch(() => undefined);
+        throw error;
+    }
 }
 
 async function installRedirectRules() {
@@ -38,7 +51,12 @@ async function installRedirectRules() {
 
 async function openNatively(tabId: number, url: string) {
     await setNativeTab(tabId, url);
-    await chrome.tabs.update(tabId, {url});
+    try {
+        await chrome.tabs.update(tabId, {url});
+    } catch (error) {
+        await setNativeTab(tabId, null).catch(() => undefined);
+        throw error;
+    }
 }
 
 // A local file never reaches the network rules. Its tab is sent to the viewer
@@ -51,7 +69,9 @@ async function openLocalDocument(tabId: number, url: string) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-    void installRedirectRules();
+    void installRedirectRules().catch((error: unknown) => {
+        console.error('EVB Viewer extension could not install redirect rules', error);
+    });
 });
 
 chrome.action.onClicked.addListener(() => {

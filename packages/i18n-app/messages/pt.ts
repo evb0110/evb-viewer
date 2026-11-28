@@ -546,6 +546,14 @@ export default {
     browserExtension: {
         description: 'Abra ficheiros PDF e DjVu no EVB Viewer: leia, anote, edite páginas, reconheça texto com OCR e limpe digitalizações.',
         openViewer: 'Abrir o EVB Viewer',
+        downloadingTitle: 'A transferir {fileName}',
+        connecting: 'A ligar…',
+        downloadingProgress: '{received} de {total}',
+        downloadingBytes: '{received} transferidos',
+        openInChrome: 'Abrir no Chrome',
+        openFailedTitle: 'Não foi possível abrir o documento',
+        openFailedDescription:
+            'Não foi possível carregar o ficheiro aqui nem entregá-lo ao Chrome. Recarregue o separador para tentar novamente.',
     },
     assistant: {
         dismissStatus: 'Ocultar este estado',

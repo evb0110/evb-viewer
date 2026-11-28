@@ -17,8 +17,9 @@ this package changed.
 
 To try it, open `chrome://extensions`, turn on Developer mode, choose **Load
 unpacked** and select `dist-chrome-extension/unpacked`. To open local files,
-turn on **Allow access to file URLs** in the extension's details; Chrome gives
-no extension that access by itself.
+turn on **Allow access to file URLs** in the extension's details; to use it in
+Incognito windows (configured as `"incognito": "split"`), turn on **Allow in
+Incognito**. Chrome gives no extension either access by itself.
 
 ## How a document reaches the viewer
 
@@ -32,17 +33,23 @@ no extension that access by itself.
    its raw query. The open page (`src/openPage.ts`) moves it into the viewer
    page's encoded `file` parameter (`packages/contracts/browserExtensionLaunch.ts`).
 3. The viewer page is the workspace build (`EVB_BROWSER_EXTENSION_BUILD=1` in
-   `nuxt.config.ts`). `app/platform/browser-api/openBrowserExtensionDocument.ts`
-   fetches the document with the site's cookies, checks its signature from the
-   response's first bytes, streams the rest into the document store as it
-   downloads, a bounded batch at a time, and opens it as a dropped file would
-   be. A download that fails part way leaves no document. The `file` parameter stays readable in
-   the address bar, so it shows where the document came from and a bookmark
-   opens it again. The page's history entry keeps the stored document, so a
-   reload shows it again without fetching it; a window the workspace opens
-   leaves the parameter out.
-4. When the response is not a PDF or DjVu document, or cannot be fetched, the
-   viewer asks the service worker to let Chrome open that URL in the tab.
+   `nuxt.config.ts`). While downloading, the startup tab shows the file's name,
+   transfer progress and ETA (when an identity-encoded `Content-Length` is
+   available), with **Open in Chrome** and **Cancel** actions.
+   `app/platform/browser-api/openBrowserExtensionDocument.ts` fetches the document
+   with the site's cookies, checks its signature from the response's first
+   bytes, streams the rest into the document store as it downloads, a bounded
+   batch at a time, and opens it once stored. A cancelled or failed download
+   leaves no stored document. The `file` parameter stays readable in the address
+   bar, so it shows where the document came from and a bookmark opens it again.
+   Once the document opens, the page's history entry remembers the stored copy
+   so a reload shows it again without fetching it; a window opened from the
+   workspace drops the `file` parameter.
+4. When the response is not a PDF or DjVu document, cannot be fetched, or the
+   user clicks **Open in Chrome**, the viewer asks the service worker to let
+   Chrome open that URL in the tab. One-time, single-use, or referer-restricted
+   download links cannot be refetched after Chrome's redirect discards the first
+   response.
 
 Local files never reach the network rules: the service worker sends a `file:`
 navigation to the viewer page when the user allowed file access.
