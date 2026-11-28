@@ -144,6 +144,7 @@
                                 <UIcon
                                     v-if="label.active"
                                     name="i-ph-circle-notch"
+                                    mode="svg"
                                     class="scan-thumbnail-active is-spinning"
                                     data-page-active="true"
                                     :aria-label="label.activeLabel"
@@ -151,6 +152,7 @@
                                 <UIcon
                                     v-else-if="label.processed"
                                     name="i-ph-check-circle"
+                                    mode="svg"
                                     class="scan-thumbnail-processed"
                                     :aria-label="t('scanCleanup.pages.processed')"
                                 />
@@ -171,6 +173,7 @@
                                     >
                                         <UIcon
                                             name="i-ph-warning"
+                                            mode="svg"
                                             aria-hidden="true"
                                         />
                                     </button>
@@ -185,6 +188,7 @@
                         >
                             <UIcon
                                 name="i-ph-circle-notch"
+                                mode="svg"
                                 class="is-spinning"
                                 aria-hidden="true"
                             />

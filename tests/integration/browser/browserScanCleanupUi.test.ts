@@ -1289,6 +1289,17 @@ describe('browser Scan Cleanup workspace', () => {
     it(
         'keeps the preview viewport status caption horizontally anchored across live sub-page stage changes',
         async () => {
+            interface IViewportCaptionSample {
+                stage: string;
+                label: string;
+                hasNotice: boolean;
+                fontsStatus: string;
+                spinnerCenterX: number | null;
+                stageLeft: number | null;
+                elapsedLeft: number | null;
+                noticeLeft: number | null;
+                noticeRight: number | null;
+            }
             const sampleViewport = async (viewport: {width: number; height: number}) => {
                 const context = await lifecycle.browser.newContext({
                     viewport: {
@@ -1305,17 +1316,7 @@ describe('browser Scan Cleanup workspace', () => {
                         await page.setViewportSize(viewport);
                     }
                     await page.evaluate(() => {
-                        type TSample = {
-                            stage: string;
-                            label: string;
-                            hasNotice: boolean;
-                            spinnerCenterX: number | null;
-                            stageLeft: number | null;
-                            elapsedLeft: number | null;
-                            noticeLeft: number | null;
-                            noticeRight: number | null;
-                        };
-                        const samples: TSample[] = [];
+                        const samples: IViewportCaptionSample[] = [];
                         let lastKey = '';
                         const record = () => {
                             const caption = document.querySelector<HTMLElement>('.preview-viewport-caption.is-cleaning');
@@ -1338,7 +1339,28 @@ describe('browser Scan Cleanup workspace', () => {
                             }
                             const elapsedRect = elapsedEl ? elapsedEl.getBoundingClientRect() : null;
                             const noticeRect = noticeEl ? noticeEl.getBoundingClientRect() : null;
-                            const key = `${stage}|${label}|${String(Boolean(noticeRect))}|${elapsedEl?.textContent?.trim() ?? ''}`;
+                            const hasNotice = Boolean(noticeRect && noticeRect.width > 0);
+                            const fontsStatus = document.fonts?.status ?? 'unknown';
+                            // Rotating the spinner changes its AABB width by ~2.9 px,
+                            // while its center stays fixed when the caption is anchored.
+                            const spinnerCenterX = (spinnerRect.left + spinnerRect.right) / 2;
+                            const stageLeft = stageRect.left;
+                            const elapsedLeft = elapsedRect && elapsedRect.width > 0 ? elapsedRect.left : null;
+                            const noticeLeft = hasNotice && noticeRect ? noticeRect.left : null;
+                            const noticeRight = hasNotice && noticeRect ? noticeRect.right : null;
+                            const fmt = (value: number | null) => (value === null ? '' : value.toFixed(2));
+                            const key = [
+                                stage,
+                                label,
+                                String(hasNotice),
+                                elapsedEl?.textContent?.trim() ?? '',
+                                fontsStatus,
+                                fmt(spinnerCenterX),
+                                fmt(stageLeft),
+                                fmt(elapsedLeft),
+                                fmt(noticeLeft),
+                                fmt(noticeRight),
+                            ].join('|');
                             if (key === lastKey) {
                                 return;
                             }
@@ -1346,27 +1368,34 @@ describe('browser Scan Cleanup workspace', () => {
                             samples.push({
                                 stage,
                                 label,
-                                hasNotice: Boolean(noticeRect && noticeRect.width > 0),
-                                // Rotating the spinner changes its AABB width by ~2.9 px,
-                                // while its center stays fixed when the caption is anchored.
-                                spinnerCenterX: (spinnerRect.left + spinnerRect.right) / 2,
-                                stageLeft: stageRect.left,
-                                elapsedLeft: elapsedRect && elapsedRect.width > 0 ? elapsedRect.left : null,
-                                noticeLeft: noticeRect && noticeRect.width > 0 ? noticeRect.left : null,
-                                noticeRight: noticeRect && noticeRect.width > 0 ? noticeRect.right : null,
+                                hasNotice,
+                                fontsStatus,
+                                spinnerCenterX,
+                                stageLeft,
+                                elapsedLeft,
+                                noticeLeft,
+                                noticeRight,
                             });
                         };
-                        const observer = new MutationObserver(record);
-                        observer.observe(document.body, {
-                            subtree: true,
-                            childList: true,
-                            characterData: true,
-                            attributes: true,
-                            attributeFilter: ['class', 'data-processing-stage', 'data-canvas-notice'],
-                        });
+                        // Sample every painted animation frame while cleanup runs so layout
+                        // shifts or font reloads between stage text updates are still caught.
+                        let stopped = false;
+                        let frame = 0;
+                        const tick = () => {
+                            if (stopped) {
+                                return;
+                            }
+                            record();
+                            frame = requestAnimationFrame(tick);
+                        };
+                        frame = requestAnimationFrame(tick);
                         Reflect.set(window, '__viewportCaptionSamples', samples);
-                        Reflect.set(window, '__viewportCaptionObserver', observer);
-                        record();
+                        Reflect.set(window, '__viewportCaptionStop', async () => {
+                            await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+                            stopped = true;
+                            cancelAnimationFrame(frame);
+                            frame = 0;
+                        });
                     });
 
                     const tabCount = await page.locator('.tab[data-tab-id]').count();
@@ -1376,19 +1405,10 @@ describe('browser Scan Cleanup workspace', () => {
                     await expect.poll(() => page.locator('.tab[data-tab-id]').count(), {timeout: 90_000}).toBe(tabCount + 1);
                     await settleActiveOpen(page);
 
-                    const samples = await page.evaluate(() => {
-                        const observer = Reflect.get(window, '__viewportCaptionObserver') as MutationObserver | undefined;
-                        observer?.disconnect();
-                        return (Reflect.get(window, '__viewportCaptionSamples') ?? []) as Array<{
-                            stage: string;
-                            label: string;
-                            hasNotice: boolean;
-                            spinnerCenterX: number | null;
-                            stageLeft: number | null;
-                            elapsedLeft: number | null;
-                            noticeLeft: number | null;
-                            noticeRight: number | null;
-                        }>;
+                    const samples = await page.evaluate(async () => {
+                        const stop = Reflect.get(window, '__viewportCaptionStop') as (() => Promise<void>) | undefined;
+                        await stop?.();
+                        return (Reflect.get(window, '__viewportCaptionSamples') ?? []) as IViewportCaptionSample[];
                     });
                     expect(problems).toEqual([]);
                     return samples;
