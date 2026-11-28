@@ -516,6 +516,35 @@ describe('browser working-copy decryption', () => {
         });
         expect(browserDocumentStore.getRecentFiles()).toEqual([]);
     });
+
+    it('opens a handle-backed browser output PDF clean and adds it to Recent Files', async () => {
+        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const outputFile = new File([DECRYPTED_PDF], 'converted.pdf', {type: 'application/pdf', lastModified: 1_000});
+        const saveHandle = {
+            kind: 'file',
+            name: 'converted.pdf',
+            getFile: vi.fn(async () => outputFile),
+            isSameEntry: vi.fn(async () => false),
+            createWritable: vi.fn(),
+        } as unknown as FileSystemFileHandle;
+        const outputPath = await browserDocumentStore.createStoredDocument('converted.pdf', DECRYPTED_PDF, {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'durable',
+            saveHandle,
+            storageMode: 'handle',
+        });
+
+        const result = await openDocumentPaths([outputPath]);
+
+        expect(result).toMatchObject({
+            kind: 'pdf',
+            originalPath: outputPath,
+        });
+        expect(result && 'isGenerated' in result ? result.isGenerated : undefined).toBeUndefined();
+        expect(browserDocumentStore.getRecentFiles().map((entry) => entry.originalPath)).toContain(outputPath);
+    });
     it('rejects decrypted output for an input revision changed while CPU work was pending', async () => {
         const {browserDocumentStore, decryptBrowserWorkingCopy} = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {

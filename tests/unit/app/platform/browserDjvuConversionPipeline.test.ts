@@ -1093,4 +1093,76 @@ describe('browserDjvuConversionPipeline', () => {
             unload.mockRestore();
         }
     });
+
+    it('persists the picked output file handle durably during conversion finalization before opening', async () => {
+        const {fileHandleStore} = await import('@app/platform/browser/browserFileHandleStore');
+        const {browserDocumentRefId} = await import('@app/platform/browser/browserDocumentRefs');
+        const persisted = new Map<string, {handle: FileSystemFileHandle; name: string}>();
+        const putSpy = vi.spyOn(fileHandleStore, 'put').mockImplementation(async (key, value) => {
+            persisted.set(key, value);
+        });
+        const getSpy = vi.spyOn(fileHandleStore, 'get').mockImplementation(async (key) => persisted.get(key));
+        const writtenChunks: Uint8Array[] = [];
+        const saveHandle = {
+            kind: 'file',
+            name: 'converted-handle.pdf',
+            getFile: async () => new File([Uint8Array.from(writtenChunks.flatMap((chunk) => [...chunk]))], 'converted-handle.pdf'),
+            createWritable: async () => ({
+                write: async (chunk: ArrayBuffer | Uint8Array) => {
+                    writtenChunks.push(chunk instanceof Uint8Array ? chunk.slice() : new Uint8Array(chunk).slice());
+                },
+                close: async () => {},
+                abort: async () => {},
+            }),
+        } as unknown as FileSystemFileHandle;
+        const outputRef = await browserDocumentStore.createStoredDocument('converted-handle.pdf', new Uint8Array(), {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'transient',
+            saveHandle,
+        });
+        const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
+            size: 1,
+            modifiedAt: 1,
+        });
+        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
+        mocks.getPageSizes.mockResolvedValueOnce([{width: 100, height: 100, dpi: 300}]);
+        mocks.buildCompactPage.mockResolvedValueOnce({
+            route: 'photo',
+            spec: {
+                kind: 'image',
+                pageSize: {widthPoints: 72, heightPoints: 72},
+                image: {fileName: 'page-1.ppm', data: new Uint8Array([1])},
+            },
+        });
+        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+
+        try {
+            const result = await runBrowserDjvuConversion(
+                requireDocumentRef('browser://documents/book.djvu'),
+                outputRef,
+                {
+                    jobId: requireJobId('djvu-handle-durable-persist'),
+                    pdfStrategy: 'compact-djvu-aware',
+                    preserveBookmarks: false,
+                },
+                [1],
+            );
+
+            expect(result).toMatchObject({success: true});
+            expect((await browserDocumentStore.requireEntry(outputRef)).retention).toBe('durable');
+            expect(persisted.get(browserDocumentRefId(outputRef))?.handle).toBe(saveHandle);
+        } finally {
+            await browserDocumentStore.remove(outputRef).catch(() => undefined);
+            putSpy.mockRestore();
+            getSpy.mockRestore();
+            stat.mockRestore();
+            mocks.buildCompactPage.mockReset();
+            mocks.combineWorker.mockReset();
+            mocks.createWorker.mockReset();
+            mocks.pageOps.mockReset();
+        }
+    });
 });

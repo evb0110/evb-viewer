@@ -1,4 +1,5 @@
 import {isAbortError} from '@contracts/isAbortError';
+import {sameWitness} from '@document-store/contentWitness';
 import type {IPendingPublish} from '@document-store/documentDirectory';
 import {SavePublicationError} from '@document-store/saveDocument';
 import type {TDocumentRef} from '@contracts/documentRef';
@@ -11,6 +12,7 @@ import {BrowserDocumentSourceChangedError} from '@app/platform/browser/browserDo
 import {browserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
 import {
     downloadDestination,
+    fileFact,
     handleDestination,
     handleKeyOf,
     resolveFileHandle,
@@ -123,9 +125,20 @@ async function saveWorkingBytesToSourceWithOutcome(
     // A picked file takes the source's place, so Recent Files and the next open find it. Without one, the
     // stored copy Recent Files reopens takes the downloaded bytes.
     if (picked && sourceRef) {
-        await browserDocumentStore
-            .replaceWithHandleBackedDocument(sourceRef, {fileSize: 0, saveHandle: picked, saveName: picked.name})
-            .catch((error: unknown) => recordRefreshFailure('handle adoption', error));
+        const previousRetention = (await browserDocumentStore.ensureEntry(sourceRef).catch(() => null))?.retention;
+        try {
+            await browserDocumentStore.setRetention(sourceRef, 'durable');
+            await browserDocumentStore.replaceWithHandleBackedDocument(sourceRef, {
+                fileSize: 0,
+                saveHandle: picked,
+                saveName: picked.name,
+            });
+        } catch (error) {
+            if (previousRetention && previousRetention !== 'durable') {
+                await browserDocumentStore.setRetention(sourceRef, previousRetention).catch(() => undefined);
+            }
+            recordRefreshFailure('handle adoption', error);
+        }
     }
     const source = sourceRef ? await browserDocumentStore.ensureEntry(sourceRef).catch(() => null) : null;
     const publishedDestination = saveAs ?? entry.doc?.state().destination ?? null;
@@ -284,6 +297,37 @@ export interface IBrowserFinalizedPublication {
     signal: AbortSignal;
 }
 
+function isNotReadableError(error: unknown) {
+    if (!(error instanceof Error)) {
+        return isRecord(error) && (error.name === 'NotReadableError' || error.code === 'NotReadableError');
+    }
+    return (
+        error.name === 'NotReadableError' || Reflect.get(error, 'code') === 'NotReadableError' || error.message.includes('NotReadableError')
+    );
+}
+
+async function ensureReadableBlobForSameHandleOverwrite(
+    blob: Blob,
+    handle: FileSystemFileHandle,
+    expectedWitness: string | null,
+    sourceRef: string,
+): Promise<Blob> {
+    try {
+        await blob.slice(0, Math.min(1, blob.size)).arrayBuffer();
+        return blob;
+    } catch (error) {
+        if (!isNotReadableError(error)) {
+            throw error;
+        }
+        const refreshed = await handle.getFile();
+        const witness = expectedWitness ?? (blob instanceof File ? fileFact(blob) : null);
+        if (!witness || !sameWitness(fileFact(refreshed), witness)) {
+            throw new BrowserDocumentSourceChangedError(sourceRef);
+        }
+        return refreshed;
+    }
+}
+
 /**
  * Save As: publishes the working copy, or the staged output that is its next state, to a picked file or a
  * download, and returns the saved file's ref. The shell opens a new working copy of that file and closes
@@ -338,7 +382,26 @@ export async function savePdfAsFromWorkingCopy(
     // concurrent foreign `stageAppend` can pass the pre-publish check, while an edit+undo back to the same
     // immutable store revision still publishes the already-checked bytes.
     const workingCopyRevision = staged || appendedContent ? null : await browserDocumentStore.readableRevision(workingCopyPath, expected);
-    const input = staged ? staged.bytes : (appendedContent ?? workingCopyRevision!.blob);
+    const workingEntry = workingCopyRevision ? await browserDocumentStore.requireEntry(workingCopyPath) : null;
+    const workingDestinationKey =
+        workingEntry && !workingEntry.doc?.state().current ? handleKeyOf(workingEntry.doc?.state().destination ?? null) : null;
+    const backingHandle =
+        workingEntry && !workingEntry.doc?.state().current
+            ? (workingEntry.saveHandle ?? (workingDestinationKey === null ? null : await resolveFileHandle(workingDestinationKey)))
+            : null;
+    const overwritesBackingHandle = Boolean(
+        saveResult.handle &&
+        backingHandle &&
+        (saveResult.handle === backingHandle || (await saveResult.handle.isSameEntry?.(backingHandle).catch(() => false))),
+    );
+    let input: Uint8Array | Blob = staged ? staged.bytes : (appendedContent ?? workingCopyRevision!.blob);
+    const expectedSameHandleWitness =
+        overwritesBackingHandle && saveResult.handle && input instanceof Blob
+            ? (workingEntry?.doc?.state().baseline ?? (input instanceof File ? fileFact(input) : null))
+            : null;
+    if (overwritesBackingHandle && saveResult.handle && input instanceof Blob) {
+        input = await ensureReadableBlobForSameHandleOverwrite(input, saveResult.handle, expectedSameHandleWitness, previousSourceRef);
+    }
     const publishRevisionToken = workingCopyRevision ? workingCopyRevision.token : expected.token;
     const publishRevisionCheckOptions = workingCopyRevision
         ? {allowStagedBase: false, expectedInstance: workingCopyRevision.instance}
@@ -370,24 +433,54 @@ export async function savePdfAsFromWorkingCopy(
             (await isEligibleForSaveAsOptimization(source))
                 ? await finishBrowserPdfCandidate(source, {fileName})
                 : null;
-        // Unchanged bytes keep the streaming path, even after an admitted check.
-        published = candidate ?? published;
+        // Unchanged bytes keep the streaming path unless writing back to the same OS file handle,
+        // where opening a writable stream invalidates the handle's pre-write File snapshot.
+        published = candidate ?? (overwritesBackingHandle && source ? source : published);
     }
     signal?.throwIfAborted();
     // The picker and the checks above take time; an edit made meanwhile is not in this frontier.
-    if (saveResult.handle) {
-        // The picked file may be one another document saves to; its write waits for that Save's check and hash. An
-        // edit that lands while it waits is not in this frontier either.
-        const {handle} = saveResult;
-        const bytes = published;
-        await runBrowserPublishLock(async () => {
+    let stagedSelfCopyRef: TDocumentRef | null = null;
+    try {
+        if (saveResult.handle) {
+            // Oversized unmodified self-overwrites still hold the target OS file's Blob; stage it into a
+            // transient store copy before opening createWritable() on that same OS file.
+            if (overwritesBackingHandle && published instanceof Blob) {
+                stagedSelfCopyRef = await browserDocumentStore.createStoredDocument(fileName, published, {
+                    mimeType: 'application/pdf',
+                    saveKind: 'pdf',
+                    kind: 'output',
+                    retention: 'transient',
+                });
+                signal?.throwIfAborted();
+                published = await browserDocumentStore.readableBlob(stagedSelfCopyRef);
+            }
+            // The picked file may be one another document saves to; its write waits for that Save's check and hash. An
+            // edit that lands while it waits is not in this frontier either.
+            const {handle} = saveResult;
+            const bytes = published;
+            await runBrowserPublishLock(async () => {
+                await browserDocumentStore.assertDocumentRevisionCurrent(
+                    workingCopyPath,
+                    publishRevisionToken,
+                    publishRevisionCheckOptions,
+                );
+                if (overwritesBackingHandle) {
+                    const currentWitness = fileFact(await handle.getFile());
+                    if (!expectedSameHandleWitness || !sameWitness(currentWitness, expectedSameHandleWitness)) {
+                        throw new BrowserDocumentSourceChangedError(previousSourceRef);
+                    }
+                }
+                await writeBytesToHandle(handle, bytes, signal);
+            }, signal);
+        } else {
             await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
-            await writeBytesToHandle(handle, bytes, signal);
-        }, signal);
-    } else {
-        await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
-        // No handle means no save picker: the file goes out as a download.
-        downloadBrowserBytes(published, fileName, 'application/pdf', signal);
+            // No handle means no save picker: the file goes out as a download.
+            downloadBrowserBytes(published, fileName, 'application/pdf', signal);
+        }
+    } finally {
+        if (stagedSelfCopyRef) {
+            await browserDocumentStore.remove(stagedSelfCopyRef).catch(() => undefined);
+        }
     }
     // The file is published. A picked file is opened through its handle; a downloaded one keeps a stored copy
     // for Recent Files.

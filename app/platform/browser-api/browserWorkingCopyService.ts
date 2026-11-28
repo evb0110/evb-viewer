@@ -222,7 +222,9 @@ export async function openDocumentPaths(
     if (normalizedPaths.length === 1 && isPdfFileName(firstFileName)) {
         const sourcePath = firstPath;
         const sourceEntry = await browserDocumentStore.ensureEntry(sourcePath).catch(() => null);
-        const isGenerated = sourceEntry?.kind === 'output';
+        // An output already written to a user-picked file handle is durable on disk and opens clean,
+        // whereas a transient in-memory/OPFS output (e.g. Scan Cleanup) still needs Save As.
+        const isGenerated = sourceEntry?.kind === 'output' && !sourceEntry.saveHandle;
         // A picked file opens with its present bytes: the working copy's baseline is their witness.
         const workingPath = await browserDocumentStore.cloneAsWorkingCopy(sourcePath);
         let published = false;

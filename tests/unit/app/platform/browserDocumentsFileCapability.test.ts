@@ -3185,6 +3185,336 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
         expect(savedAsBytes).not.toBeNull();
         expect(savedAsBytes!.byteLength).toBeGreaterThan(physical.byteLength);
     });
+
+    it('saves an unmodified handle-backed PDF over the same file with Save As even when the picker or writable invalidates earlier File snapshots', async () => {
+        qpdfRun.mockImplementation(async (command) => ({
+            exitCode: 0,
+            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
+            stderr: '',
+            output: null,
+        }));
+        let physical = await createPdfBytes([300, 400]);
+        let generation = 0;
+        let fileModifiedAt = 1_000;
+        let closeCount = 0;
+        const makeInvalidatingFile = (bytes: Uint8Array, snapshotGeneration: number) => {
+            const file = new File([bytes.slice()], 'same-target.pdf', {
+                type: 'application/pdf',
+                lastModified: fileModifiedAt,
+            });
+            const assertReadable = () => {
+                if (snapshotGeneration !== generation) {
+                    throw new DOMException(
+                        'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+                        'NotReadableError',
+                    );
+                }
+            };
+            const originalArrayBuffer = file.arrayBuffer.bind(file);
+            const originalSlice = file.slice.bind(file);
+            Object.defineProperties(file, {
+                arrayBuffer: {
+                    value: async () => {
+                        assertReadable();
+                        return originalArrayBuffer();
+                    },
+                },
+                slice: {
+                    value: (...args: Parameters<Blob['slice']>) => {
+                        assertReadable();
+                        return originalSlice(...args);
+                    },
+                },
+            });
+            return file;
+        };
+        const makeHandle = () =>
+            createFileSystemFileHandle({
+                name: 'same-target.pdf',
+                isSameEntry: async (other) => other.name === 'same-target.pdf',
+                getFile: async () => makeInvalidatingFile(physical, generation),
+                createWritable: async () => {
+                    generation += 1;
+                    let pending: Uint8Array<ArrayBuffer> | null = null;
+                    return createFileSystemWritableFileStream({
+                        write: async (chunk) => {
+                            pending = new Uint8Array(await writtenChunkBytes(chunk));
+                        },
+                        close: async () => {
+                            if (pending) {
+                                physical = pending;
+                            }
+                            fileModifiedAt += 1_000;
+                            closeCount += 1;
+                        },
+                    });
+                },
+            });
+        const openHandle = makeHandle();
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            windowOverrides: {
+                showSaveFilePicker: vi.fn(async () => {
+                    generation += 1;
+                    return makeHandle();
+                }),
+            },
+        });
+        const source = await store.registerFile(await openHandle.getFile(), {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: openHandle,
+        });
+        const working = await store.cloneAsWorkingCopy(source);
+        const expectedBytes = physical.slice();
+
+        const savedRef = await capability.savePdfAs(working, undefined, await getRevisionOptions(store, working));
+
+        expect(savedRef).not.toBeNull();
+        expect(closeCount).toBe(1);
+        expect(physical).toEqual(expectedBytes);
+        await expect(store.read(savedRef!)).resolves.toEqual(expectedBytes);
+    });
+
+    it('refuses same-file Save As when an external process replaces the underlying file before refresh', async () => {
+        qpdfRun.mockImplementation(async (command) => ({
+            exitCode: 0,
+            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
+            stderr: '',
+            output: null,
+        }));
+        let physical = await createPdfBytes([300, 400]);
+        let fileModifiedAt = 1_000;
+        let generation = 0;
+        const createWritable = vi.fn();
+        const makeInvalidatingFile = (bytes: Uint8Array, snapshotGeneration: number) => {
+            const file = new File([bytes.slice()], 'replaced-elsewhere.pdf', {
+                type: 'application/pdf',
+                lastModified: fileModifiedAt,
+            });
+            const assertReadable = () => {
+                if (snapshotGeneration !== generation) {
+                    throw new DOMException(
+                        'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+                        'NotReadableError',
+                    );
+                }
+            };
+            const originalArrayBuffer = file.arrayBuffer.bind(file);
+            const originalSlice = file.slice.bind(file);
+            Object.defineProperties(file, {
+                arrayBuffer: {
+                    value: async () => {
+                        assertReadable();
+                        return originalArrayBuffer();
+                    },
+                },
+                slice: {
+                    value: (...args: Parameters<Blob['slice']>) => {
+                        assertReadable();
+                        return originalSlice(...args);
+                    },
+                },
+            });
+            return file;
+        };
+        const makeHandle = () =>
+            createFileSystemFileHandle({
+                name: 'replaced-elsewhere.pdf',
+                isSameEntry: async (other) => other.name === 'replaced-elsewhere.pdf',
+                getFile: async () => makeInvalidatingFile(physical, generation),
+                createWritable,
+            });
+        const openHandle = makeHandle();
+        const externalReplacement = await createPdfBytes([500, 700]);
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            windowOverrides: {
+                showSaveFilePicker: vi.fn(async () => {
+                    // Another program replaced PDF A with PDF B on disk while the Save As picker was open.
+                    physical = externalReplacement;
+                    fileModifiedAt = 2_000;
+                    generation += 1;
+                    return makeHandle();
+                }),
+            },
+        });
+        const source = await store.registerFile(await openHandle.getFile(), {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: openHandle,
+        });
+        const working = await store.cloneAsWorkingCopy(source);
+
+        await expect(capability.savePdfAs(working, undefined, await getRevisionOptions(store, working))).rejects.toMatchObject({
+            name: 'BrowserDocumentSourceChangedError',
+        });
+        expect(createWritable).not.toHaveBeenCalled();
+    });
+
+    it('refuses same-file Save As when another save updates the target file while waiting for the publication lock', async () => {
+        qpdfRun.mockImplementation(async (command) => ({
+            exitCode: 0,
+            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
+            stderr: '',
+            output: null,
+        }));
+        let physical = await createPdfBytes([300, 400]);
+        let fileModifiedAt = 1_000;
+        const createWritable = vi.fn();
+        const makeHandle = () =>
+            createFileSystemFileHandle({
+                name: 'lock-raced.pdf',
+                isSameEntry: async (other) => other.name === 'lock-raced.pdf',
+                getFile: async () => new File([physical], 'lock-raced.pdf', {type: 'application/pdf', lastModified: fileModifiedAt}),
+                createWritable,
+            });
+        const openHandle = makeHandle();
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            windowOverrides: {
+                showSaveFilePicker: vi.fn(async () => makeHandle()),
+            },
+        });
+        const source = await store.registerFile(await openHandle.getFile(), {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: openHandle,
+        });
+        const working = await store.cloneAsWorkingCopy(source);
+        const locks = new FakeLockManager();
+        const requested = Promise.withResolvers<undefined>();
+        const request = locks.request.bind(locks);
+        locks.request = (async (name: string, ...rest: [never, never]) => {
+            if (name === 'evb-viewer:browser-publish') {
+                requested.resolve(undefined);
+            }
+            return request(name, ...rest);
+        }) as typeof locks.request;
+        vi.stubGlobal('navigator', {locks});
+        locks.holdElsewhere('evb-viewer:browser-publish');
+
+        const saveAs = capability.savePdfAs(working, undefined, await getRevisionOptions(store, working));
+        await Promise.race([requested.promise, saveAs]);
+        // Another tab finishes saving newer bytes to the same file before releasing the publication lock.
+        physical = await createPdfBytes([500, 700]);
+        fileModifiedAt = 2_000;
+        locks.releaseElsewhere('evb-viewer:browser-publish');
+
+        await expect(saveAs).rejects.toMatchObject({
+            name: 'BrowserDocumentSourceChangedError',
+        });
+        expect(createWritable).not.toHaveBeenCalled();
+    });
+
+    it('stages an oversized unmodified handle-backed PDF before Save As overwrites the same file and removes the transient copy', async () => {
+        const baseBytes = await createPdfBytes([300, 400]);
+        let generation = 0;
+        let writtenBytes: Uint8Array | null = null;
+        let streamedBlob = false;
+        const makeOversizedInvalidatingFile = (snapshotGeneration: number) => {
+            const view = aboveQpdfInputLimit(new Blob([baseBytes], {type: 'application/pdf'}));
+            const file = new File([baseBytes], 'oversized-same.pdf', {
+                type: 'application/pdf',
+                lastModified: 1_000,
+            });
+            const assertReadable = () => {
+                if (snapshotGeneration !== generation) {
+                    throw new DOMException(
+                        'The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.',
+                        'NotReadableError',
+                    );
+                }
+            };
+            const originalStream = file.stream.bind(file);
+            Object.defineProperties(file, {
+                size: {configurable: true, value: view.size},
+                slice: {
+                    value: (...args: Parameters<Blob['slice']>) => {
+                        assertReadable();
+                        return view.slice(...args);
+                    },
+                },
+                stream: {
+                    value: () => {
+                        assertReadable();
+                        return originalStream();
+                    },
+                },
+                arrayBuffer: {
+                    value: async () => {
+                        assertReadable();
+                        return view.arrayBuffer();
+                    },
+                },
+            });
+            return file;
+        };
+        const makeHandle = () =>
+            createFileSystemFileHandle({
+                name: 'oversized-same.pdf',
+                isSameEntry: async (other) => other.name === 'oversized-same.pdf',
+                getFile: async () => makeOversizedInvalidatingFile(generation),
+                createWritable: async () => {
+                    generation += 1;
+                    return createFileSystemWritableFileStream({
+                        write: async (chunk) => {
+                            streamedBlob = chunk instanceof Blob;
+                            writtenBytes = await writtenChunkBytes(chunk);
+                        },
+                    });
+                },
+            });
+        const openHandle = makeHandle();
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            windowOverrides: {
+                showSaveFilePicker: vi.fn(async () => {
+                    generation += 1;
+                    return makeHandle();
+                }),
+            },
+        });
+        const source = await store.registerFile(await openHandle.getFile(), {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: openHandle,
+        });
+        const working = await store.cloneAsWorkingCopy(source);
+
+        const savedRef = await capability.savePdfAs(working, undefined, await getRevisionOptions(store, working));
+
+        expect(savedRef).not.toBeNull();
+        expect(streamedBlob).toBe(true);
+        expect(writtenBytes).toEqual(baseBytes);
+        expect(store.openEntries().filter((entry) => entry.kind === 'output' && entry.retention === 'transient')).toEqual([]);
+    });
+
+    it('promotes a transient output source to durable when Save adopts a picked file handle', async () => {
+        let writtenBytes: Uint8Array<ArrayBuffer> | null = null;
+        const pickedHandle = createFileSystemFileHandle({
+            name: 'adopted-output.pdf',
+            getFile: async () => new File([writtenBytes ?? new Uint8Array()], 'adopted-output.pdf', {type: 'application/pdf'}),
+            createWritable: async () =>
+                createFileSystemWritableFileStream({
+                    write: async (chunk) => {
+                        writtenBytes = new Uint8Array(await writtenChunkBytes(chunk));
+                    },
+                }),
+        });
+        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            windowOverrides: {
+                showSaveFilePicker: vi.fn(async () => pickedHandle),
+            },
+        });
+        const pdfBytes = await createPdfBytes([200, 200]);
+        const outputSource = await store.createStoredDocument('scan-cleaned.pdf', pdfBytes, {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'transient',
+        });
+        const working = await store.cloneAsWorkingCopy(outputSource);
+
+        const result = await capability.saveFileStructured(working, await getRevisionOptions(store, working));
+
+        expect(result.ok).toBe(true);
+        expect(writtenBytes).toEqual(pdfBytes);
+        expect((await store.requireEntry(outputSource)).retention).toBe('durable');
+        expect(store.getRecentFiles().map((entry) => entry.originalPath)).toContain(outputSource);
+    });
 });
 
 it.each(['save', 'save-as'] as const)(
