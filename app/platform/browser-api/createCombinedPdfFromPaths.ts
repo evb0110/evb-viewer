@@ -7,7 +7,7 @@ import {
     cloneCombineWorkerInput,
     runBrowserPdfCombineWorkerRequest,
 } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {browserDjvuCapability} from '@app/platform/browser-api/browserDjvuCapability';
 import {runBrowserDjvuConversion} from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import {emitBrowserOpenDocumentDirectBatchProgress} from '@app/platform/browser-api/documentsMenuCapability';

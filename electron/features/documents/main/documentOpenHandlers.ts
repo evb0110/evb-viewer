@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import {stat} from 'fs/promises';
 import {basename, isAbsolute} from 'path';
 import type {ICreatePdfFromInputPathsProgress} from '@electron/image/pdfConversion';
-import {PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@electron/image/pdfCombineShared';
+import {PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@pdf-core/documentOpenFileTypes';
 import {allowOpenPath, logRejectedOpenPath, requireOpenPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getRecentFiles} from '@electron/recentFiles';
 import {te} from '@electron/te';

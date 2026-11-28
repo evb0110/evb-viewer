@@ -986,7 +986,6 @@ export class AssistantChatPersistence {
         );
     }
 
-    // fallow-ignore-next-line unused-class-member
     recordSessionSnapshot(key: string, session: IPersistedAssistantChatSession): void {
         const record = createSnapshotRecord(key, session);
         this.setPendingSnapshot(key, () => record, false);
@@ -1003,7 +1002,6 @@ export class AssistantChatPersistence {
         this.setPendingSnapshot(key, () => record, true);
     }
 
-    // fallow-ignore-next-line unused-class-member
     archiveSession(key: string, reason: string): void {
         this.enqueueAfterSnapshots(key, async () => {
             if (reason === 'reset') {
@@ -1039,7 +1037,6 @@ export class AssistantChatPersistence {
         return this.flushUntilIdle();
     }
 
-    // fallow-ignore-next-line unused-class-member
     flush(): Promise<unknown[]> {
         return this.flushUntilIdle();
     }

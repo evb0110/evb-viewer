@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IDocumentsBatchProgress} from '@contracts/electronApiDocuments';
-import {combinePdfFiles} from '@app/services/pdf/combinePdfFiles';
+import {combinePdfFiles} from '@app/modules/combine/combinePdfFiles';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {SerializableError} from '@contracts/serializableError';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';

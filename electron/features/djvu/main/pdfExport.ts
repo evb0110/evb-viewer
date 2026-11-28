@@ -24,7 +24,7 @@ import {
     type ExpectedOutcomeCode,
     type FailureReceipt,
 } from '@contracts/diagnostics/failureReceipt';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
+import {DJVU_PLATFORM_FEATURE, type IDjvuEventMap} from '@contracts/djvuPlatformFeature';
 import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
 import {cancelConversion, convertDjvuToPdfFile, withDjvuNativeResourceLease} from '@electron/features/djvu/main/ddjvuConversion';
 import {buildCompactDjvuAwarePdfFromDjvu} from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
@@ -44,14 +44,14 @@ import {
 import {isPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
 import {createLogger} from '@electron/utils/createLogger';
 import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import {safeSendToWindow} from '@electron/features/djvu/main/safeSendToWindow';
+import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
 import {embedBookmarksIntoPdfFile} from '@electron/features/djvu/main/embedBookmarksIntoPdfFile';
 import {consumeAllowedDjvuWritePath} from '@electron/features/djvu/main/exportPaths';
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {getWorkerTaskFailureReceipt} from '@electron/utils/workerTask';
-import {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {getErrorMessage} from '@electron/utils/error';
 import {abortErrorFromSignal, createAbortError} from '@electron/utils/abort';
 import {optimizeGeneratedPdfForInteraction} from '@electron/features/documents/public/pdfSaveAsOptimization';
@@ -70,6 +70,11 @@ import {requireEpochMs} from '@contracts/timestamps';
 import {writeFileHandleFully} from '@electron/file-access/writeFileHandleFully';
 
 const logger = createLogger('djvu-pdfExport');
+
+function logDjvuEventSendFailure(channel: string) {
+    return (error: unknown) => logger.debug(`Failed to send IPC message "${channel}": ${String(error)}`);
+}
+
 interface IDjvuOperationContext extends IPlatformMainSenderContext<WebContents> {}
 const activeNativeJobCancels = new Map<TJobId, (reason: string) => boolean>();
 const activeDjvuJobSettled = new Map<TJobId, Promise<void>>();
@@ -484,7 +489,12 @@ const djvuJobs = createMainJobRegistry<IDjvuProgress, TDjvuPublicJobResult, TDjv
         intervalMs: djvuProgressReplay.intervalMs,
         getEventKey: djvuProgressReplay.key,
         send: (sender, _channel, progress) => {
-            safeSendToWindow(BrowserWindow.fromWebContents(sender), DJVU_PLATFORM_FEATURE.eventChannels.onProgress, progress);
+            sendPlatformEvent<IDjvuEventMap, typeof DJVU_PLATFORM_FEATURE.eventChannels.onProgress>(
+                BrowserWindow.fromWebContents(sender),
+                DJVU_PLATFORM_FEATURE.eventChannels.onProgress,
+                progress,
+                logDjvuEventSendFailure(DJVU_PLATFORM_FEATURE.eventChannels.onProgress),
+            );
         },
     },
     toError: (cause, kind) => {
@@ -1238,10 +1248,15 @@ export function startDurableDjvuConvertJob(
             if (value.success && value.pdfPath) {
                 allowOpenPath(value.pdfPath, context.sender);
             }
-            safeSendToWindow(BrowserWindow.fromWebContents(context.sender), DJVU_PLATFORM_FEATURE.eventChannels.onConvertComplete, {
-                ...value,
-                ...(options.requestId === undefined ? {} : {requestId: options.requestId}),
-            });
+            sendPlatformEvent<IDjvuEventMap, typeof DJVU_PLATFORM_FEATURE.eventChannels.onConvertComplete>(
+                BrowserWindow.fromWebContents(context.sender),
+                DJVU_PLATFORM_FEATURE.eventChannels.onConvertComplete,
+                {
+                    ...value,
+                    ...(options.requestId === undefined ? {} : {requestId: options.requestId}),
+                },
+                logDjvuEventSendFailure(DJVU_PLATFORM_FEATURE.eventChannels.onConvertComplete),
+            );
         },
         (error: unknown) => {
             logger.warn(`[${handle.jobId}] DjVu conversion result was not delivered: ${getErrorMessage(error)}`);
@@ -1280,10 +1295,15 @@ export function startDurableDjvuOpenJob(
             if (value.success && snapshot?.progress.documentRef) {
                 adoptDjvuViewingPath(context, snapshot.progress.documentRef, value.source ?? null);
             }
-            safeSendToWindow(BrowserWindow.fromWebContents(context.sender), DJVU_PLATFORM_FEATURE.eventChannels.onOpenComplete, {
-                ...value,
-                requestId,
-            });
+            sendPlatformEvent<IDjvuEventMap, typeof DJVU_PLATFORM_FEATURE.eventChannels.onOpenComplete>(
+                BrowserWindow.fromWebContents(context.sender),
+                DJVU_PLATFORM_FEATURE.eventChannels.onOpenComplete,
+                {
+                    ...value,
+                    requestId,
+                },
+                logDjvuEventSendFailure(DJVU_PLATFORM_FEATURE.eventChannels.onOpenComplete),
+            );
         },
         (error: unknown) => {
             logger.warn(`[${jobId}] DjVu open result was not delivered: ${getErrorMessage(error)}`);

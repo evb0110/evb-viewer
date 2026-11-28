@@ -24,7 +24,6 @@
       "@pdf-core/*": ["./packages/pdf-core/*"],
       "@djvu-core/*": ["./packages/djvu-core/*"],
       "@ocr-core/*": ["./packages/ocr-core/*"],
-      "@agent-core/*": ["./packages/agent-core/*"],
       "@electron-worker-bundles/*": ["./packages/electron-worker-bundles/*"],
       "@electron/*": ["./electron/*"],
       "@evb/scan-cleanup": ["./packages/scan-cleanup/index.ts"],

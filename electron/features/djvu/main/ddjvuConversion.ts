@@ -16,7 +16,7 @@ import {createDjvuDiskQuotaMonitor} from '@electron/features/djvu/main/djvuArtif
 import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
 import type {TDjvuNetpbmFormat} from '@electron/features/djvu/main/djvuEngineProtocol';
 import {runPageStructureCommand} from '@electron/features/page-ops/publicNative';
-import {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {cancelNativeCommandGroup, runNativeCommand, type IRunCommandOptions} from '@electron/native-tools/runNativeCommand';
 import {resolveNativeToolPath} from '@electron/native-tools/resolveNativeToolPath';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';

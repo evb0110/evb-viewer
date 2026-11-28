@@ -42,7 +42,7 @@ import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserSc
 import type {IBrowserBatchOpenProgressOptions, ICombinedPdfDocument} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import type {TPageStructureEdit} from '@app/platform/browser/pdfPageEngine';
 import {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';

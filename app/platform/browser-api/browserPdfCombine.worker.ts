@@ -19,7 +19,7 @@ import {
 } from '@app/platform/browser-api/browserPlatformHelpers';
 import {readPdfImageCombineEngineDigest, tryCombineImageInputsWithWasm} from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {toTransferableUint8Array} from '@app/platform/browser-api/toTransferableUint8Array';
+import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
 import {readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';

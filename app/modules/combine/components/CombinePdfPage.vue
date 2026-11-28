@@ -165,7 +165,7 @@ import CombinePdfFileList from '@app/modules/combine/components/CombinePdfFileLi
 import type {ICombineFile} from '@app/modules/combine/combineFile';
 import {useCombinePdfQueue} from '@app/modules/combine/useCombinePdfQueue';
 import {useCombinePdfOperation} from '@app/modules/combine/useCombinePdfOperation';
-import {getCombinePdfCapabilities} from '@app/services/pdf/combinePdfFiles';
+import {getCombinePdfCapabilities} from '@app/modules/combine/combinePdfFiles';
 import {getDocumentKindFromPath} from '@app/utils/supportedDocumentPaths';
 import {createBrowserSafeId} from '@app/utils/browserSafe';
 

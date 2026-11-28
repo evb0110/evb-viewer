@@ -14,7 +14,3 @@ export function cloneAssistantScope(scope: IAgentAssistantChatScope): IAgentAssi
         ...(scope.commandTarget === undefined ? {} : {commandTarget: {...scope.commandTarget}}),
     };
 }
-
-export function getAgentAssistantScopeRevisionToken(scope: IAgentAssistantChatScope | null | undefined) {
-    return scope?.commandTarget?.documentRevisionToken ?? scope?.documentIdentity?.token ?? null;
-}

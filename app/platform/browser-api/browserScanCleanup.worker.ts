@@ -20,7 +20,7 @@ import {
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
-import {toTransferableUint8Array} from '@app/platform/browser-api/toTransferableUint8Array';
+import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
 
 declare const self: DedicatedWorkerGlobalScope;

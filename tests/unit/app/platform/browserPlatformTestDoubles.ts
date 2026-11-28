@@ -525,7 +525,6 @@ export class FakeIndexedDbFactory {
     private readonly databases = new Map<string, FakeDatabase>();
 
     // Required by the IDBFactory-shaped object consumed structurally by the browser document store.
-    // fallow-ignore-next-line unused-class-member
     public open(name: string, _version: number) {
         const request = new FakeOpenDbRequest();
         queueMicrotask(() => {
@@ -581,7 +580,6 @@ export class FakeLockManager {
     }
 
     // Required by the LockManager-shaped object consumed structurally by the browser lease store.
-    // fallow-ignore-next-line unused-class-member
     public async request<T>(
         name: string,
         options: {

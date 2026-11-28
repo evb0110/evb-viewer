@@ -29,7 +29,6 @@ const DJVU_PREVIEW_MAX_NETPBM_BYTES = 192 * 1024 * 1024;
 export const DJVU_PAGE_SIZE_ARRAY_MAX_PAGES = 10_000;
 
 export class DjvuPageSizeArrayLimitError extends Error {
-    // fallow-ignore-next-line unused-class-member -- callers inspect this stable limit code after Electron IPC serialization.
     public readonly code = 'too-large' as const;
 
     public constructor(

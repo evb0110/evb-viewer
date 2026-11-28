@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {removeCompletedCombineSnapshot} from '@app/services/pdf/removeCompletedCombineSnapshot';
+import {removeCompletedCombineSnapshot} from '@app/modules/combine/removeCompletedCombineSnapshot';
 
 describe('combine operation snapshots', () => {
     it('removes only the completed immutable snapshot after success', () => {

@@ -28,7 +28,7 @@ import {
     runBrowserQpdfCommand,
 } from '@app/platform/browser-api/browserQpdfEngineClient';
 import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 
 const COMPATIBILITY_WARNING = `qpdf validation is unavailable above the ${Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024))} MiB browser input limit; only browser loadability was checked.`;
 

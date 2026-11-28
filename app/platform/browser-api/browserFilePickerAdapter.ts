@@ -3,7 +3,7 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import {BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore} from '@app/platform/browserDocumentStore';
 import type {IFilePickerAcceptType} from '@app/platform/browser-api/browserFileAccepts';
 import {toBrowserOwnedArrayBuffer} from '@app/platform/browser-api/browserPlatformHelpers';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabilityTier';
 import {downloadBlob as downloadPublishedBlob} from '@app/platform/browser/browserPublication';
 import {safeGetSessionStorageItem, safeSetSessionStorageItem} from '@app/utils/browserSafe';

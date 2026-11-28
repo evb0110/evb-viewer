@@ -1,5 +1,5 @@
 import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
-import type * as TViMockOriginalModule from '@app/platform/browser-api/browserYield';
+import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -41,7 +41,7 @@ const pdfjsMock = vi.hoisted(() => ({
     loadBrowserPdfjsDocument: vi.fn(),
 }));
 vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({loadBrowserPdfjsDocument: pdfjsMock.loadBrowserPdfjsDocument}));
-vi.mock('@app/platform/browser-api/browserYield', async (importOriginal) => ({
+vi.mock('@app/utils/yieldToBrowser', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     yieldToBrowser: vi.fn(async () => {}),
 }));

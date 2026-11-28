@@ -1,4 +1,4 @@
-import type * as TViMockOriginalModule from '@app/platform/browser-api/browserYield';
+import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 import type * as TExtractBrowserSearchPageTextModule from '@app/platform/browser-api/extractBrowserSearchPageText';
 
 import {beforeEach, describe, expect, it, vi} from 'vitest';
@@ -32,7 +32,7 @@ vi.mock('@app/platform/browser-api/browserPdfjsDocumentInit', () => ({
     })),
 }));
 
-vi.mock('@app/platform/browser-api/browserYield', async (importOriginal) => ({
+vi.mock('@app/utils/yieldToBrowser', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     yieldToBrowser: mocks.yieldToBrowser,
 }));

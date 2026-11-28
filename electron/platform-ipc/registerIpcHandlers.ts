@@ -1,7 +1,7 @@
 import {ipcMain} from 'electron';
 import type {ICoreIpcHandlerOptions} from '@electron/platform-ipc/registerCoreIpcHandlers';
 import type {TLoadUpdatesModule, TLazyMainSubsystem} from '@electron/platform-ipc/featureRegistrationDescriptors';
-import {registerFeatureIpcAdapters} from '@electron/platform-ipc/featureIpcAdapters';
+import {registerFeatureIpcAdapters} from '@electron/platform-ipc/registerFeatureIpcAdapters';
 
 export {normalizeRendererLogEntry} from '@electron/platform-ipc/rendererLogBridge';
 

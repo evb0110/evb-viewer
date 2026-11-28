@@ -14,21 +14,24 @@ type TDocumentRevisionChangedPayload = TFeatureEventMap<
     typeof DOCUMENT_FILES_PLATFORM_FEATURE
 >[typeof DOCUMENTS_EVENT_CHANNELS.documentRevisionChanged];
 
+/** Sends a document revision change to every live window. */
+export function broadcastDocumentRevisionChanged(event: IDocumentRevisionChangedEvent): void {
+    for (const window of BrowserWindow.getAllWindows?.() ?? []) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+            continue;
+        }
+        try {
+            window.webContents.send(DOCUMENTS_EVENT_CHANNELS.documentRevisionChanged, event satisfies TDocumentRevisionChangedPayload);
+        } catch (error) {
+            logger.debug(`Failed to send document revision event: ${getErrorMessage(error)}`);
+        }
+    }
+}
+
 export function registerDocumentRevisionEventBridge(): void {
     if (unsubscribeRevisionBridge) {
         return;
     }
 
-    unsubscribeRevisionBridge = onDocumentRevisionChanged((event: IDocumentRevisionChangedEvent) => {
-        for (const window of BrowserWindow.getAllWindows()) {
-            if (window.isDestroyed() || window.webContents.isDestroyed()) {
-                continue;
-            }
-            try {
-                window.webContents.send(DOCUMENTS_EVENT_CHANNELS.documentRevisionChanged, event satisfies TDocumentRevisionChangedPayload);
-            } catch (error) {
-                logger.debug(`Failed to send document revision event: ${getErrorMessage(error)}`);
-            }
-        }
-    });
+    unsubscribeRevisionBridge = onDocumentRevisionChanged(broadcastDocumentRevisionChanged);
 }

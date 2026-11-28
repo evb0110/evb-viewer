@@ -10,7 +10,7 @@ import {BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS} from '@contracts/browserPdfCo
 import {isAbortError} from '@contracts/isAbortError';
 import {isNativeErrorEnvelope} from '@contracts/nativeErrors';
 import {isPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
-import {toTransferableUint8Array} from '@app/platform/browser-api/toTransferableUint8Array';
+import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {

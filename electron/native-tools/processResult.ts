@@ -1,5 +1,4 @@
 import {describeProcessExitCode} from '@electron/utils/describeProcessExitCode';
-export {createAbortError} from '@electron/utils/abort';
 
 export interface IProcessResult {
     stdout: string;

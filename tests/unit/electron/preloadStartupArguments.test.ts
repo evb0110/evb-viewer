@@ -1,11 +1,13 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import {encodeHostResourceProfileArgument} from '@electron/resources/hostResourceProfile';
 import {encodeDiagnosticsPolicyArgument} from '@electron/platform-ipc/coreContract';
-import {readDiagnosticsPolicyArgument} from '@electron/preload/readDiagnosticsPolicyArgument';
-import {readHostResourceProfileArgument} from '@electron/preload/readHostResourceProfileArgument';
-import {readHostEnvironmentArgument} from '@electron/preload/readHostEnvironmentArgument';
+import {
+    readHostEnvironmentArgument,
+    readHostResourceProfileArgument,
+    readUiScalePreferenceArgument,
+} from '@electron/preload/startupArguments';
 import {HOST_ENVIRONMENT_ARGUMENT_PREFIX} from '@contracts/hostPlatformFeature';
-import {readUiScalePreferenceArgument} from '@electron/preload/readUiScalePreferenceArgument';
 import {UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
 
 function encodeHostEnvironment(value: unknown) {
@@ -15,24 +17,29 @@ function encodeHostEnvironment(value: unknown) {
 describe('readHostResourceProfileArgument', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
+        vi.resetModules();
     });
 
-    it('decodes the profile in a sandboxed preload without Node Buffer', () => {
+    it('imports and decodes startup arguments in a sandboxed preload without Node Buffer', async () => {
         const profile = {
             logicalCpus: 8,
             totalRamBytes: 24 * 1024 ** 3,
             safeMode: false,
+            gpuStatus: {webgl: 'enabled'},
             detectedTier: 'high',
             performanceMode: 'low',
             tier: 'low',
-        } as const;
+        } satisfies IHostResourceProfileSnapshot;
         const argument = encodeHostResourceProfileArgument(profile);
         const diagnosticsArgument = encodeDiagnosticsPolicyArgument('granted');
 
+        vi.resetModules();
         vi.stubGlobal('Buffer', undefined);
 
-        expect(readHostResourceProfileArgument([argument])).toEqual(profile);
-        expect(readDiagnosticsPolicyArgument([diagnosticsArgument])).toEqual({mode: 'granted'});
+        const fresh = await import('@electron/preload/startupArguments');
+
+        expect(fresh.readHostResourceProfileArgument(['electron', argument])).toEqual(profile);
+        expect(fresh.readDiagnosticsPolicyArgument([diagnosticsArgument])).toEqual({mode: 'granted'});
     });
 
     it('rejects malformed or duplicate profile arguments', () => {

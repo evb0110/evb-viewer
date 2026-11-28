@@ -28,7 +28,7 @@ import {
 } from '@contracts/documentPersistenceFrames';
 import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
 import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import type {IBeginSerializedPdfPersistenceResult} from '@electron/features/documents/serializedPdfPersistenceContract';
+import type {IBeginSerializedPdfPersistenceResult} from '@contracts/documentPersistenceFrames';
 import {createIpcInvoker} from '@electron/preload/ipcClient';
 import assertPdfSerializedSaveOptions from '@electron/features/documents/assertPdfSerializedSaveOptions';
 import {assertAbsolutePath} from '@contracts/ipcAssertions';

@@ -1,5 +1,5 @@
 import type {IPdfPage} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
-import {yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {buildOcrTextLayerIndexText, assembleSearchablePageTextItems} from '@pdf-core';
 import type {IOcrWord} from '@contracts/shared';
 import {pdfjsTextItemIntersectsBox, mergePositionedPdfjsGlyphItems, type IPdfjsTextItem} from '@pdf-core/pdfjsTextItems';

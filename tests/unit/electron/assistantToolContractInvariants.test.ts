@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/mcpDefinitions';
+import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
 import {MCP_TOOLS, validateJsonObjectAgainstSchema, validateMcpToolArguments} from '@electron/features/agent/mcp/mcpToolDefinitions';
 import {ASSISTANT_MCP_TOOL_HANDLER_NAMES} from '@electron/features/agent/mcp/mcpServerCore';
 import {resolveAgentCommandRequestTimeoutMs} from '@electron/features/agent/workspaceBridge';

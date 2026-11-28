@@ -10,34 +10,28 @@
     "app/composables/**/*.ts",
     "app/utils/**/*.ts",
     "app/constants/**/*.ts",
-    "app/modules/*/public.ts",
+    "app/modules/**/public.ts",
     "app/modules/*/public/**/*.ts",
-    "app/modules/pdf-viewer/engine/**/*.ts",
-    "app/modules/pdf-viewer/runtime/composables/**/*.ts",
     "app/i18n/**/*.ts",
     "server/**/*.ts",
     "electron/main.ts",
     "electron/preload.ts",
-    "electron/features/documents/main/pdfConformanceWorker.ts",
-    "electron/features/documents/main/documentSaveUtilityProcess.ts",
-    "electron/features/djvu/main/pdfWorker.ts",
     "electron/features/*/public.ts",
+    "electron/features/djvu/main/djvuEngineWorker.ts",
+    "electron/features/search/pdfSearchWorker.ts",
+    "electron/features/search/pdfTextWorker.ts",
+    "electron/native-tools/pdfPageOpsWorker.ts",
     "electron/features/image-export/main/tiffCombineWorker.ts",
     "electron/features/ocr/main/ocrEngineHost.ts",
-    "electron/ocr/worker/main.ts",
-    "electron/ocr/worker/runProductionOcrQualityCase.ts",
-    "electron/features/scan-cleanup/worker/main.ts",
-    "electron/features/search/worker.ts",
-    "packages/*/index.ts",
+    "electron/features/ocr/main/ocrEngineWorker.ts",
+    "electron/features/ocr/pipeline/runProductionOcrQualityCase.ts",
+    "packages/**/index.ts",
     // The Chrome extension's service worker and open page load as their own scripts.
     "packages/chrome-extension/src/serviceWorker.ts",
     "packages/chrome-extension/src/openPage.ts",
     // The package export map exposes nested diagnostics contracts as
     // public subpath entry points, not only through the root barrel.
     "packages/contracts/diagnostics/**/*.{ts,js}",
-    // The standalone release verifier imports this runtime sidecar from
-    // Node without a TypeScript loader.
-    "packages/contracts/getErrorMessage.js",
     "scripts/**/*.{ts,mjs,cjs}",
     "tests/fixtures/ocr/*.mjs",
     "tests/setup.ts",
@@ -121,20 +115,12 @@
       "exports": ["PdfAnnotationContextMenu"]
     },
     {
-      "file": "app/modules/pdf-viewer/public/component-exports/pdfAnnotationProperties.ts",
-      "exports": ["PdfAnnotationProperties"]
-    },
-    {
       "file": "app/modules/pdf-viewer/public/component-exports/pdfPageContextMenu.ts",
       "exports": ["PdfPageContextMenu"]
     },
     {
       "file": "app/modules/pdf-viewer/public/component-exports/pdfStatusBar.ts",
       "exports": ["PdfStatusBar"]
-    },
-    {
-      "file": "app/modules/pdf-viewer/public/component-exports/pdfTextMarkupAnnotationProperties.ts",
-      "exports": ["PdfTextMarkupAnnotationProperties"]
     },
     {
       "file": "app/modules/scan-cleanup/runtime/updateScanCleanupMargins.ts",

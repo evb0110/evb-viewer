@@ -352,7 +352,6 @@ export default defineNuxtConfig({
         '@pdf-core': fileURLToPath(new URL('./packages/pdf-core', import.meta.url)),
         '@djvu-core': fileURLToPath(new URL('./packages/djvu-core', import.meta.url)),
         '@ocr-core': fileURLToPath(new URL('./packages/ocr-core', import.meta.url)),
-        '@agent-core': fileURLToPath(new URL('./packages/agent-core', import.meta.url)),
         '@i18n-core': fileURLToPath(new URL('./packages/i18n-core', import.meta.url)),
         '@i18n-app': fileURLToPath(new URL('./packages/i18n-app', import.meta.url)),
         '@releaseSelection': fileURLToPath(new URL('./packages/release-selection', import.meta.url)),

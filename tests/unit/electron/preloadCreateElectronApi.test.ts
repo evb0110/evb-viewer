@@ -364,7 +364,7 @@ describe('createElectronApi', () => {
     });
 
     it('reads one valid host resource profile argument and rejects absent or malformed inputs', async () => {
-        const {readHostResourceProfileArgument} = await import('@electron/preload/readHostResourceProfileArgument');
+        const {readHostResourceProfileArgument} = await import('@electron/preload/startupArguments');
         const resourceProfile = {
             logicalCpus: 8,
             totalRamBytes: 16 * 1024 ** 3,
@@ -395,7 +395,7 @@ describe('createElectronApi', () => {
     });
 
     it('decodes diagnostics startup policy arguments fail-closed', async () => {
-        const {readDiagnosticsPolicyArgument} = await import('@electron/preload/readDiagnosticsPolicyArgument');
+        const {readDiagnosticsPolicyArgument} = await import('@electron/preload/startupArguments');
         const validArgument = `${DIAGNOSTICS_POLICY_ARGUMENT_PREFIX}${Buffer.from(JSON.stringify({mode: 'granted'}), 'utf8').toString(
             'base64url',
         )}`;

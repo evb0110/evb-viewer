@@ -1,5 +1,5 @@
 import {tryBuildOptimizedPdfWithNativeImageCombiner} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
-import {PdfCombineCapabilityError} from '@electron/image/pdfCombineErrors';
+import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
 
 interface IBuildOptimizedPdfOptions {

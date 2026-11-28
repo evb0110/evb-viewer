@@ -7,7 +7,7 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TTranslateFn} from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
 import {SerializableError} from '@contracts/serializableError';
-import {CombinePdfError} from '@app/services/pdf/combinePdfFiles';
+import {CombinePdfError} from '@app/modules/combine/combinePdfFiles';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {CombinePdfPage} from '@app/modules/combine/public';
 import {useCombinePdfOperation} from '@app/modules/combine/useCombinePdfOperation';
@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
     } as FailureReceipt,
 }));
 
-vi.mock('@app/services/pdf/combinePdfFiles', () => ({
+vi.mock('@app/modules/combine/combinePdfFiles', () => ({
     CombinePdfError: class CombinePdfError extends Error {
         public readonly failure: FailureReceipt | undefined;
 

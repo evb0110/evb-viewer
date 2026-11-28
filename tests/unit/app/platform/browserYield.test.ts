@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {resetBrowserYieldStateForTests, yieldToBrowser} from '@app/platform/browser-api/browserYield';
+import {resetBrowserYieldStateForTests, yieldToBrowser} from '@app/utils/yieldToBrowser';
 
 class FakeMessageChannel {
     public readonly port1: {onmessage: ((event: Event) => void) | null};

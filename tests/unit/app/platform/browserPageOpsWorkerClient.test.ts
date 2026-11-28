@@ -47,7 +47,7 @@ function appearanceRequest() {
 vi.mock('@app/utils/failureReporter', () => ({captureRendererFailure: failureReporter.capture}));
 // A test can hold the browser yield that page operations take before they start.
 const browserYield = vi.hoisted(() => ({held: null as Promise<unknown> | null}));
-vi.mock('@app/platform/browser-api/browserYield', () => ({
+vi.mock('@app/utils/yieldToBrowser', () => ({
     yieldToBrowser: async () => {
         await browserYield.held;
     },

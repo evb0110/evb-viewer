@@ -4,7 +4,7 @@ import {tmpdir} from 'os';
 import {join} from 'path';
 import {PDFDocument, PDFName} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {PdfPageOpsCapabilityError} from '@electron/features/page-ops/main/pageOpsErrors';
+import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
