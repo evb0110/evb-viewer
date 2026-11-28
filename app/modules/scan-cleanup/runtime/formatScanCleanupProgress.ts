@@ -1,10 +1,12 @@
 import type {TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {SCAN_CLEANUP_SUB_PAGE_STAGES} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {TTranslateFn} from '@i18n-app';
 import {formatElapsedClock} from '@app/utils/progressFormatting';
 import {
     type IScanCleanupActivity,
     type IScanCleanupActivityCount,
     resolveScanCleanupActivity,
+    SCAN_CLEANUP_ACTIVITY_DETAILS,
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
 export const formatScanCleanupActivityCount = (count: IScanCleanupActivityCount, t: TTranslateFn) =>
@@ -31,6 +33,13 @@ export const resolveScanCleanupTimeWidestText = (t: TTranslateFn) =>
         `88:88 · ${t('scanCleanup.activity.etaSeconds', {seconds: 55})}`,
         t('scanCleanup.activity.elapsed', {time: '88:88'}),
     ].reduce((widest, candidate) => (candidate.length > widest.length ? candidate : widest));
+
+/** The widest live stage label across activity details and sub-page stages. */
+export const resolveScanCleanupStageWidestText = (t: TTranslateFn) =>
+    [
+        ...SCAN_CLEANUP_ACTIVITY_DETAILS.map((detail) => t(`scanCleanup.activity.detail.${detail}`)),
+        ...SCAN_CLEANUP_SUB_PAGE_STAGES.map((stage) => t(`scanCleanup.activity.subPageStage.${stage}`)),
+    ].reduce((widest, candidate) => (candidate.length > widest.length ? candidate : widest), '');
 
 export const formatScanCleanupActivityStatus = (activity: IScanCleanupActivity, t: TTranslateFn) => {
     const detail = t(`scanCleanup.activity.detail.${activity.detail}`);
