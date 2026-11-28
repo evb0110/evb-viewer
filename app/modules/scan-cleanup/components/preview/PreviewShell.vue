@@ -247,22 +247,33 @@
                         :data-processing-stage="liveStageStatus?.stage"
                     >
                         <template v-if="liveStageStatus !== null">
-                            <UIcon
-                                name="i-ph-circle-notch"
-                                class="preview-viewport-spinner is-spinning"
-                                aria-hidden="true"
-                            />
-                            <span class="preview-viewport-stage">{{ liveStageStatus.label }}</span>
-                            <span
-                                v-if="liveStageStatus.elapsed"
-                                class="preview-viewport-elapsed"
-                                aria-hidden="true"
-                                >{{ liveStageStatus.elapsed }}</span
-                            >
+                            <span class="preview-viewport-status">
+                                <UIcon
+                                    name="i-ph-circle-notch"
+                                    class="preview-viewport-spinner is-spinning"
+                                    aria-hidden="true"
+                                />
+                                <ScanCleanupStableWidthText
+                                    v-if="liveStageStatus.elapsed"
+                                    class="preview-viewport-elapsed-slot"
+                                    align="start"
+                                    value-class="preview-viewport-elapsed"
+                                    aria-hidden="true"
+                                    :text="liveStageStatus.elapsed"
+                                    widest="8:88:88"
+                                />
+                                <ScanCleanupStableWidthText
+                                    class="preview-viewport-stage-slot"
+                                    align="start"
+                                    value-class="preview-viewport-stage"
+                                    :text="liveStageStatus.label"
+                                    :widest="widestStageLabel"
+                                />
+                            </span>
                             <span
                                 v-if="canvasNotice"
                                 class="preview-viewport-notice"
-                                >· {{ canvasNotice }}</span
+                                >{{ canvasNotice }}</span
                             >
                         </template>
                         <template v-else-if="canvasNotice">
@@ -357,18 +368,29 @@
                         :data-processing-stage="skeletonLiveStageStatus?.stage"
                     >
                         <template v-if="skeletonLiveStageStatus !== null">
-                            <UIcon
-                                name="i-ph-circle-notch"
-                                class="preview-viewport-spinner is-spinning"
-                                aria-hidden="true"
-                            />
-                            <span class="preview-viewport-stage">{{ skeletonLiveStageStatus.label }}</span>
-                            <span
-                                v-if="skeletonLiveStageStatus.elapsed"
-                                class="preview-viewport-elapsed"
-                                aria-hidden="true"
-                                >{{ skeletonLiveStageStatus.elapsed }}</span
-                            >
+                            <span class="preview-viewport-status">
+                                <UIcon
+                                    name="i-ph-circle-notch"
+                                    class="preview-viewport-spinner is-spinning"
+                                    aria-hidden="true"
+                                />
+                                <ScanCleanupStableWidthText
+                                    v-if="skeletonLiveStageStatus.elapsed"
+                                    class="preview-viewport-elapsed-slot"
+                                    align="start"
+                                    value-class="preview-viewport-elapsed"
+                                    aria-hidden="true"
+                                    :text="skeletonLiveStageStatus.elapsed"
+                                    widest="8:88:88"
+                                />
+                                <ScanCleanupStableWidthText
+                                    class="preview-viewport-stage-slot"
+                                    align="start"
+                                    value-class="preview-viewport-stage"
+                                    :text="skeletonLiveStageStatus.label"
+                                    :widest="widestStageLabel"
+                                />
+                            </span>
                         </template>
                         <template v-else>
                             {{ t('scanCleanup.preview.loading') }}
@@ -535,7 +557,7 @@ import {createPreviewImageSwap, useScanCleanupPreviewImages} from '@app/modules/
 import {useScanCleanupPreviewZoom} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewZoom';
 import {useScanCleanupPreviewOverlayGeometry} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewOverlayGeometry';
 import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
-import {formatScanCleanupDuration} from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
+import {formatScanCleanupDuration, resolveScanCleanupStageWidestText} from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import type {IScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
 interface IUseScanCleanupZoneEditorOptions {
@@ -1026,6 +1048,7 @@ watch(
     },
     {immediate: true},
 );
+const widestStageLabel = computed(() => resolveScanCleanupStageWidestText(t));
 const liveStageStatus = computed(() => {
     const currentActivity = activity;
     if (!currentActivity) {
@@ -1040,7 +1063,8 @@ const liveStageStatus = computed(() => {
             ? t(`scanCleanup.activity.detail.${currentActivity.detail}`)
             : t(`scanCleanup.activity.subPageStage.${currentActivity.activeSubPageStage}`);
     const startedAtMs = activityTimeline?.steps[currentActivity.step]?.startedAtMs ?? activityTimeline?.startedAtMs;
-    const elapsed = startedAtMs === undefined ? '' : formatScanCleanupDuration(liveClock.value.getTime() - startedAtMs);
+    const elapsedMs = startedAtMs === undefined ? null : Math.max(0, liveClock.value.getTime() - startedAtMs);
+    const elapsed = elapsedMs === null ? '' : formatScanCleanupDuration(elapsedMs);
     return {
         stage,
         label,

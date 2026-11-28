@@ -55,8 +55,26 @@ export type TScanCleanupActivityStepState = 'done' | 'active' | 'waiting';
  * The sentence for what is happening right now. Analysis has its own
  * activities; a run reports its job stage directly.
  */
-type TScanCleanupActivityDetail =
-    'queued' | 'read' | 'detect' | 'compare' | 'calibrate' | 'starting' | Exclude<TScanCleanupProgressStage, 'queued' | 'detecting'>;
+export const SCAN_CLEANUP_ACTIVITY_DETAILS = [
+    'queued',
+    'read',
+    'detect',
+    'compare',
+    'calibrate',
+    'starting',
+    'normalizing',
+    'probing',
+    'extracting',
+    'rasterizing',
+    'classifying',
+    'rendering',
+    'collecting',
+    'assembling',
+    'handoff',
+] as const satisfies ReadonlyArray<
+    'queued' | 'read' | 'detect' | 'compare' | 'calibrate' | 'starting' | Exclude<TScanCleanupProgressStage, 'queued' | 'detecting'>
+>;
+type TScanCleanupActivityDetail = (typeof SCAN_CLEANUP_ACTIVITY_DETAILS)[number];
 
 export interface IScanCleanupActivityCount {
     completed: number;
