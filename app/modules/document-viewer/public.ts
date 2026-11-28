@@ -38,13 +38,24 @@ export {
     resolveWheelTargetPage,
 } from '@app/modules/document-viewer/single-page-wheel/singlePageWheelNavigation';
 export {captureDocumentViewportResizeAnchor} from '@app/modules/document-viewer/runtime/captureDocumentViewportResizeAnchor';
-export {clampClientPointToRect} from '@app/modules/document-viewer/region-geometry/clampClientPointToRect';
-export {clampDocumentFitScale, clampDocumentManualZoom, type IDocumentZoomLimits} from '@app/modules/document-viewer/zoomPolicy';
 export {
+    clampClientPointToRect,
     clampKeyboardSelection,
     createKeyboardSelection,
+    getRectHeight,
+    getRectWidth,
+    intersectClientRects,
+    normalizeClientRect,
+    toClientRect,
+    toLocalRect,
+    unionClientRects,
     updateKeyboardSelection,
-} from '@app/modules/document-viewer/region-geometry/keyboardSelection';
+    type IClientPoint,
+    type IClientRect,
+    type ILocalRect,
+    type IOverlayRect,
+} from '@app/modules/document-viewer/regionGeometry';
+export {clampDocumentFitScale, clampDocumentManualZoom, type IDocumentZoomLimits} from '@app/modules/document-viewer/zoomPolicy';
 export {
     createDocumentOpenSurfaceSession,
     documentOpenSurfaceSessionKey,
@@ -120,14 +131,6 @@ export {
     type TDocumentBookmarkStatus,
 } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
 export {type IPagePreviewOutlineItem, type IPagePreviewSource} from '@app/modules/document-viewer/pagePreviewSource';
-export {getRectHeight} from '@app/modules/document-viewer/region-geometry/getRectHeight';
-export {getRectWidth} from '@app/modules/document-viewer/region-geometry/getRectWidth';
-export {
-    type IClientPoint,
-    type IClientRect,
-    type ILocalRect,
-    type IOverlayRect,
-} from '@app/modules/document-viewer/region-geometry/regionGeometryTypes';
 export {
     PDF_SOURCE_CAPABILITIES,
     type IDocumentPageMetrics,
@@ -148,7 +151,6 @@ export {
     type TDocumentSearchDirection,
 } from '@app/modules/document-viewer/search/documentSearch';
 export {type IDocumentThumbnailListEmits} from '@app/modules/document-viewer/thumbnails/documentThumbnailListEmits';
-export {intersectClientRects} from '@app/modules/document-viewer/region-geometry/intersectClientRects';
 /** The page-source renderer stays its own async chunk; only the chassis mounts it. */
 export const loadDocumentPageSourceRenderer = () =>
     import('@app/modules/document-viewer/page-source-renderer/DocumentPageSourceFeaturePack.vue');
@@ -167,7 +169,6 @@ export {
     type IWorkspaceSurfaceLease,
     type IWorkspaceSurfaceBudgetSnapshot,
 } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
-export {normalizeClientRect} from '@app/modules/document-viewer/region-geometry/normalizeClientRect';
 export {reconcileDocumentSidebarTab, type TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 export {resolveBoundedRasterDimensions} from '@app/modules/document-viewer/resolveBoundedRasterDimensions';
 export {resolveDjvuPageSizeInPoints} from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
@@ -177,9 +178,6 @@ export {
 } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
 export {resolveVirtualRowRevealScrollTop} from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
 export {reportDocumentViewportPlacement} from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
-export {toClientRect} from '@app/modules/document-viewer/region-geometry/toClientRect';
-export {toLocalRect} from '@app/modules/document-viewer/region-geometry/toLocalRect';
-export {unionClientRects} from '@app/modules/document-viewer/region-geometry/unionClientRects';
 export {useDocumentBookmarkSession} from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
 export {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
 export {

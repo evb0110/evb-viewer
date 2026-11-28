@@ -1,7 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {buildCanvasCapturePlan} from '@app/modules/pdf-viewer/engine/pdf-region-capture/buildCanvasCapturePlan';
-import {intersectClientRects} from '@app/modules/document-viewer/region-geometry/intersectClientRects';
-import {normalizeClientRect} from '@app/modules/document-viewer/region-geometry/normalizeClientRect';
+import {intersectClientRects, normalizeClientRect} from '@app/modules/document-viewer/regionGeometry';
 import {writePngBlobToClipboard} from '@app/modules/pdf-viewer/engine/pdf-region-clipboard/writePngBlobToClipboard';
 
 describe('pdfRegionSnip geometry', () => {
