@@ -207,6 +207,11 @@ export default {
             detecting: 'Detecteren…',
             includeInOutput: 'Opnemen in de uitvoer',
             excludedFromOutput: 'Uitgesloten van uitvoer',
+            includeSelectedInOutput: '{count} geselecteerde pagina’s opnemen in de uitvoer',
+            excludeSelectedInOutput: '{count} geselecteerde pagina’s uitsluiten van de uitvoer',
+            needsReview: 'Controle nodig · {count}',
+            rotateLeft: 'Naar links draaien',
+            rotateRight: 'Naar rechts draaien',
             excludedBadge: 'Uitgesloten',
             lowConfidenceHint:
                 'Gedetecteerd als ‘{classification}’ met lage betrouwbaarheid. Controleer deze pagina en stel de indeling handmatig in als deze onjuist is.',
@@ -275,12 +280,6 @@ export default {
                     bottom: 'Onder',
                 },
                 unavailable: 'Niet beschikbaar',
-            },
-            sort: {
-                label: "Sorteer pagina's",
-                natural: 'Natuurlijke volgorde',
-                classification: 'Op lay-out',
-                confidence: 'Laagste betrouwbaarheid eerst',
             },
             classification: {
                 single: 'Enkele pagina',

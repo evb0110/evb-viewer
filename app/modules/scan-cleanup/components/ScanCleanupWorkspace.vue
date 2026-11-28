@@ -46,7 +46,6 @@
                     :can-run-selection="canRunSelection"
                     :changed-settings="changedSettings"
                     :content-boxes="scopeContentBoxes"
-                    :excluded="scopeExcluded"
                     :has-document-overrides="hasDocumentOverrides"
                     :has-page-overrides="hasPageTabOverrides"
                     :layout="scopeLayout"
@@ -84,7 +83,6 @@
                     @run-selection="runSelection"
                     @thickness-input="handleThicknessInput"
                     @update-document-output="updateDocumentOutput"
-                    @update-inclusion="handleScopeInclusion"
                     @update-layout="handleScopeLayout"
                     @update-margin="updateScopeMargins"
                     @update-manual-skew="updateScopeManualSkew"
@@ -113,6 +111,7 @@
                 :preserve-original-quality="settings.preserveOriginalQuality === true"
                 :recommended-output-modes="recommendedOutputModeByPage"
                 :text-axes="detectedTextAxisByPage"
+                :review-evidence="reviewEvidenceByPage"
                 :disabled="isRunning"
                 :can-redetect="canDetectAll && !detectionPending"
                 :processed-pages="processedPages"
@@ -122,7 +121,7 @@
                 @inspect-page="inspectPage"
                 @redetect="detectAllPages"
                 @select-page="selectPage"
-                @update:override="updatePageOverride"
+                @update:excluded="updatePagesExcluded"
             />
 
             <div class="scan-cleanup-preview-hero">
@@ -197,7 +196,6 @@ import {formatScanCleanupSettingsBadge} from '@app/modules/scan-cleanup/runtime/
 import {
     areScanCleanupMarginsMmEqual,
     createScanCleanupPageOverride,
-    DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE,
     getScanCleanupPageOverride,
     isDefaultScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
@@ -213,7 +211,11 @@ import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanC
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
 import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
-import {scanCleanupOutputModeLabel, type IScanCleanupPageFacts} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import {
+    resolveScanCleanupPageFindingEvidence,
+    scanCleanupOutputModeLabel,
+    type IScanCleanupPageFacts,
+} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import {
     resolveScanCleanupMixedValue,
     updateScanCleanupPageOverrideRotation,
@@ -324,6 +326,7 @@ const {
     updateCurrentManualZones,
     updateCurrentPlacement,
     updatePageOverride,
+    updatePagesExcluded,
     updateScopeLayout,
     updateScopeMargins,
     updateScopeOverrides,
@@ -350,6 +353,7 @@ const {
     recommendedOutputModeByPage,
     recommendedOutputModeConfidenceByPage,
     recommendedOutputModeReasonByPage,
+    reviewEvidenceByPage,
     textAxisByPage: detectedTextAxisByPage,
 } = workspaceSession.detection;
 const {
@@ -546,11 +550,6 @@ const scopeOutputModeOverride = computed(() => {
         scopePageOverrides.value.map((override) => (override.outputModeOverride === inherited ? undefined : override.outputModeOverride)),
     );
 });
-const scopeExcluded = computed(() =>
-    documentTab.value
-        ? resolveScanCleanupMixedValue([allScopeDefaultOverride.value.excluded])
-        : resolveScanCleanupMixedValue(scopePageOverrides.value.map((override) => override.excluded)),
-);
 const scopeManualSplit = computed(() =>
     documentTab.value
         ? resolveAllPageOverrideValue(null, (override) => override.manualSplit)
@@ -599,7 +598,6 @@ const scopeMarginsLinked = computed(() => documentMarginsLinked.value);
 // defaults that every page without its own setting follows.
 const scopeOverrideCounts = computed(() => {
     const counts = {
-        inclusion: 0,
         layout: 0,
         margins: 0,
         outputMode: 0,
@@ -624,9 +622,6 @@ const scopeOverrideCounts = computed(() => {
         }
         if (override.outputModeOverride !== allScopeDefaultOverride.value.outputModeOverride) {
             counts.outputMode += 1;
-        }
-        if (override.excluded !== DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE.excluded) {
-            counts.inclusion += 1;
         }
         if (override.marginsMm && !areScanCleanupMarginsMmEqual(override.marginsMm, settings.marginsMm)) {
             counts.margins += 1;
@@ -813,14 +808,18 @@ const pageFacts = computed<IScanCleanupPageFacts | null>(() => {
     }
     const page = selectionLeader.value;
     return {
+        ...resolveScanCleanupPageFindingEvidence(
+            page,
+            detectedLayoutConfidenceByPage.value,
+            detectedTextAxisByPage.value,
+            reviewEvidenceByPage.value,
+        ),
         classification: authoritativeLayoutByPage.value.get(page),
         diagnostics: previewMetadataByPage.get(page),
-        layoutConfidence: detectedLayoutConfidenceByPage.value.get(page),
         override: currentPageOverride.value,
         recommendedOutputMode: recommendedOutputModeByPage.value.get(page),
         recommendedOutputModeConfidence: recommendedOutputModeConfidenceByPage.value.get(page),
         recommendedOutputModeReason: recommendedOutputModeReasonByPage.value.get(page),
-        textAxis: detectedTextAxisByPage.value.get(page),
     };
 });
 
@@ -893,16 +892,6 @@ function handleScopeRotation(value: string | number) {
     }
 }
 
-function handleScopeInclusion(value: string | number) {
-    if (value === 'included' || value === 'excluded') {
-        const excluded = value === 'excluded';
-        updateScopeOverrides((current) => ({
-            ...current,
-            excluded,
-        }));
-    }
-}
-
 function resetScopeManualSplit() {
     updateScopeOverrides((current) => ({
         ...current,
@@ -962,8 +951,8 @@ whenever(isRunning, () => {
    reachable through its rail's own scrolling. */
 @container (width <= 72rem) {
     .scan-cleanup-workspace {
-        grid-template:
-            'thumbnails preview settings' minmax(0, 1fr) / minmax(var(--app-scan-page-list-collapsed-width), 14rem)
+        grid-template-columns:
+            minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
             minmax(0, 1fr)
             minmax(16rem, var(--app-scan-dialog-rail-width));
     }

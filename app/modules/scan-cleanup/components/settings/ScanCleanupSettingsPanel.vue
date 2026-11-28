@@ -19,6 +19,8 @@
                 part="hints"
                 :facts="pageFacts"
                 :page-number="pageNumber"
+                @layout="emit('update-layout', $event)"
+                @rotate="emit('update-rotation', $event)"
             />
 
             <section
@@ -316,14 +318,6 @@
                         >{{ placementHint }}</p
                     >
                 </div>
-
-                <UCheckbox
-                    v-if="!documentTab"
-                    :model-value="inclusionModelValue"
-                    :label="t('scanCleanup.pages.includeInOutput')"
-                    data-page-inclusion
-                    @update:model-value="emit('update-inclusion', $event === true ? 'included' : 'excluded')"
-                />
             </section>
 
             <section
@@ -573,7 +567,6 @@ interface ISelectItem<TValue extends string = string> {
 }
 
 interface IScanCleanupOverrideCounts {
-    inclusion: number;
     layout: number;
     margins: number;
     outputMode: number;
@@ -589,7 +582,6 @@ const {
     changedSettings,
     contentBoxes,
     detectedSkewDegrees,
-    excluded,
     hasDocumentOverrides,
     hasPageOverrides,
     layout,
@@ -640,7 +632,6 @@ const {
     contentBoxes: IScanCleanupMixedValue<Partial<Record<TScanCleanupOutputHalf, IScanCleanupNormalizedRect>>>;
     /** The angle detection found for the page on screen, on the Pages tab with one page. */
     detectedSkewDegrees: number | undefined;
-    excluded: IScanCleanupMixedValue<boolean>;
     /** Any page has its own settings, or the values every page inherits differ from the built-in ones. */
     hasDocumentOverrides: boolean;
     /** One of the Pages tab's pages has its own settings. */
@@ -683,7 +674,6 @@ const emit = defineEmits<{
     'run-selection': [];
     'thickness-input': [value: number | number[]];
     'update-document-output': [value: string | number];
-    'update-inclusion': [value: string | number];
     'update-layout': [value: string | number];
     'update-margin': [target: TScanCleanupMarginTarget, value: number];
     'update-manual-skew': [value: number | undefined];
@@ -749,7 +739,6 @@ const marginSideFields = computed(() =>
         value: margins.mixed ? null : (margins.value?.[side.key] ?? null),
     })),
 );
-const inclusionModelValue = computed(() => (excluded.mixed ? 'indeterminate' : excluded.value !== true));
 const binarizationModelValue = computed(() => settings.binarization ?? 'auto');
 const despeckleLevelModelValue = computed(() => settings.despeckleLevel ?? ((settings.despeckle ?? true) ? 'normal' : 'off'));
 const normalizeIlluminationModelValue = computed(() => settings.normalizeIllumination ?? true);

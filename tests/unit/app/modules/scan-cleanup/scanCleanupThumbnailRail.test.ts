@@ -12,13 +12,15 @@ import type {
     IScanCleanupTextAxis,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import {requireDocumentRef} from '@contracts/documentRef';
 import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
 import {
-    createScanCleanupSparsePageOrder,
+    createScanCleanupListedPageOrder,
     resolveScanCleanupSelection,
     type TScanCleanupSelectionIntent,
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
+import {scanCleanupPageFindings, isScanCleanupPageFlagged} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import {updateScanCleanupPageOverrideRotation} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {
@@ -87,10 +89,9 @@ let realLocale: 'en' | 'fr' | null = null;
 const messages: Record<string, string> = {
     'scanCleanup.pages.title': 'Source pages',
     'scanCleanup.pages.count': '{count} source pages',
-    'scanCleanup.pages.sort.label': 'Sort pages',
-    'scanCleanup.pages.sort.natural': 'Natural order',
-    'scanCleanup.pages.sort.classification': 'By layout',
-    'scanCleanup.pages.sort.confidence': 'Confidence: low first',
+    'scanCleanup.pages.needsReview': 'Needs review · {count}',
+    'scanCleanup.pages.excludeSelectedInOutput': 'Exclude {count} selected pages',
+    'scanCleanup.pages.includeSelectedInOutput': 'Include {count} selected pages',
     'scanCleanup.pages.classification.single': 'Single',
     'scanCleanup.pages.classification.spread': 'Spread',
     'scanCleanup.pages.classification.offcut': 'Offcut',
@@ -216,7 +217,7 @@ const ButtonStub = defineComponent({
         },
     },
     setup:
-        (props, {attrs}) =>
+        (props, {attrs, slots}) =>
         () =>
             h(
                 'button',
@@ -224,7 +225,7 @@ const ButtonStub = defineComponent({
                     ...attrs,
                     type: 'button',
                 },
-                [props.icon ? h('span', {'data-icon': props.icon}) : null, props.label],
+                [props.icon ? h('span', {'data-icon': props.icon}) : null, slots.default?.() ?? props.label],
             ),
 });
 const SelectStub = defineComponent({
@@ -409,6 +410,7 @@ function mountRail(
         documentOutputMode?: 'auto' | 'bw' | 'grayscale' | 'color';
         preserveOriginalQuality?: boolean;
         textAxes?: ReadonlyMap<number, IScanCleanupTextAxis>;
+        reviewEvidence?: ReadonlyMap<number, IScanCleanupPageReviewEvidence>;
         overrides?: TScanCleanupPageOverrides;
         pageOverrideDefaults?: IScanCleanupPageOverride;
         marginsMm?: IScanCleanupMarginsMm;
@@ -426,9 +428,10 @@ function mountRail(
     const activePages = ref<ReadonlySet<number>>(options.activePages ?? new Set());
     const processed = ref<ReadonlySet<number>>(options.processed ?? new Set());
     const disabled = ref(options.disabled ?? false);
+    const detectionActive = ref(options.detectionActive ?? false);
     const inspectedPages: number[] = [];
     const redetect = vi.fn();
-    const overrideUpdates: Array<[number, IScanCleanupPageOverride]> = [];
+    const exclusionUpdates: Array<[readonly number[], boolean]> = [];
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(
@@ -440,7 +443,7 @@ function mountRail(
                     onInspectPage: (page: number) => inspectedPages.push(page),
                     onRedetect: redetect,
                     sourcePending: options.sourcePending ?? false,
-                    detectionActive: options.detectionActive ?? false,
+                    detectionActive: detectionActive.value,
                     settledPages: options.settledPages ?? new Set<number>(),
                     totalPages: options.totalPages ?? source?.pageCount ?? 5,
                     selectionLeader: leader.value,
@@ -457,6 +460,7 @@ function mountRail(
                     recommendedOutputModeReasons: options.recommendedOutputModeReasons ?? new Map(),
                     diagnostics: options.diagnostics ?? new Map(),
                     textAxes: options.textAxes ?? new Map(),
+                    reviewEvidence: options.reviewEvidence,
                     activePages: activePages.value,
                     processedPages: processed.value,
                     disabled: disabled.value,
@@ -475,7 +479,7 @@ function mountRail(
                         leader.value = next.leader;
                         selected.value = next.selectedPages;
                     },
-                    'onUpdate:override': (page: number, value: IScanCleanupPageOverride) => overrideUpdates.push([page, value]),
+                    'onUpdate:excluded': (pages: readonly number[], excluded: boolean) => exclusionUpdates.push([pages, excluded]),
                 }),
         }),
     );
@@ -496,8 +500,9 @@ function mountRail(
         host,
         activePages,
         disabled,
+        detectionActive,
         leader,
-        overrideUpdates,
+        exclusionUpdates,
         inspectedPages,
         processed,
         redetect,
@@ -538,25 +543,128 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(pageRow(harness!.host, 3).querySelector('.scan-thumbnail-page-number')?.textContent).toBe('3');
     });
 
-    it('keeps a million-page sorted order bounded to the loaded pages', () => {
-        const order = createScanCleanupSparsePageOrder(1_000_000, new Set([2, 999_999]), (left, right) => left - right);
-
-        expect(order.length).toBe(1_000_000);
-        expect(order.pageAt(1)).toBe(2);
-        expect(order.pageAt(2)).toBe(999_999);
-        expect(order.pageAt(3)).toBe(1);
-        expect(order.pageAt(1_000_000)).toBe(1_000_000);
-        expect(order.positionOf(999_999)).toBe(2);
-        expect(order.positionOf(1_000_000)).toBe(1_000_000);
+    it.each(['single', 'spread', 'keep-left', 'keep-right'] as const)('clears the layout finding for %s', (layoutOverride) => {
+        const facts = {layoutConfidence: 0.2, override: createScanCleanupPageOverride({layoutOverride}), textAxis: undefined};
+        expect(scanCleanupPageFindings(facts)).toEqual([]);
+        expect(isScanCleanupPageFlagged(facts)).toBe(false);
     });
 
-    it('matches the old full order when every small-document page is loaded', () => {
-        const pages = [1, 2, 3, 4, 5];
-        const order = createScanCleanupSparsePageOrder(pages.length, pages, (left, right) => (right % 2) - (left % 2) || left - right);
+    it('targets a selected group or only the unselected page', async () => {
+        const harness = mountRail({selected: new Set([2, 3])});
+        const selectedEye = pageRow(harness.host, 2).querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')!;
+        selectedEye.parentElement!.dispatchEvent(new Event('pointerenter', {bubbles: true}));
+        await nextTick();
+        expect(document.body.textContent).toContain('Exclude 2 selected pages');
+        selectedEye.click();
+        expect(harness.exclusionUpdates).toEqual([[[2, 3], true]]);
+        pageRow(harness.host, 4).querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')!.click();
+        expect(harness.exclusionUpdates).toEqual([
+            [[2, 3], true],
+            [[4], true],
+        ]);
+    });
 
-        expect(pages.map((_, index) => order.pageAt(index + 1))).toEqual([1, 3, 5, 2, 4]);
-        expect(order.positionOf(3)).toBe(2);
-        expect(order.positionOf(4)).toBe(5);
+    it('counts pages once, retains the leader, and turns the filter off when findings clear', async () => {
+        const confidences = reactive(
+            new Map([
+                [2, 0.2],
+                [4, 0.3],
+            ]),
+        );
+        const axes = reactive(new Map([[2, {sideways: true, confidence: 0.9}]]));
+        const harness = mountRail({leader: 2, confidences, textAxes: axes});
+        const toggle = harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!;
+        expect(toggle.textContent).toContain('2');
+        toggle.click();
+        await nextTick();
+        expect(naturalOrder(harness.host)).toEqual([2, 4]);
+        harness.host
+            .querySelector('[data-thumbnail-list-stub]')!
+            .dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+        await nextTick();
+        expect(harness.leader.value).toBe(4);
+        harness.leader.value = 2;
+        confidences.delete(2);
+        axes.delete(2);
+        await nextTick();
+        expect(naturalOrder(harness.host)).toEqual([2, 4]);
+        confidences.delete(4);
+        await nextTick();
+        expect(harness.host.querySelector('[data-needs-review-toggle]')).toBeNull();
+        expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
+        confidences.set(4, 0.2);
+        await nextTick();
+        expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it('counts retained review evidence for an evicted page and clears it when resolved', async () => {
+        const evidence = new Map([[1, {pageNumber: requirePageNumber(1), confidence: 0.2}]]);
+        const overrides = reactive<TScanCleanupPageOverrides>({});
+        const harness = mountRail({reviewEvidence: evidence, overrides});
+        expect(harness.host.querySelector('[data-needs-review-toggle]')?.getAttribute('aria-label')).toBe('Needs review · 1');
+        overrides['1'] = createScanCleanupPageOverride({layoutOverride: 'single'});
+        await nextTick();
+        expect(harness.host.querySelector('[data-needs-review-toggle]')).toBeNull();
+    });
+
+    it('keeps focus on the same page as filtered rows change and falls back when it leaves', async () => {
+        const confidences = reactive(
+            new Map([
+                [2, 0.2],
+                [4, 0.2],
+            ]),
+        );
+        const harness = mountRail({leader: 2, confidences});
+        harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!.click();
+        await nextTick();
+        const eye = () => harness.host.querySelector<HTMLButtonElement>('[data-rail-control="exclude"][data-rail-page="4"]')!;
+        eye().focus();
+        confidences.set(1, 0.2);
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(eye());
+        confidences.delete(4);
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(harness.host.querySelector('[role="listbox"]'));
+    });
+
+    it('keeps the review filter enabled during redetection with no current findings', async () => {
+        const confidences = reactive(new Map([[2, 0.2]]));
+        const harness = mountRail({leader: 2, confidences});
+        harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!.click();
+        await nextTick();
+        harness.detectionActive.value = true;
+        confidences.clear();
+        await nextTick();
+        expect(harness.host.querySelector('[data-needs-review-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+        harness.detectionActive.value = false;
+        await nextTick();
+        expect(harness.host.querySelector('[data-needs-review-toggle]')).toBeNull();
+    });
+
+    it('uses the visible leader as the range anchor when the old anchor is filtered out', () => {
+        const result = resolveScanCleanupSelection({anchor: 1, leader: 2, selectedPages: new Set([1, 2])}, 4, 'range', [2, 3, 4]);
+        expect(result.anchor).toBe(2);
+        expect([...result.selectedPages]).toEqual([2, 3, 4]);
+    });
+
+    it('renders the review count separately from its label with the full accessible name', () => {
+        const harness = mountRail({confidences: new Map([[2, 0.2]])});
+        const toggle = harness.host.querySelector<HTMLElement>('[data-needs-review-toggle]')!;
+        const label = toggle.querySelector('.scan-thumbnail-needs-review-text')!;
+        const count = toggle.querySelector('.scan-thumbnail-needs-review-count')!;
+        expect(label.textContent).toBe('Needs review · ');
+        expect(count.textContent).toBe('1');
+        expect(label.contains(count)).toBe(false);
+        expect(toggle.getAttribute('aria-label')).toBe('Needs review · 1');
+    });
+
+    it('maps a filtered list between positions and pages', () => {
+        const order = createScanCleanupListedPageOrder([2, 999_999]);
+        expect(order.length).toBe(2);
+        expect(order.pageAt(1)).toBe(2);
+        expect(order.positionOf(999_999)).toBe(2);
     });
 
     it('gives every row one include toggle and the same label band', () => {
@@ -608,7 +716,7 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(unavailable.host.querySelector('.scan-thumbnail-source-state')?.getAttribute('role')).toBe('alert');
     });
 
-    it('offers re-detection beside the source title, count, and sort', () => {
+    it('offers re-detection beside the page count', () => {
         const overrides: TScanCleanupPageOverrides = {
             '1': {
                 rotationDegrees: 90,
@@ -620,8 +728,8 @@ describe('ScanCleanupThumbnailRail', () => {
         const harness = mountRail({overrides});
         const header = harness.host.querySelector('.scan-thumbnail-rail-header');
 
-        expect(header?.textContent).toContain('Source pages');
-        expect(header?.querySelector('.scan-thumbnail-sort')).not.toBeNull();
+        expect(header?.querySelector('strong')).toBeNull();
+        expect(header?.querySelector('.scan-thumbnail-sort')).toBeNull();
         const redetect = header?.querySelector<HTMLButtonElement>('.scan-thumbnail-redetect');
         expect(redetect?.disabled).toBe(false);
         redetect?.click();
@@ -793,37 +901,6 @@ describe('ScanCleanupThumbnailRail', () => {
         }
     });
 
-    it('sorts only rail positions by classification and confidence with unknowns last', async () => {
-        const harness = mountRail({
-            classifications: reactive(
-                new Map([
-                    [1, 'two-page-spread' as const],
-                    [3, 'single-uncut-page' as const],
-                    [4, 'page-with-offcut' as const],
-                ]),
-            ),
-            confidences: reactive(
-                new Map([
-                    [1, 0.8],
-                    [3, 0.2],
-                    [5, 0.5],
-                ]),
-            ),
-        });
-        const sort = harness.host.querySelector<HTMLSelectElement>('.scan-thumbnail-sort');
-        expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
-
-        sort!.value = 'classification';
-        sort!.dispatchEvent(new Event('change', {bubbles: true}));
-        await nextTick();
-        expect(naturalOrder(harness.host)).toEqual([3, 4, 1, 2, 5]);
-
-        sort!.value = 'confidence';
-        sort!.dispatchEvent(new Event('change', {bubbles: true}));
-        await nextTick();
-        expect(naturalOrder(harness.host)).toEqual([3, 5, 1, 2, 4]);
-    });
-
     it('summarises layout, output mode, rotation, and exclusion as one status line', () => {
         const harness = mountRail({
             leader: 2,
@@ -863,7 +940,7 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(page3Toggle.getAttribute('aria-checked')).toBe('false');
         expect(page3Toggle.querySelector('[data-icon="i-ph-eye-slash"]')).not.toBeNull();
         page3Toggle.click();
-        expect(harness.overrideUpdates.at(-1)).toEqual([3, expect.objectContaining({excluded: false})]);
+        expect(harness.exclusionUpdates.at(-1)).toEqual([[2, 3], false]);
     });
 
     it('marks pages with their own output setting', () => {
@@ -1065,7 +1142,7 @@ it.each([
 ] as const)('renders the one-page accessible source count in %s', (locale, expected) => {
     realLocale = locale;
     const {host} = mountRail({source: createSource(1)});
-    const label = host.querySelector('.scan-thumbnail-rail-heading span');
+    const label = host.querySelector('.scan-thumbnail-rail-count');
     expect(label?.textContent).toBe('1');
     expect(label?.getAttribute('aria-label')).toBe(expected);
 });

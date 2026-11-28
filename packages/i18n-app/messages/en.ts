@@ -727,6 +727,11 @@ export default {
             detecting: 'Detecting…',
             includeInOutput: 'Include in output',
             excludedFromOutput: 'Excluded from output',
+            includeSelectedInOutput: 'Include {count} selected pages in output',
+            excludeSelectedInOutput: 'Exclude {count} selected pages from output',
+            needsReview: 'Needs review · {count}',
+            rotateLeft: 'Rotate left',
+            rotateRight: 'Rotate right',
             excludedBadge: 'Excluded',
             lowConfidenceHint:
                 'Detected as "{classification}" with low layout confidence — check this page and set its layout manually if wrong.',
@@ -794,12 +799,6 @@ export default {
                     bottom: 'Bottom',
                 },
                 unavailable: 'Unavailable',
-            },
-            sort: {
-                label: 'Sort pages',
-                natural: 'Natural order',
-                classification: 'By layout',
-                confidence: 'Confidence: low first',
             },
             classification: {
                 single: 'Single',

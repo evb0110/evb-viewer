@@ -207,6 +207,11 @@ export default {
             detecting: 'Détection…',
             includeInOutput: 'Inclure dans la sortie',
             excludedFromOutput: 'Exclus de la sortie',
+            includeSelectedInOutput: 'Inclure les {count} pages sélectionnées dans la sortie',
+            excludeSelectedInOutput: 'Exclure les {count} pages sélectionnées de la sortie',
+            needsReview: 'À vérifier · {count}',
+            rotateLeft: 'Pivoter à gauche',
+            rotateRight: 'Pivoter à droite',
             excludedBadge: 'Exclue',
             lowConfidenceHint:
                 'Détectée comme « {classification} » avec une faible fiabilité : vérifiez cette page et définissez manuellement sa mise en page si elle est incorrecte.',
@@ -274,12 +279,6 @@ export default {
                     bottom: 'Bas',
                 },
                 unavailable: 'Indisponible',
-            },
-            sort: {
-                label: 'Trier les pages',
-                natural: 'Ordre naturel',
-                classification: 'Par mise en page',
-                confidence: 'Faible fiabilité en premier',
             },
             classification: {
                 single: 'Page simple',

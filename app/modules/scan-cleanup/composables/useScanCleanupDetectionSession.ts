@@ -55,6 +55,10 @@ import {
     formatScanCleanupScratchMessage,
 } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import {
+    type IScanCleanupPageReviewEvidence,
+    selectScanCleanupPageReviewEvidence,
+} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 
 type TScanCleanupLayoutClassification = IScanCleanupPreviewResult['pageMetadata']['layoutClassification'];
 
@@ -83,6 +87,23 @@ interface IScanCleanupDetectionPageRecord {
 }
 
 type TScanCleanupDetectionRecords = ReadonlyMap<number, IScanCleanupDetectionPageRecord>;
+
+type TScanCleanupReviewPages = ReadonlyMap<number, IScanCleanupPageReviewEvidence>;
+
+/** The review evidence of every page detection left a question about, and the settings it was measured under. */
+interface IScanCleanupReviewIndex {
+    /** The document signature without margins or the document-wide turn, see `reviewIndexSignature`. */
+    readonly signature: string;
+    /** The pages measured under each document-wide turn, so undoing one reads the pages as measured before it. */
+    readonly pagesByRotation: ReadonlyMap<number, TScanCleanupReviewPages>;
+}
+
+const EMPTY_REVIEW_PAGES: TScanCleanupReviewPages = new Map();
+
+const EMPTY_REVIEW_INDEX: IScanCleanupReviewIndex = {
+    signature: '',
+    pagesByRotation: new Map(),
+};
 
 /** Per-page detection evidence read by the preview session. */
 export interface IScanCleanupPreviewPageEvidence {
@@ -184,11 +205,34 @@ function detectionOverrideSignature(pageOverride: IScanCleanupPageOverride) {
     });
 }
 
+function signatureRotation(pageSignature: string) {
+    return (JSON.parse(pageSignature) as Pick<IScanCleanupPageOverride, 'rotationDegrees'>).rotationDegrees;
+}
+
 function withoutMargins(documentSignature: string) {
     return JSON.stringify({
         ...(JSON.parse(documentSignature) as object),
         marginsMm: null,
     });
+}
+
+// The settings a review index is measured under. Margins never move a layout
+// verdict or a text axis. A document-wide turn does, but undoing it returns
+// to pages already measured, so the index keeps the pages of each turn apart
+// under one signature, as a page's own turn keeps its unturned text axis.
+function reviewIndexSignature(documentSignature: string) {
+    const parsed = JSON.parse(withoutMargins(documentSignature)) as {pageOverrideDefaults: string};
+    return JSON.stringify({
+        ...parsed,
+        pageOverrideDefaults: JSON.stringify({
+            ...(JSON.parse(parsed.pageOverrideDefaults) as object),
+            rotationDegrees: null,
+        }),
+    });
+}
+
+function documentRotation(documentSignature: string) {
+    return signatureRotation((JSON.parse(documentSignature) as {pageOverrideDefaults: string}).pageOverrideDefaults);
 }
 
 export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetectionSessionOptions) => {
@@ -523,6 +567,78 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         pagesEditedDuringDetection.clear();
     }
 
+    // Pages whose detection left an open question, for the whole document.
+    // Records above the streaming limit keep only recent pages, and a page
+    // edit or a new job clears them until detection reports again; the index
+    // keeps each question meanwhile, apart from the current results, so the
+    // review list neither loses a page that left the record window nor drops
+    // a page's other question while its replacement is measured. It is read
+    // only under the settings it was measured under.
+    const reviewIndex = shallowRef<IScanCleanupReviewIndex>(EMPTY_REVIEW_INDEX);
+    function readReviewIndex(measuredSignature: string) {
+        return reviewIndex.value.signature === reviewIndexSignature(measuredSignature)
+            ? (reviewIndex.value.pagesByRotation.get(documentRotation(measuredSignature)) ?? EMPTY_REVIEW_PAGES)
+            : EMPTY_REVIEW_PAGES;
+    }
+    const reviewEvidenceByPage = computed(() => readReviewIndex(documentSignature.value));
+
+    // Any other settings change starts the index over.
+    function writeReviewIndex(measuredSignature: string, pages: TScanCleanupReviewPages) {
+        const signature = reviewIndexSignature(measuredSignature);
+        const pagesByRotation = new Map(reviewIndex.value.signature === signature ? reviewIndex.value.pagesByRotation : []);
+        pagesByRotation.set(documentRotation(measuredSignature), pages);
+        reviewIndex.value = {
+            signature,
+            pagesByRotation,
+        };
+    }
+
+    // Text reads sideways only on an unturned page, so a turned page's entry
+    // keeps the text axis last read with the page unturned: the rotation
+    // answers its question, and undoing the rotation asks it again before
+    // detection reads the page anew.
+    function reviewEntry(
+        measured: IScanCleanupPageReviewEvidence,
+        kept: IScanCleanupPageReviewEvidence | undefined,
+    ): IScanCleanupPageReviewEvidence | null {
+        if (signatureRotation(pageOverrideSignature(measured.pageNumber)) === 0) {
+            return selectScanCleanupPageReviewEvidence(measured);
+        }
+        return selectScanCleanupPageReviewEvidence({
+            pageNumber: measured.pageNumber,
+            confidence: measured.confidence,
+            ...(kept?.textAxis === undefined ? {} : {textAxis: kept.textAxis}),
+        });
+    }
+
+    // A completed job's list covers every page it measured; a page edited
+    // while it ran keeps the question it had before, and a turned page its
+    // unturned text axis.
+    function adoptReviewEvidence(evidence: readonly IScanCleanupPageReviewEvidence[]) {
+        const kept = readReviewIndex(detectionDocumentSignature);
+        const measured = new Map<number, IScanCleanupPageReviewEvidence>(evidence.map((entry) => [entry.pageNumber, entry]));
+        const adopt = (pageNumber: number) => {
+            const keptEntry = kept.get(pageNumber);
+            const measuredEntry = measured.get(pageNumber);
+            if (pagesEditedDuringDetection.has(pageNumber)) {
+                return keptEntry;
+            }
+            if (measuredEntry) {
+                return reviewEntry(measuredEntry, keptEntry);
+            }
+            // Absent from the list, the page was measured without a question.
+            return signatureRotation(pageOverrideSignature(pageNumber)) !== 0 && keptEntry?.textAxis ? keptEntry : null;
+        };
+        const pages = new Map<number, IScanCleanupPageReviewEvidence>();
+        for (const pageNumber of new Set([...measured.keys(), ...kept.keys()])) {
+            const entry = adopt(pageNumber);
+            if (entry) {
+                pages.set(pageNumber, entry);
+            }
+        }
+        writeReviewIndex(detectionDocumentSignature, pages);
+    }
+
     function readPageOverrideSignatures() {
         const current = new Map<number, string>();
         for (const pageKey of Object.keys(options.settings.pageOverrides)) {
@@ -615,6 +731,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         error.value = '';
         errorCode.value = null;
         clearDetectionEvidence();
+        reviewIndex.value = EMPTY_REVIEW_INDEX;
     }
 
     function invalidateDetectionEvidence() {
@@ -669,6 +786,8 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         settledPageNumbers: readonly number[],
         documentPageCount: number,
     ) {
+        const indexed = readReviewIndex(detectionDocumentSignature);
+        const reviewUpdates = new Map<number, IScanCleanupPageReviewEvidence | null>();
         replaceRecords((next) => {
             const touch = (pageNumber: number, record: IScanCleanupDetectionPageRecord) => {
                 next.delete(pageNumber);
@@ -676,12 +795,17 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             };
             for (const result of results) {
                 const previous = next.get(result.pageNumber);
+                const current =
+                    detectionDocumentSignature === documentSignature.value && !pagesEditedDuringDetection.has(result.pageNumber);
+                if (current) {
+                    reviewUpdates.set(result.pageNumber, reviewEntry(result, indexed.get(result.pageNumber)));
+                }
                 // A job a settings change outlived still reports pages, but
                 // they were measured under the old settings: only the source
                 // geometry and the page's settled state carry over.
                 touch(
                     result.pageNumber,
-                    detectionDocumentSignature === documentSignature.value && !pagesEditedDuringDetection.has(result.pageNumber)
+                    current
                         ? {
                               settled: true,
                               result,
@@ -701,6 +825,17 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 });
             }
         }, documentPageCount);
+        if ([...reviewUpdates].some(([pageNumber, evidence]) => evidence !== null || indexed.has(pageNumber))) {
+            const pages = new Map(indexed);
+            for (const [pageNumber, evidence] of reviewUpdates) {
+                if (evidence === null) {
+                    pages.delete(pageNumber);
+                } else {
+                    pages.set(pageNumber, evidence);
+                }
+            }
+            writeReviewIndex(detectionDocumentSignature, pages);
+        }
     }
 
     function applyState(state: TScanCleanupDetectionJobState | TScanCleanupJobClosure) {
@@ -758,6 +893,9 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         // Large renderer projections omit completedPageNumbers, but every
         // result is still a settled page.
         recordResults(state.results, state.progress.completedPageNumbers ?? [], documentPageCount);
+        if (state.reviewEvidence !== undefined && detectionDocumentSignature === documentSignature.value) {
+            adoptReviewEvidence(state.reviewEvidence);
+        }
         jobState.value = state;
         if (state.detectionResultStoreId !== undefined) {
             detectionResultStoreId.value = state.detectionResultStoreId;
@@ -1397,6 +1535,9 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 changedPages.add(pageNumber);
             }
         }
+        if (pageCountChanged) {
+            reviewIndex.value = EMPTY_REVIEW_INDEX;
+        }
         if (documentChanged || pageCountChanged) {
             // Margins are applied after a page is split, so a change to
             // them alone keeps every page's layout: the matched page stays
@@ -1580,6 +1721,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         recommendedOutputModeByPage,
         recommendedOutputModeConfidenceByPage,
         recommendedOutputModeReasonByPage,
+        reviewEvidenceByPage,
         settledPages,
         textAxisByPage,
         terminalStatus,

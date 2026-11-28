@@ -208,6 +208,11 @@ export default {
             detecting: 'Wird erkannt…',
             includeInOutput: 'In die Ausgabe einbeziehen',
             excludedFromOutput: 'Von der Ausgabe ausgeschlossen',
+            includeSelectedInOutput: '{count} ausgewählte Seiten in die Ausgabe einbeziehen',
+            excludeSelectedInOutput: '{count} ausgewählte Seiten von der Ausgabe ausschließen',
+            needsReview: 'Prüfung erforderlich · {count}',
+            rotateLeft: 'Nach links drehen',
+            rotateRight: 'Nach rechts drehen',
             excludedBadge: 'Ausgeschlossen',
             lowConfidenceHint:
                 'Mit geringer Sicherheit als „{classification}“ erkannt – überprüfen Sie diese Seite und legen Sie das Layout manuell fest, wenn es falsch ist.',
@@ -276,12 +281,6 @@ export default {
                     bottom: 'Unten',
                 },
                 unavailable: 'Nicht verfügbar',
-            },
-            sort: {
-                label: 'Seiten sortieren',
-                natural: 'Natürliche Reihenfolge',
-                classification: 'Nach Layout',
-                confidence: 'Geringe Sicherheit zuerst',
             },
             classification: {
                 single: 'Einzelseite',

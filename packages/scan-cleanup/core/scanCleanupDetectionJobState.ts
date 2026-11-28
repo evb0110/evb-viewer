@@ -91,6 +91,7 @@ export function completeScanCleanupDetectionJobState(
         },
         resultCount,
         blankPageCount: result.blankPageCount,
+        reviewEvidence: result.reviewEvidence,
         ...(result.resultStoreId === undefined ? {} : {detectionResultStoreId: result.resultStoreId}),
         ...(result.placementAnchorSummary === undefined ? {} : {placementAnchorSummary: result.placementAnchorSummary}),
         results,

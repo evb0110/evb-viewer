@@ -4,17 +4,33 @@
         class="scan-cleanup-page-findings"
         :data-page-findings="pageNumber"
     >
-        <p
+        <div
             v-for="hint in attentionHints"
-            :key="hint"
+            :key="hint.finding"
             class="scan-cleanup-page-findings-notice"
+            :data-page-finding="hint.finding"
         >
             <UIcon
                 name="i-ph-warning"
                 aria-hidden="true"
             />
-            <span>{{ hint }}</span>
-        </p>
+            <div class="scan-cleanup-page-findings-body">
+                <span>{{ hint.text }}</span>
+                <div class="scan-cleanup-page-findings-actions">
+                    <UButton
+                        v-for="action in findingActions[hint.finding]"
+                        :key="action.key"
+                        type="button"
+                        color="neutral"
+                        variant="outline"
+                        size="xs"
+                        :label="action.label"
+                        :data-page-finding-action="action.key"
+                        @click="action.run()"
+                    />
+                </div>
+            </div>
+        </div>
     </div>
     <details
         v-else-if="part === 'details' && diagnosticGroups.length > 0"
@@ -49,10 +65,12 @@
 </template>
 
 <script setup lang="ts">
+import type {TScanCleanupPageLayoutOverride, TScanCleanupPageRotation} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     scanCleanupPageAttentionHints,
     scanCleanupPageDiagnosticGroups,
     type IScanCleanupPageFacts,
+    type TScanCleanupPageFinding,
 } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 
 // The rail shows a page's findings in two places: the hints that need the
@@ -63,7 +81,39 @@ const {facts, pageNumber, part} = defineProps<{
     pageNumber: number;
     part: 'hints' | 'details';
 }>();
+const emit = defineEmits<{
+    layout: [value: TScanCleanupPageLayoutOverride];
+    rotate: [degrees: TScanCleanupPageRotation];
+}>();
 const {t} = useTypedI18n();
+// Each finding carries the answers that settle it, so the page is fixed where
+// the question is asked; an answer clears the finding it came from.
+const findingActions = computed<Record<TScanCleanupPageFinding, Array<{key: string; label: string; run: () => void}>>>(() => ({
+    'low-confidence-layout': [
+        {
+            key: 'single',
+            label: t('scanCleanup.pages.classification.single'),
+            run: () => emit('layout', 'single'),
+        },
+        {
+            key: 'spread',
+            label: t('scanCleanup.pages.classification.spread'),
+            run: () => emit('layout', 'spread'),
+        },
+    ],
+    'sideways-text': [
+        {
+            key: 'rotate-left',
+            label: t('scanCleanup.pages.rotateLeft'),
+            run: () => emit('rotate', 270),
+        },
+        {
+            key: 'rotate-right',
+            label: t('scanCleanup.pages.rotateRight'),
+            run: () => emit('rotate', 90),
+        },
+    ],
+}));
 const attentionHints = computed(() => (part === 'hints' ? scanCleanupPageAttentionHints(t, facts) : []));
 const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDiagnosticGroups(t, facts) : []));
 </script>
@@ -91,6 +141,18 @@ const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDia
     flex: none;
     margin-block-start: var(--app-space-2xs);
     color: var(--ui-warning);
+}
+
+.scan-cleanup-page-findings-body {
+    display: grid;
+    min-width: 0;
+    gap: var(--app-space-3xl);
+}
+
+.scan-cleanup-page-findings-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--app-space-sm);
 }
 
 .scan-cleanup-page-findings-technical {

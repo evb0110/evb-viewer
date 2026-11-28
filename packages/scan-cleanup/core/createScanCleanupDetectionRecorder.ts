@@ -7,6 +7,10 @@ import type {
 import type {INativeScanCleanupPageMetadataV3} from '@contracts/scan-cleanup/nativeProtocolV3';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 import {
+    type IScanCleanupPageReviewEvidence,
+    selectScanCleanupPageReviewEvidence,
+} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
@@ -52,6 +56,7 @@ export type TScanCleanupDetectionPublish = (
 
 export interface IScanCleanupDetectionOutcome {
     blankPageCount: number;
+    reviewEvidence: IScanCleanupPageReviewEvidence[];
     resultStore: IScanCleanupDetectionResultStore;
     results: IScanCleanupDetectionResult[];
     placementAnchorSummary?: Awaited<ReturnType<typeof buildScanCleanupPlacementAnchorSummary>>;
@@ -462,19 +467,26 @@ export function createScanCleanupDetectionRecorder({
                   })
                 : undefined;
             // The terminal state carries per-page results only for small
-            // documents, so the blank-page hint needs its own count of the
-            // final records.
+            // documents, so the blank-page hint and the review list need their
+            // own pass over the final records.
             let blankPageCount = 0;
+            const reviewEvidence: IScanCleanupPageReviewEvidence[] = [];
             await resultStore.forEachChunk((results) => {
                 signal.throwIfAborted();
                 for (const result of results) {
                     if (result.recommendedOutputModeReason === 'blank') {
                         blankPageCount += 1;
                     }
+                    const evidence = selectScanCleanupPageReviewEvidence(result);
+                    if (evidence !== null) {
+                        reviewEvidence.push(evidence);
+                    }
                 }
             });
+            reviewEvidence.sort((left, right) => left.pageNumber - right.pageNumber);
             return {
                 blankPageCount,
+                reviewEvidence,
                 resultStore,
                 results: publishedResults(),
                 ...(placementAnchorSummary === undefined ? {} : {placementAnchorSummary}),

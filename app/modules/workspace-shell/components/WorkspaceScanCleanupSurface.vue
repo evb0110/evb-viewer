@@ -55,5 +55,6 @@ const totalPages = computed(() =>
     display: grid;
     min-width: 0;
     min-height: 0;
+    container-type: inline-size;
 }
 </style>

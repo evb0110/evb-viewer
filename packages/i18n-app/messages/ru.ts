@@ -739,6 +739,11 @@ export default {
             detecting: 'Определение…',
             includeInOutput: 'Включить в результат',
             excludedFromOutput: 'Исключено из результата',
+            includeSelectedInOutput: 'Включить в результат выбранные страницы: {count}',
+            excludeSelectedInOutput: 'Исключить из результата выбранные страницы: {count}',
+            needsReview: 'Требует проверки · {count}',
+            rotateLeft: 'Повернуть влево',
+            rotateRight: 'Повернуть вправо',
             excludedBadge: 'Исключена',
             lowConfidenceHint:
                 'Распознано как «{classification}» с низкой уверенностью в разметке — проверьте страницу и при необходимости задайте разметку вручную.',
@@ -806,12 +811,6 @@ export default {
                     bottom: 'Снизу',
                 },
                 unavailable: 'Нет данных',
-            },
-            sort: {
-                label: 'Сортировка страниц',
-                natural: 'Обычный порядок',
-                classification: 'По разметке',
-                confidence: 'Сначала низкая уверенность',
             },
             classification: {
                 single: 'Одна',

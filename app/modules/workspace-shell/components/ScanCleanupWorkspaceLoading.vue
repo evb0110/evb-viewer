@@ -68,8 +68,8 @@ const {t} = useTypedI18n();
     min-width: 0;
     min-height: 0;
     flex: 1;
-    grid-template-columns:
-        minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
+    grid-template:
+        'thumbnails preview settings' minmax(0, 1fr) / minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
         minmax(0, 1fr)
         var(--app-scan-dialog-rail-width);
     background: var(--ui-bg);
@@ -100,15 +100,18 @@ const {t} = useTypedI18n();
 }
 
 .scan-cleanup-loading-rail.is-pages {
+    grid-area: thumbnails;
     border-inline-end: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .scan-cleanup-loading-rail.is-settings {
+    grid-area: settings;
     border-inline-start: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .scan-cleanup-loading-preview {
     display: grid;
+    grid-area: preview;
     grid-template-rows: var(--app-scan-header-height) minmax(0, 1fr);
 }
 
@@ -190,9 +193,25 @@ const {t} = useTypedI18n();
 @container (width <= 72rem) {
     .scan-cleanup-loading-surface {
         grid-template-columns:
-            minmax(var(--app-scan-page-list-collapsed-width), 14rem)
+            minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
             minmax(0, 1fr)
             minmax(16rem, var(--app-scan-dialog-rail-width));
+    }
+}
+
+/* Mirrors the workspace's narrow layout, so the loaded workspace replaces the
+   skeleton without moving a rail. */
+@container (width <= 52rem) {
+    .scan-cleanup-loading-surface {
+        grid-template:
+            'thumbnails preview' minmax(16rem, 3fr)
+            'settings settings' minmax(12rem, 2fr) / minmax(var(--app-scan-page-list-collapsed-width), 8rem)
+            minmax(0, 1fr);
+    }
+
+    .scan-cleanup-loading-rail.is-settings {
+        border-block-start: var(--app-hairline-height) solid var(--ui-border);
+        border-inline-start: 0;
     }
 }
 </style>

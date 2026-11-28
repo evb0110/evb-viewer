@@ -207,6 +207,11 @@ export default {
             detecting: 'Detectando…',
             includeInOutput: 'Incluir en la salida',
             excludedFromOutput: 'Excluido de la salida',
+            includeSelectedInOutput: 'Incluir {count} páginas seleccionadas en la salida',
+            excludeSelectedInOutput: 'Excluir {count} páginas seleccionadas de la salida',
+            needsReview: 'Requiere revisión · {count}',
+            rotateLeft: 'Girar a la izquierda',
+            rotateRight: 'Girar a la derecha',
             excludedBadge: 'Excluida',
             lowConfidenceHint:
                 'Detectada como «{classification}» con poca confianza: comprueba esta página y configura manualmente su diseño si es incorrecto.',
@@ -275,12 +280,6 @@ export default {
                     bottom: 'Abajo',
                 },
                 unavailable: 'No disponible',
-            },
-            sort: {
-                label: 'Ordenar páginas',
-                natural: 'Orden natural',
-                classification: 'Por diseño',
-                confidence: 'Confianza: baja primero',
             },
             classification: {
                 single: 'Individual',

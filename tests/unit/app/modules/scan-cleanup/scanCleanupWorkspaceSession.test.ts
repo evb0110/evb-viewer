@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
 
 import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
@@ -4282,6 +4283,85 @@ describe('scan cleanup workspace session detection guidance', () => {
         const reopened = mountSession(documentKey);
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
         reopened.unmount();
+    });
+
+    it('retains review evidence outside the renderer result window', () => {
+        const state = detectionState('detect-large', 'completed', 1025);
+        state.reviewEvidence = [{pageNumber: requirePageNumber(1), confidence: 0.2}];
+        const projected = projectScanCleanupDetectionStateForRenderer(state);
+        expect(projected.results).toHaveLength(256);
+        expect(projected.results.some((result) => result.pageNumber === 1)).toBe(false);
+        expect(projected.reviewEvidence).toEqual([{pageNumber: 1, confidence: 0.2}]);
+    });
+
+    it('preserves sideways evidence after a layout-only page edit', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const mounted = mountSession(`layout-axis-${Date.now()}`);
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        const completed = detectionState('detect-1', 'completed');
+        completed.results[0] = {...completed.results[0]!, textAxis: {sideways: true, confidence: 0.98}};
+        harness.emitDetection(completed);
+        await vi.waitFor(() => expect(mounted.session.detection.textAxisByPage.value.get(1)?.sideways).toBe(true));
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({layoutOverride: 'single'}));
+        await nextTick();
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.textAxis?.sideways).toBe(true);
+        mounted.unmount();
+    });
+
+    it('restores layout and sideways review evidence when rotation is undone during replacement detection', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const mounted = mountSession(`undo-rotation-evidence-${Date.now()}`);
+
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        const completed = detectionState('detect-1', 'completed');
+        completed.results[0] = {
+            ...completed.results[0]!,
+            confidence: 0.2,
+            textAxis: {sideways: true, confidence: 0.98},
+        };
+        harness.emitDetection(completed);
+        await vi.waitFor(() => expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.textAxis?.sideways).toBe(true));
+
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 90}));
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        expect(isDetectionActive(mounted.session.detection)).toBe(true);
+
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 0}));
+        await nextTick();
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
+            confidence: 0.2,
+            textAxis: {sideways: true, confidence: 0.98},
+        });
+        mounted.unmount();
+    });
+
+    it('restores sideways evidence after undoing document-default rotation following replacement detection', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const mounted = mountSession(`undo-default-rotation-evidence-${Date.now()}`);
+
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        const original = detectionState('detect-1', 'completed');
+        original.results[0] = {...original.results[0]!, confidence: 0.2, textAxis: {sideways: true, confidence: 0.98}};
+        harness.emitDetection(original);
+        await vi.waitFor(() => expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.textAxis?.sideways).toBe(true));
+
+        mounted.session.settings.values.pageOverrideDefaults = createScanCleanupPageOverride({rotationDegrees: 90});
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        const replacement = detectionState('detect-2', 'completed');
+        replacement.results[0] = {...replacement.results[0]!, confidence: 0.3, textAxis: {sideways: false, confidence: 0.99}};
+        harness.emitDetection(replacement);
+        await vi.waitFor(() => expect(mounted.session.detection.pending.value).toBe(false));
+
+        mounted.session.settings.values.pageOverrideDefaults = createScanCleanupPageOverride({rotationDegrees: 0});
+        await nextTick();
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
+            confidence: 0.2,
+            textAxis: {sideways: true, confidence: 0.98},
+        });
+        mounted.unmount();
     });
 
     it('stores text-axis results and clears them before a fresh detection pass', async () => {

@@ -65,7 +65,7 @@ interface IScanCleanupDocumentReplacement {
  * edits the selected pages, or the leader alone when one page is selected.
  */
 export type TScanCleanupSettingsTab = 'document' | 'pages';
-export type TScanCleanupOverrideControl = 'layout' | 'output-mode' | 'rotation' | 'inclusion' | 'margins' | 'placement';
+export type TScanCleanupOverrideControl = 'layout' | 'output-mode' | 'rotation' | 'margins' | 'placement';
 
 // Shared document-level preferences (`layoutMode`, `pageAlignment`) span open
 // workspaces, while undo ledgers belong to one document. Track the last command
@@ -243,6 +243,15 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         );
     }
 
+    // The thumbnail eye is the one place a page leaves or rejoins the output:
+    // one undoable edit, whether it names one page or the whole selection.
+    function updatePagesExcluded(pages: readonly number[], excluded: boolean) {
+        updateOverrides(pages, (current) => ({
+            ...current,
+            excluded,
+        }));
+    }
+
     function updatePageMargins(target: TScanCleanupMarginTarget, value: number, pages: Iterable<number>) {
         const effectiveTarget = options.marginsLinked.value ? 'all' : target;
         updateOverrides(pages, (current) => ({
@@ -376,12 +385,6 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
                           ...current,
                           outputModeOverride: inherited,
                       };
-            }
-            if (control === 'inclusion') {
-                return {
-                    ...current,
-                    excluded: DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE.excluded,
-                };
             }
             if (control === 'margins') {
                 return omit(current, ['marginsMm']);
@@ -610,6 +613,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         updateCurrentManualZones,
         updateCurrentPlacement,
         updatePageOverride,
+        updatePagesExcluded,
         updateScopeLayout,
         updateScopeMargins,
         updateScopeOverrides,
