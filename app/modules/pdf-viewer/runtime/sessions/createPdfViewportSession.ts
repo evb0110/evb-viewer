@@ -1,8 +1,7 @@
 import {clampPageNumber, clampPageRange, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 import type {ComputedRef, Ref} from 'vue';
-import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@app/types/pdfContracts';
-import type {TPdfZoomState} from '@contracts/shared';
+import type {TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {useResizeObserver} from '@vueuse/core';
 import type {IPageRange} from '@app/types/pdfUi';
 import type {ILinkAnnotation} from '@app/types/annotations';

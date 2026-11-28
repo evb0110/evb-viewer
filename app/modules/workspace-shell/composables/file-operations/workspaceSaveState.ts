@@ -1,5 +1,6 @@
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {Ref} from 'vue';
-import type {IPdfBookmarkEntry, IPdfPageLabelRange} from '@app/types/pdfContracts';
 import type {
     IWorkspaceSaveBaseline,
     IWorkspaceSaveDirtyState,

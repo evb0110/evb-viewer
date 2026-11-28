@@ -2,9 +2,8 @@ import {describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
 import {usePdfScale} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
 import {ZOOM} from '@app/constants/pdfLayout';
-import type {TFitMode, TZoomMode} from '@app/types/pdfContracts';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {TPdfViewMode, TPdfViewRotation} from '@contracts/shared';
+import type {TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode} from '@contracts/shared';
 
 function createContainer(width: number, height: number, physicalHeight = height) {
     return {

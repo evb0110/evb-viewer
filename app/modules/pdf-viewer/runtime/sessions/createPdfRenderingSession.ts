@@ -1,3 +1,4 @@
+import type {TPdfViewRotation, TPdfViewMode} from '@contracts/shared';
 import {getErrorMessage} from '@app/utils/error';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
@@ -6,7 +7,6 @@ import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
 import type * as PdfUi from '@app/types/pdfUi';
-import type {TPdfViewRotation, TPdfViewMode} from '@app/types/pdfContracts';
 import {createNativeDocumentRefValue, parseDocumentRef} from '@contracts/documentRef';
 import {
     createPdfPageSource,

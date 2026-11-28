@@ -1,10 +1,10 @@
+import type {IPdfConformanceProfile, TPdfSaveMode} from '@contracts/pdfConformance';
 import type {ComputedRef, Ref, ShallowRef} from 'vue';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IFailurePresentation} from '@app/composables/useFailureToast';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
-import type {IPdfConformanceProfile, TPdfSaveMode} from '@app/types/pdfContracts';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import type {IPdfSourceJob, TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
 import {getDocumentRefBaseName} from '@app/utils/documentRef';

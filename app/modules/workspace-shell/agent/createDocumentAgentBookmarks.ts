@@ -1,7 +1,7 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {Ref} from 'vue';
 import {isRecord} from '@contracts/runtimeGuards';
 import {isEqual} from 'es-toolkit/predicate';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
 import {normalizeBookmarkColor} from '@app/utils/pdfOutlineHelpers';
 import {

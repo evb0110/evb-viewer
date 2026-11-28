@@ -9,8 +9,7 @@ import type {
     TAnnotationSettingChange,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {TPdfViewRotation, TPdfViewMode} from '@app/types/pdfContracts';
-import type {IZoomStateAccess} from '@contracts/shared';
+import type {IZoomStateAccess, TPdfViewRotation, TPdfViewMode} from '@contracts/shared';
 import type {IPdfPageMatches, IPdfSearchMatch, TPdfSource} from '@app/types/pdfUi';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';

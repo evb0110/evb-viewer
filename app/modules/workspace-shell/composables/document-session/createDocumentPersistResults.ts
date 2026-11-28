@@ -1,8 +1,8 @@
+import type {TPdfSaveMode} from '@contracts/pdfConformance';
 // The four shapes a persistence attempt can end in. They are kept together so
 // that "nothing was written" always carries why, and callers never have to
 // guess whether a refused result was an error, a cancellation, or a document
 // that moved on.
-import type {TPdfSaveMode} from '@app/types/pdfContracts';
 import type {IPdfPersistFailure, IPdfPersistResult} from '@app/types/pdfUi';
 import type {TDocumentRef} from '@contracts/documentRef';
 

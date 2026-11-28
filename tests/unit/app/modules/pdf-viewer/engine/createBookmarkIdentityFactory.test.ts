@@ -1,6 +1,6 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {describe, expect, it} from 'vitest';
 import type {IBookmarkIdentityInput, IBookmarkItem} from '@app/types/pdfOutline';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import {buildOutlineFromBookmarkEntries} from '@app/utils/pdfOutlineHelpers';
 import {createBookmarkIdentityFactory} from '@app/modules/pdf-viewer/engine/pdf-outline-identity/createBookmarkIdentityFactory';
 import {cast} from '@tests/helpers/cast';

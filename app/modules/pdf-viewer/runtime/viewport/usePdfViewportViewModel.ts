@@ -1,3 +1,4 @@
+import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
@@ -8,7 +9,6 @@ import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer
 import {resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {HORIZONTAL_SCROLL_CLAMP_EPSILON_PX} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';
 import {usePdfViewerVirtualization} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
-import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@app/types/pdfContracts';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
 import type {IPdfViewportWritePort} from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
 import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';

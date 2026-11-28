@@ -1,5 +1,7 @@
+import type {TPdfSaveMode} from '@contracts/pdfConformance';
+import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {IPdfBookmarkEntry, IPdfPageLabelRange, TPdfSaveMode} from '@app/types/pdfContracts';
 import type {ISerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import type {
     IPdfNativeAnnotationIdentityBinding,

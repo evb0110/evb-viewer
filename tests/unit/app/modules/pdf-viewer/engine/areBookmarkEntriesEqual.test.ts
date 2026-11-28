@@ -1,6 +1,6 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {describe, expect, it} from 'vitest';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import {areBookmarkEntriesEqual} from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
 import {cast} from '@tests/helpers/cast';
 

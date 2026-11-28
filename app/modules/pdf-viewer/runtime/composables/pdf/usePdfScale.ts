@@ -1,9 +1,8 @@
 import type {MaybeRefOrGetter} from 'vue';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
-import type {TFitMode, TZoomMode} from '@app/types/pdfContracts';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {TPdfViewMode, TPdfViewRotation} from '@contracts/shared';
+import type {TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode} from '@contracts/shared';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {
     getPageRowBoundsForViewMode,

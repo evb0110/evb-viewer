@@ -1,6 +1,6 @@
 import {formatPageLabelForDisplay, pageLabelMatchesText, pageLabelValuesMatch} from '@pdf-core/pdfPageLabelFormatting';
 import {findPageLabelSegment, replacePageLabelRanges} from '@pdf-core/pdfPageLabels';
-import {admitPdfPageLabelStartNumber} from '@contracts/pdfPageLabels';
+import {admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
 import type {Ref} from 'vue';
 import {isEqual} from 'es-toolkit/predicate';
 import {getAgentNumberInput, getAgentRawStringInput, isAgentRecord} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
@@ -10,7 +10,6 @@ import {
     requireAgentPdfPageCount,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
 import {isOneOf, isRecord} from '@contracts/runtimeGuards';
-import type {IPdfPageLabelRange, TPageLabelStyle} from '@app/types/pdfContracts';
 import {
     applyPageLabelRange,
     applySparsePageLabelUpdates,
@@ -41,7 +40,7 @@ interface IAgentPageLabelSegment {
     startPage: number;
     endPage: number;
     pageCount: number;
-    style: TPageLabelStyle;
+    style: TPdfPageLabelStyle;
     prefix: string;
     startNumber: number;
     startLabel: string;
@@ -98,7 +97,7 @@ interface IAgentPageLabelPlan {
     issues: IAgentMetadataIssue[];
 }
 
-const AGENT_PAGE_LABEL_STYLES = ['D', 'R', 'r', 'A', 'a'] as const satisfies ReadonlyArray<Exclude<TPageLabelStyle, null>>;
+const AGENT_PAGE_LABEL_STYLES = ['D', 'R', 'r', 'A', 'a'] as const satisfies ReadonlyArray<Exclude<TPdfPageLabelStyle, null>>;
 
 const MAX_ISSUE_COUNT = 50;
 const MAX_DIFF_SAMPLE_COUNT = 50;
@@ -161,7 +160,7 @@ function getStyleInput(input: Record<string, unknown>) {
     return [input.style, input.numberStyle, input.format].find((value) => value !== undefined);
 }
 
-function normalizeAgentPageLabelStyle(value: unknown): TPageLabelStyle {
+function normalizeAgentPageLabelStyle(value: unknown): TPdfPageLabelStyle {
     if (value === null) {
         return null;
     }

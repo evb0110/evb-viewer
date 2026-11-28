@@ -1,5 +1,5 @@
+import type {TPdfViewMode} from '@contracts/shared';
 import type {ComputedRef, Ref} from 'vue';
-import type {TPdfViewMode} from '@app/types/pdfContracts';
 import type {IPageRange} from '@app/types/pdfUi';
 import type {IPdfRasterSchedulerSnapshot} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import {BrowserLogger} from '@app/utils/browserLogger';

@@ -1,3 +1,4 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {createAgentOptions} from '@tests/unit/app/modules/workspace-shell/agent/createAgentOptions';
 import {ref} from 'vue';
 import {cast} from '@tests/helpers/cast';
@@ -14,7 +15,6 @@ import {isRecord} from '@contracts/runtimeGuards';
 import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
 import {validateJsonObjectAgainstSchema} from '@electron/features/agent/mcp/mcpToolDefinitions';
 import type {IAnnotationCommentSummary, TAnnotationTool} from '@app/types/annotations';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
 import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {

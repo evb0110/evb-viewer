@@ -1,7 +1,6 @@
-import {PDF_BOOKMARK_ORIGINAL_DESTINATION_SCHEMA} from '@contracts/pdfBookmarkEntry';
+import {PDF_BOOKMARK_ORIGINAL_DESTINATION_SCHEMA, type IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
 import type {IBookmarkItem, TBookmarkDisplayMode} from '@app/types/pdfOutline';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {clamp} from 'es-toolkit/math';
 import {

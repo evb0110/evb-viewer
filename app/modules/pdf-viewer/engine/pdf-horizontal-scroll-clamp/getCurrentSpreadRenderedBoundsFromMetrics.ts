@@ -1,8 +1,8 @@
+import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
-import type {TPdfViewMode} from '@app/types/pdfContracts';
 import type {IRenderedSpreadHorizontalBounds} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/pdfHorizontalScrollClampTypes';
 
 export function getCurrentSpreadRenderedBoundsFromMetrics(options: {

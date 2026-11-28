@@ -1,7 +1,7 @@
+import type {TFitMode, TZoomMode} from '@contracts/shared';
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import type {ComputedRef, Ref, ShallowRef} from 'vue';
 import {usePdfViewerLoadingState} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
-import type {TFitMode, TZoomMode} from '@app/types/pdfContracts';
 import type {IContentInsets, TPdfSource} from '@app/types/pdfUi';
 import type {ILinkAnnotation} from '@app/types/annotations';
 import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';

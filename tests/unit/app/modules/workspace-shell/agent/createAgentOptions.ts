@@ -1,3 +1,4 @@
+import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {ref} from 'vue';
 import {vi} from 'vitest';
 import type {TDocumentRef} from '@contracts/documentRef';
@@ -7,7 +8,6 @@ import type {
     IUseDocumentWorkspaceAgentOptions,
     TWorkspaceAgentFitMode,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
-import type {IPdfBookmarkEntry} from '@app/types/pdfContracts';
 import type {
     IAnnotationCommentSummary,
     IAnnotationInventoryCompleteness,

@@ -1,7 +1,7 @@
+import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageIndex} from '@contracts/pageNumbers';
 
-import type {TPdfViewMode} from '@app/types/pdfContracts';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
 import type {IPdfPageLayoutBase, IPdfPageLayoutMetrics} from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import {getPageNumbersForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';

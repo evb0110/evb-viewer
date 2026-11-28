@@ -1,7 +1,7 @@
+import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import type {TPdfViewMode} from '@app/types/pdfContracts';
 import {clamp} from 'es-toolkit/math';
 
 function clampPageNumber(pageNumber: TPageNumber, totalPages: number) {
