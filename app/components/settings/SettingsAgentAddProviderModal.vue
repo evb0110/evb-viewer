@@ -85,7 +85,7 @@
                     <span class="settings-section-title">{{ t('assistant.runtime') }}</span>
                     <UFormField
                         :label="t('assistant.binaryPath')"
-                        :hint="t(driver === 'codex' ? 'assistant.codexBinaryPathHint' : 'assistant.claudeBinaryPathHint')"
+                        :hint="t(driverCopy.binaryPathHint)"
                     >
                         <UInput
                             v-model="binaryPath"
@@ -95,12 +95,12 @@
                         />
                     </UFormField>
                     <UFormField
-                        :label="t(driver === 'codex' ? 'assistant.codexHomePath' : 'assistant.claudeHomePath')"
-                        :hint="t(driver === 'codex' ? 'assistant.codexHomePathHint' : 'assistant.claudeHomePathHint')"
+                        :label="t(driverCopy.homePathLabel)"
+                        :hint="t(driverCopy.homePathHint)"
                     >
                         <UInput
                             v-model="homePath"
-                            :placeholder="driver === 'codex' ? '~/.codex' : '~/.claude'"
+                            :placeholder="driverCopy.homePathPlaceholder"
                             autocomplete="off"
                             class="w-full font-mono"
                         />
@@ -119,7 +119,7 @@
                     </UFormField>
                     <UFormField
                         :label="t('assistant.launchArgs')"
-                        :hint="t(driver === 'codex' ? 'assistant.codexLaunchArgsHint' : 'assistant.claudeLaunchArgsHint')"
+                        :hint="t(driverCopy.launchArgsHint)"
                     >
                         <div class="launch-args-row">
                             <UInput
@@ -191,7 +191,41 @@ const {t} = useTypedI18n();
 const driverOptions = [
     {value: 'codex' as const, label: ASSISTANT_DRIVER_LABELS.codex},
     {value: 'claude' as const, label: ASSISTANT_DRIVER_LABELS.claude},
+    {value: 'pi' as const, label: ASSISTANT_DRIVER_LABELS.pi},
 ];
+
+const DRIVER_COPY = {
+    codex: {
+        binaryPathHint: 'assistant.codexBinaryPathHint',
+        homePathLabel: 'assistant.codexHomePath',
+        homePathHint: 'assistant.codexHomePathHint',
+        homePathPlaceholder: '~/.codex',
+        launchArgsHint: 'assistant.codexLaunchArgsHint',
+    },
+    claude: {
+        binaryPathHint: 'assistant.claudeBinaryPathHint',
+        homePathLabel: 'assistant.claudeHomePath',
+        homePathHint: 'assistant.claudeHomePathHint',
+        homePathPlaceholder: '~/.claude',
+        launchArgsHint: 'assistant.claudeLaunchArgsHint',
+    },
+    pi: {
+        binaryPathHint: 'assistant.piBinaryPathHint',
+        homePathLabel: 'assistant.piHomePath',
+        homePathHint: 'assistant.piHomePathHint',
+        homePathPlaceholder: '~/.pi/agent',
+        launchArgsHint: 'assistant.piLaunchArgsHint',
+    },
+} as const satisfies Record<
+    TAssistantDriver,
+    {
+        binaryPathHint: 'assistant.codexBinaryPathHint' | 'assistant.claudeBinaryPathHint' | 'assistant.piBinaryPathHint';
+        homePathLabel: 'assistant.codexHomePath' | 'assistant.claudeHomePath' | 'assistant.piHomePath';
+        homePathHint: 'assistant.codexHomePathHint' | 'assistant.claudeHomePathHint' | 'assistant.piHomePathHint';
+        homePathPlaceholder: string;
+        launchArgsHint: 'assistant.codexLaunchArgsHint' | 'assistant.claudeLaunchArgsHint' | 'assistant.piLaunchArgsHint';
+    }
+>;
 
 const accentSwatches = ['#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#475569'] as const;
 
@@ -238,6 +272,7 @@ function handleDriverKeydown(event: KeyboardEvent) {
 }
 
 const driverLabel = computed(() => ASSISTANT_DRIVER_LABELS[driver.value]);
+const driverCopy = computed(() => DRIVER_COPY[driver.value]);
 const derivedId = computed(() =>
     deriveAvailableAssistantInstanceId(driver.value, displayName.value || driverLabel.value, props.existingIds),
 );
@@ -332,7 +367,7 @@ function submit() {
 
 .driver-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--app-space-3xl);
 }
 

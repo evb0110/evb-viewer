@@ -10,7 +10,7 @@ use it.
   disabled. While it is disabled, the app refuses to start an assistant runtime
   at all.
 - The app ships no API key and runs no service of its own. You sign in with your
-  own Codex or Claude account, and usage is billed to that account.
+  own Codex, Claude, or Pi provider account, and usage is billed to that account.
 - Scan cleanup, OCR, search, export, and annotation never call it. You can use
   the whole document workflow with the assistant switched off for good.
 - Your documents are never uploaded in bulk. The assistant asks for the pages it
@@ -28,6 +28,11 @@ use it.
     - **Claude** uses Claude Code and your `~/.claude` login. Install Claude Code
       and sign in there first. A Claude subscription and an Anthropic API key
       both work.
+    - **Pi** (added via **Add provider** in Settings) uses the installed `pi` CLI's
+      RPC mode (`pi --mode rpc`) and your `~/.pi/agent` (or custom
+      `PI_CODING_AGENT_DIR`) provider logins/API keys. EVB disables Pi's built-in
+      tools, user extensions, skills, and context files and loads only EVB's
+      document MCP tools, failing closed if any other tool is active.
 3. Open the panel from the toolbar, and open a document.
 
 Usage is billed to whichever account the provider is signed in with.
@@ -51,11 +56,11 @@ Use **Add provider** to add another account, proxy route, or custom setup:
 
 - **Display name** and optional **Accent color**: label and badge shown in
   Settings and in the model picker.
-- **Binary path**: the `codex` or `claude` executable to run. Empty uses the
+- **Binary path**: the `codex`, `claude`, or `pi` executable to run. Empty uses the
   default executable found on `PATH`. On Windows, named Claude `.cmd`, `.bat`,
   and `.ps1` wrappers are not supported by the SDK; point to the native
   executable instead.
-- **CODEX_HOME path / CLAUDE_CONFIG_DIR path**: the directory holding that
+- **CODEX_HOME / CLAUDE_CONFIG_DIR / PI_CODING_AGENT_DIR path**: the directory holding that
   instance's login and settings. Codex also supports a **Shadow home path**,
   which shares sessions and configuration with `CODEX_HOME` while keeping its
   own `auth.json` login.
@@ -117,9 +122,9 @@ wrong with the selected instance, in that provider's own words:
 
 - **Not installed**: install the provider on this machine, or set its existing
   executable in Settings, then Refresh.
-- **Sign in**: the instance has no login. Sign in through the provider CLI (`codex login` or `claude auth login`, setting `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for custom homes), then use **Refresh**.
+- **Sign in**: the instance has no login. Sign in through the provider CLI (`codex login`, `claude auth login`, or `pi` + `/login`, setting `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `PI_CODING_AGENT_DIR` for custom homes), then use **Refresh**.
 - **Did not answer**: Codex has 10 seconds from spawn to `initialize`
-  and 15 seconds for a whole status check; Claude has 15 seconds. On expiry EVB
+  and 15 seconds for a whole status check; Claude and Pi have 15 seconds. On expiry EVB
   reports the provider as not answering. A
   provider that refreshes an expired login cannot do so without network
   access, so check the connection, or switch to another instance meanwhile.

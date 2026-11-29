@@ -12,6 +12,7 @@ import {
 } from '@contracts/agent';
 import {AGENT_PLATFORM_FEATURE, type IAgentEventMap} from '@contracts/agentPlatformFeature';
 import {
+    ASSISTANT_DRIVER_LABELS,
     assistantSessionKey,
     type IAssistantChat,
     type IAssistantChatRequest,
@@ -25,6 +26,7 @@ import {
     type IAssistantState,
     type IAssistantStateRequest,
     type IAssistantTurn,
+    type TAssistantDriver,
     type TAssistantItemStatus,
 } from '@contracts/assistant';
 import {ASSISTANT_DEFAULT_EFFORT} from '@contracts/agentModels';
@@ -58,10 +60,11 @@ import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
 import {isCodexAppServerRequestTimeoutError} from '@electron/features/agent/codexAppServerClient';
 import {ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MODEL_CONFIG_DIR} from '@electron/features/agent/codexAssistantConfig';
 import {resolveCodexCliPath} from '@electron/features/agent/codexCli';
-import {identifyAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
+import {identifyAssistantExecutable, resolveInstalledAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
 import {CodexInstanceRuntime, type ICodexThreadListener} from '@electron/features/agent/codexInstanceRuntime';
 import {getClaudeAgentSdkInfo, isClaudeAuthErrorMessage} from '@electron/features/agent/claudeProviderMetadata';
 import type {ClaudeAgentAssistantSession} from '@electron/features/agent/claudeAgentSdkAssistant';
+import type {IPiChatCallbacks, PiAssistantSession} from '@electron/features/agent/piInstanceRuntime';
 import {abortActiveEmbeddedMcpRequests, shutdownEmbeddedMcpServer, startEmbeddedMcpServer} from '@electron/features/agent/mcpServer';
 import {loadSettings} from '@electron/settings';
 import {te} from '@electron/te';
@@ -105,6 +108,7 @@ interface IChatSession {
     providerTurnId: string | null;
     binding: IAssistantSessionScopeBinding | null;
     claude: ClaudeAgentAssistantSession | null;
+    pi: PiAssistantSession | null;
     pendingError: unknown;
     /** Resolved when the current turn ends; a steer waits on it. */
     settleWaiters: Array<() => void>;
@@ -120,6 +124,7 @@ let sessionsReady: Promise<void> | null = null;
 const binaryResolvers: IAssistantBinaryResolvers = {
     codex: (env) => resolveCodexCliPath(env),
     claude: async (env) => (await getClaudeAgentSdkInfo({env})).executablePath,
+    pi: (env) => resolveInstalledAssistantExecutable('pi', env),
 };
 
 function nowIso() {
@@ -226,7 +231,7 @@ function codexAuthLabel(account: IAssistantInstanceStatus['account']) {
     return account.email;
 }
 
-function formatCliCommand(fallback: 'codex' | 'claude', configuredBinary: string | null | undefined) {
+function formatCliCommand(fallback: TAssistantDriver, configuredBinary: string | null | undefined) {
     const trimmed = configuredBinary?.trim();
     if (!trimmed) {
         return fallback;
@@ -256,6 +261,17 @@ function claudeSignInMessage(configDir: string | null | undefined, configuredBin
               home: JSON.stringify(trimmed),
           })
         : te('dialogs.agentAssistant.claudeSignIn', {command});
+}
+
+function piSignInMessage(agentDir: string | null | undefined, configuredBinary?: string | null) {
+    const command = formatCliCommand('pi', configuredBinary);
+    const trimmed = agentDir?.trim();
+    return trimmed
+        ? te('dialogs.agentAssistant.piSignInHome', {
+              command,
+              home: JSON.stringify(trimmed),
+          })
+        : te('dialogs.agentAssistant.piSignIn', {command});
 }
 
 function initialStatus(config: IAssistantInstanceConfig, previous?: IAssistantInstanceStatus): IAssistantInstanceStatus {
@@ -320,8 +336,10 @@ async function retireInstance(entry: IInstanceEntry) {
         entry.probe?.catch(() => undefined),
         ...affected.map(async (session) => {
             const claude = session.claude;
+            const pi = session.pi;
             session.claude = null;
-            await claude?.retire('after its instance changed');
+            session.pi = null;
+            await Promise.all([claude?.retire('after its instance changed'), pi?.retire('after its instance changed')]);
         }),
     ]);
     for (const session of affected) {
@@ -433,12 +451,18 @@ async function probeEntry(entry: IInstanceEntry) {
         homePath: context.homePath,
     });
     if (!context.binaryPath) {
+        const missingKey =
+            config.driver === 'codex'
+                ? 'dialogs.agentAssistant.codexMissing'
+                : config.driver === 'pi'
+                  ? 'dialogs.agentAssistant.piMissing'
+                  : 'dialogs.agentAssistant.claudeMissing';
         updateStatus(entry, {
             state: 'missing',
             auth: 'unknown',
             authLabel: undefined,
             customEndpoint: false,
-            message: te(config.driver === 'codex' ? 'dialogs.agentAssistant.codexMissing' : 'dialogs.agentAssistant.claudeMissing'),
+            message: te(missingKey),
             checkedAt: nowIso(),
         });
         return;
@@ -446,7 +470,7 @@ async function probeEntry(entry: IInstanceEntry) {
     try {
         const version = await identifyAssistantExecutable(config.driver, context.binaryPath, context.env);
         if (!version) {
-            throw new Error(te('dialogs.agentAssistant.invalidExecutable', {provider: config.driver === 'codex' ? 'Codex' : 'Claude'}));
+            throw new Error(te('dialogs.agentAssistant.invalidExecutable', {provider: ASSISTANT_DRIVER_LABELS[config.driver]}));
         }
         if (config.driver === 'codex' && entry.codex) {
             const result = await entry.codex.probe(undefined, Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)));
@@ -473,6 +497,39 @@ async function probeEntry(entry: IInstanceEntry) {
                         result.models.find((model) => model.isDefault)?.id ?? null,
                         entry.config.hiddenModels,
                     ),
+                    checkedAt: nowIso(),
+                },
+                {trustedMessage: useCliGuidance},
+            );
+            return;
+        }
+        if (config.driver === 'pi') {
+            const {probePiAssistant} = await import('@electron/features/agent/piInstanceRuntime');
+            const result = await probePiAssistant(
+                context,
+                await assistantCwd(),
+                Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)),
+            );
+            entry.reportedModels = result.models;
+            const mergedModels = mergeInstanceModels(result.models, entry.config.customModels);
+            const configuredBinary = entry.config.binaryPath?.trim() ? context.binaryPath : null;
+            const useCliGuidance = result.auth === 'unauthenticated';
+            updateStatus(
+                entry,
+                {
+                    state: useCliGuidance ? 'error' : mergedModels.length ? 'ready' : 'warning',
+                    auth: result.auth,
+                    authLabel: undefined,
+                    account: null,
+                    customEndpoint: false,
+                    version,
+                    message: useCliGuidance
+                        ? piSignInMessage(context.env.PI_CODING_AGENT_DIR, configuredBinary)
+                        : mergedModels.length
+                          ? undefined
+                          : te('dialogs.agentAssistant.modelListEmpty'),
+                    models: mergedModels,
+                    defaultModel: defaultModelOf(mergedModels, result.defaultModel, entry.config.hiddenModels),
                     checkedAt: nowIso(),
                 },
                 {trustedMessage: useCliGuidance},
@@ -686,6 +743,7 @@ function fromPersisted(key: string, stored: IPersistedAssistantChatSession): ICh
         providerTurnId: null,
         binding: null,
         claude: null,
+        pi: null,
         pendingError: null,
         settleWaiters: [],
     };
@@ -705,6 +763,7 @@ function evictSessions() {
     for (const session of idle.slice(0, sessions.size - MAX_CACHED_SESSIONS)) {
         sessions.delete(session.key);
         void session.claude?.retire('after eviction');
+        void session.pi?.retire('after eviction');
     }
 }
 
@@ -749,6 +808,7 @@ async function openSession(scope: IAgentAssistantChatScope, entry: IInstanceEntr
         providerTurnId: null,
         binding: null,
         claude: null,
+        pi: null,
         pendingError: null,
         settleWaiters: [],
     };
@@ -1231,6 +1291,114 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
     };
 }
 
+function piCallbacks(session: IChatSession): IPiChatCallbacks {
+    const matchesTurn = (turnId: string | null) =>
+        isTurnActive(session) && (turnId === null || session.turn?.id === turnId) ? (session.turn?.id ?? null) : null;
+    return {
+        onReasoningDelta: (turnId, itemId, delta) => {
+            if (!matchesTurn(turnId) || !delta) {
+                return;
+            }
+            setPhase(session, 'thinking');
+            appendToItem(
+                session,
+                {
+                    id: itemId,
+                    kind: 'reasoning',
+                    turnId,
+                },
+                delta,
+            );
+        },
+        onReasoningComplete: (turnId, itemId, text) => {
+            if (!matchesTurn(turnId)) {
+                return;
+            }
+            const existing = session.items.find((candidate) => candidate.id === itemId);
+            upsertItem(session, {
+                id: itemId,
+                kind: 'reasoning',
+                turnId,
+                createdAt: existing?.createdAt ?? nowIso(),
+                text,
+                status: 'completed',
+                completedAt: existing?.completedAt ?? nowIso(),
+            });
+        },
+        onAssistantDelta: (turnId, itemId, delta) => {
+            if (!matchesTurn(turnId) || !delta) {
+                return;
+            }
+            setPhase(session, 'streaming');
+            appendToItem(
+                session,
+                {
+                    id: itemId,
+                    kind: 'assistant',
+                    turnId,
+                },
+                delta,
+            );
+        },
+        onAssistantComplete: (turnId, itemId, text) => {
+            if (!matchesTurn(turnId)) {
+                return;
+            }
+            const existing = session.items.find((candidate) => candidate.id === itemId);
+            upsertItem(session, {
+                id: itemId,
+                kind: 'assistant',
+                turnId,
+                createdAt: existing?.createdAt ?? nowIso(),
+                text,
+                status: 'completed',
+                completedAt: existing?.completedAt ?? nowIso(),
+            });
+        },
+        onToolActivity: (turnId, activity) => {
+            if (!matchesTurn(turnId)) {
+                return;
+            }
+            setPhase(session, activity.phase === 'running' ? 'tool-running' : 'thinking');
+            const itemId = `${turnId}:tool:${activity.toolId}`;
+            const existing = session.items.find((candidate) => candidate.id === itemId);
+            const toolDetail = activity.detail ?? existing?.toolDetail;
+            upsertItem(session, {
+                id: itemId,
+                kind: 'tool',
+                turnId,
+                createdAt: existing?.createdAt ?? nowIso(),
+                text: '',
+                toolName: activity.name,
+                ...(toolDetail ? {toolDetail} : {}),
+                status: activity.phase === 'running' ? 'streaming' : activity.phase,
+                ...(activity.phase !== 'running' ? {completedAt: nowIso()} : {}),
+            });
+        },
+        onUsage: (turnId, usage) => {
+            if (session.turn && matchesTurn(turnId)) {
+                setTurn(session, {
+                    ...session.turn,
+                    usage,
+                });
+            }
+        },
+        onTurnCompleted: (turnId) => {
+            if (matchesTurn(turnId)) {
+                finishTurn(session, 'done');
+            }
+        },
+        onError: (turnId, error) => {
+            if (matchesTurn(turnId)) {
+                finishTurn(session, 'failed', error);
+            } else if (!isTurnActive(session)) {
+                addSystemItem(session, error, null);
+                save(session);
+            }
+        },
+    };
+}
+
 function resolveSelection(requested: IAssistantSelection | undefined): IAssistantSelection | null {
     const enabled = [...instances.values()].filter((entry) => entry.config.enabled);
     const hasUsableModels = (entry: IInstanceEntry) =>
@@ -1386,14 +1554,26 @@ async function interruptActiveTurn(session: IChatSession) {
               }
             : null;
     const claude = session.driver === 'claude' ? session.claude : null;
+    const pi = session.driver === 'pi' ? session.pi : null;
     setPhase(session, 'interrupting');
-    if (!codexTurn && !claude) {
+    if (!codexTurn && !claude && !pi) {
         // Still starting: the start sees the turn has ended and submits nothing.
         finishTurn(session, 'cancelled');
         return;
     }
     const settled = new Promise<void>((resolve) => session.settleWaiters.push(resolve));
-    const request = codexTurn ? codexTurn.runtime.interrupt(codexTurn.threadId, codexTurn.providerTurnId) : claude?.interrupt();
+    const request = codexTurn
+        ? codexTurn.runtime.interrupt(codexTurn.threadId, codexTurn.providerTurnId)
+        : pi
+          ? pi.interrupt().then(() => {
+                if (pi.isClosed() && session.pi === pi) {
+                    session.pi = null;
+                }
+                if (stillOwns()) {
+                    finishTurn(session, 'cancelled');
+                }
+            })
+          : claude?.interrupt();
     try {
         // One deadline for the request and the provider's terminal event.
         await waitForBoundedOperation(Promise.all([request, settled]), {
@@ -1415,6 +1595,11 @@ async function interruptActiveTurn(session: IChatSession) {
             await claude.retire('after an unconfirmed interrupt');
             if (session.claude === claude) {
                 session.claude = null;
+            }
+        } else if (pi) {
+            await pi.retire('after an unconfirmed interrupt');
+            if (session.pi === pi) {
+                session.pi = null;
             }
         }
     }
@@ -1563,6 +1748,76 @@ async function startClaudeTurn(
     }
 }
 
+async function startPiTurn(
+    session: IChatSession,
+    entry: IInstanceEntry,
+    selection: IAssistantSelection,
+    turnId: string,
+    text: string,
+    attachments: IAgentAssistantImageAttachment[],
+    owns: () => boolean,
+) {
+    const context = await resolveAssistantLaunchContext(entry.config.id, binaryResolvers);
+    if (!context.binaryPath) {
+        throw new Error(te('dialogs.agentAssistant.piMissing'));
+    }
+    if (!owns()) {
+        throw new TurnEndedError();
+    }
+    if (session.pi?.isClosed()) {
+        session.pi = null;
+    }
+    let created = false;
+    if (!session.pi) {
+        const [{PiAssistantSession}, mcp, cwd] = await Promise.all([
+            import('@electron/features/agent/piInstanceRuntime'),
+            embeddedMcp(),
+            assistantCwd(),
+        ]);
+        if (!owns()) {
+            throw new TurnEndedError();
+        }
+        if (session.items.some((item) => item.kind === 'assistant')) {
+            addSystemNotice(session, te('dialogs.agentAssistant.freshContext', {provider: ASSISTANT_DRIVER_LABELS.pi}));
+        }
+        session.pi = new PiAssistantSession({
+            cwd,
+            executablePath: context.binaryPath,
+            launchArgs: context.launchArgs,
+            env: context.env,
+            mcpServerUrl: mcp.url,
+            mcpToken: mcp.token,
+            callbacks: piCallbacks(session),
+        });
+        created = true;
+    }
+    const pi = session.pi;
+    try {
+        await pi.sendMessage(turnId, text, attachments, selection.model, selection.effort, entry.status.models);
+    } catch (error) {
+        await pi.retire('after a failed send');
+        if (session.pi === pi) {
+            session.pi = null;
+        }
+        throw error;
+    }
+    if (!owns()) {
+        if (session.turn?.id === turnId && session.turn.phase === 'done') {
+            return;
+        }
+        if (created || pi.isClosed() || instances.get(entry.config.id) !== entry) {
+            await pi.retire('after its turn ended during startup');
+            if (session.pi === pi) {
+                session.pi = null;
+            }
+        }
+        throw new TurnEndedError();
+    }
+    if (session.turn?.id === turnId && session.turn.phase === 'queued') {
+        setPhase(session, 'thinking');
+    }
+}
+
 let admission: Promise<unknown> = Promise.resolve();
 
 /**
@@ -1663,6 +1918,8 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         setActiveAssistantMcpSessionScope(session.binding);
         if (entry.config.driver === 'codex') {
             await startCodexTurn(session, entry, selection, modelText, normalized.attachments, owns);
+        } else if (entry.config.driver === 'pi') {
+            await startPiTurn(session, entry, selection, turnId, modelText, normalized.attachments, owns);
         } else {
             await startClaudeTurn(session, entry, selection, modelText, normalized.attachments, owns);
         }
@@ -1712,13 +1969,19 @@ export async function interruptAgentAssistant(request: IAssistantChatRequest) {
 export async function resetAgentAssistantChat(request: IAssistantChatRequest) {
     const session = await findSession(request.scope, request.instanceId);
     if (session) {
+        sessions.delete(session.key);
         await interruptActiveTurn(session);
-        await session.claude?.retire('after a chat reset');
+        while (session.claude || session.pi) {
+            const claude = session.claude;
+            const pi = session.pi;
+            session.claude = null;
+            session.pi = null;
+            await Promise.all([claude?.retire('after a chat reset'), pi?.retire('after a chat reset')]);
+        }
         if (session.providerThreadId && session.driver === 'codex') {
             instances.get(session.instanceId)?.codex?.releaseThread(session.providerThreadId);
         }
         persistence.archiveSession(session.key, 'reset');
-        sessions.delete(session.key);
         publish({
             type: 'chat',
             chat: {

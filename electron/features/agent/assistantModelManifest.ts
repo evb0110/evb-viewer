@@ -22,6 +22,7 @@ interface IManifestProvider {
 const PROVIDER_BY_DRIVER: Record<TAssistantDriver, string> = {
     codex: 'codex',
     claude: 'claudeAgent',
+    pi: 'pi',
 };
 
 export interface IAssistantManifestModel {

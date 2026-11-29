@@ -559,4 +559,42 @@ describe('provider instance settings', () => {
         await settle();
         expect(host.querySelectorAll('.environment-row')).toHaveLength(1);
     });
+
+    it('lets the user add and delete an opt-in Pi provider instance with PI_CODING_AGENT_DIR hints', async () => {
+        const host = mount();
+        await settle();
+
+        click(host, 'assistant.addProvider');
+        await settle();
+        const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(dialog).toBeTruthy();
+
+        const piRadio = [...dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) =>
+            button.textContent?.includes('Pi'),
+        );
+        expect(piRadio).toBeTruthy();
+        piRadio!.click();
+        await settle();
+        expect(dialog.textContent).toContain('assistant.piHomePath');
+        expect(dialog.querySelector('input[placeholder="~/.pi/agent"]')).toBeTruthy();
+
+        const submitButton = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+            (button) => button.textContent?.trim() === 'assistant.addProvider',
+        )!;
+        submitButton.click();
+        await settle();
+
+        expect(api.saveAssistantInstances).toHaveBeenCalledWith(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    driver: 'pi',
+                    displayName: 'Pi',
+                    enabled: true,
+                }),
+            ]),
+        );
+
+        // The newly selected Pi instance is deletable (not a fixed built-in default slot).
+        expect(host.querySelector('button[aria-label="assistant.deleteInstance"]')).toBeTruthy();
+    });
 });

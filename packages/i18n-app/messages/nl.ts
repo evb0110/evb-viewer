@@ -624,13 +624,17 @@ export default {
         runtime: 'Runtime',
         codexBinaryPathHint: 'Pad naar het Codex-programma voor deze instantie.',
         claudeBinaryPathHint: 'Pad naar het Claude-programma voor deze instantie.',
+        piBinaryPathHint: 'Pad naar het Pi-programma voor deze instantie.',
         codexHomePath: 'CODEX_HOME-pad',
         codexHomePathHint: 'Aangepaste Codex-home- en configuratiemap.',
         claudeHomePath: 'CLAUDE_CONFIG_DIR-pad',
         claudeHomePathHint: 'Aangepaste Claude-home- en configuratiemap.',
+        piHomePath: 'PI_CODING_AGENT_DIR-pad',
+        piHomePathHint: 'Aangepaste Pi-configuratie- en aanmeldingsmap.',
         shadowHomePathHint: 'Accountspecifieke Codex-map. Houdt auth.json gescheiden terwijl status uit CODEX_HOME wordt gedeeld.',
         codexLaunchArgsHint: 'Extra CLI-argumenten voor codex app-server bij het starten.',
         claudeLaunchArgsHint: 'Extra CLI-argumenten bij het starten.',
+        piLaunchArgsHint: 'Extra CLI-argumenten voor pi --mode rpc bij het starten.',
         sensitiveStored: 'Gevoelig, versleuteld in de systeemopslag voor inloggegevens',
         plainText: 'Platte tekst',
         environmentVariables: 'Variabelen',
@@ -1350,12 +1354,17 @@ export default {
             invalidExecutable: '{provider} is niet herkend als ondersteund programma. Controleer het bestand in Instellingen.',
             claudeMissing:
                 'Claude Code is niet gevonden. Installeer Claude Code of stel het claude-programma voor deze instantie in bij Instellingen.',
+            piMissing: 'Pi is niet gevonden. Installeer Pi of stel het pi-programma voor deze instantie in bij Instellingen.',
             codexSignIn: 'Codex CLI is niet aangemeld. Voer `{command} login` uit en vernieuw de status.',
             codexSignInHome:
                 'Codex CLI is niet aangemeld. Voer `{command} login` uit met CODEX_HOME ingesteld op {home} en vernieuw de status.',
             claudeSignIn: 'Claude Code is niet aangemeld. Voer `{command} auth login` uit en vernieuw de status.',
             claudeSignInHome:
                 'Claude Code is niet aangemeld. Voer `{command} auth login` uit met CLAUDE_CONFIG_DIR ingesteld op {home} en vernieuw de status.',
+            piSignIn:
+                'Pi heeft geen geconfigureerde provider-inloggegevens. Start `{command}` en gebruik `/login`, of stel een API-sleutel in en vernieuw de status.',
+            piSignInHome:
+                'Pi heeft geen geconfigureerde provider-inloggegevens. Start `{command}` met PI_CODING_AGENT_DIR ingesteld op {home} en gebruik `/login`, of stel een API-sleutel in en vernieuw de status.',
             instanceUnavailable: 'Deze providerinstantie is uitgeschakeld of niet meer ingesteld. Kies een andere.',
             emptyMessage: 'Het bericht is leeg.',
             otherDocumentBusy: 'EVB Assistant werkt nog in een ander document. Stop eerst dat antwoord.',

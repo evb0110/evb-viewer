@@ -1,4 +1,7 @@
 import {ASSISTANT_DOCUMENT_EDIT_SAFETY_WORKFLOW} from '@electron/features/agent/assistantPresetWorkflows';
+import {ASSISTANT_MCP_TOOLS} from '@electron/features/agent/mcp/mcpToolPolicy';
+
+export {ASSISTANT_MCP_TOOLS};
 
 export const ASSISTANT_IMAGE_ONLY_PROMPT = 'Please answer using the attached image.';
 // Bump when embedded assistant MCP tool names, annotations, or policy semantics change.
@@ -25,16 +28,6 @@ export const ASSISTANT_ROLE_PROMPT = [
     'Do not claim that the user interrupted a turn unless the runtime reports an interruption. Track every part of a multi-part request and address each part before the final answer.',
     'State results directly, cite page numbers when tools provide them, and navigate the viewer only when it directly helps.',
 ].join('\n');
-
-export const ASSISTANT_MCP_TOOLS = [
-    'evb_workspace_snapshot',
-    'evb_list_capabilities',
-    'evb_describe_capability',
-    'evb_read_resource',
-    'evb_read_action',
-    'evb_run_action',
-    'evb_job_status',
-];
 
 function tomlString(value: string) {
     return JSON.stringify(value);

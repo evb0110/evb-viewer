@@ -488,6 +488,40 @@ describe('Electron E2E - assistant model discovery', () => {
         await page.waitForSelector('[role="dialog"]', {hidden: true});
         await expect.poll(railNames).toEqual(['Codex', 'Claude']);
 
+        // Add an opt-in Pi provider, verify PI_CODING_AGENT_DIR hints and Pi icon, then delete it cleanly.
+        await clickAsUser(page, `${activeSettings} .providers-add-row`);
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        const piRadio = await page.evaluateHandle(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="radio"]')].find(
+                (button) => button.textContent?.trim() === 'Pi',
+            ),
+        );
+        const piRadioElement = piRadio.asElement();
+        if (!piRadioElement) {
+            throw new Error('Missing Pi driver option in Add provider dialog');
+        }
+        await clickAsUser(page, piRadioElement as never);
+        await page.waitForSelector('[role="dialog"] input[placeholder="~/.pi/agent"]', {visible: true});
+        const submitPi = await page.evaluateHandle(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+                (button) => button.textContent?.trim() === 'Add provider',
+            ),
+        );
+        await clickAsUser(page, submitPi.asElement() as never);
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await expect.poll(railNames).toEqual(['Codex', 'Claude', 'Pi']);
+        await page.waitForSelector(`${activeSettings} input[placeholder="~/.pi/agent"]`, {visible: true});
+        await clickAsUser(page, `${activeSettings} button[aria-label="Delete"]`);
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        const confirmDeletePi = await page.evaluateHandle(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+                (button) => button.textContent?.trim() === 'Delete',
+            ),
+        );
+        await clickAsUser(page, confirmDeletePi.asElement() as never);
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await expect.poll(railNames).toEqual(['Codex', 'Claude']);
+
         await page.reload();
         await clickAsUser(page, 'button[aria-label="Settings"]');
         await page.waitForSelector(`${activeSettings} .providers-rail`, {visible: true});
