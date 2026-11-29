@@ -187,6 +187,13 @@ export async function searchAgentDocument(
               .filter((page) => page >= 1 && (pageCount === undefined || page <= pageCount))
               .sort((left, right) => left - right)
         : undefined;
+    if (input.options.pages !== undefined && (!pages || pages.length === 0)) {
+        throw new Error(
+            pageCount === undefined
+                ? 'No requested pages were positive integers.'
+                : `No requested pages are within the document's 1-${pageCount} page range.`,
+        );
+    }
     const {requestedPath, resolvedPdfPath, document} = await resolveAgentDocument(window, input.tab, signal);
     const searchContext = signal === undefined ? {} : {signal};
     const scopedQueryOptions = {

@@ -346,9 +346,15 @@ describe('useOcrPopupPresenter', () => {
                 supersessionPolicy: 'replace-all',
                 replaceAllAcknowledged: true,
             });
+            let settled = false;
+            void resultPromise.finally(() => {
+                settled = true;
+            });
             await vi.waitFor(() => {
                 expect(harness.events.onOcrComplete).toHaveBeenCalled();
             });
+            await nextTick();
+            expect(settled).toBe(false);
             expect(harness.presenter.showSuccessState.value).toBe(false);
             expect(harness.presenter.viewState.value).toBe('applying');
             await harness.completeApply();

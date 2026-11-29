@@ -481,7 +481,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             ids: ['document.capture_page_image', 'document.screenshot_page'],
             parse: parseAgentPageImageInput,
             run: (captureInput: Record<string, unknown>, actionId, context) =>
-                captureAgentPageImage(captureInput, actionId, () => context?.assertCurrentDocument()),
+                captureAgentPageImage(captureInput, actionId, () => context?.assertCurrentDocument(), context?.signal),
         },
         {
             ids: ['page_labels.read', 'page_numbering.read'],

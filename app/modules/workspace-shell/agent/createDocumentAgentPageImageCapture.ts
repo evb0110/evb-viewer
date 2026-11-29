@@ -185,7 +185,12 @@ function cropsDiffer(
 export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgentPageImageCaptureOptions) {
     const {currentPage, handleGoToPage, pdfViewerRef, totalPages} = options;
 
-    async function captureAgentPageImage(input: Record<string, unknown>, actionId: string, assertRequestCurrent: () => void = () => {}) {
+    async function captureAgentPageImage(
+        input: Record<string, unknown>,
+        actionId: string,
+        assertRequestCurrent: () => void = () => {},
+        signal?: AbortSignal,
+    ) {
         const pageNumber = requirePageNumber(
             getAgentOptionalPageNumberInput(input, totalPages.value, currentPage.value, actionId),
             totalPages.value,
@@ -217,7 +222,26 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
         });
         assertCurrent();
         if (ticket) {
-            const outcome = await ticket.finished;
+            const outcome = signal
+                ? await new Promise<Awaited<typeof ticket.finished>>((resolve, reject) => {
+                      if (signal.aborted) {
+                          reject(new Error('Agent command was aborted.'));
+                          return;
+                      }
+                      const onAbort = () => reject(new Error('Agent command was aborted.'));
+                      signal.addEventListener('abort', onAbort, {once: true});
+                      void ticket.finished.then(
+                          (value) => {
+                              signal.removeEventListener('abort', onAbort);
+                              resolve(value);
+                          },
+                          (error: unknown) => {
+                              signal.removeEventListener('abort', onAbort);
+                              reject(error);
+                          },
+                      );
+                  })
+                : await ticket.finished;
             assertCurrent();
             if (outcome.kind !== 'arrived') {
                 throw new Error(`document.capture_page_image could not navigate to page ${pageNumber} (${outcome.kind}).`);

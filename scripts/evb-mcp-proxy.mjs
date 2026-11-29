@@ -133,6 +133,16 @@ async function dispatchMessage(message) {
 }
 
 async function dispatchBatchItem(item) {
+    if (Array.isArray(item)) {
+        return {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+                code: -32600,
+                message: 'Invalid Request',
+            },
+        };
+    }
     const requestIds = getRequestIds(null, item);
     const entry = createInFlightEntry(requestIds);
     try {

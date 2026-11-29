@@ -637,6 +637,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         if (!canRunOcr.value || !workingCopyPath.value) {
             return;
         }
+        activeOcrCommitReceipt = undefined;
+        activeAgentApplyCapture = undefined;
         activeOcrSourcePath.value = workingCopyPath.value;
         activeOcrSourcePage.value = currentPage.value;
         void runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
@@ -683,7 +685,9 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         activeOcrCommitReceipt = commitReceipt;
         let capturedApplyPromise: Promise<boolean> | null = null;
         const applyCapture = (promise: Promise<boolean>) => {
-            capturedApplyPromise = promise;
+            if (capturedApplyPromise === null) {
+                capturedApplyPromise = promise;
+            }
         };
         activeAgentApplyCapture = applyCapture;
         const cancelWithCommand = () => void cancelOcr();

@@ -432,6 +432,71 @@ describe('evb-mcp-proxy', () => {
         }
     });
 
+    it('rejects array-valued batch items with -32600 without forwarding nested batches', async () => {
+        const endpoint = await createMcpEndpoint();
+        const child = spawn(process.execPath, ['scripts/evb-mcp-proxy.mjs', '--url', endpoint.url], {
+            cwd: process.cwd(),
+            env: {
+                ...process.env,
+                EVB_MCP_TOKEN: 'proxy-test-token',
+            },
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const reply = Promise.withResolvers<string>();
+        let buffer = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk: string) => {
+            buffer += chunk;
+            if (buffer.includes('\n')) {
+                reply.resolve(buffer.slice(0, buffer.indexOf('\n')).trim());
+            }
+        });
+        child.stderr.resume();
+
+        try {
+            child.stdin.write(
+                `${JSON.stringify([
+                    [
+                        {
+                            jsonrpc: '2.0',
+                            id: 1,
+                            method: 'tools/list',
+                        },
+                    ],
+                ])}\n`,
+            );
+            const raw = await Promise.race([
+                reply.promise,
+                new Promise<never>((_resolve, reject) =>
+                    setTimeout(() => reject(new Error('Timed out waiting for invalid batch reply')), 2000),
+                ),
+            ]);
+            expect(JSON.parse(raw)).toEqual([
+                {
+                    jsonrpc: '2.0',
+                    id: null,
+                    error: {
+                        code: -32600,
+                        message: 'Invalid Request',
+                    },
+                },
+            ]);
+            expect(endpoint.requests).toHaveLength(0);
+        } finally {
+            const exited = once(child, 'exit');
+            child.stdin.end();
+            const stopped = await Promise.race([
+                exited.then(() => true),
+                new Promise<false>((resolve) => setTimeout(() => resolve(false), 1000)),
+            ]);
+            if (!stopped) {
+                child.kill();
+                await exited;
+            }
+            await endpoint.close();
+        }
+    });
+
     it('aborts an in-flight HTTP request when notifications/cancelled arrives', async () => {
         const started = Promise.withResolvers<undefined>();
         const aborted = Promise.withResolvers<undefined>();

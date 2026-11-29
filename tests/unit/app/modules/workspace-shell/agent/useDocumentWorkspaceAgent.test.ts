@@ -1,9 +1,10 @@
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {createAgentOptions} from '@tests/unit/app/modules/workspace-shell/agent/createAgentOptions';
-import {ref} from 'vue';
+import {ref, shallowRef} from 'vue';
 import {cast} from '@tests/helpers/cast';
 import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
 import {useBookmarkState} from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
+import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
 import {describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
@@ -2162,7 +2163,13 @@ describe('createDocumentWorkspaceAgent', () => {
     });
 
     it('advances bookmark revision on history restore so stale deletes cannot remove the wrong subtree', async () => {
-        const state = useBookmarkState({markDirty: vi.fn()});
+        const session = useMetadataSession({
+            pdfDocument: shallowRef(null),
+            totalPages: ref(3),
+            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
+            markDirty: vi.fn(),
+        });
+        const state = session.bookmarkState;
         state.handleBookmarksChange({
             bookmarks: [createBookmark('A'), createBookmark('B')],
             dirty: false,
@@ -2172,8 +2179,8 @@ describe('createDocumentWorkspaceAgent', () => {
             dirty: true,
         });
         const staleRevision = state.getBookmarksRevision();
-        // Undo restores [A, B] through the owner setter and must advance the revision.
-        state.restoreBookmarks([createBookmark('A'), createBookmark('B')]);
+        // Undo restores [A, B] through metadata history replay and must advance the revision.
+        expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
 
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({

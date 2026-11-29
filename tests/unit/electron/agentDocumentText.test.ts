@@ -197,4 +197,20 @@ describe('agent documentText', () => {
             },
         ]);
     });
+
+    it('rejects an explicit page selection that normalizes to empty instead of searching the whole document', async () => {
+        const tab = createPdfTab({totalPages: 120});
+
+        await expect(
+            searchAgentDocument(fakeWindow, {
+                tab,
+                options: {
+                    query: 'Theorem',
+                    pages: [121],
+                },
+            }),
+        ).rejects.toThrow(/1-120/u);
+        expect(mocks.searchIndexedDocument).not.toHaveBeenCalled();
+        expect(mocks.searchExistingIndex).not.toHaveBeenCalled();
+    });
 });
