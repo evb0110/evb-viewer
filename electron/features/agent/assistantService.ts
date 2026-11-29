@@ -231,9 +231,6 @@ function formatCliCommand(fallback: 'codex' | 'claude', configuredBinary: string
     if (!trimmed) {
         return fallback;
     }
-    if (!/[\s"'`$&|;<>()]/u.test(trimmed)) {
-        return trimmed;
-    }
     if (process.platform === 'win32') {
         return `& '${trimmed.replace(/'/gu, "''")}'`;
     }

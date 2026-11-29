@@ -21,12 +21,10 @@ describe('browserAgentCapability', () => {
         expect(await browserAgentCapability.getAssistantInstances()).toEqual({
             ok: false,
             instances: [],
-            notices: [],
         });
         expect(await browserAgentCapability.saveAssistantInstances([])).toEqual({
             ok: false,
             instances: [],
-            notices: [],
         });
     });
     it('does not accept browser assistant commands', async () => {
