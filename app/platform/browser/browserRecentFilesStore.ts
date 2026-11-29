@@ -9,7 +9,12 @@ import {RECENT_FILES_LIMIT, type IRecentFile} from '@contracts/shared';
 import {createEpochMs} from '@contracts/timestamps';
 import {readLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
 import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
-import {parseRecentFilesPayload, serializeRecentFilesPayload, writeRecentFilesCookieSnapshot} from '@app/utils/recentFilesPersistence';
+import {
+    parseRecentFilesPayload,
+    parseRecentFilesStorageSnapshot,
+    serializeRecentFilesPayload,
+    writeRecentFilesCookieSnapshot,
+} from '@app/utils/recentFilesPersistence';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
 
 export class BrowserRecentFilesStorageUnavailableError extends Error {
@@ -173,8 +178,14 @@ export class BrowserRecentFilesStore {
     }
 
     public list() {
-        const files = readRecentFilesFromStorage().slice(0, RECENT_FILES_LIMIT);
-        writeRecentFilesCookieSnapshot(files);
+        const result = readLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
+        if (result.status === 'unavailable') {
+            throw new BrowserRecentFilesStorageUnavailableError(result.error);
+        }
+        const raw = result.status === 'present' ? result.value : null;
+        const files = parseRecentFilesPayload(raw).slice(0, RECENT_FILES_LIMIT);
+        const snapshot = parseRecentFilesStorageSnapshot(raw);
+        writeRecentFilesCookieSnapshot(files, snapshot.truncated);
         return files;
     }
 

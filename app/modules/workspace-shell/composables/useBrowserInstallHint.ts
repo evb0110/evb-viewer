@@ -26,6 +26,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         typeof useCookie === 'function'
             ? useCookie<string | null>(BROWSER_INSTALL_HINT_COOKIE_KEY, {
                   decode: safeDecodeURIComponent,
+                  encode: (value) => encodeURIComponent(value ?? ''),
                   default: () => null,
                   maxAge: BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
                   path: '/',
