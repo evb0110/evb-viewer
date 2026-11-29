@@ -632,13 +632,17 @@ export default {
         runtime: 'Laufzeit',
         codexBinaryPathHint: 'Pfad zur Codex-Datei dieser Instanz.',
         claudeBinaryPathHint: 'Pfad zur Claude-Datei dieser Instanz.',
+        piBinaryPathHint: 'Pfad zur Pi-Datei dieser Instanz.',
         codexHomePath: 'CODEX_HOME-Pfad',
         codexHomePathHint: 'Eigenes Codex-Home- und Konfigurationsverzeichnis.',
         claudeHomePath: 'CLAUDE_CONFIG_DIR-Pfad',
         claudeHomePathHint: 'Eigenes Claude-Home- und Konfigurationsverzeichnis.',
+        piHomePath: 'PI_CODING_AGENT_DIR-Pfad',
+        piHomePathHint: 'Eigenes Pi-Konfigurations- und Anmeldeverzeichnis.',
         shadowHomePathHint: 'Kontospezifisches Codex-Verzeichnis. Hält auth.json getrennt und teilt den Zustand aus CODEX_HOME.',
         codexLaunchArgsHint: 'Zusätzliche CLI-Argumente für codex app-server beim Start.',
         claudeLaunchArgsHint: 'Zusätzliche CLI-Argumente beim Start.',
+        piLaunchArgsHint: 'Zusätzliche CLI-Argumente für pi --mode rpc beim Start.',
         sensitiveStored: 'Vertraulich, im System-Anmeldeinformationsspeicher verschlüsselt',
         plainText: 'Klartext',
         environmentVariables: 'Variablen',
@@ -1361,12 +1365,18 @@ export default {
             invalidExecutable: '{provider} wurde nicht als unterstützte Programmdatei erkannt. Prüfen Sie die Datei in den Einstellungen.',
             claudeMissing:
                 'Claude Code wurde nicht gefunden. Installieren Sie Claude Code oder legen Sie die claude-Programmdatei für diese Instanz in den Einstellungen fest.',
+            piMissing:
+                'Pi wurde nicht gefunden. Installieren Sie Pi oder legen Sie die pi-Programmdatei für diese Instanz in den Einstellungen fest.',
             codexSignIn: 'Codex CLI ist nicht authentifiziert. Führen Sie `{command} login` aus und aktualisieren Sie den Status.',
             codexSignInHome:
                 'Codex CLI ist nicht authentifiziert. Führen Sie `{command} login` mit CODEX_HOME auf {home} aus und aktualisieren Sie den Status.',
             claudeSignIn: 'Claude Code ist nicht authentifiziert. Führen Sie `{command} auth login` aus und aktualisieren Sie den Status.',
             claudeSignInHome:
                 'Claude Code ist nicht authentifiziert. Führen Sie `{command} auth login` mit CLAUDE_CONFIG_DIR auf {home} aus und aktualisieren Sie den Status.',
+            piSignIn:
+                'Für Pi sind keine Anbieter-Zugangsdaten eingerichtet. Starten Sie `{command}` und verwenden Sie `/login` oder richten Sie einen API-Schlüssel ein, und aktualisieren Sie dann den Status.',
+            piSignInHome:
+                'Für Pi sind keine Anbieter-Zugangsdaten eingerichtet. Starten Sie `{command}` mit PI_CODING_AGENT_DIR auf {home} und verwenden Sie `/login` oder richten Sie einen API-Schlüssel ein, und aktualisieren Sie dann den Status.',
             instanceUnavailable: 'Diese Anbieterinstanz ist deaktiviert oder nicht mehr eingerichtet. Wählen Sie eine andere.',
             emptyMessage: 'Die Nachricht ist leer.',
             otherDocumentBusy: 'EVB Assistant arbeitet noch in einem anderen Dokument. Beenden Sie zuerst diese Antwort.',

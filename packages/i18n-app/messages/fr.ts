@@ -621,13 +621,17 @@ export default {
         runtime: 'Exécution',
         codexBinaryPathHint: 'Chemin de l’exécutable Codex utilisé par cette instance.',
         claudeBinaryPathHint: 'Chemin de l’exécutable Claude utilisé par cette instance.',
+        piBinaryPathHint: 'Chemin de l’exécutable Pi utilisé par cette instance.',
         codexHomePath: 'Chemin CODEX_HOME',
         codexHomePathHint: 'Répertoire personnel et de configuration Codex personnalisé.',
         claudeHomePath: 'Chemin CLAUDE_CONFIG_DIR',
         claudeHomePathHint: 'Répertoire personnel et de configuration Claude personnalisé.',
+        piHomePath: 'Chemin PI_CODING_AGENT_DIR',
+        piHomePathHint: 'Répertoire personnalisé de configuration et d’authentification Pi.',
         shadowHomePathHint: 'Répertoire Codex propre au compte. Garde auth.json séparé tout en partageant l’état de CODEX_HOME.',
         codexLaunchArgsHint: 'Arguments CLI supplémentaires passés à codex app-server au démarrage.',
         claudeLaunchArgsHint: 'Arguments CLI supplémentaires passés au démarrage.',
+        piLaunchArgsHint: 'Arguments CLI supplémentaires passés à pi --mode rpc au démarrage.',
         sensitiveStored: 'Sensible, chiffré dans le gestionnaire d’identifiants système',
         plainText: 'Texte brut',
         environmentVariables: 'Variables',
@@ -1353,12 +1357,17 @@ export default {
             invalidExecutable: '{provider} ne correspond pas à un exécutable pris en charge. Vérifiez le fichier dans les paramètres.',
             claudeMissing:
                 'Claude Code est introuvable. Installez Claude Code ou indiquez l’exécutable claude de cette instance dans les réglages.',
+            piMissing: 'Pi est introuvable. Installez Pi ou indiquez l’exécutable pi de cette instance dans les réglages.',
             codexSignIn: 'Codex CLI n’est pas authentifié. Exécutez `{command} login` puis actualisez l’état.',
             codexSignInHome:
                 'Codex CLI n’est pas authentifié. Exécutez `{command} login` avec CODEX_HOME défini sur {home} puis actualisez l’état.',
             claudeSignIn: 'Claude Code n’est pas authentifié. Exécutez `{command} auth login` puis actualisez l’état.',
             claudeSignInHome:
                 'Claude Code n’est pas authentifié. Exécutez `{command} auth login` avec CLAUDE_CONFIG_DIR défini sur {home} puis actualisez l’état.',
+            piSignIn:
+                'Pi n’a aucun identifiant de fournisseur configuré. Exécutez `{command}` et utilisez `/login`, ou configurez une clé API, puis actualisez l’état.',
+            piSignInHome:
+                'Pi n’a aucun identifiant de fournisseur configuré. Exécutez `{command}` avec PI_CODING_AGENT_DIR défini sur {home} et utilisez `/login`, ou configurez une clé API, puis actualisez l’état.',
             instanceUnavailable: 'Cette instance de fournisseur est désactivée ou n’est plus configurée. Choisissez-en une autre.',
             emptyMessage: 'Le message est vide.',
             otherDocumentBusy: 'EVB Assistant travaille encore dans un autre document. Arrêtez d’abord cette réponse.',

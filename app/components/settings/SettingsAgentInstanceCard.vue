@@ -162,9 +162,7 @@
             <div class="detail-row">
                 <div class="detail-row-copy">
                     <span class="detail-row-title">{{ t('assistant.binaryPath') }}</span>
-                    <p class="settings-field-hint">{{
-                        t(card.instance.driver === 'codex' ? 'assistant.codexBinaryPathHint' : 'assistant.claudeBinaryPathHint')
-                    }}</p>
+                    <p class="settings-field-hint">{{ t(driverCopy.binaryPathHint) }}</p>
                 </div>
                 <div class="detail-row-control">
                     <UInput
@@ -183,20 +181,16 @@
 
             <div class="detail-row">
                 <div class="detail-row-copy">
-                    <span class="detail-row-title">{{
-                        t(card.instance.driver === 'codex' ? 'assistant.codexHomePath' : 'assistant.claudeHomePath')
-                    }}</span>
-                    <p class="settings-field-hint">{{
-                        t(card.instance.driver === 'codex' ? 'assistant.codexHomePathHint' : 'assistant.claudeHomePathHint')
-                    }}</p>
+                    <span class="detail-row-title">{{ t(driverCopy.homePathLabel) }}</span>
+                    <p class="settings-field-hint">{{ t(driverCopy.homePathHint) }}</p>
                 </div>
                 <div class="detail-row-control">
                     <UInput
                         v-model="homePathDraft"
                         size="sm"
                         class="detail-input font-mono"
-                        :placeholder="card.instance.driver === 'codex' ? '~/.codex' : '~/.claude'"
-                        :aria-label="t(card.instance.driver === 'codex' ? 'assistant.codexHomePath' : 'assistant.claudeHomePath')"
+                        :placeholder="driverCopy.homePathPlaceholder"
+                        :aria-label="t(driverCopy.homePathLabel)"
                         autocomplete="off"
                         :disabled="disabled"
                         @blur="commitHomePath"
@@ -231,10 +225,7 @@
             <div class="detail-row">
                 <div class="detail-row-copy">
                     <span class="detail-row-title">{{ t('assistant.launchArgs') }}</span>
-                    <p class="settings-field-hint">{{
-                        card.launchArgsHint ||
-                        t(card.instance.driver === 'codex' ? 'assistant.codexLaunchArgsHint' : 'assistant.claudeLaunchArgsHint')
-                    }}</p>
+                    <p class="settings-field-hint">{{ card.launchArgsHint || t(driverCopy.launchArgsHint) }}</p>
                 </div>
                 <div
                     class="detail-row-control detail-row-control--secret"
@@ -411,7 +402,7 @@
                         v-model="customModelSlug"
                         size="sm"
                         class="font-mono"
-                        :placeholder="card.instance.driver === 'codex' ? 'gpt-6-custom' : 'claude-custom'"
+                        :placeholder="driverCopy.customModelPlaceholder"
                         :aria-label="t('assistant.customModelSlug')"
                         autocomplete="off"
                         :disabled="disabled"
@@ -531,7 +522,12 @@
 
 <script setup lang="ts">
 import type {IAgentAssistantModelOption} from '@contracts/agent';
-import {normalizeAssistantAccentColor, type IAssistantCustomModel, type IAssistantInstanceConfig} from '@contracts/assistant';
+import {
+    normalizeAssistantAccentColor,
+    type IAssistantCustomModel,
+    type IAssistantInstanceConfig,
+    type TAssistantDriver,
+} from '@contracts/assistant';
 import type {TSettingsAssistantStatusTone} from '@app/modules/workspace-shell/public/settingsAssistant';
 import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
 import {modelPickerKey, useAssistantModelFavorites} from '@app/modules/agent-panel/public/providerPresentation';
@@ -584,6 +580,45 @@ const emit = defineEmits<{
 
 const {t} = useTypedI18n();
 const {favoriteKeys, toggleFavorite} = useAssistantModelFavorites();
+
+const DRIVER_COPY = {
+    codex: {
+        binaryPathHint: 'assistant.codexBinaryPathHint',
+        homePathLabel: 'assistant.codexHomePath',
+        homePathHint: 'assistant.codexHomePathHint',
+        homePathPlaceholder: '~/.codex',
+        launchArgsHint: 'assistant.codexLaunchArgsHint',
+        customModelPlaceholder: 'gpt-6-custom',
+    },
+    claude: {
+        binaryPathHint: 'assistant.claudeBinaryPathHint',
+        homePathLabel: 'assistant.claudeHomePath',
+        homePathHint: 'assistant.claudeHomePathHint',
+        homePathPlaceholder: '~/.claude',
+        launchArgsHint: 'assistant.claudeLaunchArgsHint',
+        customModelPlaceholder: 'claude-custom',
+    },
+    pi: {
+        binaryPathHint: 'assistant.piBinaryPathHint',
+        homePathLabel: 'assistant.piHomePath',
+        homePathHint: 'assistant.piHomePathHint',
+        homePathPlaceholder: '~/.pi/agent',
+        launchArgsHint: 'assistant.piLaunchArgsHint',
+        customModelPlaceholder: 'anthropic/claude-sonnet-4-5',
+    },
+} as const satisfies Record<
+    TAssistantDriver,
+    {
+        binaryPathHint: 'assistant.codexBinaryPathHint' | 'assistant.claudeBinaryPathHint' | 'assistant.piBinaryPathHint';
+        homePathLabel: 'assistant.codexHomePath' | 'assistant.claudeHomePath' | 'assistant.piHomePath';
+        homePathHint: 'assistant.codexHomePathHint' | 'assistant.claudeHomePathHint' | 'assistant.piHomePathHint';
+        homePathPlaceholder: string;
+        launchArgsHint: 'assistant.codexLaunchArgsHint' | 'assistant.claudeLaunchArgsHint' | 'assistant.piLaunchArgsHint';
+        customModelPlaceholder: string;
+    }
+>;
+
+const driverCopy = computed(() => DRIVER_COPY[props.card.instance.driver]);
 
 const accentSwatches = ['#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#475569'] as const;
 const accentPopoverOpen = ref(false);

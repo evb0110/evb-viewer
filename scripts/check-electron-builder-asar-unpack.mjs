@@ -13,6 +13,7 @@ const requiredNonWorkerUnpackEntries = [
     'nuxt-output/public/wasm/evb-djvulibre.*',
     'nuxt-output/public/wasm/evb-pdf-page-ops.wasm',
     'nuxt-output/public/wasm/evb-qpdf.*',
+    'scripts/evb-pi-mcp-extension.mjs',
 ];
 
 export function parseAsarUnpackEntries(source) {

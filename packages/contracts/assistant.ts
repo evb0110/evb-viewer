@@ -18,7 +18,8 @@ import {
  * launch arguments and environment. Two Codex instances can use different
  * accounts or a proxy, exactly as T3 Code's provider instances do.
  */
-export const ASSISTANT_DRIVERS = ['codex', 'claude'] as const;
+export const ASSISTANT_DRIVERS = ['codex', 'claude', 'pi'] as const;
+export const ASSISTANT_DEFAULT_DRIVERS = ['codex', 'claude'] as const;
 export const ASSISTANT_DEFAULT_INSTANCE_IDS = {
     codex: 'codex',
     claude: 'claude',
@@ -74,7 +75,9 @@ const instanceConfigSchema = v.pipe(
     }),
     v.check(
         (instance) =>
-            !ASSISTANT_DRIVERS.some((driver) => driver !== instance.driver && ASSISTANT_DEFAULT_INSTANCE_IDS[driver] === instance.id),
+            !ASSISTANT_DEFAULT_DRIVERS.some(
+                (driver) => driver !== instance.driver && ASSISTANT_DEFAULT_INSTANCE_IDS[driver] === instance.id,
+            ),
         'assistant instance id is reserved for another driver',
     ),
     v.check(
@@ -251,6 +254,7 @@ export type IAssistantEvent = v.InferOutput<typeof eventSchema>;
 export const ASSISTANT_DRIVER_LABELS: Readonly<Record<TAssistantDriver, string>> = {
     codex: 'Codex',
     claude: 'Claude',
+    pi: 'Pi',
 };
 
 export function assistantSessionKey(instanceId: string, scopeKey: string) {
@@ -258,7 +262,10 @@ export function assistantSessionKey(instanceId: string, scopeKey: string) {
 }
 
 export function isDefaultAssistantInstanceId(driver: TAssistantDriver, instanceId: string) {
-    return instanceId === ASSISTANT_DEFAULT_INSTANCE_IDS[driver];
+    return (
+        Object.prototype.hasOwnProperty.call(ASSISTANT_DEFAULT_INSTANCE_IDS, driver) &&
+        instanceId === ASSISTANT_DEFAULT_INSTANCE_IDS[driver as keyof typeof ASSISTANT_DEFAULT_INSTANCE_IDS]
+    );
 }
 
 /** Adapted from T3 Code packages/client-runtime/src/providerInstanceIds.ts (1feecb3713), MIT. */

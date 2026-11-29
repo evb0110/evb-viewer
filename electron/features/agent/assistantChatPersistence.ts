@@ -3,14 +3,15 @@ import {mkdirSync, type BigIntStats} from 'fs';
 import {appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'fs/promises';
 import {basename, dirname, join} from 'path';
 import {app} from 'electron';
-import type {
-    IAgentAssistantChatScope,
-    IAgentAssistantErrorEnvelope,
-    IAgentAssistantImageAttachment,
-    TAgentWorkspaceCommandTarget,
-    TAgentAssistantEffort,
-    TAgentAssistantProviderId,
-    TAgentAssistantSpeedMode,
+import {
+    ASSISTANT_PROVIDER_IDS,
+    type IAgentAssistantChatScope,
+    type IAgentAssistantErrorEnvelope,
+    type IAgentAssistantImageAttachment,
+    type TAgentWorkspaceCommandTarget,
+    type TAgentAssistantEffort,
+    type TAgentAssistantProviderId,
+    type TAgentAssistantSpeedMode,
 } from '@contracts/agent';
 import {isErrnoException} from '@contracts/runtimeGuards';
 import {ASSISTANT_INSTANCE_ID_PATTERN} from '@contracts/assistant';
@@ -413,6 +414,10 @@ function isAssistantChatMessage(value: unknown): value is IPersistedAssistantMes
     );
 }
 
+function isAssistantProviderId(value: unknown): value is TAgentAssistantProviderId {
+    return typeof value === 'string' && (ASSISTANT_PROVIDER_IDS as readonly string[]).includes(value);
+}
+
 function isAssistantSessionScopeBinding(value: unknown): value is IAssistantSessionScopeBinding {
     return (
         isObject(value) &&
@@ -420,7 +425,7 @@ function isAssistantSessionScopeBinding(value: unknown): value is IAssistantSess
         value.sessionKey.length > 0 &&
         typeof value.scopeKey === 'string' &&
         value.scopeKey.length > 0 &&
-        (value.provider === 'codex' || value.provider === 'claude') &&
+        isAssistantProviderId(value.provider) &&
         isNonNegativeInteger(value.turnGeneration) &&
         isSafeInteger(value.windowId) &&
         parseTabId(value.tabId) !== null &&
@@ -467,7 +472,7 @@ function isPersistedSession(value: unknown): value is IPersistedAssistantChatSes
         return false;
     }
     return (
-        (value.provider === 'codex' || value.provider === 'claude') &&
+        isAssistantProviderId(value.provider) &&
         (value.instanceId === undefined ||
             (typeof value.instanceId === 'string' && ASSISTANT_INSTANCE_ID_PATTERN.test(value.instanceId))) &&
         isAssistantChatScope(value.scope) &&

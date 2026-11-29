@@ -27,6 +27,7 @@ const EVB_CUSTOM_ICON_NAMES = [
     'evb:print-current-page',
     'evb:provider-claude',
     'evb:provider-openai',
+    'evb:provider-pi',
     'evb:scan-cleanup-scissors',
 ] as const;
 

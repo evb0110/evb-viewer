@@ -5,13 +5,14 @@ import {spawn} from 'child_process';
 import {homedir} from 'node:os';
 import {basename, delimiter, isAbsolute, join, relative, resolve} from 'node:path';
 import {
+    ASSISTANT_DEFAULT_DRIVERS,
     ASSISTANT_DEFAULT_INSTANCE_IDS,
     ASSISTANT_DRIVER_LABELS,
-    ASSISTANT_DRIVERS,
     type IAssistantInstanceConfig,
     type TAssistantDriver,
 } from '@contracts/assistant';
 import {resolveCodexProcessLaunch} from '@electron/features/agent/codexProcessLaunch';
+import {sanitizePiChildEnv} from '@electron/features/agent/piInstanceRuntime';
 import {createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
 
 const VERSION_TIMEOUT_MS = 3_000;
@@ -65,7 +66,8 @@ export function isUnsupportedClaudeSdkWrapper(path: string, platform: NodeJS.Pla
 }
 
 export async function resolveInstalledAssistantExecutable(driver: TAssistantDriver, env: NodeJS.ProcessEnv = process.env) {
-    const configured = driver === 'codex' ? env.CODEX_CLI_PATH : (env.CLAUDE_CODE_PATH ?? env.CLAUDE_CLI_PATH);
+    const configured =
+        driver === 'codex' ? env.CODEX_CLI_PATH : driver === 'pi' ? env.PI_CLI_PATH : (env.CLAUDE_CODE_PATH ?? env.CLAUDE_CLI_PATH);
     const home = env.HOME || env.USERPROFILE || homedir();
     const candidates = [
         ...(configured ? [configured] : []),
@@ -88,11 +90,12 @@ export async function resolveInstalledAssistantExecutable(driver: TAssistantDriv
 export function identifyAssistantExecutable(driver: TAssistantDriver, executable: string, env: NodeJS.ProcessEnv): Promise<string | null> {
     return new Promise((resolveResult) => {
         const launch = resolveCodexProcessLaunch(executable, ['--version']);
+        const childEnv = driver === 'pi' ? sanitizePiChildEnv(env) : env;
         const child = spawn(
             launch.command,
             launch.args,
             createDetachedChildProcessSpawnOptions({
-                env,
+                env: childEnv,
                 stdio: ['ignore', 'pipe', 'pipe'],
                 windowsHide: true,
             }),
@@ -118,7 +121,12 @@ export function identifyAssistantExecutable(driver: TAssistantDriver, executable
         child.stderr?.on('data', collect);
         child.on('error', () => finish(null));
         child.on('close', (code) => {
-            const pattern = driver === 'codex' ? /\bcodex(?:-cli| CLI)?\s+(\d+\.\d+\.\d+)\b/iu : /\b(\d+\.\d+\.\d+)\s+\(Claude Code\)/u;
+            const pattern =
+                driver === 'codex'
+                    ? /\bcodex(?:-cli| CLI)?\s+(\d+\.\d+\.\d+)\b/iu
+                    : driver === 'pi'
+                      ? /^\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\s*$/mu
+                      : /\b(\d+\.\d+\.\d+)\s+\(Claude Code\)/u;
             finish(code === 0 ? (pattern.exec(output)?.[1] ?? null) : null);
         });
     });
@@ -127,12 +135,13 @@ export function identifyAssistantExecutable(driver: TAssistantDriver, executable
 /**
  * Built-in default provider slots, adapted from T3 Code
  * ProviderInstanceRegistryHydration.ts (1feecb3713), MIT.
- * Each built-in driver gets one default slot when not explicitly configured in
- * EVB's own providers.json; EVB never scans PATH for wrapper scripts or reads
- * another application's settings.
+ * Each built-in default driver (`codex`, `claude`) gets one default slot when
+ * not explicitly configured in EVB's own providers.json; opt-in drivers such as
+ * Pi are added explicitly in Settings. EVB never scans PATH for wrapper scripts
+ * or reads another application's settings.
  */
 export function defaultAssistantInstances(): IAssistantInstanceConfig[] {
-    return ASSISTANT_DRIVERS.map((driver) => ({
+    return ASSISTANT_DEFAULT_DRIVERS.map((driver) => ({
         id: ASSISTANT_DEFAULT_INSTANCE_IDS[driver],
         driver,
         displayName: ASSISTANT_DRIVER_LABELS[driver],

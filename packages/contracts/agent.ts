@@ -50,7 +50,7 @@ export const AGENT_ASSISTANT_TURN_PHASES = [
     'stalled',
     'interrupting',
 ] as const;
-export const ASSISTANT_PROVIDER_IDS = ['codex', 'claude'] as const;
+export const ASSISTANT_PROVIDER_IDS = ['codex', 'claude', 'pi'] as const;
 export const ASSISTANT_KNOWN_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type TAgentWorkspaceMode = 'empty-workspace' | 'open-document' | 'documents-open-no-active-document';
 

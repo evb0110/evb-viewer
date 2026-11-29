@@ -102,7 +102,8 @@ https://github.com/evb0110/evb-viewer.
   `apps/server/src/provider/{CodexProvider,ClaudeProvider,ProviderInstanceRegistryHydration,model-manifest.json}`,
   `apps/server/src/provider/Drivers/{ClaudeExecutable,ClaudeHome,CodexHomeLayout}.ts`,
   `apps/server/src/{codexModelOptions,claudeModelOptions}.ts`,
-  `packages/client-runtime/src/{providerInstanceIds.ts,state/providerInstanceDisplay.ts}`, and
+  `packages/client-runtime/src/{providerInstanceIds.ts,state/providerInstanceDisplay.ts}`,
+  `packages/provider-pi/src/{client.ts,server/{rpc,status,modelCapabilities,adapter,mcpInjection,mcpExtensionSource}.ts}`, and
   `apps/web/src/components/settings/{ProviderSettingsPanel.tsx,ProviderInstanceCard.tsx,AddProviderInstanceDialog.tsx,ProviderModelsSection.tsx,providerStatus.ts}`.
 - Claude message identity and tool completion adapt `assistantTextFromSdkMessage`,
   `emitAssistantTextArtifacts`, `claudeToolResultEntriesFromMessage` and `settleToolCall`

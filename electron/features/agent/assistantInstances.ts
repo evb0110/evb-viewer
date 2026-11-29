@@ -5,6 +5,7 @@ import {isAbsolute, join, resolve} from 'node:path';
 import electron from 'electron';
 import * as v from 'valibot';
 import {
+    ASSISTANT_DEFAULT_DRIVERS,
     ASSISTANT_DEFAULT_INSTANCE_IDS,
     ASSISTANT_DRIVER_LABELS,
     ASSISTANT_DRIVERS,
@@ -15,6 +16,7 @@ import {
     type IAssistantCustomModel,
     type IAssistantInstanceConfig,
     type IAssistantInstancesResult,
+    type TAssistantDriver,
 } from '@contracts/assistant';
 import {isRecord} from '@contracts/runtimeGuards';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
@@ -196,6 +198,69 @@ async function readStore(): Promise<IStoredInstances | null> {
     return parsed;
 }
 
+const PI_RESERVED_FLAGS = new Set([
+    '--continue',
+    '-c',
+    '--export',
+    '--fork',
+    '--help',
+    '-h',
+    '--list-models',
+    '--mode',
+    '--no-session',
+    '--print',
+    '-p',
+    '--resume',
+    '-r',
+    '--session',
+    '--session-id',
+    '--session-dir',
+    '--agent-dir',
+    '--version',
+    '-v',
+    '--tools',
+    '-t',
+    '--no-tools',
+    '-nt',
+    '--no-builtin-tools',
+    '-nbt',
+    '--exclude-tools',
+    '-xt',
+    '--extension',
+    '-e',
+    '--no-extensions',
+    '-ne',
+    '--mcp',
+    '--no-mcp',
+    '--tui-mode',
+    '--',
+    '--skill',
+    '--no-skills',
+    '-ns',
+    '--prompt-template',
+    '--no-prompt-templates',
+    '-np',
+    '--theme',
+    '--use-theme',
+    '--no-themes',
+    '--no-context-files',
+    '-nc',
+    '--approve',
+    '-a',
+    '--no-approve',
+    '-na',
+    '--system-prompt',
+    '--append-system-prompt',
+    '--model',
+    '--provider',
+    '--thinking',
+    '--offline',
+]);
+
+function isAssistantDriver(value: unknown): value is TAssistantDriver {
+    return typeof value === 'string' && (ASSISTANT_DRIVERS as readonly string[]).includes(value);
+}
+
 function isStoredInstances(value: unknown): value is IStoredInstances {
     return (
         isRecord(value) &&
@@ -205,7 +270,7 @@ function isStoredInstances(value: unknown): value is IStoredInstances {
             (instance) =>
                 isRecord(instance) &&
                 typeof instance.id === 'string' &&
-                (instance.driver === 'codex' || instance.driver === 'claude') &&
+                isAssistantDriver(instance.driver) &&
                 typeof instance.displayName === 'string' &&
                 typeof instance.enabled === 'boolean',
         )
@@ -313,14 +378,18 @@ function deriveStoredInstances(explicit: readonly IStoredInstance[]): IDerivedSt
     }
     const derived: IDerivedStoredInstance[] = [];
     for (const driver of ASSISTANT_DRIVERS) {
-        const defaultId = ASSISTANT_DEFAULT_INSTANCE_IDS[driver];
-        const explicitDefault = explicit.find((instance) => instance.id === defaultId && instance.driver === driver);
+        const defaultId = (ASSISTANT_DEFAULT_DRIVERS as readonly string[]).includes(driver)
+            ? ASSISTANT_DEFAULT_INSTANCE_IDS[driver as keyof typeof ASSISTANT_DEFAULT_INSTANCE_IDS]
+            : null;
+        const explicitDefault = defaultId
+            ? explicit.find((instance) => instance.id === defaultId && instance.driver === driver)
+            : undefined;
         if (explicitDefault) {
             derived.push({
                 stored: normalizeHydratedInstance(explicitDefault, explicitDefault.id),
                 customized: true,
             });
-        } else {
+        } else if (defaultId) {
             derived.push({
                 stored: {
                     id: defaultId,
@@ -677,6 +746,7 @@ function decryptLaunchArgs(stored: IStoredInstance, label: string) {
 export interface IAssistantBinaryResolvers {
     codex: (env: NodeJS.ProcessEnv) => Promise<string | null>;
     claude: (env: NodeJS.ProcessEnv) => Promise<string | null>;
+    pi?: (env: NodeJS.ProcessEnv) => Promise<string | null>;
 }
 
 export function assistantInstanceLabel(instance: Pick<IAssistantInstanceConfig, 'id' | 'driver' | 'displayName'>) {
@@ -716,7 +786,7 @@ export async function resolveAssistantLaunchContext(
                 }
             }
         }
-        env[name] = name === 'CODEX_HOME' || name === 'CLAUDE_CONFIG_DIR' ? expandHome(value) : value;
+        env[name] = name === 'CODEX_HOME' || name === 'CLAUDE_CONFIG_DIR' || name === 'PI_CODING_AGENT_DIR' ? expandHome(value) : value;
     }
     const launchArgs = tokenizeLaunchArgs(decryptLaunchArgs(stored, label));
     let homePath: string | null = null;
@@ -732,6 +802,12 @@ export async function resolveAssistantLaunchContext(
         if (homePath) {
             env.CODEX_HOME = homePath;
         }
+    } else if (instance.driver === 'pi') {
+        const rawPiHome = instance.homePath?.trim() || env.PI_CODING_AGENT_DIR?.trim() || null;
+        homePath = rawPiHome ? resolve(expandHome(rawPiHome)) : null;
+        if (homePath) {
+            env.PI_CODING_AGENT_DIR = homePath;
+        }
     } else {
         homePath = instance.homePath?.trim()
             ? expandHome(instance.homePath)
@@ -746,15 +822,48 @@ export async function resolveAssistantLaunchContext(
         }
     }
     const configuredBinary = instance.binaryPath?.trim() ? expandHome(instance.binaryPath) : null;
-    const binaryPath = configuredBinary ?? (instance.driver === 'codex' ? await resolvers.codex(env) : await resolvers.claude(env));
+    const binaryPath =
+        configuredBinary ??
+        (instance.driver === 'codex'
+            ? await resolvers.codex(env)
+            : instance.driver === 'pi'
+              ? ((await resolvers.pi?.(env)) ?? null)
+              : await resolvers.claude(env));
     return {
         instance,
         binaryPath: binaryPath && !isAbsolute(binaryPath) && binaryPath.includes('/') ? resolve(binaryPath) : binaryPath,
         env,
         launchArgs,
         homePath,
-        claudeExtraArgs: instance.driver === 'claude' ? parseClaudeExtraArgs(launchArgs, label) : refuseCodexEnableFlags(launchArgs, label),
+        claudeExtraArgs:
+            instance.driver === 'claude'
+                ? parseClaudeExtraArgs(launchArgs, label)
+                : instance.driver === 'pi'
+                  ? refusePiReservedFlags(launchArgs, label)
+                  : refuseCodexEnableFlags(launchArgs, label),
     };
+}
+
+/**
+ * Pi flags that would bypass EVB's RPC protocol, session isolation, or
+ * document-only tool allowlist are refused rather than silently dropped.
+ * Adapted from T3 Code packages/provider-pi/src/server/mcpInjection.ts (1feecb3713), MIT.
+ */
+export function refusePiReservedFlags(tokens: readonly string[], label: string) {
+    for (const token of tokens) {
+        const lower = token.toLowerCase();
+        const eqIndex = lower.indexOf('=');
+        const flagName = lower.startsWith('-') && eqIndex > 0 ? lower.slice(0, eqIndex) : lower;
+        if (PI_RESERVED_FLAGS.has(flagName)) {
+            throw new Error(
+                te('dialogs.agentAssistant.launchArgUnsupported', {
+                    label,
+                    argument: flagName,
+                }),
+            );
+        }
+    }
+    return {};
 }
 
 /**

@@ -44,6 +44,7 @@ vi.mock('electron', () => ({
 const resolvers = {
     codex: async () => '/resolved/codex',
     claude: async () => '/resolved/claude',
+    pi: async () => '/resolved/pi',
 };
 let instances: typeof AssistantInstancesModule;
 
@@ -615,5 +616,47 @@ describe('T3-style provider registry lifecycle', () => {
         });
         expect(cleared.launchArgsConfigured).toBeUndefined();
         expect((await instances.resolveAssistantLaunchContext('codex', resolvers)).launchArgs).toEqual([]);
+    });
+
+    it('keeps Pi opt-in by default, resolves PI_CODING_AGENT_DIR, and refuses Pi flags that bypass EVB isolation', async () => {
+        const defaults = await instances.getAssistantInstanceConfigs();
+        expect(defaults.map((item) => item.id)).toEqual(['codex', 'claude']);
+
+        const piHome = join(state.root, 'pi-agent');
+        const saved = await save({
+            id: 'pi_custom',
+            driver: 'pi',
+            displayName: 'Pi Local',
+            homePath: piHome,
+            launchArgs: '--verbose',
+        });
+        expect(saved.driver).toBe('pi');
+        const context = await instances.resolveAssistantLaunchContext('pi_custom', resolvers);
+        expect(context).toMatchObject({
+            binaryPath: '/resolved/pi',
+            homePath: piHome,
+            launchArgs: ['--verbose'],
+            env: {PI_CODING_AGENT_DIR: piHome},
+        });
+
+        for (const forbidden of [
+            '--tools read,bash',
+            '--extension ./evil.mjs',
+            '-e ./evil.mjs',
+            '--mode json',
+            '--system-prompt override',
+            '--mcp ./servers.json',
+            '--session ./s.jsonl',
+            '--skill ./my-skill',
+            '--no-tools',
+        ]) {
+            await save({
+                id: 'pi_custom',
+                driver: 'pi',
+                displayName: 'Pi Local',
+                launchArgs: forbidden,
+            });
+            await expect(instances.resolveAssistantLaunchContext('pi_custom', resolvers)).rejects.toThrow('is not supported in EVB');
+        }
     });
 });

@@ -4,7 +4,7 @@
         :class="`is-${provider}`"
     >
         <UIcon
-            :name="provider === 'claude' ? 'evb:provider-claude' : 'evb:provider-openai'"
+            :name="provider === 'claude' ? 'evb:provider-claude' : provider === 'pi' ? 'evb:provider-pi' : 'evb:provider-openai'"
             mode="svg"
             class="assistant-provider-icon"
             aria-hidden="true"
