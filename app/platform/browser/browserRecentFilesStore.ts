@@ -15,6 +15,7 @@ import {
     serializeRecentFilesPayload,
     writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
+import {forgetPickedFileCopies} from '@app/platform/browser/browserPickedFileCopies';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
 
 export class BrowserRecentFilesStorageUnavailableError extends Error {
@@ -163,7 +164,7 @@ export function pruneRecentFiles(recentFiles: IRecentFile[]) {
 /** Desktop's Recent for the browser: picked files reopen through their stored handles or stored copies. */
 export class BrowserRecentFilesStore {
     public async touch(ref: TDocumentRef, fileName: string, fileSize: number) {
-        await runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
+        const evicted = await runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
             const nextRecentFiles = currentRecentFiles.filter((candidate) => candidate.originalPath !== ref);
             nextRecentFiles.unshift({
                 originalPath: ref,
@@ -173,8 +174,10 @@ export class BrowserRecentFilesStore {
                 fileSize,
                 modifiedAt: createEpochMs(),
             });
-            return {files: pruneRecentFiles(nextRecentFiles).recentFiles, value: undefined};
+            const {recentFiles, evictedRefs} = pruneRecentFiles(nextRecentFiles);
+            return {files: recentFiles, value: evictedRefs};
         });
+        await forgetPickedFileCopies(evicted);
     }
 
     public list() {
@@ -190,10 +193,12 @@ export class BrowserRecentFilesStore {
     }
 
     public async remove(ref: string) {
-        return runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
+        const removed = await runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
             const nextRecentFiles = currentRecentFiles.filter((candidate) => candidate.originalPath !== ref);
             return {files: nextRecentFiles, value: nextRecentFiles.length !== currentRecentFiles.length};
         });
+        await forgetPickedFileCopies([ref]);
+        return removed;
     }
 
     /** Remembers where a reader left a document that is already in Recent; never adds an entry. */
@@ -215,5 +220,6 @@ export class BrowserRecentFilesStore {
 
     public async clear() {
         await runSerializedRecentFilesStorageMutation(() => ({files: [], value: undefined}));
+        await forgetPickedFileCopies();
     }
 }

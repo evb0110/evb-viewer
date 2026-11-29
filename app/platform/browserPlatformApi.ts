@@ -343,6 +343,11 @@ const browserShellApi: IPlatformApi['shell'] = {
  * Opens the document the Chrome extension launched this page with without
  * pulling the entire browser-api barrel into the extension startup graph.
  */
+/** Prepares the engines a PDF open waits on, after startup; see `warmBrowserPdfOpenEngines`. */
+export async function warmBrowserPdfOpenEngines() {
+    (await import('@app/platform/browser-api/warmBrowserPdfOpenEngines')).warmBrowserPdfOpenEngines();
+}
+
 export async function openBrowserExtensionLaunchDocument(launch: IBrowserExtensionLaunchSession) {
     const module = await import('@app/platform/browser-api/openBrowserExtensionDocument');
     return module.openBrowserExtensionDocument(launch);

@@ -1,5 +1,6 @@
 import {createHash, createHmac} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {gzipSync} from 'node:zlib';
 import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -156,6 +157,12 @@ function contentType(key: string) {
     };
     return types[extension] ?? 'application/octet-stream';
 }
+
+// Object Storage serves an object as it was stored and never compresses it, so files the app reads whole are stored
+// gzip-encoded: a phone then downloads the engines a PDF open waits on at a third of their size. Range reads see
+// stored bytes, so PDFs and other files read by range stay as they are.
+const GZIP_EXTENSIONS = new Set(['.html', '.js', '.mjs', '.json', '.css', '.wasm', '.svg', '.xml', '.txt', '.ttf', '.otf']);
+const storedEncoding = (key: string) => (GZIP_EXTENSIONS.has(path.extname(key)) ? 'gzip' : null);
 
 async function publicBytes(url: string) {
     const response = await fetch(url, {
@@ -446,21 +453,25 @@ async function deploy() {
             })
         ).body?.cancel();
         const put = async (key: string, body: Buffer<ArrayBuffer>, sha256: string, cache: string) => {
+            const encoding = storedEncoding(key);
+            const stored = encoding ? (gzipSync(body, {level: 9}) as Buffer<ArrayBuffer>) : body;
             const current = await s3('HEAD', `${bucket}/${key}`);
             if (
                 current.ok &&
                 current.headers.get('x-amz-meta-sha256') === sha256 &&
-                Number(current.headers.get('content-length')) === body.length
+                current.headers.get('content-encoding') === encoding &&
+                Number(current.headers.get('content-length')) === stored.length
             ) {
                 return;
             }
             const response = await s3('PUT', `${bucket}/${key}`, {
-                body,
+                body: stored,
                 headers: {
                     'content-type': contentType(key),
                     'x-amz-acl': 'public-read',
                     'x-amz-meta-sha256': sha256,
                     'cache-control': cache,
+                    ...(encoding ? {'content-encoding': encoding} : {}),
                 },
             });
             if (!response.ok) {

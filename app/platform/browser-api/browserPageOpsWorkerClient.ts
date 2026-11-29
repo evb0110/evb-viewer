@@ -8,6 +8,7 @@ import type {
 import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE} from '@contracts/browserPageOpsWorker';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
+import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
 import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
@@ -194,6 +195,8 @@ function createBrowserPageOpsWorkerClient() {
         preloadWasmPaths: () => [PDF_PAGE_OPS_WASM_PATH],
         createWorker: () => {
             try {
+                // The worker downloads the engine itself, so a download started ahead of an open gives it the network.
+                stopPrefetchingBrowserPdfOpenEngines();
                 return new Worker(new URL('./browserPageOps.worker.ts', import.meta.url), {type: 'module'});
             } catch (error) {
                 throw reportWorkerFailure(new BrowserPageOpsWorkerUnavailableError(getErrorMessage(error)));

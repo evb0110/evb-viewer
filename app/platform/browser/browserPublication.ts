@@ -2,6 +2,7 @@ import {contentOf, sameWitness} from '@document-store/contentWitness';
 import type {IPublicationPort, IPublishSource} from '@document-store/documentDirectory';
 import {isRecord} from '@contracts/runtimeGuards';
 import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
+import {keepPickedFileCopy, keepsPickedFileCopies, readPickedFileCopy} from '@app/platform/browser/browserPickedFileCopies';
 import {blobContentWitness, openStoreFileBlob} from '@app/platform/browser/browserStorePort';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
 import {BrowserLogger} from '@app/utils/browserLogger';
@@ -72,7 +73,50 @@ async function requireFileHandle(destination: string) {
     if (!handle) {
         throw new Error(`No file is known for ${destination}`);
     }
-    return handle;
+    return {key: key!, handle};
+}
+
+type TReadPermissionHandle = FileSystemFileHandle & {
+    queryPermission?: (descriptor: {mode: 'read'}) => Promise<PermissionState>;
+    requestPermission?: (descriptor: {mode: 'read'}) => Promise<PermissionState>;
+};
+
+async function canRead(handle: FileSystemFileHandle) {
+    const {queryPermission} = handle as TReadPermissionHandle;
+    return !queryPermission || (await queryPermission.call(handle, {mode: 'read'})) === 'granted';
+}
+
+/**
+ * The picked file `key` names, through `handle`. Where this browser forgets the permission to read it with the site's
+ * tabs, its copy stands in until the file can be read without asking; otherwise `prompt` asks, and a refusal throws.
+ * Every read of the file itself renews its copy.
+ */
+export async function readPickedFile(key: string, handle: FileSystemFileHandle, options: {prompt?: boolean} = {}) {
+    if ((options.prompt || keepsPickedFileCopies()) && !(await canRead(handle))) {
+        const copy = await readPickedFileCopy(key, handle.name);
+        if (copy) {
+            return copy;
+        }
+        const {requestPermission} = handle as TReadPermissionHandle;
+        if (!options.prompt || (await requestPermission?.call(handle, {mode: 'read'})) !== 'granted') {
+            throw new DOMException('Open the file again to restore read permission.', 'NotAllowedError');
+        }
+    }
+    const file = await handle.getFile();
+    keepPickedFileCopy(key, file);
+    return file;
+}
+
+/**
+ * Asks to read the picked file a document without bytes of its own saves to, where its copy stands in for it: what is
+ * built on that file, as a Save As is, then builds on it as it is now. Refused, it builds on the copy shown.
+ */
+export async function readPickedFileItself(document: {current: unknown; destination?: string | null | undefined} | undefined) {
+    const key = document && !document.current ? handleKeyOf(document.destination ?? null) : null;
+    const handle = key === null || !keepsPickedFileCopies() ? null : await resolveFileHandle(key);
+    if (handle && !(await canRead(handle))) {
+        await (handle as TReadPermissionHandle).requestPermission?.call(handle, {mode: 'read'}).catch(() => undefined);
+    }
 }
 
 /** A picked file's metadata fact, its size and modification time, in the form desktop files use. Reading it reads no bytes. */
@@ -139,11 +183,14 @@ export const browserPublication: IPublicationPort = {
         if (handleKeyOf(destination) === null) {
             return null;
         }
-        const file = await (await requireFileHandle(destination)).getFile();
+        const {key, handle} = await requireFileHandle(destination);
+        // Recovery compares content with what a Save wrote, so it reads the file itself.
+        const file = content ? await handle.getFile() : await readPickedFile(key, handle);
         return content ? `${fileFact(file)} ${await blobContentWitness(file)}` : fileFact(file);
     },
     async source(destination) {
-        return (await requireFileHandle(destination)).getFile();
+        const {key, handle} = await requireFileHandle(destination);
+        return readPickedFile(key, handle);
     },
     async publish(destination, source, expected, stage) {
         const witness = contentOf(source.witness) ?? (await source.file.witness(source.length));
@@ -153,7 +200,7 @@ export const browserPublication: IPublicationPort = {
             downloadBlob(await publishSourceBlob(source, 'application/pdf'), fileName);
             return {status: 'published', witness};
         }
-        const handle = await requireFileHandle(destination);
+        const {key, handle} = await requireFileHandle(destination);
         // Two documents can name one file (it was opened twice). Every publication to a file takes one lock, so
         // the check sees what another document's save wrote.
         return runBrowserPublishLock(async () => {
@@ -175,6 +222,9 @@ export const browserPublication: IPublicationPort = {
             // The store worker hashes it while this lock is held, so no other publication writes the file meanwhile.
             const written = await handle.getFile();
             const content = await blobContentWitness(written);
+            if (content === witness) {
+                keepPickedFileCopy(key, written);
+            }
             return content === witness
                 ? ({status: 'published', witness: `${fileFact(written)} ${content}`} as const)
                 : ({status: 'conflict'} as const);

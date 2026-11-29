@@ -9,7 +9,7 @@ import {openDocument} from '@document-store/documentDirectory';
 import {createNodeStorePort} from '@document-store/nodeStorePort';
 import {BROWSER_DOCUMENT_CHUNK_SIZE} from '@app/platform/browser/browserDocumentConstants';
 import {createMemoryStorePort, storeFileBlob} from '@app/platform/browser/browserStorePort';
-import {createFileSystemFileHandle} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import {createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -18,6 +18,7 @@ const repositories: BrowserDocumentStore[] = [];
 
 afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     try {
         // Releasing ends a stream a failed test left open before the entry's directory closes.
         await Promise.all(repositories.splice(0).flatMap((repo) => repo.openEntries().map((entry) => repo.release(entry.ref))));
@@ -510,4 +511,175 @@ it('rejects default baseline-checked stageAppend on externally replaced picked f
     expect(reopened.state().current).toBeNull();
     expect(reopened.state().dirty).toBe(false);
     await reopened.close();
+});
+
+/** An origin private file system in memory, as `navigator.storage.getDirectory` returns it. */
+class MemoryDirectory {
+    public readonly kind = 'directory';
+    public readonly entries = new Map<string, MemoryDirectory | MemoryFile>();
+    public constructor(public readonly name: string) {}
+    public async getDirectoryHandle(name: string, options: {create?: boolean} = {}) {
+        return this.entry(name, options.create, () => new MemoryDirectory(name));
+    }
+    public async getFileHandle(name: string, options: {create?: boolean} = {}) {
+        return this.entry(name, options.create, () => new MemoryFile(name));
+    }
+    public async removeEntry(name: string) {
+        if (!this.entries.delete(name)) {
+            throw new DOMException(name, 'NotFoundError');
+        }
+    }
+    public async *values() {
+        yield* [...this.entries.values()];
+    }
+    private entry<T extends MemoryDirectory | MemoryFile>(name: string, create: boolean | undefined, make: () => T) {
+        const known = this.entries.get(name) as T | undefined;
+        if (!known && !create) {
+            throw new DOMException(name, 'NotFoundError');
+        }
+        const entry = known ?? make();
+        this.entries.set(name, entry);
+        return entry;
+    }
+}
+
+class MemoryFile {
+    public readonly kind = 'file';
+    public bytes = new Uint8Array();
+    public constructor(public readonly name: string) {}
+    public async getFile() {
+        return new File([this.bytes], this.name);
+    }
+    public async createWritable() {
+        const chunks: Uint8Array[] = [];
+        return new WritableStream<Uint8Array>({
+            write: (chunk) => void chunks.push(chunk),
+            close: async () => {
+                this.bytes = new Uint8Array(await new Blob(chunks as BlobPart[]).arrayBuffer());
+            },
+        });
+    }
+}
+
+/** A browser on `userAgent` whose picked file's read permission is `permission.state`, as its tabs leave it. */
+function pickedFileBrowser(userAgent: string) {
+    const origin = new MemoryDirectory('');
+    vi.stubGlobal('indexedDB', new FakeIndexedDbFactory());
+    const localStorage = new MemoryStorage();
+    vi.stubGlobal('localStorage', localStorage);
+    vi.stubGlobal('window', {localStorage});
+    vi.stubGlobal(
+        'FileSystemFileHandle',
+        class {
+            public createWritable() {}
+        },
+    );
+    vi.stubGlobal('navigator', {userAgent, locks: navigator.locks, storage: {getDirectory: async () => origin}});
+    const picked = pickedFile('picked.pdf', 'opened bytes');
+    const permission = {state: 'granted' as PermissionState, asks: 0};
+    Object.assign(picked.handle, {
+        queryPermission: async () => permission.state,
+        requestPermission: async () => {
+            permission.asks += 1;
+            permission.state = 'granted';
+            return permission.state;
+        },
+    });
+    const copies = () => origin.entries.get('picked-file-copies') as MemoryDirectory | undefined;
+    return {picked, permission, copies};
+}
+
+const ANDROID_CHROME =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36';
+
+it('reopens a picked file whose read permission ended with its tabs from its copy on Android, and reads the file once it may', async () => {
+    const {picked, permission, copies} = pickedFileBrowser(ANDROID_CHROME);
+    const {repo: first} = await repository();
+    const ref = await first.registerFile(picked.file(), {saveHandle: picked.handle});
+    await first.getDocumentRevision(ref);
+    await vi.waitFor(() => expect(copies()?.entries.size).toBe(1));
+    await first.release(ref);
+
+    // A new session: Chrome forgot the permission, and another program then changed the file.
+    permission.state = 'prompt';
+    Object.assign(picked.disk, {bytes: encode('changed bytes'), lastModified: 200});
+    const {repo: second} = await repository();
+    const reopened = await second.requireEntry(ref);
+    expect(permission.asks).toBe(0);
+    expect(decode(await second.readRange(ref, 0, 100))).toBe('opened bytes');
+    const copyToken = second.tokenOf(reopened);
+    // The open document reads the copy, so leaving Recent Files keeps it.
+    await second.removeRecentFile(ref);
+    expect(copies()?.entries.size).toBe(1);
+
+    // Asking for the file, as a Save does, lets the document read the file itself, and it sees the change.
+    permission.state = 'granted';
+    await second.getDocumentRevision(ref);
+    expect(second.tokenOf(reopened)).not.toBe(copyToken);
+    expect(decode(await second.readRange(ref, 0, 100))).toBe('changed bytes');
+});
+
+it('asks for a picked file whose read permission ended where the browser keeps no copies', async () => {
+    const {picked, permission, copies} = pickedFileBrowser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0');
+    const {repo: first} = await repository();
+    const ref = await first.registerFile(picked.file(), {saveHandle: picked.handle});
+    await first.getDocumentRevision(ref);
+    await first.release(ref);
+
+    permission.state = 'prompt';
+    const {repo: second} = await repository();
+    await second.requireEntry(ref);
+    expect(permission.asks).toBe(1);
+    expect(copies()).toBeUndefined();
+});
+
+it('drops the copy of a picked file that leaves Recent Files on Android', async () => {
+    const {picked, copies} = pickedFileBrowser(ANDROID_CHROME);
+    const {repo} = await repository();
+    const ref = await repo.registerFile(picked.file(), {saveHandle: picked.handle});
+    await repo.getDocumentRevision(ref);
+    await vi.waitFor(() => expect(copies()?.entries.size).toBe(1));
+    await repo.release(ref);
+
+    await repo.removeRecentFile(ref);
+    expect(copies()?.entries.size).toBe(0);
+});
+
+it('builds a Save As of a document reopened from its copy on the file as it is now, asking to read it', async () => {
+    const {picked, permission} = pickedFileBrowser(ANDROID_CHROME);
+    const {repo} = await repository();
+    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
+    await repo.getDocumentRevision(working);
+    await repo.release(working);
+
+    permission.state = 'prompt';
+    Object.assign(picked.disk, {bytes: encode('changed bytes'), lastModified: 200});
+    const reopened = await repo.requireEntry(working);
+    expect(permission.asks).toBe(0);
+    let base = -1;
+    await repo.stageAppend(
+        working,
+        repo.tokenOf(reopened),
+        async (_file, at) => {
+            base = at;
+            return null;
+        },
+        {allowForeignBase: true},
+    );
+    expect(permission.asks).toBe(1);
+    expect(base).toBe(encode('changed bytes').byteLength);
+});
+
+it('keeps the copies of two picked files that open together on Android, before either reaches Recent Files', async () => {
+    const {picked, copies} = pickedFileBrowser(ANDROID_CHROME);
+    const other = pickedFile('other.pdf', 'other bytes');
+    const {repo} = await repository();
+    const refs = await Promise.all([
+        repo.registerFile(picked.file(), {saveHandle: picked.handle}),
+        repo.registerFile(other.file(), {saveHandle: other.handle}),
+    ]);
+    await Promise.all(refs.map((ref) => repo.getDocumentRevision(ref)));
+    await vi.waitFor(() => expect(copies()?.entries.size).toBe(2));
+    await new Promise((settled) => setTimeout(settled, 50));
+    expect(copies()?.entries.size).toBe(2);
 });
