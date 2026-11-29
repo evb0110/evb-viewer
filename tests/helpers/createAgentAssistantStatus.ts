@@ -38,9 +38,6 @@ export function createAssistantInstance(overrides: Partial<IAssistantInstanceSta
         ],
         defaultModel: 'gpt',
         checkedAt: null,
-
-        canSignIn: false,
-        loginPending: false,
         ...overrides,
     };
 }

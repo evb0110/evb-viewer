@@ -51,14 +51,6 @@ export function clearAssistantMcpSessionScope(sessionKey?: string) {
     }
 }
 
-export function syncAssistantMcpSessionScope(sessionKey: string, binding: IAssistantSessionScopeBinding | null) {
-    if (binding) {
-        setActiveAssistantMcpSessionScope(binding);
-        return;
-    }
-    clearAssistantMcpSessionScope(sessionKey);
-}
-
 type TAssistantTurnSuccessorListener = (binding: IAssistantSessionScopeBinding, successor: IAgentCommandSuccessor) => boolean;
 let turnSuccessorListener: TAssistantTurnSuccessorListener | null = null;
 

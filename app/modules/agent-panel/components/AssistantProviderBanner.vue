@@ -51,45 +51,8 @@
                     :disabled="busy"
                     @click="emit('refresh')"
                 />
-                <template v-if="instance.canSignIn && instance.auth === 'unauthenticated' && !instance.loginPending">
-                    <UButton
-                        :label="t('assistant.signIn')"
-                        size="xs"
-                        :disabled="busy"
-                        @click="emit('signIn', 'chatgpt')"
-                    />
-                    <UButton
-                        :label="t('assistant.signInDeviceCode')"
-                        color="neutral"
-                        variant="ghost"
-                        size="xs"
-                        :disabled="busy"
-                        @click="emit('signIn', 'device-code')"
-                    />
-                </template>
-                <UButton
-                    v-if="instance.loginPending"
-                    :label="t('assistant.cancelLogin')"
-                    size="xs"
-                    color="neutral"
-                    variant="outline"
-                    :disabled="busy"
-                    @click="emit('cancelLogin')"
-                />
             </div>
         </template>
-        <p
-            v-if="deviceCode"
-            class="provider-progress"
-            >{{ t('assistant.deviceCode') }} <strong>{{ deviceCode }}</strong></p
-        >
-        <a
-            v-if="verificationUrl"
-            :href="verificationUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            >{{ verificationUrl }}</a
-        >
     </section>
 </template>
 
@@ -97,30 +60,17 @@
 import type {IAssistantInstanceStatus} from '@contracts/assistant';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
 
-const {
-    instance,
-    busy = false,
-    deviceCode,
-    verificationUrl,
-} = defineProps<{
+const {instance, busy = false} = defineProps<{
     instance: IAssistantInstanceStatus | null;
     busy?: boolean;
-    deviceCode?: string;
-    verificationUrl?: string;
 }>();
 const emit = defineEmits<{
     refresh: [];
-    signIn: [mode: 'chatgpt' | 'device-code'];
-    cancelLogin: [];
 }>();
 const {t} = useTypedI18n();
 // A dismissed status stays hidden until the instance reports something new.
 const dismissedKey = ref<string | null>(null);
-const statusKey = computed(() =>
-    instance
-        ? `${instance.id}:${instance.state}:${instance.message ?? ''}:${instance.loginPending}:${deviceCode ?? ''}:${verificationUrl ?? ''}`
-        : null,
-);
+const statusKey = computed(() => (instance ? `${instance.id}:${instance.state}:${instance.message ?? ''}` : null));
 </script>
 
 <style scoped>

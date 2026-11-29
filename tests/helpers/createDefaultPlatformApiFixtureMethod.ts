@@ -99,11 +99,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         status: createBrowserAgentMcpStatus(),
     },
     'agent.getAssistantState': createBrowserAssistantState(),
-    'agent.startAssistantLogin': {
-        ok: true,
-        state: createBrowserAssistantState(),
-    },
-    'agent.cancelAssistantLogin': createBrowserAssistantState(),
     'agent.sendAssistantMessage': {
         ok: true,
         state: createBrowserAssistantState(),
@@ -113,12 +108,10 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     'agent.getAssistantInstances': {
         ok: true,
         instances: [],
-        notices: [],
     },
     'agent.saveAssistantInstances': {
         ok: true,
         instances: [],
-        notices: [],
     },
     'agent.submitWorkspaceSnapshot': {accepted: true},
     'agent.submitCommandResponse': {accepted: true},

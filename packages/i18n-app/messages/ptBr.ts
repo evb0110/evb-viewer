@@ -547,8 +547,6 @@ export default {
         emptyDraft: 'Escreva uma mensagem ou anexe uma imagem.',
         copyFailed: 'Não foi possível copiar. Tente novamente.',
         copyCode: 'Copiar código',
-        signIn: 'Entrar',
-        signInDeviceCode: 'Entrar com código de dispositivo',
         interrupted: 'Interrompido',
         conversation: 'Conversa',
         workingFor: 'Trabalhando há {seconds}s',
@@ -683,9 +681,6 @@ export default {
         unsupportedDescription:
             'O EVB Assistant funciona no aplicativo desktop porque usa o Codex local e as ferramentas de documento EVB.',
         runtimeErrorTitle: 'Não foi possível iniciar o EVB Assistant',
-        cancelLogin: 'Cancelar login',
-        deviceCode: 'Insira este código',
-        loginPending: 'Finalize o login com ChatGPT no seu navegador. Se o Codex abrir em seguida, volte ao EVB Viewer para continuar.',
         emptyDocumentTitle: 'Pergunte sobre o documento atual',
         emptyDocumentDescription:
             'Encontre tópicos, inspecione páginas, verifique a prontidão do OCR ou navegue pelos resultados da pesquisa.',
@@ -1353,8 +1348,12 @@ export default {
             invalidExecutable: '{provider} não foi reconhecido como um executável compatível. Verifique o arquivo nas configurações.',
             claudeMissing:
                 'O Claude Code não foi encontrado. Instale o Claude Code ou defina o executável claude desta instância nas Configurações.',
-            codexSignIn: 'Entre com o ChatGPT para usar esta instância do Codex.',
-            claudeSignIn: 'O login pelo EVB Viewer está disponível para instâncias do Codex. Entre no Claude com o Claude Code.',
+            codexSignIn: 'O Codex CLI não está autenticado. Execute `{command} login` e atualize o status.',
+            codexSignInHome:
+                'O Codex CLI não está autenticado. Execute `{command} login` com CODEX_HOME definido como {home} e atualize o status.',
+            claudeSignIn: 'O Claude Code não está autenticado. Execute `{command} auth login` e atualize o status.',
+            claudeSignInHome:
+                'O Claude Code não está autenticado. Execute `{command} auth login` com CLAUDE_CONFIG_DIR definido como {home} e atualize o status.',
             instanceUnavailable: 'Esta instância de provedor está desativada ou não está mais configurada. Escolha outra.',
             emptyMessage: 'A mensagem está vazia.',
             otherDocumentBusy: 'O EVB Assistant ainda está trabalhando em outro documento. Pare essa resposta primeiro.',
@@ -1371,8 +1370,6 @@ export default {
             providerFailureFallback: 'O provedor não conseguiu concluir esta solicitação.',
             modelListEmpty: 'O provedor não informou modelos disponíveis. Atualize a configuração ou confira-a nas Configurações.',
             modelListUnavailable: 'O Codex iniciou, mas a lista de modelos não está disponível: {reason}',
-            signInTimedOut: 'O login expirou.',
-            signInCanceled: 'O login foi cancelado.',
             noThread: 'O Codex não retornou uma conversa.',
             notAccepted: 'O Codex não aceitou a mensagem.',
             secureStorageUnavailable:

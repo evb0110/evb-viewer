@@ -71,19 +71,6 @@
                     class="settings-field-hint provider-meta"
                     >{{ card.resolvedSummary }}</p
                 >
-                <p
-                    v-if="card.loginCode"
-                    class="instance-message"
-                    >{{ t('assistant.deviceCode') }} <strong>{{ card.loginCode }}</strong></p
-                >
-                <a
-                    v-if="card.loginUrl"
-                    class="provider-link"
-                    :href="card.loginUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >{{ card.loginUrl }}</a
-                >
                 <div class="status-actions">
                     <UButton
                         :label="t('assistant.refresh')"
@@ -93,31 +80,6 @@
                         size="xs"
                         :disabled="disabled"
                         @click="emit('refresh')"
-                    />
-                    <UButton
-                        v-if="card.canSignIn"
-                        :label="t('assistant.signIn')"
-                        size="xs"
-                        :disabled="disabled"
-                        @click="emit('login', 'chatgpt')"
-                    />
-                    <UButton
-                        v-if="card.canSignIn"
-                        :label="t('assistant.signInDeviceCode')"
-                        color="neutral"
-                        variant="outline"
-                        size="xs"
-                        :disabled="disabled"
-                        @click="emit('login', 'device-code')"
-                    />
-                    <UButton
-                        v-if="card.loginPending"
-                        :label="t('assistant.cancelLogin')"
-                        color="neutral"
-                        variant="outline"
-                        size="xs"
-                        :disabled="disabled"
-                        @click="emit('cancel-login')"
                     />
                 </div>
             </div>
@@ -408,7 +370,7 @@
             <div class="detail-row detail-row--stack">
                 <div class="models-toolbar">
                     <UInput
-                        v-if="card.models.length > 6 || modelFilter.length > 0"
+                        v-if="card.models.length > 8 || modelFilter.length > 0"
                         v-model="modelFilter"
                         size="xs"
                         class="models-filter"
@@ -601,10 +563,6 @@ export interface ISettingsAgentInstanceCardModel {
     resolvedSummary: string;
     versionLabel: string | null;
     models: readonly IAgentAssistantModelOption[];
-    loginCode: string;
-    loginUrl: string;
-    canSignIn: boolean;
-    loginPending: boolean;
     launchArgsHint: string;
 }
 
@@ -615,8 +573,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     refresh: [];
-    login: [mode: 'chatgpt' | 'device-code'];
-    'cancel-login': [];
     reset: [];
     remove: [];
     'commit-instance': [patch: Partial<IEditableAssistantInstanceConfig>];
@@ -919,17 +875,21 @@ function removeCustomModel(slug: string) {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-12xl);
-    padding: var(--app-space-10xl) var(--app-space-12xl);
+    padding: 0 var(--app-space-12xl) var(--app-space-10xl);
     min-width: 0;
 }
 
 .provider-detail-header {
+    position: sticky;
+    top: 0;
+    z-index: var(--app-z-local-sticky);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-6xl);
-    padding-bottom: var(--app-space-6xl);
+    padding: var(--app-space-10xl) 0 var(--app-space-6xl);
     border-bottom: 1px solid var(--ui-border);
+    background: var(--ui-bg-elevated);
 }
 
 .provider-detail-title {
@@ -1087,12 +1047,6 @@ function removeCustomModel(slug: string) {
     overflow-wrap: anywhere;
 }
 
-.provider-link {
-    color: var(--ui-primary);
-    font-size: var(--app-text-size-kicker);
-    overflow-wrap: anywhere;
-}
-
 .status-actions {
     display: flex;
     flex-wrap: wrap;
@@ -1217,8 +1171,6 @@ function removeCustomModel(slug: string) {
 .models-list {
     display: flex;
     flex-direction: column;
-    max-height: var(--app-assistant-models-list-max-height);
-    overflow: hidden auto;
     border: 1px solid var(--ui-border);
     border-radius: var(--app-radius-md);
     background: var(--ui-bg);

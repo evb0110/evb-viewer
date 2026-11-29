@@ -15,8 +15,6 @@ import {STORAGE_KEYS} from '@app/constants/storageKeys';
 const api = vi.hoisted(() => ({
     getAssistantState: vi.fn(),
     sendAssistantMessage: vi.fn(),
-    startAssistantLogin: vi.fn(),
-    cancelAssistantLogin: vi.fn(),
     interruptAssistant: vi.fn(),
     resetAssistantChat: vi.fn(),
     onAssistantEvent: vi.fn(),
@@ -200,10 +198,6 @@ beforeEach(() => {
     }));
     api.interruptAssistant.mockImplementation(async () => current);
     api.resetAssistantChat.mockImplementation(async () => current);
-    api.startAssistantLogin.mockImplementation(async () => ({
-        ok: true,
-        state: current,
-    }));
     api.onAssistantEvent.mockImplementation((callback: typeof listener) => {
         listener = callback;
         return dispose;
@@ -251,25 +245,11 @@ describe('assistant renderer on instance contract', () => {
         );
     });
 
-    it('offers no sign-in for a failure that did not establish a missing login', async () => {
-        current.instances[0] = createAssistantInstance({
-            state: 'error',
-            auth: 'unknown',
-            message: 'Codex did not start within 10 seconds.',
-            canSignIn: true,
-        });
-        const host = mount();
-        await settle();
-        expect(host.textContent).toContain('Codex did not start within 10 seconds.');
-        expect([...host.querySelectorAll('button')].some((candidate) => candidate.textContent?.includes('assistant.signIn'))).toBe(false);
-    });
-
-    it('refreshes the selected instance and exposes device-code sign-in', async () => {
+    it('refreshes the selected instance and shows CLI sign-in guidance without in-app sign-in actions', async () => {
         current.instances[0] = createAssistantInstance({
             state: 'error',
             auth: 'unauthenticated',
-            message: 'EXACT transport\nfailed',
-            canSignIn: true,
+            message: 'Codex CLI is not authenticated. Run `codex login` and refresh status.',
         });
         const host = mount();
         await settle();
@@ -280,13 +260,8 @@ describe('assistant renderer on instance contract', () => {
             selection,
             probe: true,
         });
-        expect(host.querySelector('.provider-message')?.textContent).toContain('EXACT transport\nfailed');
-        button(host, 'assistant.signInDeviceCode').click();
-        await settle();
-        expect(api.startAssistantLogin).toHaveBeenCalledWith({
-            instanceId: 'codex',
-            mode: 'device-code',
-        });
+        expect(host.querySelector('.provider-message')?.textContent).toContain('Run `codex login`');
+        expect([...host.querySelectorAll('button')].some((candidate) => candidate.textContent?.includes('assistant.signIn'))).toBe(false);
     });
 
     it('applies current-session upserts/deltas/turns and ignores other keys', async () => {
@@ -555,7 +530,6 @@ describe('assistant renderer on instance contract', () => {
         current.instances[0] = createAssistantInstance({
             auth: 'unauthenticated',
             message: 'Real sign-in reason',
-            canSignIn: true,
             state: 'warning',
         });
         current.instances.push(

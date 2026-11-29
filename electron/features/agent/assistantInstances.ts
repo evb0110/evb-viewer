@@ -79,7 +79,6 @@ export interface IAssistantLaunchContext {
     launchArgs: string[];
     /** Effective CODEX_HOME or CLAUDE_CONFIG_DIR; null means the CLI default. */
     homePath: string | null;
-    customEndpoint: boolean;
     /** Claude launch flags for the SDK's `extraArgs`; empty for Codex. */
     claudeExtraArgs: Record<string, string | null>;
 }
@@ -521,13 +520,11 @@ async function saveAssistantInstanceConfigsNow(input: unknown): Promise<IAssista
         return {
             ok: true,
             instances: deriveStoredInstances(store.instances).map(({stored, customized}) => redact(stored, customized)),
-            notices: [],
         };
     } catch (error) {
         return {
             ok: false,
             instances: await getAssistantInstanceConfigs().catch(() => defaultAssistantInstances()),
-            notices: [],
             error: getErrorMessage(error),
         };
     }
@@ -750,16 +747,12 @@ export async function resolveAssistantLaunchContext(
     }
     const configuredBinary = instance.binaryPath?.trim() ? expandHome(instance.binaryPath) : null;
     const binaryPath = configuredBinary ?? (instance.driver === 'codex' ? await resolvers.codex(env) : await resolvers.claude(env));
-    const joinedArgs = launchArgs.join(' ');
-    const customEndpoint =
-        instance.driver === 'codex' ? /model_provider\s*=|base_url\s*=/u.test(joinedArgs) : Boolean(instanceEnv.ANTHROPIC_BASE_URL?.trim());
     return {
         instance,
         binaryPath: binaryPath && !isAbsolute(binaryPath) && binaryPath.includes('/') ? resolve(binaryPath) : binaryPath,
         env,
         launchArgs,
         homePath,
-        customEndpoint,
         claudeExtraArgs: instance.driver === 'claude' ? parseClaudeExtraArgs(launchArgs, label) : refuseCodexEnableFlags(launchArgs, label),
     };
 }

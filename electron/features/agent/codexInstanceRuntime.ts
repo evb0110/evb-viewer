@@ -1,5 +1,4 @@
 import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
-import {shell} from 'electron';
 import type {IAgentAssistantAccount, IAgentAssistantImageAttachment, IAgentAssistantModelOption} from '@contracts/agent';
 import {isRecord} from '@contracts/runtimeGuards';
 import {CodexAppServerClient, type ICodexAppServerNotification} from '@electron/features/agent/codexAppServerClient';
@@ -7,6 +6,7 @@ import {
     ASSISTANT_IMAGE_ONLY_PROMPT,
     ASSISTANT_MCP_TOKEN_ENV,
     ASSISTANT_ROLE_PROMPT,
+    codexCustomEndpoint,
     createCodexIsolationArgs,
     readCodexMcpStatusPage,
     readCodexUserToolConfig,
@@ -23,11 +23,11 @@ import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
 const logger = createLogger('assistant-codex');
 const CODEX_CONTROL_TIMEOUT_MS = 10_000;
 const CODEX_PROBE_BUDGET_MS = 15_000;
-const CODEX_LOGIN_TIMEOUT_MS = 10 * 60_000;
 
 export interface ICodexProbeResult {
     auth: 'authenticated' | 'unauthenticated' | 'unknown';
     account: IAgentAssistantAccount | null;
+    customEndpoint: boolean;
     models: IAgentAssistantModelOption[];
     /** Set when the probe got this far and then failed. */
     warning?: string;
@@ -81,11 +81,6 @@ export class CodexInstanceRuntime {
     private chatClient: CodexAppServerClient | null = null;
     private userTools: ICodexUserToolConfig | null = null;
     private readonly threads = new Map<string, ICodexThreadListener>();
-    private login: {
-        client: CodexAppServerClient;
-        loginId: string | null;
-        timer: ReturnType<typeof setTimeout>;
-    } | null = null;
 
     constructor(
         private readonly options: {
@@ -95,7 +90,6 @@ export class CodexInstanceRuntime {
                 url: string;
                 token: string;
             }>;
-            onLoginFinished: (error: string | null) => void;
         },
     ) {}
 
@@ -164,6 +158,7 @@ export class CodexInstanceRuntime {
             const account = await client.requestDecoded('account/read', {refreshToken: false}, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
             const result: ICodexProbeResult = {
                 ...readAuth(account),
+                customEndpoint: false,
                 models: [],
             };
             try {
@@ -200,8 +195,9 @@ export class CodexInstanceRuntime {
                 });
             }
             try {
-                const config = await client.requestDecoded('config/read', {}, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
+                const config = await client.requestDecoded('config/read', {includeLayers: false}, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
                 this.userTools = readCodexUserToolConfig(config);
+                result.customEndpoint = Boolean(codexCustomEndpoint(config));
             } catch (error) {
                 result.warning ??= sanitizeAssistantProviderText(getErrorMessage(error));
             }
@@ -298,16 +294,6 @@ export class CodexInstanceRuntime {
     private route(notification: ICodexAppServerNotification) {
         const method = typeof notification.method === 'string' ? notification.method : '';
         const params = isRecord(notification.params) ? notification.params : {};
-        if (method === 'account/login/completed') {
-            this.finishLogin(
-                params.success === false
-                    ? typeof params.error === 'string'
-                        ? params.error
-                        : te('dialogs.agentAssistant.signInCanceled')
-                    : null,
-            );
-            return;
-        }
         const threadId = typeof params.threadId === 'string' ? params.threadId : null;
         if (threadId) {
             this.threads.get(threadId)?.onNotification(method, params);
@@ -440,87 +426,6 @@ export class CodexInstanceRuntime {
         );
     }
 
-    async startLogin(mode: 'chatgpt' | 'device-code') {
-        const generation = this.stopGeneration;
-        await this.cancelLogin();
-        const context = await this.options.resolveContext();
-        const cwd = await this.options.cwd();
-        this.assertNotStopped(generation);
-        const client = this.spawn(context, [], context.env, cwd, {
-            notification: (notification) => this.route(notification),
-            exit: () => undefined,
-        });
-        try {
-            await client.initialize();
-            const response = await client.requestDecoded(
-                'account/login/start',
-                mode === 'device-code' ? {type: 'chatgptDeviceCode'} : {type: 'chatgpt'},
-                decodeRecord,
-                CODEX_CONTROL_TIMEOUT_MS,
-            );
-            const timer = setTimeout(() => this.finishLogin(te('dialogs.agentAssistant.signInTimedOut')), CODEX_LOGIN_TIMEOUT_MS);
-            this.login = {
-                client,
-                loginId: typeof response.loginId === 'string' ? response.loginId : null,
-                timer,
-            };
-            const authUrl = typeof response.authUrl === 'string' ? response.authUrl : undefined;
-            const verificationUrl = typeof response.verificationUrl === 'string' ? response.verificationUrl : undefined;
-            const url = authUrl ?? verificationUrl;
-            if (url) {
-                await shell.openExternal(url);
-            }
-            return {
-                ...(authUrl ? {authUrl} : {}),
-                ...(verificationUrl ? {verificationUrl} : {}),
-                ...(typeof response.userCode === 'string' ? {userCode: response.userCode} : {}),
-            };
-        } catch (error) {
-            // A sign-in whose browser page could not open is not pending.
-            if (this.login?.client === client) {
-                clearTimeout(this.login.timer);
-                this.login = null;
-            }
-            await this.stop(client);
-            throw error;
-        }
-    }
-
-    isLoginPending() {
-        return this.login !== null;
-    }
-
-    private finishLogin(error: string | null) {
-        const login = this.login;
-        if (!login) {
-            return;
-        }
-        this.login = null;
-        clearTimeout(login.timer);
-        void this.stop(login.client);
-        this.userTools = null;
-        this.options.onLoginFinished(error);
-    }
-
-    /** Cancels a pending sign-in. Teardown cancels silently, so no refresh follows it. */
-    async cancelLogin(notify = true) {
-        const login = this.login;
-        if (!login) {
-            return;
-        }
-        // Detach first: a completion that arrives while cancelling is no longer this sign-in's.
-        this.login = null;
-        clearTimeout(login.timer);
-        if (login.loginId) {
-            await login.client.request('account/login/cancel', {loginId: login.loginId}, CODEX_CONTROL_TIMEOUT_MS).catch(() => undefined);
-        }
-        await this.stop(login.client);
-        this.userTools = null;
-        if (notify) {
-            this.options.onLoginFinished(te('dialogs.agentAssistant.signInCanceled'));
-        }
-    }
-
     /**
      * Stops every process this instance owns, including probes and a chat
      * process that is still starting. Open threads see an exit.
@@ -534,7 +439,6 @@ export class CodexInstanceRuntime {
         this.threads.clear();
         this.chatClient = null;
         this.chat = null;
-        await this.cancelLogin(false);
         await Promise.all(owned.map((process) => this.stop(process)));
         // Threads hear of the exit only once their process is gone, because
         // ending a turn releases the document grant.

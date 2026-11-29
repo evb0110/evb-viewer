@@ -42,11 +42,7 @@
         <AssistantProviderBanner
             :instance="instance"
             :busy="!!busyAction"
-            :device-code="deviceCode"
-            :verification-url="verificationUrl"
             @refresh="refresh(true)"
-            @sign-in="login"
-            @cancel-login="cancelLogin"
         />
         <DefinePresets>
             <div class="assistant-presets">
@@ -169,8 +165,6 @@ const {
     draft,
     composerImages,
     composerError,
-    deviceCode,
-    verificationUrl,
     busyAction,
     sending,
     interrupting,
@@ -182,8 +176,6 @@ const {
     retry,
     interrupt,
     reset,
-    login,
-    cancelLogin,
     presetLabel,
     sendPreset,
     presets,

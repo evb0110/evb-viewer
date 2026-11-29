@@ -40,19 +40,12 @@ const mocks = vi.hoisted(() => {
         getAssistantInstances: vi.fn(async () => ({
             ok: true,
             instances: [],
-            notices: [],
         })),
         saveAssistantInstances: vi.fn(async () => ({
             ok: true,
             instances: [],
-            notices: [],
         })),
         getAssistantState: vi.fn(async () => agentState),
-        startAssistantLogin: vi.fn(async () => ({
-            ok: true,
-            state: agentState,
-        })),
-        cancelAssistantLogin: vi.fn(async () => agentState),
         sendAssistantMessage: vi.fn(async () => ({
             ok: true,
             state: agentState,

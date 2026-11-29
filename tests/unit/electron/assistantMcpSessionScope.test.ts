@@ -8,7 +8,6 @@ import {
     createAssistantCommandExecutionScope,
     resolveAssistantMcpSessionScope,
     setActiveAssistantMcpSessionScope,
-    syncAssistantMcpSessionScope,
 } from '@electron/features/agent/assistantMcpSessionScope';
 import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
 import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
@@ -192,14 +191,14 @@ describe('assistantMcpSessionScope', () => {
         ).toThrow('document changed');
     });
 
-    it('syncs and clears active bindings by session key', () => {
-        syncAssistantMcpSessionScope(binding.sessionKey, binding);
+    it('sets and clears active bindings by session key', () => {
+        setActiveAssistantMcpSessionScope(binding);
         expect(resolveAssistantMcpSessionScope().sessionKey).toBe(binding.sessionKey);
 
         clearAssistantMcpSessionScope('other-session');
         expect(resolveAssistantMcpSessionScope().sessionKey).toBe(binding.sessionKey);
 
-        syncAssistantMcpSessionScope(binding.sessionKey, null);
+        clearAssistantMcpSessionScope(binding.sessionKey);
         expect(() => resolveAssistantMcpSessionScope()).toThrow('No active assistant turn');
     });
 

@@ -362,8 +362,50 @@ describe('Electron E2E - assistant model discovery', () => {
         const railNames = () =>
             page.$$eval(`${activeSettings} .provider-rail-name`, (nodes) => nodes.map((node) => node.textContent?.trim() ?? ''));
         expect(await railNames()).toEqual(['Codex', 'Claude']);
-        await page.$eval(`${activeSettings} .providers-header`, (element) => element.scrollIntoView({block: 'start'}));
-        await fixture.getSession().command('screenshot', ['assistant-settings-providers-default']);
+        await page.setViewport({width: 1280, height: 820});
+        try {
+            await page.$eval(`${activeSettings} .providers-header`, (element) => element.scrollIntoView({block: 'start'}));
+            await fixture.getSession().command('screenshot', ['assistant-settings-providers-default']);
+
+            // Verify wide T3 split: no in-app sign-in buttons, independent detail scroll, sticky header, and scroll reset on switch.
+            const preScroll = await page.evaluate((scope) => {
+                const buttons = [...document.querySelectorAll<HTMLButtonElement>(`${scope} .providers-detail-pane button`)].map(
+                    (button) => button.textContent?.trim() ?? '',
+                );
+                const splitHost = document.querySelector<HTMLElement>(`${scope} .providers-split-host`)!;
+                const pane = document.querySelector<HTMLElement>(`${scope} .providers-detail-pane`)!;
+                const header = document.querySelector<HTMLElement>(`${scope} .provider-detail-header`)!;
+                const rect = pane.getBoundingClientRect();
+                return {
+                    hasSignInButton: buttons.some((label) => label === 'Sign in' || label === 'Sign in with device code'),
+                    splitHostWidth: splitHost.getBoundingClientRect().width,
+                    canScroll: pane.scrollHeight > pane.clientHeight,
+                    headerPosition: getComputedStyle(header).position,
+                    centerX: rect.left + rect.width / 2,
+                    centerY: rect.top + rect.height / 2,
+                };
+            }, activeSettings);
+            expect(preScroll.hasSignInButton).toBe(false);
+            expect(preScroll.splitHostWidth).toBeGreaterThanOrEqual(768);
+            expect(preScroll.headerPosition).toBe('sticky');
+            expect(preScroll.canScroll).toBe(true);
+            await page.mouse.move(preScroll.centerX, preScroll.centerY);
+            await page.mouse.wheel({deltaY: 240});
+            await expect
+                .poll(() =>
+                    page.evaluate((scope) => {
+                        const pane = document.querySelector<HTMLElement>(`${scope} .providers-detail-pane`)!;
+                        const header = document.querySelector<HTMLElement>(`${scope} .provider-detail-header`)!;
+                        return pane.scrollTop > 0 && Math.abs(header.getBoundingClientRect().top - pane.getBoundingClientRect().top) <= 2;
+                    }, activeSettings),
+                )
+                .toBe(true);
+            await clickAsUser(page, `${activeSettings} button[aria-label="Select Claude"]`);
+            expect(await page.$eval(`${activeSettings} .providers-detail-pane`, (element) => element.scrollTop)).toBe(0);
+            await clickAsUser(page, `${activeSettings} button[aria-label="Select Codex"]`);
+        } finally {
+            await page.setViewport(null);
+        }
 
         // Add a custom Codex provider via the Add provider modal.
         await clickAsUser(page, `${activeSettings} .providers-add-row`);

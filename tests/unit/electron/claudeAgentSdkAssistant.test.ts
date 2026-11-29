@@ -1045,7 +1045,6 @@ describe('claudeAgentSdkAssistant', () => {
                     binaryPath: '/fixture/claude',
                     env: {},
                     homePath: null,
-                    customEndpoint: false,
                 }),
             }));
             vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({identifyAssistantExecutable: async () => 'fixture'}));
@@ -1177,4 +1176,128 @@ describe('claudeAgentSdkAssistant', () => {
             }
         },
     );
+
+    it('publishes unredacted CLI login guidance with configured binary and dotted home on turn-time Claude auth failures', async () => {
+        vi.resetModules();
+        const root = await mkdtemp(join(tmpdir(), 'evb-claude-auth-guidance-'));
+        const app = {getPath: () => root, getVersion: () => 'unit-test', isPackaged: false};
+        const events: IAssistantEvent[] = [];
+        const dottedHome = '/Users/test/.claude.work';
+        const customBinary = '/opt/$EVB_PROFILE/claude custom';
+        const expectedQuotedBinary = process.platform === 'win32' ? `& '${customBinary}'` : `'${customBinary}'`;
+        const config = {
+            id: 'claude',
+            driver: 'claude' as const,
+            displayName: 'Claude',
+            enabled: true,
+            binaryPath: customBinary,
+            homePath: dottedHome,
+        };
+        vi.doMock('electron', () => ({default: {app}, app}));
+        vi.doMock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
+        vi.doMock('@electron/features/agent/assistantInstances', () => ({
+            getAssistantInstanceConfigs: async () => [config],
+            getAssistantInstanceFingerprints: async () => new Map([['claude', 'fixture-auth']]),
+            assistantInstanceLabel: () => 'Claude',
+            onAssistantInstancesChanged: () => undefined,
+            refreshAssistantLocalSetups: async () => undefined,
+            resolveAssistantLaunchContext: async () => ({
+                instance: config,
+                binaryPath: customBinary,
+                env: {CLAUDE_CONFIG_DIR: dottedHome},
+                launchArgs: [],
+                homePath: dottedHome,
+                claudeExtraArgs: {},
+            }),
+        }));
+        vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({identifyAssistantExecutable: async () => '2.1.332'}));
+        vi.doMock('@electron/features/agent/mcpServer', () => ({
+            startEmbeddedMcpServer: async () => ({descriptor: {url: 'http://127.0.0.1:3000'}, token: 'fixture'}),
+            shutdownEmbeddedMcpServer: async () => undefined,
+            abortActiveEmbeddedMcpRequests: () => undefined,
+        }));
+        vi.doMock('@electron/features/agent/assistantChatPersistence', () => ({
+            AssistantChatPersistence: class {
+                getMaxSessionBytes() {
+                    return 1_000_000;
+                }
+                recoverSessions() {
+                    return Promise.resolve([]);
+                }
+                recoverSession() {
+                    return Promise.resolve(null);
+                }
+                recordSessionSnapshot() {
+                    /* Persistence is outside this test. */
+                }
+                flush() {
+                    return Promise.resolve();
+                }
+            },
+        }));
+        vi.doMock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => [{}]}));
+        vi.doMock('@electron/utils/sendPlatformEvent', () => ({
+            sendPlatformEvent: (_win: unknown, _channel: unknown, event: IAssistantEvent) => events.push(structuredClone(event)),
+        }));
+        const metadata = new FakeClaudeQuery();
+        metadata.supportedModels.mockResolvedValue([{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}]);
+        const query = new FakeClaudeQuery();
+        sdkMocks.query.mockReturnValueOnce(metadata).mockReturnValue(query);
+        const service = await import('@electron/features/agent/assistantService');
+        try {
+            await service.getAgentAssistantState({probe: true});
+            await vi.waitFor(async () => {
+                const state = await service.getAgentAssistantState();
+                expect(state.instances[0]?.state).toBe('ready');
+            });
+            const sent = await service.sendAgentAssistantMessage(
+                {
+                    text: 'Inspect',
+                    scope: {kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture')},
+                    selection: {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard'},
+                },
+                {windowId: 1},
+            );
+            expect(sent.ok).toBe(true);
+            query.push({
+                type: 'result',
+                subtype: 'error_during_execution',
+                is_error: true,
+                errors: ['Not logged in · Please run /login'],
+                usage: {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                },
+            });
+            await settleAsyncTicks();
+            const state = await service.getAgentAssistantState();
+            expect(state.instances[0]).toMatchObject({
+                state: 'error',
+                auth: 'unauthenticated',
+                message: expect.stringContaining(`${expectedQuotedBinary} auth login`),
+            });
+            expect(state.instances[0]?.message).toContain(dottedHome);
+            expect(state.instances[0]?.message).not.toContain('[redacted host]');
+            const systemItems = events.flatMap((event) => (event.type === 'item' && event.item.kind === 'system' ? [event.item] : []));
+            expect(systemItems.some((item) => item.text.includes('Not logged in'))).toBe(true);
+        } finally {
+            await service.shutdownAgentAssistant();
+            await rm(root, {recursive: true, force: true});
+            for (const module of [
+                'electron',
+                '@electron/settings',
+                '@electron/features/agent/assistantInstances',
+                '@electron/features/agent/assistantLocalSetups',
+                '@electron/features/agent/mcpServer',
+                '@electron/features/agent/assistantChatPersistence',
+                '@electron/window/registry',
+                '@electron/utils/sendPlatformEvent',
+            ]) {
+                vi.doUnmock(module);
+            }
+            vi.resetModules();
+        }
+    });
 });

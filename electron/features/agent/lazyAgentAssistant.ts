@@ -21,20 +21,6 @@ export async function getAgentAssistantState(
     return runtime.getAgentAssistantState(...args);
 }
 
-export async function startAgentAssistantLogin(
-    ...args: Parameters<TAgentAssistantRuntimeModule['startAgentAssistantLogin']>
-): Promise<Awaited<ReturnType<TAgentAssistantRuntimeModule['startAgentAssistantLogin']>>> {
-    const runtime = await loadAgentAssistantRuntime();
-    return runtime.startAgentAssistantLogin(...args);
-}
-
-export async function cancelAgentAssistantLogin(
-    ...args: Parameters<TAgentAssistantRuntimeModule['cancelAgentAssistantLogin']>
-): Promise<Awaited<ReturnType<TAgentAssistantRuntimeModule['cancelAgentAssistantLogin']>>> {
-    const runtime = await loadAgentAssistantRuntime();
-    return runtime.cancelAgentAssistantLogin(...args);
-}
-
 export async function sendAgentAssistantMessage(
     ...args: Parameters<TAgentAssistantRuntimeModule['sendAgentAssistantMessage']>
 ): Promise<Awaited<ReturnType<TAgentAssistantRuntimeModule['sendAgentAssistantMessage']>>> {

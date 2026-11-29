@@ -171,7 +171,7 @@ describe('assistant instance configuration', () => {
             expect(() => instances.parseClaudeExtraArgs(tokens, 'Claude · B')).toThrow('is not supported in EVB');
         },
     );
-    it('resolves a Codex home and configured executable with custom endpoint arguments', async () => {
+    it('resolves a Codex home and configured executable with launch arguments', async () => {
         const home = join(state.root, 'base');
         await save({
             homePath: home,
@@ -182,7 +182,7 @@ describe('assistant instance configuration', () => {
         expect(context).toMatchObject({
             binaryPath: '/configured/codex',
             homePath: home,
-            customEndpoint: true,
+            launchArgs: ['-c', 'model_provider=proxy'],
             env: {CODEX_HOME: home},
         });
     });
@@ -241,8 +241,10 @@ describe('assistant instance configuration', () => {
         expect(context).toMatchObject({
             binaryPath: '/configured/claude',
             homePath: home,
-            customEndpoint: true,
-            env: {CLAUDE_CONFIG_DIR: home},
+            env: {
+                CLAUDE_CONFIG_DIR: home,
+                ANTHROPIC_BASE_URL: 'https://proxy.example.test',
+            },
         });
         expect(context.env.CLAUDECODE).toBeUndefined();
         expect(context.env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();

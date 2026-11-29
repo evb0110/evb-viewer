@@ -37,7 +37,6 @@ describe('platform wire compatibility', () => {
             invoke:
                 'getMcpIntegrationStatus=agent:getMcpIntegrationStatus setMcpIntegrationEnabled=agent:setMcpIntegrationEnabled ' +
                 'getAssistantState=agent:getAssistantState ' +
-                'startAssistantLogin=agent:startAssistantLogin cancelAssistantLogin=agent:cancelAssistantLogin ' +
                 'sendAssistantMessage=agent:sendAssistantMessage interruptAssistant=agent:interruptAssistant ' +
                 'resetAssistantChat=agent:resetAssistantChat getAssistantInstances=agent:getAssistantInstances ' +
                 'saveAssistantInstances=agent:saveAssistantInstances ' +

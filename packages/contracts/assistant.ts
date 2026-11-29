@@ -71,7 +71,6 @@ const instanceConfigSchema = v.pipe(
         environment: v.optional(v.array(environmentEntrySchema)),
         customModels: v.optional(v.array(customModelSchema)),
         hiddenModels: v.optional(v.array(nonBlankString)),
-        importedFrom: v.optional(v.literal('t3code')),
     }),
     v.check(
         (instance) =>
@@ -111,8 +110,6 @@ const instanceStatusSchema = v.object({
     hiddenModels: v.optional(v.array(v.string())),
     defaultModel: v.nullable(v.string()),
     checkedAt: v.nullable(AGENT_ISO_TIMESTAMP_SCHEMA),
-    canSignIn: v.boolean(),
-    loginPending: v.boolean(),
 });
 
 const selectionSchema = v.object({
@@ -179,32 +176,15 @@ const chatRequestSchema = v.object({
     instanceId: instanceIdSchema,
 });
 
-const instanceRequestSchema = v.object({instanceId: instanceIdSchema});
-
-const loginRequestSchema = v.object({
-    instanceId: instanceIdSchema,
-    mode: v.picklist(['chatgpt', 'device-code']),
-});
-
 const operationResultSchema = v.object({
     ok: v.boolean(),
     state: stateSchema,
     error: v.optional(AGENT_ASSISTANT_ERROR_ENVELOPE_SCHEMA),
 });
 
-const loginResultSchema = v.object({
-    ok: v.boolean(),
-    state: stateSchema,
-    authUrl: v.optional(v.string()),
-    verificationUrl: v.optional(v.string()),
-    userCode: v.optional(v.string()),
-    error: v.optional(AGENT_ASSISTANT_ERROR_ENVELOPE_SCHEMA),
-});
-
 const instancesResultSchema = v.object({
     ok: v.boolean(),
     instances: v.array(instanceConfigSchema),
-    notices: v.array(v.string()),
     error: v.optional(v.string()),
 });
 
@@ -246,10 +226,7 @@ export const ASSISTANT_STATE_SCHEMA = v.message(stateSchema, 'invalid assistant 
 export const ASSISTANT_STATE_REQUEST_SCHEMA = stateRequestSchema;
 export const ASSISTANT_SEND_REQUEST_SCHEMA = sendRequestSchema;
 export const ASSISTANT_CHAT_REQUEST_SCHEMA = chatRequestSchema;
-export const ASSISTANT_INSTANCE_REQUEST_SCHEMA = instanceRequestSchema;
-export const ASSISTANT_LOGIN_REQUEST_SCHEMA = loginRequestSchema;
 export const ASSISTANT_OPERATION_RESULT_SCHEMA = v.message(operationResultSchema, 'invalid assistant result');
-export const ASSISTANT_LOGIN_RESULT_SCHEMA = v.message(loginResultSchema, 'invalid assistant login result');
 export const ASSISTANT_INSTANCES_RESULT_SCHEMA = v.message(instancesResultSchema, 'invalid assistant instances result');
 export const ASSISTANT_EVENT_SCHEMA = v.message(eventSchema, 'invalid assistant event');
 
@@ -267,10 +244,7 @@ export type IAssistantState = v.InferOutput<typeof stateSchema>;
 export type IAssistantStateRequest = v.InferOutput<typeof stateRequestSchema>;
 export type IAssistantSendRequest = v.InferOutput<typeof sendRequestSchema>;
 export type IAssistantChatRequest = v.InferOutput<typeof chatRequestSchema>;
-export type IAssistantInstanceRequest = v.InferOutput<typeof instanceRequestSchema>;
-export type IAssistantLoginRequest = v.InferOutput<typeof loginRequestSchema>;
 export type IAssistantOperationResult = v.InferOutput<typeof operationResultSchema>;
-export type IAssistantLoginResult = v.InferOutput<typeof loginResultSchema>;
 export type IAssistantInstancesResult = v.InferOutput<typeof instancesResultSchema>;
 export type IAssistantEvent = v.InferOutput<typeof eventSchema>;
 

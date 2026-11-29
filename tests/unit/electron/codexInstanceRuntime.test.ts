@@ -60,7 +60,6 @@ function context(mode = 'responsive'): IAssistantLaunchContext {
         },
         launchArgs: [],
         homePath: root,
-        customEndpoint: false,
         claudeExtraArgs: {},
     };
 }
@@ -72,7 +71,6 @@ function runtime(mode = 'responsive') {
             url: 'http://127.0.0.1:1234/mcp',
             token: 'fixture-token',
         }),
-        onLoginFinished: () => undefined,
     });
     runtimes.push(instance);
     return instance;
@@ -133,11 +131,11 @@ describe('Codex real subprocess transport and instance runtime', () => {
             resolveContext: async () => context(),
             cwd: async () => root,
             embeddedMcp,
-            onLoginFinished: () => undefined,
         });
         runtimes.push(instance);
         expect(await instance.probe()).toMatchObject({
             auth: 'authenticated',
+            customEndpoint: false,
             account: {
                 type: 'chatgpt',
                 email: 'reader@example.test',
@@ -151,6 +149,22 @@ describe('Codex real subprocess transport and instance runtime', () => {
             ],
         });
         expect(embeddedMcp).not.toHaveBeenCalled();
+        await expectChildrenExited();
+    });
+    it('derives customEndpoint from effective config/read route rather than launch arguments', async () => {
+        expect(await runtime('custom-route').probe()).toMatchObject({
+            auth: 'authenticated',
+            account: null,
+            customEndpoint: true,
+        });
+        expect(await runtime('native-with-unused-proxy').probe()).toMatchObject({
+            auth: 'authenticated',
+            customEndpoint: false,
+        });
+        expect(await runtime('unreadable-route').probe()).toMatchObject({
+            auth: 'authenticated',
+            customEndpoint: false,
+        });
         await expectChildrenExited();
     });
     it('settles a never-initialized probe inside its 15 second budget and leaves no child', async () => {
@@ -197,7 +211,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
                 url: 'http://127.0.0.1:1234/mcp',
                 token: 'fixture-token',
             }),
-            onLoginFinished: () => undefined,
         });
         runtimes.push(instance);
         const probe = instance.probe();
@@ -222,7 +235,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
                 url: 'http://127.0.0.1:1234/mcp',
                 token: 'fixture-token',
             }),
-            onLoginFinished: () => undefined,
         });
         runtimes.push(instance);
         const opening = instance.openThread(null, 'model-1', {
@@ -257,26 +269,6 @@ describe('Codex real subprocess transport and instance runtime', () => {
         pids = (await readFile(join(root, 'pids'), 'utf8')).trim().split('\n').map(Number);
         await instance.shutdown();
         expect(aliveAtExit).toEqual([false]);
-    });
-
-    it('does not refresh after a shutdown cancels a pending sign-in', async () => {
-        const onLoginFinished = vi.fn();
-        const instance = new CodexInstanceRuntime({
-            resolveContext: async () => context(),
-            cwd: async () => root,
-            embeddedMcp: async () => ({
-                url: 'http://127.0.0.1:1234/mcp',
-                token: 'fixture-token',
-            }),
-            onLoginFinished,
-        });
-        runtimes.push(instance);
-        await instance.startLogin('chatgpt');
-        expect(instance.isLoginPending()).toBe(true);
-        await instance.shutdown();
-        expect(instance.isLoginPending()).toBe(false);
-        expect(onLoginFinished).not.toHaveBeenCalled();
-        await expectChildrenExited();
     });
 
     it('returns from an overlapping shutdown only after the process has exited', async () => {
