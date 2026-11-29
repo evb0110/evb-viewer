@@ -341,6 +341,7 @@ export class PiRpcClient {
 
         this.child.stdin.on('error', (error) => {
             const detail = this.diagnostic();
+            void terminateDetachedChildProcess(this.child, 1_500).catch(() => false);
             this.handleClose(detail || getErrorMessage(error));
         });
         this.child.stdout.setEncoding('utf8');
@@ -588,6 +589,7 @@ function extractPiUsage(message: unknown): IAgentAssistantTokenUsage | null {
 interface IActivePiTurn {
     id: string;
     promptSent: boolean;
+    promptAccepted: boolean;
     interrupted: boolean;
     interruptPromise: Promise<void> | null;
     failure: string | null;
@@ -622,7 +624,6 @@ export class PiAssistantSession {
             env: NodeJS.ProcessEnv;
             mcpServerUrl: string;
             mcpToken: string;
-            modelOptions: readonly IAgentAssistantModelOption[];
             extensionPath?: string;
             callbacks: IPiChatCallbacks;
         },
@@ -899,10 +900,18 @@ export class PiAssistantSession {
         }
     }
 
-    async sendMessage(turnId: string, text: string, attachments: readonly IAgentAssistantImageAttachment[], model: string, effort: string) {
+    async sendMessage(
+        turnId: string,
+        text: string,
+        attachments: readonly IAgentAssistantImageAttachment[],
+        model: string,
+        effort: string,
+        modelOptions: readonly IAgentAssistantModelOption[] = [],
+    ) {
         const turn: IActivePiTurn = {
             id: turnId,
             promptSent: false,
+            promptAccepted: false,
             interrupted: false,
             interruptPromise: null,
             failure: null,
@@ -933,7 +942,7 @@ export class PiAssistantSession {
                     return;
                 }
             }
-            const modelInfo = this.options.modelOptions.find((candidate) => candidate.id === model);
+            const modelInfo = modelOptions.find((candidate) => candidate.id === model);
             const advertisedEfforts = modelInfo?.reasoningEfforts?.map((option) => option.id) ?? [];
             if (effort && advertisedEfforts.includes(effort) && effort !== this.appliedThinking) {
                 await client.request({type: 'set_thinking_level', level: effort}, PI_CONTROL_TIMEOUT_MS);
@@ -966,6 +975,7 @@ export class PiAssistantSession {
                 },
                 PI_CONTROL_TIMEOUT_MS,
             );
+            turn.promptAccepted = true;
             if (isRecord(response) && response.disposition === 'handled' && this.activeTurn === turn) {
                 this.activeTurn = null;
                 this.settleTurnWaiters(turn);
@@ -1007,6 +1017,12 @@ export class PiAssistantSession {
                     this.activeTurn = null;
                 }
                 this.settleTurnWaiters(turn);
+                return;
+            }
+            if (!turn.promptAccepted) {
+                // Prompt was dispatched but Pi has not acknowledged it yet (may be in preflight).
+                // Retire the child before releasing the document grant so it cannot start later.
+                await this.retire('while interrupting unaccepted prompt');
                 return;
             }
             const client = this.client;

@@ -301,9 +301,40 @@ process.stdin.on('data', (chunk) => {
     });
 
     it('requires isolation nonce, settles on agent_settled, accumulates usage, and handles stop during setup and overlap', async () => {
+        const syncState: {releaseSetModel: (() => void) | null} = {releaseSetModel: null};
+        let onSetModelHeld: (() => void) | null = null;
+        const setModelHeld = new Promise<void>((resolveHeld) => {
+            onSetModelHeld = resolveHeld;
+        });
+        let onPromptHeld: (() => void) | null = null;
+        const promptHeld = new Promise<void>((resolveHeld) => {
+            onPromptHeld = resolveHeld;
+        });
+        const syncServer = createServer((req, res) => {
+            if (req.url === '/hold-set-model') {
+                onSetModelHeld?.();
+                syncState.releaseSetModel = () => {
+                    res.end('ok');
+                };
+                return;
+            }
+            if (req.url === '/hold-prompt') {
+                onPromptHeld?.();
+                return;
+            }
+            res.end('ok');
+        });
+        await new Promise<void>((resolveListen) => syncServer.listen(0, '127.0.0.1', () => resolveListen()));
+        const syncAddress = syncServer.address();
+        if (!syncAddress || typeof syncAddress === 'string') {
+            throw new Error('Failed to bind sync server.');
+        }
+        const syncBaseUrl = `http://127.0.0.1:${syncAddress.port}`;
+
         const fakePi = await writeFakeNodeCli(
             'fake-pi-session',
             `
+import http from 'node:http';
 const argv = process.argv.slice(2);
 const prompts = [];
 const commands = [];
@@ -338,16 +369,27 @@ process.stdin.on('data', (chunk) => {
         if (req.type === 'get_state') {
             send({id: req.id, type: 'response', command: 'get_state', success: true, data: {model: currentModel, thinkingLevel}});
         } else if (req.type === 'set_model') {
-            const delayMs = req.modelId === 'slow-model' ? 120 : 0;
-            setTimeout(() => {
+            const finishSetModel = () => {
                 currentModel = {provider: req.provider, id: req.modelId};
                 thinkingLevel = 'medium';
                 send({id: req.id, type: 'response', command: 'set_model', success: true, data: currentModel});
-            }, delayMs);
+            };
+            if (req.modelId === 'slow-model' && process.env.FAKE_PI_SYNC_URL) {
+                http.get(process.env.FAKE_PI_SYNC_URL + '/hold-set-model', (res) => {
+                    res.resume();
+                    res.on('end', finishSetModel);
+                });
+            } else {
+                finishSetModel();
+            }
         } else if (req.type === 'set_thinking_level') {
             thinkingLevel = req.level;
             send({id: req.id, type: 'response', command: 'set_thinking_level', success: true});
         } else if (req.type === 'prompt') {
+            if (req.message === 'hold-prompt-ack' && process.env.FAKE_PI_SYNC_URL) {
+                http.get(process.env.FAKE_PI_SYNC_URL + '/hold-prompt', (res) => res.resume()).on('error', () => undefined);
+                return;
+            }
             prompts.push(req.message);
             send({id: req.id, type: 'response', command: 'prompt', success: true, data: {disposition: 'started'}});
             if (req.message === 'hang-for-abort') {
@@ -403,12 +445,27 @@ process.stdin.on('data', (chunk) => {
             send({type: 'agent_settled', aborted: false});
         } else if (req.type === 'abort') {
             send({id: req.id, type: 'response', command: 'abort', success: true});
-            setTimeout(() => send({type: 'agent_settled', aborted: true}), 20);
+            send({type: 'agent_settled', aborted: true});
         }
     }
 });
 `,
         );
+
+        const modelOptions = [
+            {
+                id: 'anthropic/claude-sonnet-4-5',
+                label: 'Claude Sonnet 4.5',
+                reasoningEfforts: [
+                    {id: 'medium', label: 'Medium'},
+                    {id: 'high', label: 'High'},
+                ],
+            },
+            {
+                id: 'anthropic/slow-model',
+                label: 'Slow Model',
+            },
+        ];
 
         // 1. Missing verification nonce fails closed before any prompt is sent.
         const unverifiedSession = new PiAssistantSession({
@@ -419,7 +476,6 @@ process.stdin.on('data', (chunk) => {
             mcpServerUrl: 'http://127.0.0.1:43210/mcp',
             mcpToken: 'test-token',
             extensionPath: resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs'),
-            modelOptions: [],
             callbacks: {
                 onReasoningDelta: () => undefined,
                 onReasoningComplete: () => undefined,
@@ -432,7 +488,7 @@ process.stdin.on('data', (chunk) => {
             },
         });
         try {
-            await expect(unverifiedSession.sendMessage('turn-unverified', 'hello', [], 'openai/gpt-5', '')).rejects.toThrow(
+            await expect(unverifiedSession.sendMessage('turn-unverified', 'hello', [], 'openai/gpt-5', '', [])).rejects.toThrow(
                 'document-only tool isolation',
             );
         } finally {
@@ -455,24 +511,10 @@ process.stdin.on('data', (chunk) => {
             cwd: tempDir,
             executablePath: fakePi,
             launchArgs: [],
-            env: process.env,
+            env: {...process.env, FAKE_PI_SYNC_URL: syncBaseUrl},
             mcpServerUrl: 'http://127.0.0.1:43210/mcp',
             mcpToken: 'test-token',
             extensionPath: resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs'),
-            modelOptions: [
-                {
-                    id: 'anthropic/claude-sonnet-4-5',
-                    label: 'Claude Sonnet 4.5',
-                    reasoningEfforts: [
-                        {id: 'medium', label: 'Medium'},
-                        {id: 'high', label: 'High'},
-                    ],
-                },
-                {
-                    id: 'anthropic/slow-model',
-                    label: 'Slow Model',
-                },
-            ],
             callbacks: {
                 onReasoningDelta: (_turnId, _itemId, delta) => reasoningDeltas.push(delta),
                 onReasoningComplete: (_turnId, _itemId, text) => reasoningComplete.push(text),
@@ -489,7 +531,7 @@ process.stdin.on('data', (chunk) => {
         });
 
         try {
-            await session.sendMessage('turn-1', 'Inspect document', [], 'anthropic/claude-sonnet-4-5', 'high');
+            await session.sendMessage('turn-1', 'Inspect document', [], 'anthropic/claude-sonnet-4-5', 'high', modelOptions);
             await completedPromise;
 
             expect(errors).toEqual([]);
@@ -544,33 +586,46 @@ process.stdin.on('data', (chunk) => {
             expect(parsed.model).toEqual({provider: 'anthropic', id: 'claude-sonnet-4-5'});
             expect(parsed.thinkingLevel).toBe('high');
 
-            // 3. Stop during delayed set_model must NOT send the cancelled prompt.
-            const cancelledSend = session.sendMessage('turn-cancelled', 'must-never-be-sent', [], 'anthropic/slow-model', '');
-            await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+            // 3. Synchronized Stop while set_model is pending must NOT send the cancelled prompt.
+            const cancelledSend = session.sendMessage('turn-cancelled', 'must-never-be-sent', [], 'anthropic/slow-model', '', modelOptions);
+            await setModelHeld;
             await session.interrupt();
+            syncState.releaseSetModel?.();
             await cancelledSend;
             expect(session.isClosed()).toBe(false);
 
-            // 4. Overlapping interrupts during an active prompt settle single-flight and keep the warm process usable.
-            await session.sendMessage('turn-2', 'hang-for-abort', [], 'anthropic/claude-sonnet-4-5', 'high');
+            // 4. Overlapping interrupts during an active accepted prompt settle single-flight and keep the warm process usable.
+            await session.sendMessage('turn-2', 'hang-for-abort', [], 'anthropic/claude-sonnet-4-5', 'high', modelOptions);
             await Promise.all([session.interrupt(), session.interrupt()]);
             expect(session.isClosed()).toBe(false);
 
-            // Next prompt on the same warm process confirms 'must-never-be-sent' was never sent.
+            // Next prompt on the same warm process uses refreshed catalog efforts (xhigh) and confirms 'must-never-be-sent' was never sent.
+            const refreshedModelOptions = [
+                {
+                    id: 'anthropic/claude-sonnet-4-5',
+                    label: 'Claude Sonnet 4.5',
+                    reasoningEfforts: [
+                        {id: 'medium', label: 'Medium'},
+                        {id: 'high', label: 'High'},
+                        {id: 'xhigh', label: 'Extra High'},
+                    ],
+                },
+            ];
             completedPromise = new Promise<void>((resolveDone) => {
                 completedResolve = resolveDone;
             });
-            await session.sendMessage('turn-3', 'after-cancel', [], 'anthropic/claude-sonnet-4-5', 'high');
+            await session.sendMessage('turn-3', 'after-cancel', [], 'anthropic/claude-sonnet-4-5', 'xhigh', refreshedModelOptions);
             await completedPromise;
-            const afterCancel = JSON.parse(assistantComplete[1] ?? '{}') as {prompts: string[]};
+            const afterCancel = JSON.parse(assistantComplete[1] ?? '{}') as {prompts: string[]; thinkingLevel: string};
             expect(afterCancel.prompts).not.toContain('must-never-be-sent');
             expect(afterCancel.prompts).toContain('after-cancel');
+            expect(afterCancel.thinkingLevel).toBe('xhigh');
 
             // 5. Retried failure that recovers completes without surfacing the stale 429 error.
             completedPromise = new Promise<void>((resolveDone) => {
                 completedResolve = resolveDone;
             });
-            await session.sendMessage('turn-retry-ok', 'retry-recover', [], 'anthropic/claude-sonnet-4-5', 'high');
+            await session.sendMessage('turn-retry-ok', 'retry-recover', [], 'anthropic/claude-sonnet-4-5', 'high', modelOptions);
             await completedPromise;
             expect(errors).toEqual([]);
             expect(assistantComplete[2]).toBe('Recovered answer');
@@ -579,7 +634,7 @@ process.stdin.on('data', (chunk) => {
             completedPromise = new Promise<void>((resolveDone) => {
                 completedResolve = resolveDone;
             });
-            await session.sendMessage('turn-retry-fail', 'retry-exhaust', [], 'anthropic/claude-sonnet-4-5', 'high');
+            await session.sendMessage('turn-retry-fail', 'retry-exhaust', [], 'anthropic/claude-sonnet-4-5', 'high', modelOptions);
             await completedPromise;
             expect(errors).toHaveLength(1);
             expect(String(errors[0])).toContain('503 Final Overload');
@@ -588,11 +643,43 @@ process.stdin.on('data', (chunk) => {
             completedPromise = new Promise<void>((resolveDone) => {
                 completedResolve = resolveDone;
             });
-            await session.sendMessage('turn-crash', 'crash-exit', [], 'anthropic/claude-sonnet-4-5', 'high');
+            await session.sendMessage('turn-crash', 'crash-exit', [], 'anthropic/claude-sonnet-4-5', 'high', modelOptions);
             await completedPromise;
             expect(session.isClosed()).toBe(true);
         } finally {
             await session.retire('test cleanup');
+        }
+
+        // 8. Stop arriving after prompt is dispatched but before Pi acknowledges it retires the child.
+        const unacceptedSession = new PiAssistantSession({
+            cwd: tempDir,
+            executablePath: fakePi,
+            launchArgs: [],
+            env: {...process.env, FAKE_PI_SYNC_URL: syncBaseUrl},
+            mcpServerUrl: 'http://127.0.0.1:43210/mcp',
+            mcpToken: 'test-token',
+            extensionPath: resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs'),
+            callbacks: {
+                onReasoningDelta: () => undefined,
+                onReasoningComplete: () => undefined,
+                onAssistantDelta: () => undefined,
+                onAssistantComplete: () => undefined,
+                onToolActivity: () => undefined,
+                onUsage: () => undefined,
+                onTurnCompleted: () => undefined,
+                onError: () => undefined,
+            },
+        });
+        try {
+            const pendingPrompt = unacceptedSession.sendMessage('turn-unaccepted', 'hold-prompt-ack', [], 'openai/gpt-5', '', []);
+            await promptHeld;
+            await unacceptedSession.interrupt();
+            await pendingPrompt;
+            expect(unacceptedSession.isClosed()).toBe(true);
+        } finally {
+            await unacceptedSession.retire('cleanup');
+            syncServer.closeAllConnections();
+            await new Promise<void>((resolveClose) => syncServer.close(() => resolveClose()));
         }
     });
 });
@@ -683,9 +770,10 @@ async function startStubMcpServer(
 }
 
 describe('real installed pi CLI isolation & probe integration', () => {
-    it('isolates EVB MCP tools, bypasses HTTP_PROXY, emits verification nonce, leaves settings.json untouched, and fails closed', async () => {
+    it('isolates EVB MCP tools, bypasses HTTP_PROXY, emits verification nonce, leaves settings.json untouched, and fails closed', async (ctx) => {
         const piBinary = await resolveInstalledAssistantExecutable('pi', process.env);
         if (!piBinary) {
+            ctx.skip('pi CLI is not installed on PATH');
             return;
         }
         const emptyAgentDir = join(tempDir, 'empty-pi-agent');

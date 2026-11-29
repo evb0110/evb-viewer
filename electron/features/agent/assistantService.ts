@@ -1360,10 +1360,11 @@ function piCallbacks(session: IChatSession): IPiChatCallbacks {
                 return;
             }
             setPhase(session, activity.phase === 'running' ? 'tool-running' : 'thinking');
-            const existing = session.items.find((candidate) => candidate.id === activity.toolId);
+            const itemId = `${turnId}:tool:${activity.toolId}`;
+            const existing = session.items.find((candidate) => candidate.id === itemId);
             const toolDetail = activity.detail ?? existing?.toolDetail;
             upsertItem(session, {
-                id: activity.toolId,
+                id: itemId,
                 kind: 'tool',
                 turnId,
                 createdAt: existing?.createdAt ?? nowIso(),
@@ -1786,14 +1787,13 @@ async function startPiTurn(
             env: context.env,
             mcpServerUrl: mcp.url,
             mcpToken: mcp.token,
-            modelOptions: entry.status.models,
             callbacks: piCallbacks(session),
         });
         created = true;
     }
     const pi = session.pi;
     try {
-        await pi.sendMessage(turnId, text, attachments, selection.model, selection.effort);
+        await pi.sendMessage(turnId, text, attachments, selection.model, selection.effort, entry.status.models);
     } catch (error) {
         await pi.retire('after a failed send');
         if (session.pi === pi) {
@@ -1813,7 +1813,9 @@ async function startPiTurn(
         }
         throw new TurnEndedError();
     }
-    setPhase(session, 'thinking');
+    if (session.turn?.id === turnId && session.turn.phase === 'queued') {
+        setPhase(session, 'thinking');
+    }
 }
 
 let admission: Promise<unknown> = Promise.resolve();
@@ -1967,16 +1969,19 @@ export async function interruptAgentAssistant(request: IAssistantChatRequest) {
 export async function resetAgentAssistantChat(request: IAssistantChatRequest) {
     const session = await findSession(request.scope, request.instanceId);
     if (session) {
+        sessions.delete(session.key);
         await interruptActiveTurn(session);
-        await session.claude?.retire('after a chat reset');
-        await session.pi?.retire('after a chat reset');
-        session.claude = null;
-        session.pi = null;
+        while (session.claude || session.pi) {
+            const claude = session.claude;
+            const pi = session.pi;
+            session.claude = null;
+            session.pi = null;
+            await Promise.all([claude?.retire('after a chat reset'), pi?.retire('after a chat reset')]);
+        }
         if (session.providerThreadId && session.driver === 'codex') {
             instances.get(session.instanceId)?.codex?.releaseThread(session.providerThreadId);
         }
         persistence.archiveSession(session.key, 'reset');
-        sessions.delete(session.key);
         publish({
             type: 'chat',
             chat: {

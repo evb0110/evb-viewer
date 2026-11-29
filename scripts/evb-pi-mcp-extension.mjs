@@ -333,15 +333,17 @@ export default async function evbPiMcpExtension(pi) {
 
     /** @param {unknown} _event @param {any} ctx */
     const onSessionStart = async (_event, ctx) => {
-        /** @type {string[]} */
-        const active = typeof pi.getActiveTools === 'function' ? pi.getActiveTools() : [];
-        verifyExactToolSurface(active, allowedSet, allowedList, 'active tools');
-        if (typeof pi.getAllTools === 'function') {
-            /** @type {Array<{name?: unknown}>} */
-            const allTools = pi.getAllTools();
-            const allNames = allTools.map((entry) => (typeof entry?.name === 'string' ? entry.name : '')).filter(Boolean);
-            verifyExactToolSurface(allNames, allowedSet, allowedList, 'registered tools');
+        if (typeof pi.getActiveTools !== 'function' || typeof pi.getAllTools !== 'function') {
+            failClosed('Pi runtime does not expose both getActiveTools() and getAllTools().');
+            return;
         }
+        /** @type {string[]} */
+        const active = pi.getActiveTools();
+        verifyExactToolSurface(active, allowedSet, allowedList, 'active tools');
+        /** @type {Array<{name?: unknown}>} */
+        const allTools = pi.getAllTools();
+        const allNames = allTools.map((entry) => (typeof entry?.name === 'string' ? entry.name : '')).filter(Boolean);
+        verifyExactToolSurface(allNames, allowedSet, allowedList, 'registered tools');
         ctx?.ui?.setStatus?.(VERIFY_STATUS_KEY, verifyNonce);
     };
 
