@@ -1,10 +1,15 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {parseRecentFilesCookieSnapshot, readBrowserRecentFilesSnapshot, RECENT_FILES_COOKIE_KEY} from '@app/utils/recentFilesPersistence';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
-
-function expectedLegacyRecentFilesCookieExpiry(secure = false) {
-    return `${RECENT_FILES_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`;
-}
+import {
+    parseRecentFilesCookieSnapshot,
+    readBrowserRecentFilesSnapshot,
+    RECENT_FILES_COOKIE_KEY,
+    serializeRecentFilesCookieSnapshot,
+    writeRecentFilesCookieSnapshot,
+} from '@app/utils/recentFilesPersistence';
+import {BROWSER_RECENT_FILES_STORAGE_KEY, BROWSER_SSR_COOKIE_MAX_AGE_SECONDS} from '@app/utils/browserRuntimePersistence';
+import type {IRecentFile} from '@contracts/shared';
+import {parseDocumentRef} from '@contracts/documentRef';
+import {requireEpochMs} from '@contracts/timestamps';
 
 function stubBrowserStorage(options: {
     cookie?: string;
@@ -14,12 +19,17 @@ function stubBrowserStorage(options: {
 }) {
     const storage = options.storage ?? {};
     const cookieWrites: string[] = [];
+    let currentCookie = options.cookie ?? '';
     vi.stubGlobal('document', {
         get cookie() {
-            return options.cookie ?? '';
+            return currentCookie;
         },
         set cookie(value: string) {
             cookieWrites.push(value);
+            const [pair] = value.split(';');
+            if (pair) {
+                currentCookie = pair;
+            }
         },
     });
     vi.stubGlobal('location', {protocol: options.protocol ?? 'http:'});
@@ -53,12 +63,27 @@ function compactPayload(
     });
 }
 
+function makeRecentFile(index: number, fileName = `document-${index}.pdf`): IRecentFile {
+    const originalPath = parseDocumentRef(`browser://documents/doc-${index}`);
+    if (!originalPath) {
+        throw new Error('Invalid test document ref');
+    }
+    return {
+        originalPath,
+        backend: 'browser',
+        fileName,
+        timestamp: requireEpochMs(1_700_000_000_000 + index),
+        fileSize: 1024 + index,
+        modifiedAt: requireEpochMs(1_700_000_000_000 + index),
+    };
+}
+
 describe('recentFilesPersistence', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
     });
 
-    it('parses the legacy compact cookie snapshot format', () => {
+    it('parses the compact cookie snapshot format', () => {
         const snapshot = parseRecentFilesCookieSnapshot(compactPayload({path: '/tmp/example.pdf'}));
 
         expect(snapshot).toEqual({
@@ -77,7 +102,7 @@ describe('recentFilesPersistence', () => {
         });
     });
 
-    it('keeps legacy compact tuples without a modified-time token compatible', () => {
+    it('keeps compact tuples without a modified-time token compatible', () => {
         const snapshot = parseRecentFilesCookieSnapshot(
             JSON.stringify({
                 v: 1,
@@ -97,24 +122,57 @@ describe('recentFilesPersistence', () => {
         ]);
     });
 
-    it('prefers a valid legacy cookie over divergent local storage and replaces storage', () => {
-        const localFiles = [
-            {
-                originalPath: 'browser://documents/storage',
-                fileName: 'storage.pdf',
-                timestamp: 3,
-                fileSize: 4,
-            },
-        ];
+    it('reads an explicit SSR cookie override without touching browser globals', () => {
+        const snapshot = readBrowserRecentFilesSnapshot(compactPayload());
+
+        expect(snapshot).toEqual({
+            recentFiles: [
+                {
+                    originalPath: 'browser://documents/example',
+                    backend: 'browser',
+                    fileName: 'example.pdf',
+                    timestamp: 123,
+                    fileSize: 456,
+                    modifiedAt: 789,
+                },
+            ],
+            hasSnapshot: true,
+            truncated: false,
+        });
+    });
+
+    it('prefers canonical local storage over a stale or truncated SSR cookie mirror and repairs the cookie', () => {
+        const localFiles = [makeRecentFile(2, 'newer.pdf'), makeRecentFile(1, 'older.pdf')];
         const browser = stubBrowserStorage({
-            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
+            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload({truncated: true}))}`,
             storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify(localFiles)},
         });
 
         const snapshot = readBrowserRecentFilesSnapshot();
-        expect(snapshot.recentFiles[0]?.originalPath).toBe('browser://documents/example');
-        expect(JSON.parse(browser.storage[BROWSER_RECENT_FILES_STORAGE_KEY] ?? 'null')).toEqual(snapshot.recentFiles);
-        expect(browser.cookieWrites).toEqual([expectedLegacyRecentFilesCookieExpiry()]);
+        expect(snapshot.truncated).toBe(false);
+        expect(snapshot.recentFiles.map((file) => file.fileName)).toEqual(['newer.pdf', 'older.pdf']);
+        expect(JSON.parse(browser.storage[BROWSER_RECENT_FILES_STORAGE_KEY] ?? 'null')).toEqual(localFiles);
+        expect(browser.cookieWrites).toEqual([
+            `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(serializeRecentFilesCookieSnapshot(localFiles))}; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax`,
+        ]);
+    });
+
+    it('preserves truncation flag when backfilling the SSR cookie from a truncated local storage envelope', () => {
+        const localFiles = [makeRecentFile(1, 'partial.pdf')];
+        const browser = stubBrowserStorage({
+            storage: {
+                [BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify({
+                    files: localFiles,
+                    truncated: true,
+                }),
+            },
+        });
+
+        const snapshot = readBrowserRecentFilesSnapshot();
+        expect(snapshot.truncated).toBe(true);
+        const writtenCookie = browser.cookieWrites[0] ?? '';
+        const encodedValue = writtenCookie.split(';')[0]?.slice(`${RECENT_FILES_COOKIE_KEY}=`.length) ?? '';
+        expect(parseRecentFilesCookieSnapshot(decodeURIComponent(encodedValue)).truncated).toBe(true);
     });
 
     it('does not treat valid JSON with the wrong storage shape as canonical', () => {
@@ -127,7 +185,7 @@ describe('recentFilesPersistence', () => {
         });
     });
 
-    it('migrates a complete legacy cookie snapshot to local storage and expires it', () => {
+    it('seeds missing local storage from a cookie snapshot without expiring the cookie', () => {
         const browser = stubBrowserStorage({cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`});
 
         const snapshot = readBrowserRecentFilesSnapshot();
@@ -135,20 +193,26 @@ describe('recentFilesPersistence', () => {
         expect(snapshot.hasSnapshot).toBe(true);
         expect(snapshot.recentFiles[0]?.originalPath).toBe('browser://documents/example');
         expect(JSON.parse(browser.storage[BROWSER_RECENT_FILES_STORAGE_KEY] ?? 'null')).toEqual(snapshot.recentFiles);
-        expect(browser.cookieWrites).toEqual([expectedLegacyRecentFilesCookieExpiry()]);
+        expect(browser.cookieWrites).toEqual([]);
     });
 
-    it('adds Secure to legacy cookie expiry only over HTTPS', () => {
+    it('backfills the SSR cookie from local storage when the cookie is absent', () => {
+        const localFiles = [makeRecentFile(1, 'Backfilled.pdf')];
         const browser = stubBrowserStorage({
-            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
             protocol: 'https:',
+            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify(localFiles)},
         });
 
-        expect(readBrowserRecentFilesSnapshot().hasSnapshot).toBe(true);
-        expect(browser.cookieWrites).toEqual([expectedLegacyRecentFilesCookieExpiry(true)]);
+        const snapshot = readBrowserRecentFilesSnapshot();
+
+        expect(snapshot.hasSnapshot).toBe(true);
+        expect(snapshot.recentFiles[0]?.fileName).toBe('Backfilled.pdf');
+        expect(browser.cookieWrites).toEqual([
+            `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(serializeRecentFilesCookieSnapshot(localFiles))}; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
+        ]);
     });
 
-    it('migrates the valid subset of a truncated cookie without marking it complete', () => {
+    it('preserves truncated cookie snapshots without marking them complete', () => {
         const browser = stubBrowserStorage({cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload({truncated: true}))}`});
 
         const snapshot = readBrowserRecentFilesSnapshot();
@@ -159,17 +223,35 @@ describe('recentFilesPersistence', () => {
             truncated: true,
             files: snapshot.recentFiles,
         });
-        expect(browser.cookieWrites).toEqual([expectedLegacyRecentFilesCookieExpiry()]);
+        expect(browser.cookieWrites).toEqual([]);
     });
 
-    it('retains the legacy cookie when local storage migration fails', () => {
-        const browser = stubBrowserStorage({
-            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
-            throwOnSet: true,
+    it('bounds serialized cookie snapshots to 3200 encoded bytes and marks truncation', () => {
+        const longFiles = Array.from({length: 10}, (_, index) => makeRecentFile(index, `${'very-long-name-'.repeat(25)}${index}.pdf`));
+
+        const serialized = serializeRecentFilesCookieSnapshot(longFiles);
+        expect(encodeURIComponent(serialized).length).toBeLessThanOrEqual(3_200);
+
+        const parsed = parseRecentFilesCookieSnapshot(serialized);
+        expect(parsed.hasSnapshot).toBe(true);
+        expect(parsed.truncated).toBe(true);
+        expect(parsed.recentFiles.length).toBeGreaterThan(0);
+        expect(parsed.recentFiles.length).toBeLessThan(longFiles.length);
+    });
+
+    it('serializes an empty list as a resolved empty SSR snapshot and skips redundant cookie writes', () => {
+        const browser = stubBrowserStorage({protocol: 'http:'});
+        const emptySerialized = serializeRecentFilesCookieSnapshot([]);
+        expect(JSON.parse(emptySerialized)).toEqual({
+            v: 1,
+            t: false,
+            f: [],
         });
 
-        expect(readBrowserRecentFilesSnapshot().hasSnapshot).toBe(true);
-        expect(browser.cookieWrites).toEqual([]);
+        writeRecentFilesCookieSnapshot([]);
+        writeRecentFilesCookieSnapshot([]);
+        expect(browser.cookieWrites).toHaveLength(1);
+        expect(browser.cookieWrites[0]).toContain(`${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(emptySerialized)}`);
     });
 
     it('keeps only the newest entry for each recent file path', () => {

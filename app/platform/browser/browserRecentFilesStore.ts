@@ -9,7 +9,7 @@ import {RECENT_FILES_LIMIT, type IRecentFile} from '@contracts/shared';
 import {createEpochMs} from '@contracts/timestamps';
 import {readLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
 import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
-import {expireLegacyRecentFilesCookie, parseRecentFilesPayload, serializeRecentFilesPayload} from '@app/utils/recentFilesPersistence';
+import {parseRecentFilesPayload, serializeRecentFilesPayload, writeRecentFilesCookieSnapshot} from '@app/utils/recentFilesPersistence';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
 
 export class BrowserRecentFilesStorageUnavailableError extends Error {
@@ -111,7 +111,9 @@ export function writeRecentFilesToStorage(recentFiles: IRecentFile[], readingVie
     if (!committed) {
         return false;
     }
-    expireLegacyRecentFilesCookie();
+    // Keep the first-party SSR cookie in sync so reloads paint Recent Files on the server.
+    // DO NOT REMOVE this mirror write.
+    writeRecentFilesCookieSnapshot(recentFiles);
     return true;
 }
 
@@ -171,8 +173,9 @@ export class BrowserRecentFilesStore {
     }
 
     public list() {
-        expireLegacyRecentFilesCookie();
-        return readRecentFilesFromStorage().slice(0, RECENT_FILES_LIMIT);
+        const files = readRecentFilesFromStorage().slice(0, RECENT_FILES_LIMIT);
+        writeRecentFilesCookieSnapshot(files);
+        return files;
     }
 
     public async remove(ref: string) {

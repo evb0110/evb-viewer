@@ -16,6 +16,6 @@ const REQUIRED_WEB_FILE_ASSETS = [
     {relativePath: 'pdf/cmaps/Adobe-Korea1-UCS2.bcmap'},
 ];
 
-export const REQUIRED_WEB_OUTPUT_CONTRACTS = ['index.html'];
+export const REQUIRED_WEB_OUTPUT_CONTRACTS = ['electron/index.html'];
 
 export const REQUIRED_WEB_DEPLOY_ASSETS = [...REQUIRED_WEB_WASM_ASSETS, ...REQUIRED_WEB_FILE_ASSETS];

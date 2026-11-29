@@ -1,6 +1,6 @@
 import {useDebounceFn} from '@vueuse/core';
 import {getCurrentInstance, toRaw} from 'vue';
-import {normalizeLocale, normalizeTheme, sanitizeSettings} from '@contracts/settings';
+import {decodeUiScalePreference, normalizeLocale, normalizeTheme, sanitizeSettings} from '@contracts/settings';
 import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {ISettingsData} from '@contracts/shared';
 import type {IPresentedFailureCapture} from '@app/utils/failureReporter';
@@ -10,6 +10,7 @@ import {
     BROWSER_LOCALE_COOKIE_KEY,
     BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
     BROWSER_THEME_COOKIE_KEY,
+    BROWSER_UI_SCALE_COOKIE_KEY,
     parseBrowserSettingsPayload,
 } from '@app/utils/browserSettingsPersistence';
 import {getSettingsCapability} from '@app/utils/getSettingsCapability';
@@ -253,11 +254,14 @@ export const useSettings = () => {
     const owner = getSettingsRuntimeOwner();
     const {locale, setLocale} = useTypedI18n();
     const colorMode = useColorMode();
+    // DO NOT REMOVE these SSR bootstrap cookies: Nuxt reads them on the server
+    // to paint the exact locale, theme, and `--app-ui-scale` before hydration.
     const localeCookie = useCookie(BROWSER_LOCALE_COOKIE_KEY, PERSISTENT_SETTINGS_COOKIE_OPTIONS);
     const themeCookie = useCookie(BROWSER_THEME_COOKIE_KEY, PERSISTENT_SETTINGS_COOKIE_OPTIONS);
+    const uiScaleCookie = useCookie(BROWSER_UI_SCALE_COOKIE_KEY, PERSISTENT_SETTINGS_COOKIE_OPTIONS);
     const hasSettingsCookieSnapshot = useState(
         'settings:has-cookie-snapshot',
-        () => localeCookie.value != null || themeCookie.value != null,
+        () => localeCookie.value != null || themeCookie.value != null || uiScaleCookie.value != null,
     );
     const fallbackSettings: Partial<ISettingsData> = {};
     if (localeCookie.value != null) {
@@ -265,6 +269,10 @@ export const useSettings = () => {
     }
     if (themeCookie.value != null) {
         fallbackSettings.theme = normalizeTheme(themeCookie.value);
+    }
+    const cookieUiScale = decodeUiScalePreference(uiScaleCookie.value);
+    if (cookieUiScale !== null) {
+        fallbackSettings.uiScale = cookieUiScale;
     }
     // Main passes the stored UI scale to the window, so the first layout uses it.
     const startupUiScalePreference = getRawElectronPlatformApi()?.startupUiScalePreference;
@@ -279,7 +287,7 @@ export const useSettings = () => {
     const settingsSaveFailure = useState<IPresentedFailureCapture | null>('settings:save-failure', () => null);
 
     function refreshSettingsBootstrapCookieSnapshot() {
-        hasSettingsCookieSnapshot.value = localeCookie.value != null || themeCookie.value != null;
+        hasSettingsCookieSnapshot.value = localeCookie.value != null || themeCookie.value != null || uiScaleCookie.value != null;
     }
 
     const {

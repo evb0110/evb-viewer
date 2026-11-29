@@ -30,7 +30,6 @@ export const REQUIRED_ASAR_ENTRIES = [
     '/dist-electron/package.json',
     ...WORKER_BUNDLES.map((bundle) => `/dist-electron/${bundle.fileName}`),
     '/nuxt-output/public/electron/index.html',
-    '/nuxt-output/public/index.html',
     '/nuxt-output/public/_nuxt',
     ...WASM_ARTIFACTS.map((artifact) => `/nuxt-output/public/${artifact.publicRelativePath.replace('public/', '')}`).filter(
         (entry) => !WEB_ONLY_WASM_ENTRIES.includes(entry),

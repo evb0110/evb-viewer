@@ -123,6 +123,11 @@ const isolatedNuxtBuildDir = buildEnv.EVB_NUXT_BUILD_DIR?.trim();
 // /index.html (scripts/build-browser-extension.mjs). Chrome reserves file names
 // that start with "_", and an extension serves no route but its own files.
 const isBrowserExtensionBuild = buildEnv.EVB_BROWSER_EXTENSION_BUILD === '1';
+// Dynamic web hosts (Nitro / Vercel) render `/` with request-time SSR using
+// first-party state cookies so menubar tools, theme, UI scale, install hint,
+// and Recent Files paint without jumps. Static-only targets (Yandex Object
+// Storage mirror and the Chrome extension) explicitly opt into prerendering `/`.
+const shouldPrerenderRoot = isBrowserExtensionBuild || buildEnv.NUXT_PRERENDER_ROOT === '1';
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const appShellCacheHeaders = {
@@ -296,9 +301,9 @@ export default defineNuxtConfig({
         '~/assets/css/annotation-fonts.scss',
     ],
 
-    // Keep Nuxt's server renderer available for prerender/build-time output and
-    // Nitro endpoints. Personalized browser state is client-seeded, not
-    // request-time SSR-rendered.
+    // Keep Nuxt's server renderer active so `/` renders personalized browser
+    // state directly from first-party cookies on dynamic web hosts (Vercel /
+    // Node), while static-only targets opt into prerendering via NUXT_PRERENDER_ROOT=1.
     ssr: !isBrowserExtensionBuild,
     // An extension page runs no inline script, and an inline import map counts as one.
     ...(isBrowserExtensionBuild
@@ -386,10 +391,24 @@ export default defineNuxtConfig({
             ssr: false,
             headers: electronShellHeaders,
         },
-        '/': {
-            prerender: true,
-            headers: withAppSecurityHeaders(appShellCacheHeaders),
-        },
+        '/': shouldPrerenderRoot
+            ? {
+                  prerender: true,
+                  headers: withAppSecurityHeaders(appShellCacheHeaders),
+              }
+            : {
+                  // DO NOT REVERT `/` TO PRERENDERING on dynamic web hosts:
+                  // request-time SSR reads first-party state cookies (locale,
+                  // theme, uiScale, browser capabilities, install hint, Recent
+                  // Files) to prevent menubar and Start-page jumps. `private,
+                  // no-cache` + `Vary: Cookie` prevents shared CDN caching while
+                  // keeping browser BFCache working (never use `no-store`).
+                  headers: withAppSecurityHeaders({
+                      ...appShellCacheHeaders,
+                      'cache-control': 'private, no-cache, max-age=0, must-revalidate',
+                      vary: 'Cookie',
+                  }),
+              },
         '/_payload.json': {
             headers: withAppSecurityHeaders(appShellCacheHeaders),
         },
@@ -746,7 +765,7 @@ export default defineNuxtConfig({
               }
             : {}),
         prerender: {
-            routes: ['/', '/electron', '/workspace', '/privacy', '/robots.txt', '/sitemap.xml'],
+            routes: [...(shouldPrerenderRoot ? ['/'] : []), '/electron', '/workspace', '/privacy', '/robots.txt', '/sitemap.xml'],
         },
     },
 

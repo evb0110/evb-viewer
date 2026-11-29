@@ -675,6 +675,121 @@ it('paints the settled phone layout before the app starts', async () => {
     }
 }, 120_000);
 
+// Owner-reported: desktop reload jumped the menubar (Scan Cleanup / OCR buttons
+// popped in after mount) and Recent Files / UI preferences waited for client
+// hydration instead of rendering directly from SSR cookies.
+it('paints the settled desktop toolbar, preferences and recent files from SSR cookies before scripts run', async () => {
+    const desktop = await lifecycle.browser.newContext({
+        viewport: {
+            width: 1280,
+            height: 900,
+        },
+    });
+    try {
+        const page = await desktop.newPage();
+        const problems = collectConsoleProblems(page);
+        await openStartPage(page);
+        keepFileChooserInterceptionEnabled(page);
+
+        // Dismiss the browser install hint if shown so the dismissal persists via cookie.
+        const dismissHint = page.locator('.browser-install-hint button[aria-label]').first();
+        if (await dismissHint.isVisible()) {
+            await dismissHint.click();
+            await expect.poll(() => page.locator('.browser-install-hint').count()).toBe(0);
+        }
+
+        // Open Settings and pick non-default theme and UI scale so SSR must render them from cookies.
+        await page.getByRole('button', {name: 'Settings', exact: true}).filter({visible: true}).first().click();
+        await page.getByText('Dark', {exact: true}).first().click();
+        await page.getByText('Comfortable', {exact: true}).first().click();
+        await expect
+            .poll(() =>
+                page.evaluate(() => ({
+                    isDark: document.documentElement.classList.contains('dark'),
+                    scale: document.documentElement.style.getPropertyValue('--app-ui-scale').trim(),
+                    saved: (() => {
+                        try {
+                            const parsed = JSON.parse(localStorage.getItem('evb-viewer:browser:settings') ?? 'null') as {
+                                theme?: string;
+                                uiScale?: string;
+                            } | null;
+                            return parsed?.theme === 'dark' && parsed?.uiScale === 'comfortable';
+                        } catch {
+                            return false;
+                        }
+                    })(),
+                })),
+            )
+            .toEqual({isDark: true, scale: '1.1', saved: true});
+        await page.getByRole('button', {name: 'Recent Files', exact: true}).first().click();
+
+        // Open two PDFs so Recent Files has two persisted entries mirrored in cookies.
+        const pdf = await PDFDocument.create();
+        pdf.addPage([420, 600]);
+        for (const name of ['SSR Recent One.pdf', 'SSR Recent Two.pdf']) {
+            const chooser = page.waitForEvent('filechooser');
+            await page.getByRole('button', {name: 'Open File', exact: true}).first().click();
+            await (
+                await chooser
+            ).setFiles({
+                name,
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
+            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 60_000});
+            await page.getByRole('button', {name: 'Close Tab', exact: true}).first().click();
+        }
+        await expect.poll(() => page.locator('.recent-row--data:not(.recent-row--skeleton)').count()).toBe(2);
+        await page.close();
+
+        // First paint with all scripts aborted: pure backend SSR HTML + CSS.
+        const firstPaintPage = await desktop.newPage();
+        await firstPaintPage.route('**/*', (route) => (route.request().resourceType() === 'script' ? route.abort() : route.continue()));
+        await firstPaintPage.goto(lifecycle.origin, {waitUntil: 'load'});
+        await firstPaintPage.evaluate(() => document.fonts.ready);
+        const firstPaint = await readStartGeometry(firstPaintPage);
+        const firstPaintSsrState = await firstPaintPage.evaluate(() => ({
+            isDark: document.documentElement.classList.contains('dark'),
+            scale: document.documentElement.style.getPropertyValue('--app-ui-scale').trim(),
+            installHintVisible: document.querySelector('.browser-install-hint') !== null,
+            recentSkeletons: document.querySelectorAll('.recent-row--skeleton').length,
+            recentNames: [...document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton) .recent-open')].map(
+                (el) => el.getAttribute('title') ?? el.textContent?.trim(),
+            ),
+        }));
+        await firstPaintPage.close();
+
+        // Settled hydrated page on the exact same viewport and cookies.
+        const settledPage = await desktop.newPage();
+        const settledProblems = collectConsoleProblems(settledPage);
+        await openStartPage(settledPage);
+        await settledPage.locator('.recent-row--data:not(.recent-row--skeleton)').first().waitFor();
+        const settled = await readStartGeometry(settledPage);
+        const settledState = await settledPage.evaluate(() => ({
+            isDark: document.documentElement.classList.contains('dark'),
+            scale: document.documentElement.style.getPropertyValue('--app-ui-scale').trim(),
+            installHintVisible: document.querySelector('.browser-install-hint') !== null,
+            recentSkeletons: document.querySelectorAll('.recent-row--skeleton').length,
+            recentNames: [...document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton) .recent-open')].map(
+                (el) => el.getAttribute('title') ?? el.textContent?.trim(),
+            ),
+        }));
+
+        expect(firstPaintSsrState).toEqual({
+            isDark: true,
+            scale: '1.1',
+            installHintVisible: false,
+            recentSkeletons: 0,
+            recentNames: ['SSR Recent Two.pdf', 'SSR Recent One.pdf'],
+        });
+        expect(firstPaintSsrState).toEqual(settledState);
+        expect(firstPaint, 'first paint desktop toolbar and Start geometry must match settled with zero jump').toEqual(settled);
+        expect([...problems, ...settledProblems]).toEqual([]);
+    } finally {
+        await desktop.close();
+    }
+});
+
 // Owner-reported: a pinch zoomed the whole interface instead of the document.
 it('pinches the document, not the interface, on a touch phone', async () => {
     const phone = await lifecycle.browser.newContext({

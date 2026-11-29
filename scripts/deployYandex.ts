@@ -306,6 +306,8 @@ async function deploy() {
                 'NODE_EXTRA_CA_CERTS',
             ]),
             VERCEL: '1',
+            // Object Storage serves static files without a Nitro server, so prerender `/`.
+            NUXT_PRERENDER_ROOT: '1',
             NODE_ENV: 'production',
             EVB_APP_VERSION: version,
             NUXT_PUBLIC_SITE_URL: `https://${bucket}.website.yandexcloud.net`,
