@@ -286,11 +286,14 @@ export function createPdfDetailRaster(options: {
                     if (shown.get(job.pageNumber)?.render !== render) {
                         return;
                     }
-                    clear(job.pageNumber);
                     if (state === 'restored' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+                        clear(job.pageNumber);
                         options.onCanvasContextLost?.();
                     } else {
+                        // Establish restore ownership before cleanup so cleanupCanvas keeps
+                        // the detached lost canvas at 1x1 instead of zeroing it to 0x0.
                         watchPendingRestore(job.pageNumber, render.canvas);
+                        clear(job.pageNumber, true);
                     }
                 }),
             );
@@ -554,8 +557,10 @@ export function createPdfDetailRaster(options: {
     }
 
     /** Drops a page's detail raster and any work for it. */
-    function clear(pageNumber: TPageNumber) {
-        clearPendingRestore(pageNumber);
+    function clear(pageNumber: TPageNumber, preservePendingRestore = false) {
+        if (!preservePendingRestore) {
+            clearPendingRestore(pageNumber);
+        }
         removeShown(pageNumber);
         for (const [key, job] of jobs) {
             if (job.pageNumber === pageNumber) {

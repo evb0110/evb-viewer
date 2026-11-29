@@ -5040,6 +5040,8 @@ describe('PdfViewportSession layout placement receipt', () => {
     it('hides a page immediately on visible contextlost, waits for contextrestored, and repaints onto a fresh canvas', async () => {
         const geometry = installGeometryObservers();
         const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
+        let gpuContextLost = false;
+        let probeCanvas: HTMLCanvasElement | null = null;
         const page = cast<IPdfPage>({
             pageNumber: 1,
             rotate: 0,
@@ -5058,8 +5060,11 @@ describe('PdfViewportSession layout placement receipt', () => {
             surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
         });
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+            if (gpuContextLost && !probeCanvas && !this.isConnected) {
+                probeCanvas = this;
+            }
             return {
-                isContextLost: () => lostByCanvas.get(this) === true,
+                isContextLost: () => gpuContextLost || lostByCanvas.get(this) === true,
             } as unknown as CanvasRenderingContext2D;
         });
         const fixture = createViewportFixture({
@@ -5087,16 +5092,19 @@ describe('PdfViewportSession layout placement receipt', () => {
             const firstCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
             expect(firstCanvas).toBeTruthy();
 
-            // Simulate native GPU context loss while visible: canvas stays lost until restored.
+            // Simulate process-wide GPU context loss while visible: old canvas clears immediately (showing skeleton)
+            // and a 1x1 probe waits for contextrestored before repainting.
+            gpuContextLost = true;
             lostByCanvas.set(firstCanvas, true);
             firstCanvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
             expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
-            await nextTick();
-            expect(canvasHost.querySelector('canvas')).toBe(firstCanvas);
+            await expect.poll(() => probeCanvas !== null, {timeout: 2_000}).toBe(true);
+            expect(probeCanvas!.width).toBe(1);
+            expect(probeCanvas!.height).toBe(1);
 
-            // Once restored, the lost canvas is replaced by a freshly rendered canvas.
-            lostByCanvas.set(firstCanvas, false);
-            firstCanvas.dispatchEvent(new Event('contextrestored'));
+            // Once restored, the page repaints with a fresh canvas and the detached probe is zeroed.
+            gpuContextLost = false;
+            probeCanvas!.dispatchEvent(new Event('contextrestored'));
             await expect
                 .poll(
                     () => {
@@ -5106,7 +5114,28 @@ describe('PdfViewportSession layout placement receipt', () => {
                     {timeout: 2_000},
                 )
                 .toBe(true);
+            expect(probeCanvas!.width).toBe(0);
+            expect(probeCanvas!.height).toBe(0);
+
+            // Returning from a short hide with the old canvas still natively lost (and no contextrestored)
+            // immediately replaces it with a fresh canvas instead of waiting indefinitely.
+            const secondCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            lostByCanvas.set(secondCanvas, true);
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await expect
+                .poll(
+                    () => {
+                        const current = canvasHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== secondCanvas && fixture.rendering!.isPagePainted(requirePageNumber(1));
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
         } finally {
+            Reflect.deleteProperty(document, 'visibilityState');
             await fixture.dispose();
             await scheduler.dispose();
             fixture.container.remove();
@@ -5659,6 +5688,28 @@ describe('PdfViewportSession layout placement receipt', () => {
                     {timeout: 2_000},
                 )
                 .toBe(true);
+
+            // Losing native context on a mounted shown detail keeps the detached canvas at 1x1 while awaiting restore.
+            const swappedDetailCanvas = detailHost.querySelector<HTMLCanvasElement>('canvas')!;
+            lostByCanvas.set(swappedDetailCanvas, true);
+            swappedDetailCanvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+            expect(detailHost.querySelector('canvas')).toBeNull();
+            expect(swappedDetailCanvas.width).toBe(1);
+            expect(swappedDetailCanvas.height).toBe(1);
+
+            lostByCanvas.set(swappedDetailCanvas, false);
+            swappedDetailCanvas.dispatchEvent(new Event('contextrestored'));
+            await expect
+                .poll(
+                    () => {
+                        const current = detailHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== swappedDetailCanvas;
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
+            expect(swappedDetailCanvas.width).toBe(0);
+            expect(swappedDetailCanvas.height).toBe(0);
         } finally {
             Reflect.deleteProperty(document, 'visibilityState');
             heldDetail.resolve?.();

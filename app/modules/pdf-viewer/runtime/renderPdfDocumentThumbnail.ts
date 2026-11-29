@@ -52,27 +52,31 @@ export async function renderPdfDocumentThumbnail(options: {
         stopVisibilityWatch?.();
         stopVisibilityWatch = null;
     };
+    const watchVisibilityForInvalidation = () => {
+        if (typeof document === 'undefined' || stopVisibilityWatch) {
+            return;
+        }
+        const onVisible = () => {
+            if (document.visibilityState !== 'hidden') {
+                clearVisibilityWatch();
+                invalidate?.();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        stopVisibilityWatch = () => document.removeEventListener('visibilitychange', onVisible);
+    };
     const notifyInvalidatedWhenVisible = (canvas: HTMLCanvasElement) => {
         if (!invalidate) {
             return;
         }
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-            if (!stopVisibilityWatch) {
-                const onVisible = () => {
-                    if (document.visibilityState !== 'hidden') {
-                        clearVisibilityWatch();
-                        if (!isNativeCanvas2dContextLost(canvas)) {
-                            invalidate?.();
-                        }
-                    }
-                };
-                document.addEventListener('visibilitychange', onVisible);
-                stopVisibilityWatch = () => document.removeEventListener('visibilitychange', onVisible);
-            }
+            watchVisibilityForInvalidation();
             return;
         }
         if (!isNativeCanvas2dContextLost(canvas)) {
             invalidate();
+        } else {
+            watchVisibilityForInvalidation();
         }
     };
     const cancel = () => {
@@ -173,6 +177,8 @@ export async function renderPdfDocumentThumbnail(options: {
                                     notifyInvalidatedWhenVisible(canvas);
                                 } else if (!isNativeCanvas2dContextLost(canvas)) {
                                     queueMicrotask(() => notifyInvalidatedWhenVisible(canvas));
+                                } else {
+                                    watchVisibilityForInvalidation();
                                 }
                             }
                             return () => {

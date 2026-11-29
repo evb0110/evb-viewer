@@ -1206,20 +1206,17 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function watchShownPageCanvases(pageNumber: TPageNumber, render: IPdfLayerRenderResult) {
         unwatchShownPageCanvases(pageNumber);
         const disposers = collectRenderCanvases(render).map((canvas) =>
-            watchCanvasContextLoss(canvas, (state) => {
+            watchCanvasContextLoss(canvas, () => {
                 if (disposed || pageResources.get(pageNumber).shown?.render !== render) {
                     return;
                 }
                 markPageStateChanged(pageNumber);
+                clearAuthoritativePage(pageNumber);
                 if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-                    clearAuthoritativePage(pageNumber);
                     pendingVisibilityReconcile = true;
                     return;
                 }
-                if (state === 'restored') {
-                    clearAuthoritativePage(pageNumber);
-                    queueFrame();
-                }
+                queueFrame();
             }),
         );
         shownCanvasContextDisposers.set(pageNumber, () => {
@@ -1253,10 +1250,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         for (const [pageNumber, resource] of [...pageResources.resources]) {
             if (resource.shown && isRenderContextLost(resource.shown.render)) {
                 markPageStateChanged(pageNumber);
-                if (!isRenderNativeContextLost(resource.shown.render)) {
-                    clearAuthoritativePage(pageNumber);
-                    needsReconcile = true;
-                }
+                clearAuthoritativePage(pageNumber);
+                needsReconcile = true;
             }
         }
 
