@@ -564,12 +564,23 @@ async function* streamPdfPageTextRanges(
 }
 
 /** Reads the text of the requested pages, one pass per contiguous range. */
-export async function readPdfPageTexts(pdfPath: string, pageNumbers: readonly number[], signal?: AbortSignal): Promise<IPageText[]> {
+export async function readPdfPageTexts(
+    pdfPath: string,
+    pageNumbers: readonly number[],
+    signal?: AbortSignal,
+    options: {visiblePageOnly?: boolean} = {},
+): Promise<IPageText[]> {
     const texts: IPageText[] = [];
     if (pageNumbers.length === 0) {
         return texts;
     }
-    for await (const page of streamPdfPageTextRanges(pdfPath, groupContiguousPages([...pageNumbers]), signal)) {
+    for await (const page of streamPdfPageTextRanges(
+        pdfPath,
+        groupContiguousPages([...pageNumbers]),
+        signal,
+        undefined,
+        options.visiblePageOnly ?? false,
+    )) {
         texts.push(page);
     }
     return texts;

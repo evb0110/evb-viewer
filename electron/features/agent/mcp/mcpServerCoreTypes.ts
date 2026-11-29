@@ -1,4 +1,5 @@
 import type {IAgentWorkspaceSnapshot, TAgentCommand} from '@contracts/agent';
+import type {TTabId} from '@contracts/windowTabs';
 import type {
     IAgentDocumentPageReadOptions,
     IAgentDocumentSearchOptions,
@@ -29,6 +30,7 @@ export type TMcpCallerKind = 'internal' | 'external';
 export interface IProcessMcpRequestOptions {
     identity: ILocalMcpServerIdentity;
     callerKind?: TMcpCallerKind;
+    getDefaultTabId?: () => TTabId | null;
     getWorkspaceSnapshot(windowId?: number): Promise<IAgentWorkspaceSnapshot>;
     runCommand(command: TAgentCommand, windowId?: number, signal?: AbortSignal): Promise<Record<string, unknown>>;
     inspectDocumentText?(

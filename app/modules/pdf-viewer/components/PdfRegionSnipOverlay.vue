@@ -213,6 +213,10 @@ const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
     cursor: crosshair;
 }
 
+.snip-overlay.is-clean {
+    cursor: none;
+}
+
 .snip-selection,
 .snip-flash {
     position: absolute;

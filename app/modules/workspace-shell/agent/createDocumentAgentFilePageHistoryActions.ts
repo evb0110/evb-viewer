@@ -144,7 +144,10 @@ export function createDocumentAgentFilePageHistoryActions(
                     throw new Error('Undo is not currently available.');
                 }
                 context?.assertCurrentDocument();
-                await options.handleUndo(context?.recordDocumentCommit);
+                const undone = await options.handleUndo(context?.recordDocumentCommit);
+                if (undone === false) {
+                    throw new Error('Undo did not replay a history step.');
+                }
                 await options.waitForAgentMutationStateSettled();
                 return {
                     canUndo: options.canUndo.value,
@@ -162,7 +165,10 @@ export function createDocumentAgentFilePageHistoryActions(
                     throw new Error('Redo is not currently available.');
                 }
                 context?.assertCurrentDocument();
-                await options.handleRedo(context?.recordDocumentCommit);
+                const redone = await options.handleRedo(context?.recordDocumentCommit);
+                if (redone === false) {
+                    throw new Error('Redo did not replay a history step.');
+                }
                 await options.waitForAgentMutationStateSettled();
                 return {
                     canUndo: options.canUndo.value,

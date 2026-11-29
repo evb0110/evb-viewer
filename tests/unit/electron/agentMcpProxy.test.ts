@@ -313,4 +313,327 @@ describe('evb-mcp-proxy', () => {
             await endpoint.close();
         }
     });
+
+    it('returns a correlated JSON-RPC error when the HTTP endpoint rejects a request with 401', async () => {
+        const server = createServer((request, response) => {
+            request.resume();
+            request.on('end', () => {
+                response.writeHead(401, {
+                    Connection: 'close',
+                    'Content-Type': 'application/json',
+                });
+                response.end(JSON.stringify({error: 'Unauthorized.'}));
+            });
+        });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+            throw new Error('Expected TCP address.');
+        }
+        const client = createProxyClient(`http://127.0.0.1:${address.port}`, 'wrong-token');
+
+        try {
+            client.send({
+                jsonrpc: '2.0',
+                id: 'auth-fail',
+                method: 'tools/list',
+            });
+
+            const response = await client.waitForResponse('auth-fail');
+            expect(response).toMatchObject({
+                id: 'auth-fail',
+                error: {code: -32603},
+            });
+            expect(asRecord(response.error).message).toContain('401');
+        } finally {
+            await client.stop();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    it('forwards a valid HTTP 400 JSON-RPC error envelope verbatim without rewriting it as unavailable', async () => {
+        const server = createServer((request, response) => {
+            request.resume();
+            request.on('end', () => {
+                response.writeHead(400, {
+                    Connection: 'close',
+                    'Content-Type': 'application/json',
+                });
+                response.end(
+                    JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: null,
+                        error: {
+                            code: -32600,
+                            message: 'JSON-RPC batch is too large.',
+                        },
+                    }),
+                );
+            });
+        });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+            throw new Error('Expected TCP address.');
+        }
+
+        const child = spawn(process.execPath, ['scripts/evb-mcp-proxy.mjs', '--url', `http://127.0.0.1:${address.port}`], {
+            cwd: process.cwd(),
+            env: {
+                ...process.env,
+                EVB_MCP_TOKEN: 'proxy-test-token',
+            },
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const lines: string[] = [];
+        const firstLine = Promise.withResolvers<string>();
+        let buffer = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk: string) => {
+            buffer += chunk;
+            while (buffer.includes('\n')) {
+                const end = buffer.indexOf('\n');
+                const line = buffer.slice(0, end).trim();
+                buffer = buffer.slice(end + 1);
+                if (line) {
+                    lines.push(line);
+                    firstLine.resolve(line);
+                }
+            }
+        });
+        child.stderr.resume();
+
+        try {
+            const batch = Array.from({length: 33}, (_, index) => ({
+                jsonrpc: '2.0',
+                id: index + 1,
+                method: 'tools/list',
+            }));
+            child.stdin.write(`${JSON.stringify(batch)}\n`);
+            const raw = await Promise.race([
+                firstLine.promise,
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('Timed out waiting for 400 error')), 2000)),
+            ]);
+            expect(JSON.parse(raw)).toEqual({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                    code: -32600,
+                    message: 'JSON-RPC batch is too large.',
+                },
+            });
+            expect(lines).toHaveLength(1);
+        } finally {
+            child.stdin.end();
+            await once(child, 'exit');
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    it('aborts an in-flight HTTP request when notifications/cancelled arrives', async () => {
+        const started = Promise.withResolvers<undefined>();
+        const aborted = Promise.withResolvers<undefined>();
+        const server = createServer((request, response) => {
+            let body = '';
+            request.setEncoding('utf8');
+            request.on('data', (chunk: string) => {
+                body += chunk;
+            });
+            request.on('end', () => {
+                const message = JSON.parse(body) as {method?: string};
+                if (message.method === 'notifications/cancelled') {
+                    response.writeHead(202, {Connection: 'close'});
+                    response.end();
+                    return;
+                }
+                started.resolve(undefined);
+                response.on('close', () => {
+                    if (!response.writableEnded) {
+                        aborted.resolve(undefined);
+                    }
+                });
+            });
+        });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+            throw new Error('Expected TCP address.');
+        }
+        const client = createProxyClient(`http://127.0.0.1:${address.port}`);
+
+        try {
+            client.send({
+                jsonrpc: '2.0',
+                id: 'slow-1',
+                method: 'tools/call',
+                params: {
+                    name: 'slow',
+                    arguments: {},
+                },
+            });
+            await Promise.race([
+                started.promise,
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('HTTP request did not start')), 2000)),
+            ]);
+            client.send({
+                jsonrpc: '2.0',
+                method: 'notifications/cancelled',
+                params: {requestId: 'slow-1'},
+            });
+            await Promise.race([
+                aborted.promise,
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('HTTP request was not aborted')), 2000)),
+            ]);
+        } finally {
+            await client.stop();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    it('cancels only the targeted item in a JSON-RPC batch without disrupting siblings', async () => {
+        const started11 = Promise.withResolvers<undefined>();
+        const aborted11 = Promise.withResolvers<undefined>();
+        const release12 = Promise.withResolvers<undefined>();
+        const server = createServer((request, response) => {
+            let body = '';
+            request.setEncoding('utf8');
+            request.on('data', (chunk: string) => {
+                body += chunk;
+            });
+            request.on('end', () => {
+                const message = JSON.parse(body) as {
+                    id?: number;
+                    method?: string;
+                };
+                if (message.method === 'notifications/cancelled') {
+                    response.writeHead(202, {Connection: 'close'});
+                    response.end();
+                    return;
+                }
+                if (message.id === 11) {
+                    started11.resolve(undefined);
+                    response.on('close', () => {
+                        if (!response.writableEnded) {
+                            aborted11.resolve(undefined);
+                        }
+                    });
+                    return;
+                }
+                void release12.promise.then(() => {
+                    response.writeHead(200, {
+                        Connection: 'close',
+                        'Content-Type': 'application/json',
+                    });
+                    response.end(
+                        JSON.stringify({
+                            jsonrpc: '2.0',
+                            id: message.id,
+                            result: {sibling: 'ok'},
+                        }),
+                    );
+                });
+            });
+        });
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+            throw new Error('Expected TCP address.');
+        }
+
+        const child = spawn(process.execPath, ['scripts/evb-mcp-proxy.mjs', '--url', `http://127.0.0.1:${address.port}`], {
+            cwd: process.cwd(),
+            env: {
+                ...process.env,
+                EVB_MCP_TOKEN: 'proxy-test-token',
+            },
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const stdoutLines: string[] = [];
+        const batchReply = Promise.withResolvers<string>();
+        let buffer = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk: string) => {
+            buffer += chunk;
+            while (buffer.includes('\n')) {
+                const end = buffer.indexOf('\n');
+                const line = buffer.slice(0, end).trim();
+                buffer = buffer.slice(end + 1);
+                if (line) {
+                    stdoutLines.push(line);
+                    batchReply.resolve(line);
+                }
+            }
+        });
+        child.stderr.resume();
+
+        try {
+            child.stdin.write(
+                `${JSON.stringify([
+                    {
+                        jsonrpc: '2.0',
+                        id: 11,
+                        method: 'tools/call',
+                        params: {
+                            name: 'slow',
+                            arguments: {},
+                        },
+                    },
+                    {
+                        jsonrpc: '2.0',
+                        id: 12,
+                        method: 'tools/call',
+                        params: {
+                            name: 'sibling',
+                            arguments: {},
+                        },
+                    },
+                ])}\n`,
+            );
+            await Promise.race([
+                started11.promise,
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('Batch item 11 did not start')), 2000)),
+            ]);
+            child.stdin.write(
+                `${JSON.stringify({
+                    jsonrpc: '2.0',
+                    method: 'notifications/cancelled',
+                    params: {requestId: 11},
+                })}\n`,
+            );
+            await Promise.race([
+                aborted11.promise,
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('Batch item 11 was not aborted')), 2000)),
+            ]);
+            release12.resolve(undefined);
+            const rawReply = await Promise.race([
+                batchReply.promise,
+                new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('Timed out waiting for batch reply')), 2000)),
+            ]);
+            expect(JSON.parse(rawReply)).toEqual([
+                {
+                    jsonrpc: '2.0',
+                    id: 12,
+                    result: {sibling: 'ok'},
+                },
+            ]);
+            expect(stdoutLines).toHaveLength(1);
+        } finally {
+            release12.resolve(undefined);
+            const exited = once(child, 'exit');
+            child.stdin.end();
+            const stopped = await Promise.race([
+                exited.then(() => true),
+                new Promise<false>((resolve) => setTimeout(() => resolve(false), 1000)),
+            ]);
+            if (!stopped) {
+                child.kill();
+                await exited;
+            }
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
 });

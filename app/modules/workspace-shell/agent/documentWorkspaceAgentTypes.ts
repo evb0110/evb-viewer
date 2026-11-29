@@ -17,7 +17,8 @@ import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWind
 import type {IOcrPopupAgentExpose} from '@app/types/ocrPopupAgentExpose';
 import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import type {IWorkspaceViewerCapabilities, TDocumentCommitReceipt} from '@app/types/workspaceExpose';
-import type {IDocumentPageLabelModel} from '@app/modules/document-viewer/public';
+import type {IDocumentNavigationTicket, IDocumentPageLabelModel} from '@app/modules/document-viewer/public';
+import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 
 export type {IAgentOcrRunOptions} from '@contracts/agentOcr';
 export type {IOcrPopupAgentExpose} from '@app/types/ocrPopupAgentExpose';
@@ -61,13 +62,13 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     handleAnnotationToolChange: (tool: TAnnotationTool) => boolean | Promise<boolean>;
     handleBookmarksChange: (payload: IPdfBookmarkChangePayload) => void;
     updateTextMarkupColorWithHistory: (comment: IAnnotationCommentSummary, color: string) => boolean;
-    handleDeleteAnnotationComment: (comment: IAnnotationCommentSummary) => Promise<void>;
+    handleDeleteAnnotationComment: (comment: IAnnotationCommentSummary) => Promise<boolean>;
     handleDropdownOpen: (dropdown: 'ocr', open: boolean) => void;
     handleExportDocx: () => Promise<unknown>;
     handleExportImages: () => Promise<unknown>;
     handleExportMultiPageTiff: () => Promise<unknown>;
     handleFitMode: (mode: TWorkspaceAgentFitMode) => void;
-    handleGoToPage: (page: number) => void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
     handleOpenAnnotationNote: (comment: IAnnotationCommentSummary) => void;
     handleOpenFileFromUi: () => Promise<unknown>;
     handleRepairSave: TDocumentMutation;
@@ -93,6 +94,7 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     pageLabels: Ref<string[] | null>;
     pageLabelModel?: Ref<IDocumentPageLabelModel | null> | undefined;
     pageLabelsResolved?: Ref<boolean> | undefined;
+    whenPageLabelsSettled?: (() => Promise<void>) | undefined;
     pageOpsDelete: TDocumentMutation<[pages: number[] | TPageSelection, totalPages: number]>;
     pageOpsExtract: (pages: number[] | TPageSelection) => Promise<boolean>;
     pageOpsInsert: TDocumentMutation<[totalPages: number, afterPage: number]>;

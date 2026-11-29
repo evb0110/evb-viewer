@@ -13,7 +13,7 @@ import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnot
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
 import type {IWorkspaceDocumentRecoveryPort} from '@app/types/workspaceDocumentRecovery';
 import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import type {TDocumentSidebarTab} from '@app/modules/document-viewer/public';
+import type {IDocumentNavigationTicket, TDocumentSidebarTab} from '@app/modules/document-viewer/public';
 import type {IPdfSemanticAnchor, IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
 import type {IDocumentOperationOwnership} from '@app/types/documentOperationKind';
@@ -267,7 +267,7 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleFitHeight: () => void;
     handleActualSize: () => void;
     setCustomZoomFromDisplay: (displayZoom: number) => void;
-    handleGoToPage: (page: number, options?: IScrollToPageOptions) => void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
     handleToggleSidebar: () => void;
     /** Opens the sidebar's search panel and focuses its field. */
     handleOpenSearch: () => void;

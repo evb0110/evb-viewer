@@ -479,6 +479,63 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined
     });
 }
 
+/** Searches an already-built search index without triggering a full index build on cache miss. */
+export async function searchExistingIndex(
+    document: ISearchIndexedDocument,
+    query: string,
+    options: ISearchQueryOptions,
+    context: {signal?: AbortSignal} = {},
+): Promise<ISearchIndexResponse | null> {
+    const queryFields = searchQueryFields(query, options);
+    const response = unwrapIndexAnswer(
+        await runPdfSearchWorkerCommand(
+            {
+                op: 'search',
+                indexPath: document.indexPath,
+                documentRevision: indexRevision(document),
+                ...queryFields,
+            },
+            context.signal,
+        ),
+    );
+    return response === null ? null : parseSearchResponse(response);
+}
+
+/** Searches a bounded set of extracted page texts through the search worker without building a full index. */
+export async function searchPdfPages(
+    document: ISearchIndexedDocument,
+    pages: ReadonlyArray<{pageNumber: number; text: string}>,
+    query: string,
+    options: ISearchQueryOptions,
+    context: {signal?: AbortSignal} = {},
+): Promise<ISearchIndexResponse> {
+    const queryFields = searchQueryFields(query, options);
+    const records = pages.map((page) =>
+        encodePdfSearchPageRecord({
+            pageNumber: page.pageNumber,
+            text: page.text,
+        }),
+    );
+    const totalLength = records.reduce((sum, record) => sum + record.byteLength, 0);
+    const pagesBuffer = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const record of records) {
+        pagesBuffer.set(record, offset);
+        offset += record.byteLength;
+    }
+    const raw = await runPdfSearchWorkerCommand(
+        {
+            op: 'searchPages',
+            documentRevision: indexRevision(document),
+            allowRegex: true,
+            pagesBuffer,
+            ...queryFields,
+        },
+        context.signal,
+    );
+    return parseSearchResponse(raw);
+}
+
 /** Searches the document, building its index first when it is missing or stale. */
 export async function searchIndexedDocument(
     document: ISearchIndexedDocument,
@@ -494,42 +551,33 @@ export async function searchIndexedDocument(
         onProvisionalMatches?: (matches: IProvisionalSearchMatches) => void;
     } = {},
 ): Promise<ISearchIndexResponse> {
-    const queryFields = searchQueryFields(query, options);
-    const runSearch = async () =>
-        unwrapIndexAnswer(
-            await runPdfSearchWorkerCommand(
-                {
-                    op: 'search',
-                    indexPath: document.indexPath,
-                    documentRevision: indexRevision(document),
-                    ...queryFields,
-                },
-                context.signal,
-            ),
-        );
-
-    let response = await runSearch();
-    if (response === null) {
-        context.signal?.throwIfAborted();
-        const build = reserveIndexBuild(document);
-        if (build.input.pagesScanned > 0) {
-            context.onIndexProgress?.(build.input.pagesScanned);
-        }
-        // Only the first window of a literal query is shown before the index
-        // exists: rescanning a growing document for a regex that matches empty
-        // at every position repeats work the index does once.
-        const stopProvisionalMatches =
-            context.onProvisionalMatches && !options.useRegex && (options.resultOffset ?? 0) === 0
-                ? followProvisionalMatches(build, document, queryFields, context.onProvisionalMatches)
-                : null;
-        try {
-            await awaitIndexBuild(build, context.onIndexProgress, context.signal);
-        } finally {
-            await stopProvisionalMatches?.();
-        }
-        response = await runSearch();
+    const existing = await searchExistingIndex(document, query, options, context.signal === undefined ? {} : {signal: context.signal});
+    if (existing !== null) {
+        return existing;
     }
-    return parseSearchResponse(response);
+    context.signal?.throwIfAborted();
+    const queryFields = searchQueryFields(query, options);
+    const build = reserveIndexBuild(document);
+    if (build.input.pagesScanned > 0) {
+        context.onIndexProgress?.(build.input.pagesScanned);
+    }
+    // Only the first window of a literal query is shown before the index
+    // exists: rescanning a growing document for a regex that matches empty
+    // at every position repeats work the index does once.
+    const stopProvisionalMatches =
+        context.onProvisionalMatches && !options.useRegex && (options.resultOffset ?? 0) === 0
+            ? followProvisionalMatches(build, document, queryFields, context.onProvisionalMatches)
+            : null;
+    try {
+        await awaitIndexBuild(build, context.onIndexProgress, context.signal);
+    } finally {
+        await stopProvisionalMatches?.();
+    }
+    const rebuilt = await searchExistingIndex(document, query, options, context.signal === undefined ? {} : {signal: context.signal});
+    if (rebuilt === null) {
+        throw new Error('The search index was not available after rebuilding.');
+    }
+    return rebuilt;
 }
 
 /** Reports the index coverage, building the index first when needed. */

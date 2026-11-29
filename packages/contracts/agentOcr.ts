@@ -25,8 +25,10 @@ const agentOcrRunInputProperties = {
     languages: v.optional(
         v.pipe(
             v.array(v.string()),
+            v.minLength(1, 'Select one OCR language code.'),
+            v.maxLength(1, 'EVB OCR currently supports one language per run.'),
             v.description(
-                'OCR language codes such as eng, deu, or tur. Select the languages present in the document. Defaults to the OCR popup current settings.',
+                'Single OCR language code such as eng, deu, or rus. EVB OCR currently runs one language at a time. Defaults to the OCR popup current setting.',
             ),
         ),
     ),

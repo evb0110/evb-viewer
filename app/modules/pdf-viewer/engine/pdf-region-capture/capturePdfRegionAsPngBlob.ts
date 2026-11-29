@@ -31,7 +31,9 @@ export function freezePdfRegionCapture(viewerContainer: HTMLElement, selection: 
         };
     }
     const sources = [
-        ...viewerContainer.querySelectorAll<HTMLCanvasElement>('.page_container--rendered .page_canvas__render-layer > canvas'),
+        ...viewerContainer.querySelectorAll<HTMLCanvasElement>(
+            '.page_container[data-page-visual="ready"] .page_canvas__render-layer > canvas, .page_container--rendered .page_canvas__render-layer > canvas',
+        ),
     ].map((canvas) => ({
         canvas,
         rect: toClientRect(canvas.getBoundingClientRect()),

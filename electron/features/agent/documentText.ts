@@ -9,10 +9,12 @@ import {
     pdfSearchDocument,
     readPdfPageTexts,
     resolveSearchablePdfPath,
+    searchExistingIndex,
     searchIndexedDocument,
+    searchPdfPages,
     type IPageText,
 } from '@electron/features/search/public';
-import {getWorkingCopyRevision} from '@electron/file-access/documentStore';
+import {assertWorkingCopyRevisionCurrent, getWorkingCopyRevision} from '@electron/file-access/documentStore';
 
 export interface IAgentDocumentSearchOptions extends ISearchMatchOptions {
     query: string;
@@ -32,6 +34,7 @@ export interface IAgentDocumentTextOperationInput<TOptions> {
 
 const DEFAULT_SEARCH_RESULT_LIMIT = 25;
 const MAX_SEARCH_RESULT_LIMIT = 100;
+const MAX_BOUNDED_SEARCH_PAGES = 50;
 const DEFAULT_PAGE_TEXT_CHARS = 6000;
 const MAX_PAGE_TEXT_CHARS = 30000;
 const MAX_MISSING_PAGE_SAMPLE = 80;
@@ -43,6 +46,17 @@ function normalizePositiveInteger(value: number | null | undefined, fallback: nu
     return Math.min(max, Math.max(1, Math.trunc(value)));
 }
 
+function sliceUtf16Safe(text: string, maxUnits: number) {
+    if (text.length <= maxUnits) {
+        return text;
+    }
+    const lastCodeUnit = maxUnits > 0 ? text.charCodeAt(maxUnits - 1) : 0;
+    const nextCodeUnit = text.charCodeAt(maxUnits);
+    const cut =
+        lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff ? maxUnits - 1 : maxUnits;
+    return text.slice(0, cut);
+}
+
 function getTabPageCount(tab: IAgentTabSnapshot) {
     return typeof tab.totalPages === 'number' && tab.totalPages > 0 ? normalizeOptionalSearchPageCount(tab.totalPages) : undefined;
 }
@@ -51,7 +65,7 @@ function getAgentTabPdfPath(tab: IAgentTabSnapshot) {
     if (tab.kind !== 'pdf') {
         throw new Error(`Tab ${tab.tabId} is a ${tab.kind} document. Convert it to PDF before text search.`);
     }
-    const path = tab.originalPath?.trim();
+    const path = tab.documentIdentity?.documentRef?.trim() || tab.originalPath?.trim();
     if (!path) {
         throw new Error(`Tab ${tab.tabId} does not expose a readable PDF path.`);
     }
@@ -64,7 +78,11 @@ async function resolveAgentDocument(window: BrowserWindow, tab: IAgentTabSnapsho
     if (!resolvedPdfPath) {
         throw new Error('The PDF is not available to the EVB search index yet.');
     }
-    const documentRevision = (await getWorkingCopyRevision(resolvedPdfPath, window.webContents.id)).token;
+    const expectedIdentity = tab.documentIdentity ?? null;
+    if (expectedIdentity) {
+        await assertWorkingCopyRevisionCurrent(resolvedPdfPath, expectedIdentity.token, window.webContents.id);
+    }
+    const documentRevision = expectedIdentity?.token ?? (await getWorkingCopyRevision(resolvedPdfPath, window.webContents.id)).token;
     return {
         requestedPath,
         resolvedPdfPath,
@@ -74,7 +92,8 @@ async function resolveAgentDocument(window: BrowserWindow, tab: IAgentTabSnapsho
 
 function buildTextStatus(coverage: ISearchIndexCoverage) {
     const {pageCount} = coverage;
-    const textPageCount = Math.min(pageCount, coverage.pagesWritten);
+    const scannedPageCount = Math.min(pageCount, coverage.pagesScanned);
+    const textPageCount = Math.min(scannedPageCount, coverage.pagesWritten);
     const scanComplete = !coverage.truncated && coverage.pagesScanned >= pageCount;
     return {
         status:
@@ -87,7 +106,7 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
                     : ('partial' as const),
         pageCount,
         textPageCount,
-        missingTextPageCount: pageCount - textPageCount,
+        missingTextPageCount: Math.max(0, scannedPageCount - textPageCount),
         missingTextPageSample: coverage.missingTextPageSample,
         scanComplete,
         pagesScanned: coverage.pagesScanned,
@@ -96,8 +115,23 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
     };
 }
 
+function buildRequestedPagesTextStatus(pageTexts: readonly IPageText[], requestedPages: number[]) {
+    const missingTextPages = pageTexts.filter((page) => page.text.trim().length === 0).map((page) => page.pageNumber);
+    const textPageCount = pageTexts.length - missingTextPages.length;
+    return {
+        status: textPageCount === pageTexts.length ? ('complete' as const) : textPageCount === 0 ? ('none' as const) : ('partial' as const),
+        textPageCount,
+        missingTextPages,
+        missingTextPageSample: missingTextPages.slice(0, MAX_MISSING_PAGE_SAMPLE),
+        coverage: pageTexts.length > 0 ? textPageCount / pageTexts.length : 0,
+        coverageScope: 'requested-pages' as const,
+        inspectedPages: requestedPages,
+        recommendation: 'This is a bounded page probe. Treat it as local evidence, not full-document OCR coverage.',
+    };
+}
+
 function createTextRecommendations(textStatus: ReturnType<typeof buildTextStatus>) {
-    if (textStatus.status !== 'partial' && textStatus.status !== 'none') {
+    if (!textStatus.scanComplete || (textStatus.status !== 'partial' && textStatus.status !== 'none')) {
         return [];
     }
     return [
@@ -147,17 +181,69 @@ export async function searchAgentDocument(
     };
     validateSearchQuery(query, options);
     const maxResults = normalizePositiveInteger(input.options.maxResults, DEFAULT_SEARCH_RESULT_LIMIT, MAX_SEARCH_RESULT_LIMIT);
-    const pages = input.options.pages?.filter((page) => Number.isSafeInteger(page) && page > 0);
+    const pageCount = getTabPageCount(input.tab);
+    const pages = input.options.pages
+        ? Array.from(new Set(input.options.pages.map((page) => Math.trunc(page))))
+              .filter((page) => page >= 1 && (pageCount === undefined || page <= pageCount))
+              .sort((left, right) => left - right)
+        : undefined;
     const {requestedPath, resolvedPdfPath, document} = await resolveAgentDocument(window, input.tab, signal);
-    const response = await searchIndexedDocument(
-        document,
-        query,
-        {
-            ...options,
-            ...(pages && pages.length > 0 ? {pages} : {}),
-        },
-        signal === undefined ? {} : {signal},
-    );
+    const searchContext = signal === undefined ? {} : {signal};
+    const scopedQueryOptions = {
+        ...options,
+        ...(pages && pages.length > 0 ? {pages} : {}),
+    };
+
+    if (pages && pages.length > 0 && pages.length <= MAX_BOUNDED_SEARCH_PAGES) {
+        const existing = await searchExistingIndex(document, query, scopedQueryOptions, searchContext);
+        if (existing !== null) {
+            const results = existing.results.slice(0, maxResults);
+            return {
+                tabId: input.tab.tabId,
+                fileName: input.tab.fileName,
+                originalPath: input.tab.originalPath,
+                requestedPath,
+                resolvedPdfPath,
+                query,
+                options: scopedQueryOptions,
+                results,
+                returnedResults: results.length,
+                totalAvailableResults: existing.results.length,
+                truncated: existing.truncated || existing.results.length > results.length,
+                searchTruncated: existing.truncated,
+                toolTruncated: existing.results.length > results.length,
+                textStatus: buildTextStatus(existing.coverage),
+            };
+        }
+
+        const extracted = new Map(
+            (await readPdfPageTexts(resolvedPdfPath, pages, signal, {visiblePageOnly: true})).map((page) => [page.pageNumber, page.text]),
+        );
+        const pageTexts = pages.map((pageNumber) => ({
+            pageNumber,
+            text: extracted.get(pageNumber) ?? '',
+        }));
+        const boundedResponse = await searchPdfPages(document, pageTexts, query, scopedQueryOptions, searchContext);
+        const results = boundedResponse.results.slice(0, maxResults);
+        return {
+            tabId: input.tab.tabId,
+            fileName: input.tab.fileName,
+            originalPath: input.tab.originalPath,
+            requestedPath,
+            resolvedPdfPath,
+            query,
+            options: scopedQueryOptions,
+            results,
+            returnedResults: results.length,
+            totalAvailableResults: boundedResponse.results.length,
+            truncated: boundedResponse.truncated || boundedResponse.results.length > results.length,
+            searchTruncated: boundedResponse.truncated,
+            toolTruncated: boundedResponse.results.length > results.length,
+            textStatus: buildRequestedPagesTextStatus(pageTexts, pages),
+        };
+    }
+
+    const response = await searchIndexedDocument(document, query, scopedQueryOptions, searchContext);
     const results = response.results.slice(0, maxResults);
     return {
         tabId: input.tab.tabId,
@@ -166,10 +252,7 @@ export async function searchAgentDocument(
         requestedPath,
         resolvedPdfPath,
         query,
-        options: {
-            ...options,
-            ...(pages && pages.length > 0 ? {pages} : {}),
-        },
+        options: scopedQueryOptions,
         results,
         returnedResults: results.length,
         totalAvailableResults: response.results.length,
@@ -189,7 +272,7 @@ function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
         textLength: normalizedText.length,
         truncated,
         source: 'direct-pdfjs' as const,
-        text: truncated ? normalizedText.slice(0, maxCharsPerPage) : normalizedText,
+        text: truncated ? sliceUtf16Safe(normalizedText, maxCharsPerPage) : normalizedText,
     };
 }
 
@@ -216,8 +299,6 @@ export async function readAgentDocumentPages(
         pageNumber,
         text: texts.get(pageNumber) ?? '',
     }));
-    const missingTextPages = pageTexts.filter((page) => page.text.trim().length === 0).map((page) => page.pageNumber);
-    const textPageCount = pageTexts.length - missingTextPages.length;
     return {
         tabId: input.tab.tabId,
         fileName: input.tab.fileName,
@@ -227,16 +308,6 @@ export async function readAgentDocumentPages(
         pageCount: pageCount ?? requestedPages.at(-1) ?? 0,
         source: 'direct-pdfjs' as const,
         pages: pageTexts.map((page) => buildPageTextResponse(page, maxCharsPerPage)),
-        textStatus: {
-            status:
-                textPageCount === pageTexts.length ? ('complete' as const) : textPageCount === 0 ? ('none' as const) : ('partial' as const),
-            textPageCount,
-            missingTextPages,
-            missingTextPageSample: missingTextPages.slice(0, MAX_MISSING_PAGE_SAMPLE),
-            coverage: textPageCount / pageTexts.length,
-            coverageScope: 'requested-pages' as const,
-            inspectedPages: requestedPages,
-            recommendation: 'This is a bounded page probe. Treat it as local evidence, not full-document OCR coverage.',
-        },
+        textStatus: buildRequestedPagesTextStatus(pageTexts, requestedPages),
     };
 }

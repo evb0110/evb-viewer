@@ -8,6 +8,7 @@ import type {
     IWorkspaceToolbarSnapshot,
     IWorkspaceViewerCapabilities,
 } from '@app/types/workspaceExpose';
+import type {IDocumentNavigationTicket} from '@app/modules/document-viewer/public';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
 import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
@@ -27,7 +28,7 @@ export interface IWorkspaceExposeOwners extends Pick<
     | 'runAgentAction'
     | 'readAgentResource'
 > {
-    handleGoToPage: (page: number, options?: IScrollToPageOptions) => void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
     ensurePdfProjectionForEdit: () => Promise<boolean>;
     initialVisualReady: Readonly<Ref<boolean>>;
     toolbarHasPdf: Readonly<Ref<boolean>>;

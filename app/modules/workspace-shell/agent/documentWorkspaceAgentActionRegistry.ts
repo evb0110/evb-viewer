@@ -20,27 +20,39 @@ interface IParsedAgentAction {
 }
 
 interface IAgentActionHandler {
-    parse: (input: Record<string, unknown>, actionId: string) => IParsedAgentAction;
+    policy: IAgentActionExecutionPolicy;
+    parse: (
+        input: Record<string, unknown>,
+        actionId: string,
+        context?: IWorkspaceAgentCommandContext,
+        dryRun?: boolean,
+    ) => IParsedAgentAction | Promise<IParsedAgentAction>;
 }
 
 export interface IAgentActionHandlerDefinition<TParsedInput> {
     ids: readonly string[];
     policy?: Partial<IAgentActionExecutionPolicy>;
-    parse(input: Record<string, unknown>, actionId: string): TParsedInput;
+    parse(
+        input: Record<string, unknown>,
+        actionId: string,
+        context?: IWorkspaceAgentCommandContext,
+        dryRun?: boolean,
+    ): TParsedInput | Promise<TParsedInput>;
     run(parsedInput: TParsedInput, actionId: string, context?: IWorkspaceAgentCommandContext): TAgentActionHandlerRunResult;
 }
 
 function createAgentActionHandler<TParsedInput>(definition: IAgentActionHandlerDefinition<TParsedInput>): IAgentActionHandler {
+    const policy = {
+        ...DEFAULT_AGENT_ACTION_EXECUTION_POLICY,
+        ...definition.policy,
+    };
     return {
-        parse: (input, actionId) => {
-            const parsedInput = definition.parse(input, actionId);
-            const policy = {
-                ...DEFAULT_AGENT_ACTION_EXECUTION_POLICY,
-                ...definition.policy,
-            };
+        policy,
+        parse: async (input, actionId, context, dryRun) => {
+            const parsedInput = await definition.parse(input, actionId, context, dryRun);
             return {
                 policy,
-                run: (context) => definition.run(parsedInput, actionId, context),
+                run: (runContext) => definition.run(parsedInput, actionId, runContext),
             };
         },
     };

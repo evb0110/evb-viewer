@@ -1,23 +1,31 @@
 import type {Ref} from 'vue';
-import {delay} from 'es-toolkit/promise';
-import {findPdfPageContainer, pdfViewerDomSelectors} from '@app/modules/pdf-viewer/public';
-import {getRectHeight, getRectWidth, toClientRect} from '@app/modules/document-viewer/public';
-import type {IClientRect} from '@app/modules/document-viewer/public';
+import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
+import {
+    getRectHeight,
+    getRectWidth,
+    toClientRect,
+    type IClientRect,
+    type IDocumentNavigationTicket,
+} from '@app/modules/document-viewer/public';
 import type {IWorkspacePdfViewerAgentPageImageCapturePort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {getAgentNumberInput, getAgentStringInput, hasAgentInputKey} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {getAgentOptionalPageNumberInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
 import {isOneOf} from '@contracts/runtimeGuards';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 
 const AGENT_PAGE_IMAGE_REGIONS = ['full', 'top', 'bottom', 'left', 'right', 'center'] as const;
+const CROP_CLIPPED_EPSILON = 0.01;
 
-const AGENT_PAGE_IMAGE_RENDER_TIMEOUT_MS = 3_000;
-const AGENT_PAGE_IMAGE_RENDER_POLL_MS = 50;
+interface INormalizedCropRect {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+}
 
 interface ICreateDocumentAgentPageImageCaptureOptions {
     currentPage: Ref<number>;
-    handleGoToPage: (page: number) => void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
     pdfViewerRef: Ref<IWorkspacePdfViewerAgentPageImageCapturePort | null>;
     totalPages: Ref<number>;
 }
@@ -36,9 +44,7 @@ function normalizeAgentPositiveUnit(value: number | null | undefined, fallback: 
     return normalizedValue > 0 ? normalizedValue : fallback;
 }
 
-function getAgentPageImageSelection(input: Record<string, unknown>, pageRect: IClientRect) {
-    const pageWidth = getRectWidth(pageRect);
-    const pageHeight = getRectHeight(pageRect);
+function resolveRequestedNormalizedCrop(input: Record<string, unknown>): INormalizedCropRect {
     const hasExplicitCrop = ['x', 'y', 'width', 'height'].some((key) => hasAgentInputKey(input, key));
 
     if (hasExplicitCrop) {
@@ -52,10 +58,10 @@ function getAgentPageImageSelection(input: Record<string, unknown>, pageRect: IC
             throw new Error('document.capture_page_image crop must have a positive normalized width and height.');
         }
         return {
-            left: pageRect.left + x * pageWidth,
-            top: pageRect.top + y * pageHeight,
-            right: pageRect.left + right * pageWidth,
-            bottom: pageRect.top + bottom * pageHeight,
+            left: x,
+            top: y,
+            width: right - x,
+            height: bottom - y,
         };
     }
 
@@ -67,59 +73,75 @@ function getAgentPageImageSelection(input: Record<string, unknown>, pageRect: IC
     switch (region) {
         case 'top':
             return {
-                ...pageRect,
-                bottom: pageRect.top + pageHeight * 0.35,
+                left: 0,
+                top: 0,
+                width: 1,
+                height: 0.35,
             };
         case 'bottom':
             return {
-                ...pageRect,
-                top: pageRect.bottom - pageHeight * 0.35,
+                left: 0,
+                top: 0.65,
+                width: 1,
+                height: 0.35,
             };
         case 'left':
             return {
-                ...pageRect,
-                right: pageRect.left + pageWidth * 0.5,
+                left: 0,
+                top: 0,
+                width: 0.5,
+                height: 1,
             };
         case 'right':
             return {
-                ...pageRect,
-                left: pageRect.right - pageWidth * 0.5,
+                left: 0.5,
+                top: 0,
+                width: 0.5,
+                height: 1,
             };
         case 'center':
             return {
-                left: pageRect.left + pageWidth * 0.2,
-                top: pageRect.top + pageHeight * 0.2,
-                right: pageRect.right - pageWidth * 0.2,
-                bottom: pageRect.bottom - pageHeight * 0.2,
+                left: 0.2,
+                top: 0.2,
+                width: 0.6,
+                height: 0.6,
             };
         case 'full':
-            return pageRect;
+            return {
+                left: 0,
+                top: 0,
+                width: 1,
+                height: 1,
+            };
     }
 }
 
+function projectNormalizedCropToClientRect(crop: INormalizedCropRect, pageRect: IClientRect): IClientRect {
+    const pageWidth = getRectWidth(pageRect);
+    const pageHeight = getRectHeight(pageRect);
+    return {
+        left: pageRect.left + crop.left * pageWidth,
+        top: pageRect.top + crop.top * pageHeight,
+        right: pageRect.left + (crop.left + crop.width) * pageWidth,
+        bottom: pageRect.top + (crop.top + crop.height) * pageHeight,
+    };
+}
+
 function findAgentRenderedPageElement(viewerContainer: HTMLElement, pageNumber: TPageNumber) {
-    const pageElement = findPdfPageContainer(viewerContainer, pageNumber);
-    const canvas = pageElement?.querySelector<HTMLCanvasElement>(pdfViewerDomSelectors.pageCanvasElement) ?? null;
+    const pageElement = viewerContainer.querySelector<HTMLElement>(
+        `.page_container[data-page="${String(pageNumber)}"][data-page-visual="ready"], .page_container--rendered[data-page="${String(pageNumber)}"]`,
+    );
+    const canvas = pageElement?.querySelector<HTMLCanvasElement>('.page_canvas__render-layer > canvas') ?? null;
     if (!pageElement || !canvas || canvas.width <= 0 || canvas.height <= 0) {
         return null;
     }
     return pageElement;
 }
 
-async function waitForAgentRenderedPageElement(viewerContainer: HTMLElement, pageNumber: TPageNumber, assertCurrent: () => void) {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < AGENT_PAGE_IMAGE_RENDER_TIMEOUT_MS) {
-        const pageElement = findAgentRenderedPageElement(viewerContainer, pageNumber);
-        if (pageElement) {
-            return pageElement;
-        }
-        await delay(AGENT_PAGE_IMAGE_RENDER_POLL_MS);
-        assertCurrent();
-        await nextTick();
-        assertCurrent();
-    }
-
-    throw new Error(`document.capture_page_image could not find a rendered canvas for page ${pageNumber}.`);
+function waitAnimationFrame() {
+    return typeof requestAnimationFrame === 'function'
+        ? new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        : Promise.resolve();
 }
 
 function bytesToBase64(bytes: Uint8Array) {
@@ -148,6 +170,18 @@ function createAgentCaptureRectMetadata(rect: IClientRect, pageRect: IClientRect
     };
 }
 
+function cropsDiffer(
+    actual: {x: number; y: number; width: number; height: number},
+    requested: {x: number; y: number; width: number; height: number},
+) {
+    return (
+        Math.abs(actual.x - requested.x) > CROP_CLIPPED_EPSILON ||
+        Math.abs(actual.y - requested.y) > CROP_CLIPPED_EPSILON ||
+        Math.abs(actual.width - requested.width) > CROP_CLIPPED_EPSILON ||
+        Math.abs(actual.height - requested.height) > CROP_CLIPPED_EPSILON
+    );
+}
+
 export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgentPageImageCaptureOptions) {
     const {currentPage, handleGoToPage, pdfViewerRef, totalPages} = options;
 
@@ -156,10 +190,17 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
             getAgentOptionalPageNumberInput(input, totalPages.value, currentPage.value, actionId),
             totalPages.value,
         );
+        const requestedNormalizedCrop = resolveRequestedNormalizedCrop(input);
         const viewer = pdfViewerRef.value;
         const viewerContainer = viewer?.getViewerContainer() ?? null;
         if (!viewer || !viewerContainer) {
             throw new Error('document.capture_page_image requires a rendered PDF viewer.');
+        }
+        if (viewer.isCapturingRegion) {
+            throw new Error('An image capture is already in progress');
+        }
+        if (!viewer.captureVisibleRegionAsPng) {
+            throw new Error('Current-view composed capture is unavailable');
         }
 
         const assertCurrent = () => {
@@ -169,21 +210,31 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
             }
         };
         assertCurrent();
-        handleGoToPage(pageNumber);
+
+        const ticket = handleGoToPage(pageNumber, {
+            markerRect: requestedNormalizedCrop,
+            navigationSource: 'toolbar',
+        });
         assertCurrent();
-        viewer.scrollToPage(pageNumber);
-        assertCurrent();
-        await viewer.ensurePageMetricsInRange?.(pageNumber, pageNumber);
-        assertCurrent();
-        await nextTick();
-        assertCurrent();
-        const pageElement = await waitForAgentRenderedPageElement(viewerContainer, pageNumber, assertCurrent);
-        assertCurrent();
-        const pageRect = toClientRect(pageElement.getBoundingClientRect());
-        const selectionRect = getAgentPageImageSelection(input, pageRect);
-        if (!viewer.captureVisibleRegionAsPng) {
-            throw new Error('Current-view composed capture is unavailable');
+        if (ticket) {
+            const outcome = await ticket.finished;
+            assertCurrent();
+            if (outcome.kind !== 'arrived') {
+                throw new Error(`document.capture_page_image could not navigate to page ${pageNumber} (${outcome.kind}).`);
+            }
         }
+        // Let Vue commit the rendered page class and Chromium flush any scroll event queued by navigation placement.
+        await nextTick();
+        await waitAnimationFrame();
+        assertCurrent();
+
+        const pageElement = findAgentRenderedPageElement(viewerContainer, pageNumber);
+        if (!pageElement) {
+            throw new Error(`document.capture_page_image could not find a rendered canvas for page ${pageNumber}.`);
+        }
+
+        const pageRect = toClientRect(pageElement.getBoundingClientRect());
+        const selectionRect = projectNormalizedCropToClientRect(requestedNormalizedCrop, pageRect);
         const capture = await viewer.captureVisibleRegionAsPng(selectionRect, assertCurrent);
         assertCurrent();
         if (!capture) {
@@ -192,9 +243,17 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
 
         const data = await blobToBase64(capture.blob, assertCurrent);
         assertCurrent();
+        const crop = createAgentCaptureRectMetadata(capture.outputRect, pageRect);
+        const requestedCrop = {
+            x: requestedNormalizedCrop.left,
+            y: requestedNormalizedCrop.top,
+            width: requestedNormalizedCrop.width,
+            height: requestedNormalizedCrop.height,
+        };
         return {
             pageNumber,
-            crop: createAgentCaptureRectMetadata(capture.outputRect, pageRect),
+            crop,
+            ...(cropsDiffer(crop, requestedCrop) ? {requestedCrop} : {}),
             image: {
                 mimeType: 'image/png',
                 sizeBytes: capture.blob.size,

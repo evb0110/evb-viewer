@@ -94,4 +94,105 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
         const unreported = createResources(null);
         await expect(unreported.readAgentResource('evb://document/tab-1/annotations')).resolves.toMatchObject({inventoryComplete: null});
     });
+
+    it('excludes non-note-eligible shape annotations from the notes resource', async () => {
+        const shapeComment: IAnnotationCommentSummary = {
+            id: 'shape-1',
+            stableKey: 'ann:0:shape-1',
+            pageIndex: 0,
+            pageNumber: 1,
+            text: 'Shape caption',
+            kindLabel: 'Rectangle',
+            subtype: 'Square',
+            annotationKind: 'shape',
+            author: null,
+            modifiedAt: null,
+            color: null,
+            uid: null,
+            annotationId: 'shape-1',
+            source: 'pdf',
+            hasNote: false,
+        };
+        const stickyNote: IAnnotationCommentSummary = {
+            ...shapeComment,
+            id: 'note-1',
+            stableKey: 'ann:0:note-1',
+            text: 'Sticky note',
+            kindLabel: 'Note',
+            subtype: 'Text',
+            annotationKind: 'note',
+            hasNote: true,
+            annotationId: 'note-1',
+        };
+        const {readAgentResource} = createDocumentAgentResources({
+            annotationComments: ref<IAnnotationCommentSummary[]>([shapeComment, stickyNote]),
+            annotationCommentsStatus: ref<TAnnotationCommentsStatus>('ready'),
+            annotationInventory: ref(null),
+            annotationDirty: ref(false),
+            canSave: ref(false),
+            createAgentBookmarkSnapshot: () => ({
+                bookmarks: [],
+                count: 0,
+                dirty: false,
+                flat: [],
+                issues: [],
+                summary: {},
+            }),
+            createAgentPageLabelSnapshot: () => ({}),
+            currentPage: ref(1),
+            hasPdf: ref(true),
+            isAnySaving: ref(false),
+            normalizeAgentAnnotationComment: (comment) => ({stableKey: comment.stableKey}),
+            originalPath: ref<TDocumentRef | null>(null),
+            sortedAnnotationNoteWindows: ref<IAnnotationNoteWindowViewModel[]>([]),
+            tabId: 'tab-1',
+            totalPages: ref(3),
+            workingCopyPath: ref<TDocumentRef | null>(null),
+        });
+
+        await expect(readAgentResource('evb://document/tab-1/notes')).resolves.toMatchObject({
+            notes: [{stableKey: 'ann:0:note-1'}],
+        });
+    });
+
+    it('awaits pending page-label load before reading the page-labels resource', async () => {
+        let settled = false;
+        let resolveLoad!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            resolveLoad = resolve;
+        });
+        const {readAgentResource} = createDocumentAgentResources({
+            annotationComments: ref<IAnnotationCommentSummary[]>([]),
+            annotationCommentsStatus: ref<TAnnotationCommentsStatus>('ready'),
+            annotationInventory: ref(null),
+            annotationDirty: ref(false),
+            canSave: ref(false),
+            createAgentBookmarkSnapshot: () => ({
+                bookmarks: [],
+                count: 0,
+                dirty: false,
+                flat: [],
+                issues: [],
+                summary: {},
+            }),
+            createAgentPageLabelSnapshot: () => ({resolved: settled}),
+            currentPage: ref(1),
+            hasPdf: ref(true),
+            isAnySaving: ref(false),
+            normalizeAgentAnnotationComment: () => ({}),
+            originalPath: ref<TDocumentRef | null>(null),
+            sortedAnnotationNoteWindows: ref<IAnnotationNoteWindowViewModel[]>([]),
+            tabId: 'tab-1',
+            totalPages: ref(3),
+            whenPageLabelsSettled: async () => {
+                await gate;
+                settled = true;
+            },
+            workingCopyPath: ref<TDocumentRef | null>(null),
+        });
+
+        const pending = readAgentResource('evb://document/tab-1/page-labels');
+        resolveLoad();
+        await expect(pending).resolves.toMatchObject({resolved: true});
+    });
 });

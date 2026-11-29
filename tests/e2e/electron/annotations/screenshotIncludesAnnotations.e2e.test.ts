@@ -478,7 +478,8 @@ describe('Electron E2E - screenshot annotation output', () => {
         const hostSelector = '.editor-pane.is-active [data-pdf-viewer-host]';
         const reference = await page.evaluateHandle((selector) => {
             const host = document.querySelector<HTMLElement>(selector);
-            const overlay = host?.querySelector<HTMLElement>('.snip-overlay');
+            const chassis = host?.closest<HTMLElement>('.document-viewer-chassis');
+            const overlay = (chassis ?? host)?.querySelector<HTMLElement>('.snip-overlay');
             const viewer = host?.closest<HTMLElement>('[data-document-viewer-chassis-viewport]');
             const selection = overlay?.querySelector<HTMLElement>('.snip-selection');
             if (!host || !overlay || !viewer || !selection) {
@@ -493,7 +494,7 @@ describe('Electron E2E - screenshot annotation output', () => {
                     !overlay.isConnected ||
                     !selection.isConnected ||
                     document.querySelector(selector) !== host ||
-                    host.querySelector('.snip-overlay') !== overlay ||
+                    (chassis ?? host).querySelector('.snip-overlay') !== overlay ||
                     overlay.querySelector('.snip-selection') !== selection
                 ) {
                     throw new Error('Reference capture removed or replaced the initiating Screenshot selection');

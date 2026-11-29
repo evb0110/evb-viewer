@@ -3,7 +3,7 @@ import {parseAgentAnnotationRef} from '@contracts/agent';
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
 import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
-import {normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
+import {isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
 import type {IWorkspacePdfViewerAgentAnnotationNotePort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {getAgentRawStringInput, getAgentStringInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {
@@ -122,6 +122,9 @@ export function createDocumentAgentAnnotationNoteActions(
             parse: parseAgentUpdateNoteInput,
             async run(parsedInput: IAgentUpdateNoteInput, _actionId, context?: IWorkspaceAgentCommandContext) {
                 const comment = options.findAgentAnnotationComment(parsedInput.input);
+                if (!isNoteEligibleComment(comment)) {
+                    throw new Error('This annotation does not support a separate note.');
+                }
                 const previousMarkerRect = comment.markerRect ?? null;
                 const commentForUpdate = parsedInput.markerRect
                     ? {

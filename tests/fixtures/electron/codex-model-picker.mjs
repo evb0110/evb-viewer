@@ -36,7 +36,7 @@ if (process.argv.includes('--version')) {
     // Calls the embedded EVB MCP server the way Codex does: the URL from the
     // server override EVB passes on the command line, the bearer token from
     // the environment.
-    const callEvbTool = async (name, args, callId) => {
+    const callEvbToolRaw = async (name, args, callId) => {
         const override = process.argv.find(arg => arg.startsWith('mcp_servers.evb_viewer_embedded_v4='));
         const url = /url="([^"]+)"/u.exec(override ?? '')?.[1];
         const response = await fetch(url, {
@@ -58,10 +58,14 @@ if (process.argv.includes('--version')) {
         const {
             result, error,
         } = await response.json();
-        if (error) {return `error ${JSON.stringify(error)}`;}
+        if (error) {return {status: `error ${JSON.stringify(error)}`, result: null};}
         if (!response.ok || !result) {throw new Error(`MCP request failed: HTTP ${response.status}`);}
-        return result.isError ? `error ${result.content?.[0]?.text ?? ''}` : 'ok';
+        return {
+            status: result.isError ? `error ${result.content?.[0]?.text ?? ''}` : 'ok',
+            result,
+        };
     };
+    const callEvbTool = async (name, args, callId) => (await callEvbToolRaw(name, args, callId)).status;
     createInterface({input: process.stdin}).on('line', line => {
         const request = JSON.parse(line);
         if (request.id !== undefined) {
@@ -151,7 +155,7 @@ if (process.argv.includes('--version')) {
                     })().catch(error => finishTurn(emit, turnId, `fixture:${error.message}`));
                 } else if (prompt.includes('1877 yolo bookmarks')) {
                     void (async () => {
-                        const apply = await callEvbTool('evb_run_action', {
+                        const applyCall = await callEvbToolRaw('evb_run_action', {
                             id: 'bookmarks.apply_plan',
                             input: {
                                 entries: [
@@ -168,9 +172,11 @@ if (process.argv.includes('--version')) {
                                 ],
                             },
                         }, `${turnId}-apply`);
+                        const apply = applyCall.status;
+                        const revision = applyCall.result?.structuredContent?.revision;
                         const del = await callEvbTool('evb_run_action', {
                             id: 'bookmarks.delete',
-                            input: {path: [0, 0]},
+                            input: {path: [0, 0], revision},
                         }, `${turnId}-delete`);
                         const save = await callEvbTool('evb_run_action', {
                             id: 'file.save',

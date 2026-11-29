@@ -31,6 +31,8 @@ function estimateSnapshotBytes(snapshot: IWorkspaceMetadataSnapshot) {
 
 export const useWorkspaceMetadataHistory = (deps: {
     bookmarkItems: Ref<IPdfBookmarkEntry[]>;
+    /** The bookmark owner's undo/redo command: puts recorded items back and advances the outline revision. */
+    restoreBookmarks?: (bookmarks: IPdfBookmarkEntry[]) => void;
     bookmarksDirty: Ref<boolean>;
     pageLabelRanges: Readonly<Ref<IPdfPageLabelRange[]>>;
     /** The label owner's undo/redo command: puts recorded ranges back. */
@@ -72,7 +74,12 @@ export const useWorkspaceMetadataHistory = (deps: {
         isApplyingSnapshot.value = true;
         try {
             if (!isEqual(snapshot.bookmarkItems, previous.bookmarkItems)) {
-                deps.bookmarkItems.value = structuredClone(snapshot.bookmarkItems);
+                const restored = structuredClone(snapshot.bookmarkItems);
+                if (deps.restoreBookmarks) {
+                    deps.restoreBookmarks(restored);
+                } else {
+                    deps.bookmarkItems.value = restored;
+                }
             }
             if (!isEqual(snapshot.pageLabelRanges, previous.pageLabelRanges)) {
                 deps.restorePageLabelRanges(structuredClone(snapshot.pageLabelRanges));

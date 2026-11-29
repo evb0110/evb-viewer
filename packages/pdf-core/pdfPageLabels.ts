@@ -637,7 +637,6 @@ export function countPageLabelDifferences(
     }
     const sortedBoundaries = Array.from(boundaries).sort((left, right) => left - right);
     let changed = 0;
-    const EXACT_INTERVAL_SCAN_LIMIT = 256;
 
     for (let index = 0; index + 1 < sortedBoundaries.length; index += 1) {
         const startPage = sortedBoundaries[index] ?? 1;
@@ -650,10 +649,6 @@ export function countPageLabelDifferences(
         const beforeRange = getRangeForPage(startPage, before);
         const afterRange = getRangeForPage(startPage, after);
         if (pageLabelFormulasMatch(beforeRange, afterRange)) {
-            continue;
-        }
-        if (pageCount > EXACT_INTERVAL_SCAN_LIMIT) {
-            changed += pageCount;
             continue;
         }
 

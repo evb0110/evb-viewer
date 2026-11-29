@@ -261,6 +261,22 @@ describe('agent workspace bridge', () => {
                 arguments: {id: 'file.repair_save'},
             }),
         ).toBe(LONG_AGENT_COMMAND_REQUEST_TIMEOUT_MS);
+        for (const id of [
+            'page_ops.delete_selected',
+            'page_ops.extract_selected',
+            'page_ops.rotate_cw_selected',
+            'page_ops.rotate_ccw_selected',
+            'page_ops.insert_pages',
+            'page_ops.crop',
+            'page_ops.remove_crop',
+        ]) {
+            expect(
+                resolveAgentCommandRequestTimeoutMs({
+                    name: 'run_action',
+                    arguments: {id},
+                }),
+            ).toBe(LONG_AGENT_COMMAND_REQUEST_TIMEOUT_MS);
+        }
         expect(
             resolveAgentCommandRequestTimeoutMs({
                 name: 'go_to_page',
@@ -647,6 +663,45 @@ describe('agent workspace bridge', () => {
         expect(onSuccessor).toHaveBeenCalledWith(successor);
         expect(order).toEqual(['successor', 'ack']);
         await expect(pending).resolves.toEqual({});
+    });
+
+    it('adopts a committed successor even when the command response reports an error', async () => {
+        const window = createFakeWindow(611);
+        mocks.fromWebContents.mockReturnValue(window);
+        const onSuccessor = vi.fn();
+        const pending = requestAgentCommand(
+            toBrowserWindow(window),
+            {
+                name: 'run_action',
+                arguments: {id: 'ocr.start'},
+            },
+            undefined,
+            undefined,
+            undefined,
+            onSuccessor,
+        );
+        const successor = {
+            commandTarget: {
+                kind: 'revision',
+                tabId: requireTabId('tab-1'),
+                sessionId: requireSessionId('session-1'),
+                documentRef: null,
+                documentInstanceId: null,
+                sessionRevision: 3,
+            },
+            documentIdentity: null,
+        } as const;
+
+        const ack = submitAgentCommandResponse(createResponseEvent(window), {
+            requestId: getCommandRequestId(window),
+            ok: false,
+            error: 'Post-commit step failed.',
+            successor,
+        });
+
+        expect(ack).toEqual({accepted: true});
+        expect(onSuccessor).toHaveBeenCalledWith(successor);
+        await expect(pending).rejects.toThrow('Post-commit step failed.');
     });
 
     it('returns actionable acknowledgements for invalid and stale snapshot responses', () => {

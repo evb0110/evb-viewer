@@ -1165,7 +1165,10 @@ describe('processMcpRequest', () => {
         const destructiveResponse = await callTool(options, 'evb_read_action', {
             tabId: 'tab-1',
             id: 'bookmarks.delete',
-            input: {path: [0]},
+            input: {
+                path: [0],
+                revision: 0,
+            },
         });
 
         expect(writeResponse?.result).toMatchObject({
@@ -1583,6 +1586,107 @@ describe('processMcpRequest', () => {
             undefined,
         );
     });
+
+    it('answers MCP ping requests with an empty result object', async () => {
+        const options = createOptions();
+        const response = await request(options, 'ping', undefined, 'ping-1');
+
+        expect(response).toEqual({
+            jsonrpc: '2.0',
+            id: 'ping-1',
+            result: {},
+        });
+    });
+
+    it('routes implicit reads to getDefaultTabId even when the user activates another tab', async () => {
+        const options = createOptions();
+        const switchedSnapshot: IAgentWorkspaceSnapshot = {
+            ...workspaceSnapshot,
+            activeTabId: requireTabId('tab-2'),
+            summary: {
+                ...workspaceSnapshot.summary,
+                activeDocument: {
+                    tabId: requireTabId('tab-2'),
+                    paneId: requirePaneId('pane-1'),
+                    fileName: 'Other.pdf',
+                    originalPath: requireDocumentRef('/tmp/Other.pdf'),
+                    kind: 'pdf',
+                },
+                documentCount: 2,
+            },
+            panes: [
+                {
+                    paneId: requirePaneId('pane-1'),
+                    tabIds: [requireTabId('tab-1'), requireTabId('tab-2'), requireTabId('tab-empty')],
+                    activeTabId: requireTabId('tab-2'),
+                },
+            ],
+            tabs: [
+                ...workspaceSnapshot.tabs,
+                {
+                    ...workspaceSnapshot.tabs[0]!,
+                    tabId: requireTabId('tab-2'),
+                    fileName: 'Other.pdf',
+                    originalPath: requireDocumentRef('/tmp/Other.pdf'),
+                },
+            ],
+        };
+        options.getWorkspaceSnapshot.mockResolvedValue(switchedSnapshot);
+
+        const response = await callTool(
+            {
+                ...options,
+                getDefaultTabId: () => requireTabId('tab-1'),
+            },
+            'evb_search_document',
+            {query: 'Heading'},
+        );
+
+        expect(response?.result).not.toHaveProperty('isError', true);
+        expect(options.searchDocument).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tab: expect.objectContaining({tabId: 'tab-1'}),
+            }),
+            undefined,
+        );
+
+        const bookmarksRead = await runAction(
+            {
+                ...options,
+                getDefaultTabId: () => requireTabId('tab-1'),
+            },
+            'bookmarks.read',
+        );
+        expect(bookmarksRead?.result).not.toHaveProperty('isError', true);
+        expect(options.runCommand).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'read_resource',
+                arguments: {
+                    tabId: 'tab-1',
+                    uri: 'evb://document/tab-1/bookmarks',
+                },
+            }),
+            undefined,
+        );
+    });
+
+    it('rejects empty page lists, multi-language OCR requests, and nested bookmark placement fields', async () => {
+        const options = createOptions();
+        for (const [id, input] of [
+            ['document.search', {query: 'Heading', pages: []}],
+            ['document.read_pages', {pages: []}],
+            ['ocr.start', {languages: []}],
+            ['ocr.start', {languages: ['eng', 'rus']}],
+            ['bookmarks.add', {bookmark: {title: 'Ch 1', index: 0}}],
+            ['bookmarks.add', {bookmark: {title: 'Ch 1', parentPath: [0]}}],
+        ] as const) {
+            const response = await runAction(options, id, input as Record<string, unknown>);
+            expect(response?.result).toMatchObject({
+                isError: true,
+                structuredContent: {message: expect.stringContaining('did not match its advertised schema')},
+            });
+        }
+    });
 });
 
 describe('bookmark and destructive writes in YOLO mode', () => {
@@ -1693,7 +1797,10 @@ describe('bookmark and destructive writes in YOLO mode', () => {
         expect(childrenUpdated?.result).not.toHaveProperty('isError', true);
         expect(bookmarkItems.value[0]?.items.map((entry) => entry.title)).toEqual(['Updated Child']);
 
-        const deleted = await runAction(options, 'bookmarks.delete', {path: [0, 0]});
+        const deleted = await runAction(options, 'bookmarks.delete', {
+            path: [0, 0],
+            revision: bookmarksRevision,
+        });
         expect(deleted?.result).not.toHaveProperty('isError', true);
         expect(bookmarkItems.value[0]?.items).toEqual([]);
 

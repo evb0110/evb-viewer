@@ -48,27 +48,32 @@
                 v-if="showInitialSurfacePlaceholder"
                 :page-style="initialSurfacePlaceholderPageStyle"
             />
-            <PdfRegionSnipOverlay
-                :active="regionSnip.isActive.value"
-                :selection-rect="regionSnip.selectionRect.value"
-                :flash-rect="regionSnip.flashRect.value"
-                :badge-position="regionSnip.badgePosition.value"
-                :hint-label="t('toolbar.captureHint')"
-                :copied-label="t('toolbar.captureCopied')"
-                @pointer-start="regionSnip.onPointerStart"
-                @pointer-move="regionSnip.onPointerMove"
-                @pointer-end="regionSnip.onPointerEnd"
-                @cancel="regionSnip.cancelCapture"
-            />
-            <PdfCropOverlay
-                :active="cropSelection.isSelecting.value"
-                :selection-rect="cropSelection.selectionRect.value"
-                :hint-label="t('toolbar.cropHint')"
-                @pointer-start="cropSelection.onPointerStart"
-                @pointer-move="cropSelection.onPointerMove"
-                @pointer-end="cropSelection.onPointerEnd"
-                @cancel="cropSelection.cancelSelection"
-            />
+            <Teleport
+                :to="overlayTeleportTarget"
+                :disabled="!overlayTeleportTarget"
+            >
+                <PdfRegionSnipOverlay
+                    :active="regionSnip.isActive.value"
+                    :selection-rect="regionSnip.selectionRect.value"
+                    :flash-rect="regionSnip.flashRect.value"
+                    :badge-position="regionSnip.badgePosition.value"
+                    :hint-label="t('toolbar.captureHint')"
+                    :copied-label="t('toolbar.captureCopied')"
+                    @pointer-start="regionSnip.onPointerStart"
+                    @pointer-move="regionSnip.onPointerMove"
+                    @pointer-end="regionSnip.onPointerEnd"
+                    @cancel="regionSnip.cancelCapture"
+                />
+                <PdfCropOverlay
+                    :active="cropSelection.isSelecting.value"
+                    :selection-rect="cropSelection.selectionRect.value"
+                    :hint-label="t('toolbar.cropHint')"
+                    @pointer-start="cropSelection.onPointerStart"
+                    @pointer-move="cropSelection.onPointerMove"
+                    @pointer-end="cropSelection.onPointerEnd"
+                    @cancel="cropSelection.cancelSelection"
+                />
+            </Teleport>
             <PdfViewerPortalLayers
                 :viewer-container="viewerContainer"
                 :links-by-page="visibleLinksByPage"
@@ -108,6 +113,7 @@ import '@app/assets/css/vendor/pdfjs-viewer-sanitized.css';
 
 const props = defineProps<IPdfViewerProps>();
 const injectedChassisAuthority = injectDocumentViewerRuntime();
+const overlayTeleportTarget = computed(() => injectedChassisAuthority?.viewportElement.value?.parentElement ?? null);
 const chassisAuthority = injectedChassisAuthority ?? createDocumentViewerRuntime(ref('pdf'));
 const emitBase = defineEmits<IPdfViewerEmit>();
 const openErrorLatch = createDocumentOpenGenerationErrorLatch();

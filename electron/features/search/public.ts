@@ -2,7 +2,9 @@ export {pdfSearchDocument, prepareSearchMainBindings, resolveSearchablePdfPath, 
 export {
     ensureSearchIndex,
     getSearchIndexPath,
+    searchExistingIndex,
     searchIndexedDocument,
+    searchPdfPages,
     type ISearchIndexedDocument,
 } from '@electron/features/search/searchIndex';
 export {readPdfPageTexts, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';

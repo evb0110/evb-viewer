@@ -162,6 +162,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
     currentMetadata = (field) => (field === 'bookmarkItems' ? bookmarkItems.value : pageLabelRanges.value);
     metadataHistory = useWorkspaceMetadataHistory({
         bookmarkItems,
+        restoreBookmarks: bookmarkState.restoreBookmarks,
         bookmarksDirty,
         pageLabelRanges,
         restorePageLabelRanges: pageLabelState.restorePageLabelRanges,

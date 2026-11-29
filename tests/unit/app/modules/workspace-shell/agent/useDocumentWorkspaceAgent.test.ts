@@ -35,8 +35,6 @@ interface IAgentViewerPortFixture extends IWorkspacePdfViewerAgentPort {
 function createAgentViewerPort(overrides: Partial<IAgentViewerPortFixture> = {}): IAgentViewerPortFixture {
     const port = {
         getViewerContainer: () => null,
-        scrollToPage: vi.fn(),
-        ensurePageMetricsInRange: vi.fn(async () => true),
         moveAnnotationMarker: vi.fn(() => true),
         updateAnnotationComment: vi.fn(() => true),
         registerAnnotationHistoryCommand: vi.fn(),
@@ -1122,7 +1120,12 @@ describe('createDocumentWorkspaceAgent', () => {
             }),
         );
 
-        await expect(agent.runAgentAction('bookmarks.delete_batch', {paths: [[0], [0, 0], [2]]})).resolves.toMatchObject({
+        await expect(
+            agent.runAgentAction('bookmarks.delete_batch', {
+                paths: [[0], [0, 0], [2]],
+                revision: 0,
+            }),
+        ).resolves.toMatchObject({
             ok: true,
             actionId: 'bookmarks.delete_batch',
             bookmarks: [expect.objectContaining({title: 'Chapter 2'})],
@@ -2156,5 +2159,368 @@ describe('createDocumentWorkspaceAgent', () => {
             showConvertDialog: true,
         });
         expect(openConvertDialog).toHaveBeenCalledOnce();
+    });
+
+    it('advances bookmark revision on history restore so stale deletes cannot remove the wrong subtree', async () => {
+        const state = useBookmarkState({markDirty: vi.fn()});
+        state.handleBookmarksChange({
+            bookmarks: [createBookmark('A'), createBookmark('B')],
+            dirty: false,
+        });
+        state.handleBookmarksChange({
+            bookmarks: [createBookmark('X'), createBookmark('A'), createBookmark('B')],
+            dirty: true,
+        });
+        const staleRevision = state.getBookmarksRevision();
+        // Undo restores [A, B] through the owner setter and must advance the revision.
+        state.restoreBookmarks([createBookmark('A'), createBookmark('B')]);
+
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                bookmarkItems: state.bookmarkItems,
+                bookmarksDirty: state.bookmarksDirty,
+                getBookmarksRevision: state.getBookmarksRevision,
+                handleBookmarksChange: state.handleBookmarksChange,
+            }),
+        );
+
+        await expect(
+            agent.runAgentAction('bookmarks.delete', {
+                path: [0],
+                revision: staleRevision,
+            }),
+        ).rejects.toThrow(/revision/iu);
+        await expect(agent.runAgentAction('bookmarks.delete', {path: [0]})).rejects.toThrow(/requires input\.revision/iu);
+        await expect(agent.runAgentAction('bookmarks.delete_batch', {paths: [[0]]})).rejects.toThrow(/requires input\.revision/iu);
+        expect(state.bookmarkItems.value.map((entry) => entry.title)).toEqual(['A', 'B']);
+    });
+
+    it('resolves add_batch parent lists before splicing and preserves originalDestination by identity across moves', async () => {
+        const fitDest = {
+            kind: 'Fit' as const,
+            sourceTarget: 0,
+            coordinates: [] as Array<number | null>,
+        };
+        const fitBDest = {
+            kind: 'FitB' as const,
+            sourceTarget: 0,
+            coordinates: [] as Array<number | null>,
+        };
+        const bookmarkItems = ref<IPdfBookmarkEntry[]>([
+            {
+                ...createBookmark('Part 1', [createBookmark('Sec 1')]),
+                pageIndex: requirePageIndex(0),
+                originalDestination: fitDest,
+            },
+            {
+                ...createBookmark('Part 2'),
+                pageIndex: requirePageIndex(0),
+                originalDestination: fitBDest,
+            },
+        ]);
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                bookmarkItems,
+                handleBookmarksChange: ({bookmarks}) => {
+                    bookmarkItems.value = bookmarks;
+                },
+            }),
+        );
+
+        await agent.runAgentAction('bookmarks.add_batch', {
+            bookmarks: [
+                {
+                    title: 'Preface',
+                    parentPath: [],
+                    index: 0,
+                },
+                {
+                    title: 'Sec 2',
+                    parentPath: [0],
+                },
+            ],
+        });
+        expect(bookmarkItems.value.map((entry) => entry.title)).toEqual(['Preface', 'Part 1', 'Part 2']);
+        expect(bookmarkItems.value[1]?.items.map((entry) => entry.title)).toEqual(['Sec 1', 'Sec 2']);
+
+        // Reordering Part 2 before Part 1 on the same page keeps each bookmark's own destination.
+        await agent.runAgentAction('bookmarks.apply_plan', {
+            entries: [
+                {
+                    level: 1,
+                    title: 'Part 2',
+                    page: 1,
+                },
+                {
+                    level: 1,
+                    title: 'Part 1',
+                    page: 1,
+                },
+            ],
+        });
+        expect(bookmarkItems.value[0]?.originalDestination).toEqual(fitBDest);
+        expect(bookmarkItems.value[1]?.originalDestination).toEqual(fitDest);
+
+        // Ambiguous duplicate titles on the same page leave originalDestination unset instead of guessing.
+        bookmarkItems.value = [
+            {
+                ...createBookmark('Dup'),
+                pageIndex: requirePageIndex(0),
+                originalDestination: fitDest,
+            },
+            {
+                ...createBookmark('Dup'),
+                pageIndex: requirePageIndex(0),
+                originalDestination: fitBDest,
+            },
+        ];
+        await agent.runAgentAction('bookmarks.apply_plan', {
+            entries: [
+                {
+                    level: 1,
+                    title: 'Dup',
+                    page: 1,
+                },
+                {
+                    level: 1,
+                    title: 'Dup',
+                    page: 1,
+                },
+            ],
+        });
+        expect(bookmarkItems.value[0]?.originalDestination).toBeUndefined();
+        expect(bookmarkItems.value[1]?.originalDestination).toBeUndefined();
+    });
+
+    it('keeps error issues even when more than 50 warnings precede them in bookmark validation', async () => {
+        const entries = [
+            ...Array.from({length: 55}, () => ({
+                level: 1,
+                title: 'No target',
+            })),
+            {
+                level: 1,
+                title: 'Chapter',
+                page: 1,
+            },
+            {
+                level: 2,
+                title: 'Section A',
+                page: 1,
+            },
+            {
+                level: 2,
+                title: 'Section B',
+                page: 1,
+            },
+        ];
+        const agent = createDocumentWorkspaceAgent(createAgentOptions({totalPages: ref(3)}));
+        const preview = await agent.runAgentAction('bookmarks.preview_tree', {entries});
+        expect(preview.issues).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    severity: 'error',
+                    code: 'bookmark_children_share_parent_destination',
+                }),
+            ]),
+        );
+    });
+
+    it('awaits pending page-label load, applies updates after full labels, and computes exact large-document diffs', async () => {
+        const pageLabelRanges = ref<IPdfPageLabelRange[]>([
+            {
+                startPage: 1,
+                style: 'D',
+                prefix: '',
+                startNumber: 1,
+            },
+        ]);
+        let resolveLoad!: () => void;
+        const loadGate = new Promise<void>((resolve) => {
+            resolveLoad = resolve;
+        });
+        const whenPageLabelsSettled = vi.fn(async () => {
+            await loadGate;
+            pageLabelRanges.value = [
+                {
+                    startPage: 1,
+                    style: 'r',
+                    prefix: '',
+                    startNumber: 1,
+                },
+            ];
+        });
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                totalPages: ref(4),
+                pageLabelRanges,
+                whenPageLabelsSettled,
+                handlePageLabelRangesUpdate: (ranges) => {
+                    pageLabelRanges.value = ranges;
+                },
+            }),
+        );
+
+        const pendingEdit = agent.runAgentAction('page_labels.apply_range', {
+            startPage: 2,
+            endPage: 2,
+            style: null,
+            prefix: 'Plate',
+        });
+        resolveLoad();
+        await pendingEdit;
+        expect(whenPageLabelsSettled).toHaveBeenCalledOnce();
+        expect(pageLabelRanges.value[0]?.style).toBe('r');
+        expect(pageLabelRanges.value[1]).toMatchObject({
+            startPage: 2,
+            style: null,
+            prefix: 'Plate',
+        });
+
+        await agent.runAgentAction('page_labels.apply_plan', {
+            labels: ['a', 'b', 'c', 'd'],
+            updates: [
+                {
+                    page: 3,
+                    label: 'Plate 3',
+                },
+            ],
+        });
+        expect(pageLabelRanges.value).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    startPage: 3,
+                    prefix: 'Plate 3',
+                }),
+            ]),
+        );
+
+        await expect(
+            agent.runAgentAction(
+                'page_labels.apply_plan',
+                {
+                    segments: [
+                        {
+                            startPage: 4,
+                            endPage: 2,
+                        },
+                    ],
+                },
+                {dryRun: true},
+            ),
+        ).rejects.toThrow(/endPage/iu);
+
+        // Concurrent sparse page_labels.apply_plan calls must preserve both edits.
+        pageLabelRanges.value = [
+            {
+                startPage: 1,
+                style: 'D',
+                prefix: '',
+                startNumber: 1,
+            },
+        ];
+        await Promise.all([
+            agent.runAgentAction('page_labels.apply_plan', {
+                updates: [
+                    {
+                        page: 1,
+                        label: 'Cover',
+                    },
+                ],
+            }),
+            agent.runAgentAction('page_labels.apply_plan', {
+                updates: [
+                    {
+                        page: 2,
+                        label: 'Contents',
+                    },
+                ],
+            }),
+        ]);
+        expect(pageLabelRanges.value).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    startPage: 1,
+                    prefix: 'Cover',
+                }),
+                expect.objectContaining({
+                    startPage: 2,
+                    prefix: 'Contents',
+                }),
+            ]),
+        );
+
+        const largeAgent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                totalPages: ref(2000),
+                pageLabelRanges: ref([
+                    {
+                        startPage: 1,
+                        style: 'D',
+                        prefix: '',
+                        startNumber: 1,
+                    },
+                ]),
+            }),
+        );
+        const largePreview = await largeAgent.runAgentAction('page_labels.preview', {
+            ranges: [
+                {
+                    startPage: 1,
+                    style: 'D',
+                    prefix: '',
+                    startNumber: 1,
+                },
+                {
+                    startPage: 1500,
+                    style: null,
+                    prefix: 'Appendix',
+                    startNumber: 1,
+                },
+            ],
+        });
+        expect(largePreview.diff).toMatchObject({
+            changedPageCount: 501,
+            unchangedPageCount: 1499,
+            firstChangedPage: 1500,
+            lastChangedPage: 2000,
+        });
+    });
+
+    it('refuses note actions on non-note-eligible shape annotations and reports refused deletes and undo/redo', async () => {
+        const shapeComment = createAnnotationComment({
+            id: 'shape-1',
+            stableKey: 'ann:0:shape-1',
+            subtype: 'Square',
+            annotationKind: 'shape',
+            kindLabel: 'Rectangle',
+            text: 'Box text',
+            hasNote: false,
+        });
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                annotationComments: ref([shapeComment]),
+                canUndo: ref(true),
+                canRedo: ref(true),
+                handleDeleteAnnotationComment: vi.fn(async () => false),
+                handleUndo: vi.fn(async () => false),
+                handleRedo: vi.fn(async () => false),
+            }),
+        );
+
+        await expect(agent.runAgentAction('annotation.open_note', {stableKey: shapeComment.stableKey})).rejects.toThrow(
+            /does not support a separate note/iu,
+        );
+        await expect(
+            agent.runAgentAction('annotation.update_note', {
+                stableKey: shapeComment.stableKey,
+                text: 'Edited',
+            }),
+        ).rejects.toThrow(/does not support a separate note/iu);
+        await expect(agent.runAgentAction('annotation.delete', {stableKey: shapeComment.stableKey})).rejects.toThrow(
+            /could not be deleted/iu,
+        );
+        await expect(agent.runAgentAction('history.undo', {})).rejects.toThrow(/did not replay/iu);
+        await expect(agent.runAgentAction('history.redo', {})).rejects.toThrow(/did not replay/iu);
     });
 });

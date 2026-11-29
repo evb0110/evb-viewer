@@ -1,4 +1,5 @@
 import type {TDocumentRef} from '@contracts/documentRef';
+import type {TDocumentCommitReceipt} from '@contracts/documentRevision';
 import type {IDebugLogEntry} from '@contracts/electronApiCommon';
 import type {TOcrProgressPhase} from '@contracts/electronApiOcr';
 import {isAvailableOcrLanguageCode, type TOcrLanguageCode, type TOcrModelCode} from '@contracts/ocrLanguages';
@@ -249,7 +250,7 @@ interface IOcrPopupPresenterContext {
 export interface IOcrPopupPresenterOptions {
     context: IOcrPopupPresenterContext;
     /** Applies a finished run to the document. */
-    applyResult: (payload: IOcrPopupCompletePayload) => Promise<boolean>;
+    applyResult: (payload: IOcrPopupCompletePayload, onCommitted?: TDocumentCommitReceipt) => Promise<boolean>;
 }
 
 const OCR_COPY_LOGS_FEEDBACK_MS = 2500;
@@ -306,6 +307,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
     const activeOcrSourcePath = ref<TDocumentRef | null>(null);
     const activeOcrSourcePage = ref<number | null>(null);
     const pendingAppliedOcrRequestId = ref<string | null>(null);
+    let activeOcrCommitReceipt: TDocumentCommitReceipt | undefined;
+    let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
     const languageSearchQuery = ref('');
 
     const {start: startCopyLogsStateReset, stop: stopCopyLogsStateReset} = useTimeoutFn(
@@ -676,14 +679,43 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
 
         activeOcrSourcePath.value = workingCopyPath.value;
         activeOcrSourcePage.value = currentPage.value;
+        const commitReceipt = admission?.recordDocumentCommit;
+        activeOcrCommitReceipt = commitReceipt;
+        let capturedApplyPromise: Promise<boolean> | null = null;
+        const applyCapture = (promise: Promise<boolean>) => {
+            capturedApplyPromise = promise;
+        };
+        activeAgentApplyCapture = applyCapture;
         const cancelWithCommand = () => void cancelOcr();
         admission?.signal.addEventListener('abort', cancelWithCommand, {once: true});
+        let appliedSearchablePdf = false;
         try {
-            await runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
+            try {
+                await runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
+            } finally {
+                admission?.signal.removeEventListener('abort', cancelWithCommand);
+            }
+            await nextTick();
+            if (capturedApplyPromise !== null) {
+                const applied = await capturedApplyPromise;
+                await nextTick();
+                if (!applied) {
+                    return {
+                        ok: false,
+                        error: error.value ?? t('errors.ocr.createSearchablePdf'),
+                        ocr: createAgentOcrSnapshot(),
+                    };
+                }
+                appliedSearchablePdf = true;
+            }
         } finally {
-            admission?.signal.removeEventListener('abort', cancelWithCommand);
+            if (activeOcrCommitReceipt === commitReceipt) {
+                activeOcrCommitReceipt = undefined;
+            }
+            if (activeAgentApplyCapture === applyCapture) {
+                activeAgentApplyCapture = undefined;
+            }
         }
-        await nextTick();
 
         const agentSnapshot = createAgentOcrSnapshot();
         if (lastRunOutcome.value === 'no-pages-to-process') {
@@ -693,7 +725,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                 ocr: agentSnapshot,
             };
         }
-        if (hasResults.value) {
+        if (appliedSearchablePdf || hasResults.value) {
             return {
                 ok: true,
                 ...(error.value ? {warning: error.value} : {}),
@@ -854,42 +886,51 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             const sourcePageToRestore = activeOcrSourcePage.value ?? currentPage.value;
             if (searchablePdfResult && sourceWorkingCopyPath) {
                 pendingAppliedOcrRequestId.value = searchablePdfResult.requestId;
-                const applying = applyResult({
-                    ...searchablePdfResult,
-                    sourceWorkingCopyPath,
-                    sourcePageToRestore,
-                });
+                const commitReceipt = activeOcrCommitReceipt;
+                const applying = applyResult(
+                    {
+                        ...searchablePdfResult,
+                        sourceWorkingCopyPath,
+                        sourcePageToRestore,
+                    },
+                    ...(commitReceipt ? [commitReceipt] : []),
+                );
                 activeOcrSourcePath.value = null;
                 activeOcrSourcePage.value = null;
-                try {
-                    const applied = await applying;
-                    if (pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
-                        return;
-                    }
-                    if (applied) {
-                        showSuccessState.value = true;
-                        stopSuccessStateReset();
-                        startSuccessStateReset();
-                    } else {
+                const settledApply = (async () => {
+                    try {
+                        const applied = await applying;
+                        if (pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
+                            return applied;
+                        }
+                        if (applied) {
+                            showSuccessState.value = true;
+                            stopSuccessStateReset();
+                            startSuccessStateReset();
+                            return true;
+                        }
                         clearResults();
+                        return false;
+                    } catch (applyError) {
+                        BrowserLogger.error(
+                            'ocr',
+                            'Failed to apply the recognized PDF',
+                            {error: applyError},
+                            {code: 'RENDERER_OCR_RUN_FAILED'},
+                        );
+                        if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
+                            error.value = t('errors.ocr.createSearchablePdf');
+                            clearResults();
+                        }
+                        return false;
+                    } finally {
+                        if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
+                            pendingAppliedOcrRequestId.value = null;
+                        }
                     }
-                } catch (applyError) {
-                    if (pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
-                        return;
-                    }
-                    error.value = t('errors.ocr.createSearchablePdf');
-                    clearResults();
-                    BrowserLogger.error(
-                        'ocr',
-                        'Failed to apply the recognized PDF',
-                        {error: applyError},
-                        {code: 'RENDERER_OCR_RUN_FAILED'},
-                    );
-                } finally {
-                    if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
-                        pendingAppliedOcrRequestId.value = null;
-                    }
-                }
+                })();
+                activeAgentApplyCapture?.(settledApply);
+                await settledApply;
             }
         },
     );
