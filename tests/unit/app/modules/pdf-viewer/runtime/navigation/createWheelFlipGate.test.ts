@@ -1,806 +1,530 @@
 import {describe, expect, it} from 'vitest';
 import {createWheelFlipGate} from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
 
+interface IWheelSample {
+    readonly timeStamp: number;
+    readonly deltaY: number;
+    readonly deltaMode?: number | undefined;
+    readonly cancelable?: boolean | undefined;
+    readonly momentum?: boolean | undefined;
+}
+
+function countFlips(samples: readonly IWheelSample[]) {
+    const gate = createWheelFlipGate();
+    let flips = 0;
+    for (const sample of samples) {
+        const packet = {cancelable: true, ...sample};
+        if (!gate.shouldBlockFlip(packet)) {
+            gate.recordFlip(packet);
+            flips += 1;
+        }
+    }
+    return flips;
+}
+
 describe('createWheelFlipGate', () => {
-    it('blocks same-direction flips inside the cooldown window', () => {
+    it('blocks same-direction flips inside the initial hold window and flips after an idle gap', () => {
         const gate = createWheelFlipGate();
 
-        gate.recordFlip(1, {
-            timeStamp: 10,
-            deltaY: 120,
-        });
+        gate.recordFlip({timeStamp: 10, deltaY: 120});
 
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 40,
-                deltaY: 120,
-            }),
-        ).toBe(true);
+        expect(gate.shouldBlockFlip({timeStamp: 40, deltaY: 120})).toBe(true);
         // After a quiet gap (>= 200ms) a new gesture flips immediately.
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 240,
-                deltaY: 120,
-            }),
-        ).toBe(false);
+        expect(gate.shouldBlockFlip({timeStamp: 240, deltaY: 120})).toBe(false);
     });
 
     it('allows immediate flips after direction changes', () => {
         const gate = createWheelFlipGate();
 
-        gate.recordFlip(1, {
-            timeStamp: 10,
-            deltaY: 120,
-        });
-
-        expect(
-            gate.shouldBlockFlip(-1, {
-                timeStamp: 40,
-                deltaY: -40,
-            }),
-        ).toBe(false);
+        gate.recordFlip({timeStamp: 10, deltaY: 120});
+        expect(gate.shouldBlockFlip({timeStamp: 40, deltaY: -40})).toBe(false);
     });
 
     it('blocks decaying inertia tails of any length for both small and large smooth scrolls', () => {
         const gate = createWheelFlipGate();
 
-        // Small smooth scroll starting at deltaY=36 and decaying over 900ms.
-        gate.recordFlip(1, {
-            timeStamp: 10,
-            deltaY: 36,
-        });
+        gate.recordFlip({timeStamp: 10, deltaY: 36});
         for (let step = 1; step <= 30; step += 1) {
             const deltaY = Math.max(1, Math.round(36 * Math.exp(-0.12 * step)));
-            expect(
-                gate.shouldBlockFlip(1, {
-                    timeStamp: 10 + step * 30,
-                    deltaY,
-                }),
-            ).toBe(true);
+            expect(gate.shouldBlockFlip({timeStamp: 10 + step * 30, deltaY})).toBe(true);
         }
 
         // After a quiet pause (>= 200ms), the next scroll starts a new gesture and flips.
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 1_150,
-                deltaY: 36,
-            }),
-        ).toBe(false);
+        expect(gate.shouldBlockFlip({timeStamp: 1_150, deltaY: 36})).toBe(false);
     });
 
     it('tracks the peak delta of an ease-in smooth scroll so its decaying tail stays blocked', () => {
         const gate = createWheelFlipGate();
 
-        // Smooth scroll ramps up (8 -> 24 -> 52) then decays (34 -> 20 -> 10 -> 4).
-        gate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 8,
-        });
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 16,
-                deltaY: 24,
-            }),
-        ).toBe(true);
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 32,
-                deltaY: 52,
-            }),
-        ).toBe(true);
+        gate.recordFlip({timeStamp: 0, deltaY: 8});
+        expect(gate.shouldBlockFlip({timeStamp: 16, deltaY: 24})).toBe(true);
+        expect(gate.shouldBlockFlip({timeStamp: 32, deltaY: 52})).toBe(true);
         for (const [timeStamp, deltaY] of [
             [120, 34],
             [200, 20],
             [280, 12],
             [360, 6],
         ] as const) {
-            expect(
-                gate.shouldBlockFlip(1, {
-                    timeStamp,
-                    deltaY,
-                }),
-            ).toBe(true);
+            expect(gate.shouldBlockFlip({timeStamp, deltaY})).toBe(true);
         }
     });
 
-    it('blocks non-cancelable native inertia packets regardless of spacing', () => {
-        const gate = createWheelFlipGate();
+    it('blocks decaying non-cancelable tails while allowing steady non-cancelable notches and new cancelable sequences', () => {
+        const decayingGate = createWheelFlipGate();
+        decayingGate.recordFlip({timeStamp: 0, deltaY: 120, cancelable: true});
+        for (const [timeStamp, deltaY] of [
+            [40, 90],
+            [80, 60],
+            [160, 30],
+            [280, 15],
+            [400, 8],
+        ] as const) {
+            expect(decayingGate.shouldBlockFlip({timeStamp, deltaY, cancelable: false})).toBe(true);
+        }
+        // A new cancelable packet after a non-cancelable sequence starts a new gesture immediately.
+        expect(decayingGate.shouldBlockFlip({timeStamp: 440, deltaY: 120, cancelable: true})).toBe(false);
 
-        gate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 120,
-            cancelable: true,
-        });
-
+        // Steady non-cancelable wheel packets renew after the initial hold.
         expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 350,
-                deltaY: 120,
-                cancelable: false,
-            }),
-        ).toBe(true);
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 800,
-                deltaY: 120,
-                cancelable: false,
-            }),
-        ).toBe(true);
-        // A new cancelable packet after a non-cancelable sequence starts a new gesture.
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 850,
-                deltaY: 120,
-                cancelable: true,
-            }),
-        ).toBe(false);
+            countFlips(
+                Array.from({length: 12}, (_, index) => ({
+                    timeStamp: index * 40,
+                    deltaY: 120,
+                    cancelable: index === 0,
+                })),
+            ),
+        ).toBeGreaterThanOrEqual(5);
     });
 
     it('absorbs mid-gesture horizontal or diagonal jitter without resetting or falsely reversing the flip gate', () => {
         const gate = createWheelFlipGate();
 
-        gate.recordFlip(1, {
-            timeStamp: 10,
-            deltaY: 80,
-        });
-        // Diagonal jitter (even with a tiny opposing deltaY wobble) belongs to the active flip gesture.
-        expect(
-            gate.consumeGestureJitter({
-                timeStamp: 30,
-                deltaY: -1,
-            }),
-        ).toBe(true);
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 50,
-                deltaY: 20,
-            }),
-        ).toBe(true);
-
-        // Once the gesture goes quiet, jitter is no longer absorbed.
-        expect(
-            gate.consumeGestureJitter({
-                timeStamp: 300,
-                deltaY: 0,
-            }),
-        ).toBe(false);
+        gate.recordFlip({timeStamp: 10, deltaY: 80});
+        expect(gate.consumeGestureJitter({timeStamp: 30, deltaY: -1})).toBe(true);
+        expect(gate.shouldBlockFlip({timeStamp: 50, deltaY: 20})).toBe(true);
+        expect(gate.consumeGestureJitter({timeStamp: 300, deltaY: 0})).toBe(false);
     });
 
-    it('allows sustained full-strength cancelable notched-wheel spinning at a steady cadence', () => {
+    it('turns pages rapidly on sustained full-strength notched-wheel spinning after the initial hold', () => {
         const gate = createWheelFlipGate();
 
-        gate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 180,
-            cancelable: true,
-        });
+        gate.recordFlip({timeStamp: 0, deltaY: 180, cancelable: true});
         for (const timeStamp of [40, 80, 120, 160, 200, 240]) {
-            expect(
-                gate.shouldBlockFlip(1, {
-                    timeStamp,
-                    deltaY: 180,
-                    cancelable: true,
-                }),
-            ).toBe(true);
+            expect(gate.shouldBlockFlip({timeStamp, deltaY: 180, cancelable: true})).toBe(true);
         }
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 280,
-                deltaY: 180,
-                cancelable: true,
-            }),
-        ).toBe(false);
+        expect(gate.shouldBlockFlip({timeStamp: 280, deltaY: 180, cancelable: true})).toBe(false);
+
+        // Sustained 100px/40ms spinning over 2s turns at ~20+ pages/s instead of ~3.8 pages/s.
+        const sustainedFlips = countFlips(
+            Array.from({length: 50}, (_, index) => ({
+                timeStamp: index * 40,
+                deltaY: 100,
+            })),
+        );
+        expect(sustainedFlips).toBeGreaterThanOrEqual(40);
     });
 
-    it('keeps blocking a slowly decreasing same-direction tail even above the delta floor', () => {
-        const gate = createWheelFlipGate();
-
-        gate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 120,
-            cancelable: true,
-        });
-        for (const [timeStamp, deltaY] of [
-            [70, 116],
-            [140, 112],
-            [210, 108],
-            [280, 104],
-        ] as const) {
-            expect(
-                gate.shouldBlockFlip(1, {
-                    timeStamp,
-                    deltaY,
-                    cancelable: true,
-                }),
-            ).toBe(true);
-        }
-    });
-
-    it('keeps blocking a rounded decaying plateau below peak while allowing steady full-strength line-mode notches', () => {
+    it('keeps blocking a rounded decaying plateau below peak while allowing steady line-mode notches', () => {
         const decayingGate = createWheelFlipGate();
-        decayingGate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 120,
-            cancelable: true,
-        });
+        decayingGate.recordFlip({timeStamp: 0, deltaY: 120, cancelable: true});
         for (const [timeStamp, deltaY] of [
             [90, 112],
             [180, 100],
             [270, 100],
         ] as const) {
-            expect(
-                decayingGate.shouldBlockFlip(1, {
-                    timeStamp,
-                    deltaY,
-                    cancelable: true,
-                }),
-            ).toBe(true);
+            expect(decayingGate.shouldBlockFlip({timeStamp, deltaY, cancelable: true})).toBe(true);
         }
 
-        // Normalized 3-line wheel notches (3 * 16 = 48 px) renew cleanly at steady cadence.
+        // Normalized 3-line wheel notches (3 * 16 = 48 px, deltaMode: 1) renew cleanly at steady cadence.
         const lineModeGate = createWheelFlipGate();
-        lineModeGate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 48,
-            cancelable: true,
-        });
-        expect(
-            lineModeGate.shouldBlockFlip(1, {
-                timeStamp: 140,
-                deltaY: 48,
-                cancelable: true,
-            }),
-        ).toBe(true);
-        expect(
-            lineModeGate.shouldBlockFlip(1, {
-                timeStamp: 280,
-                deltaY: 48,
-                cancelable: true,
-            }),
-        ).toBe(false);
+        lineModeGate.recordFlip({timeStamp: 0, deltaY: 48, deltaMode: 1, cancelable: true});
+        expect(lineModeGate.shouldBlockFlip({timeStamp: 140, deltaY: 48, deltaMode: 1, cancelable: true})).toBe(true);
+        expect(lineModeGate.shouldBlockFlip({timeStamp: 280, deltaY: 48, deltaMode: 1, cancelable: true})).toBe(false);
     });
 
-    it('allows the next edge flip after interior page scrolling', () => {
+    it('allows the next active edge flip after interior page scrolling while still blocking momentum at the edge', () => {
         const gate = createWheelFlipGate();
 
-        gate.recordFlip(1, {
-            timeStamp: 10,
-            deltaY: 120,
-        });
-        gate.recordInteriorScroll({
-            timeStamp: 40,
-            deltaY: 30,
-        });
-
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 200,
-                deltaY: 30,
-            }),
-        ).toBe(false);
+        gate.recordFlip({timeStamp: 10, deltaY: 120});
+        gate.recordInteriorScroll({timeStamp: 40, deltaY: 30});
+        expect(gate.shouldBlockFlip({timeStamp: 60, deltaY: 30, momentum: true})).toBe(true);
+        expect(gate.shouldBlockFlip({timeStamp: 200, deltaY: 30, momentum: false})).toBe(false);
     });
 
     it('clears gate state on reset', () => {
         const gate = createWheelFlipGate();
 
-        gate.recordFlip(1, {
-            timeStamp: 10,
-            deltaY: 120,
-        });
+        gate.recordFlip({timeStamp: 10, deltaY: 120});
         gate.reset();
-
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 40,
-                deltaY: 120,
-            }),
-        ).toBe(false);
+        expect(gate.shouldBlockFlip({timeStamp: 40, deltaY: 120})).toBe(false);
     });
 
-    it('keeps blocking strictly decreasing and rounded decaying tails above 90% of peak over 280ms', () => {
-        for (const samples of [
-            [
-                [56, 118],
-                [112, 116],
-                [168, 114],
-                [224, 112],
-                [280, 110],
-            ],
-            [
-                [56, 118],
-                [112, 116],
-                [168, 114],
-                [224, 112],
-                [280, 112],
-            ],
-        ] as const) {
-            const gate = createWheelFlipGate();
-            gate.recordFlip(1, {
-                timeStamp: 0,
-                deltaY: 120,
-                cancelable: true,
-            });
-            for (const [timeStamp, deltaY] of samples) {
-                expect(
-                    gate.shouldBlockFlip(1, {
-                        timeStamp,
-                        deltaY,
-                        cancelable: true,
-                    }),
-                ).toBe(true);
-            }
-        }
-    });
-
-    it('keeps a cancelable tail fenced across a >200ms gap while the host wheel sequence remains open', () => {
-        let hostSequenceOpen = true;
-        const gate = createWheelFlipGate({isWheelSequenceOpen: () => hostSequenceOpen});
-
-        gate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 120,
-            cancelable: true,
-        });
-        // 250ms delivery gap exceeds the 200ms timing fallback, but the host
-        // sequence has not ended yet so this decaying tail must stay blocked.
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 250,
-                deltaY: 80,
-                cancelable: true,
-            }),
-        ).toBe(true);
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 500,
-                deltaY: 40,
-                cancelable: true,
-            }),
-        ).toBe(true);
-
-        // Once the host closes the sequence, a new gesture flips after the gap.
-        hostSequenceOpen = false;
-        expect(
-            gate.shouldBlockFlip(1, {
-                timeStamp: 750,
-                deltaY: 120,
-                cancelable: true,
-            }),
-        ).toBe(false);
-    });
-
-    it('allows repeated 1-line, 2-line, and small page-mode notches below 40px after cooldown', () => {
-        // Sixteen 1-line packets (16 px) spaced 100ms apart should keep turning pages.
-        const oneLineGate = createWheelFlipGate();
-        let oneLineFlips = 0;
-        for (let index = 0; index < 16; index += 1) {
-            const packet = {
+    it('allows repeated 1-line, 2-line, and small page-mode notches rapidly after the hold while blocking decaying line tails', () => {
+        const oneLineFlips = countFlips(
+            Array.from({length: 16}, (_, index) => ({
                 timeStamp: index * 100,
                 deltaY: 16,
                 deltaMode: 1,
-                cancelable: true,
-            };
-            if (!oneLineGate.shouldBlockFlip(1, packet)) {
-                oneLineGate.recordFlip(1, packet);
-                oneLineFlips += 1;
-            }
-        }
-        expect(oneLineFlips).toBeGreaterThanOrEqual(5);
+            })),
+        );
+        expect(oneLineFlips).toBeGreaterThanOrEqual(12);
 
-        // Repeated 2-line packets (32 px) spaced 100ms apart also renew cleanly.
-        const twoLineGate = createWheelFlipGate();
-        let twoLineFlips = 0;
-        for (let index = 0; index < 10; index += 1) {
-            const packet = {
+        const twoLineFlips = countFlips(
+            Array.from({length: 10}, (_, index) => ({
                 timeStamp: index * 100,
                 deltaY: 32,
                 deltaMode: 1,
-                cancelable: true,
-            };
-            if (!twoLineGate.shouldBlockFlip(1, packet)) {
-                twoLineGate.recordFlip(1, packet);
-                twoLineFlips += 1;
-            }
-        }
-        expect(twoLineFlips).toBeGreaterThanOrEqual(3);
+            })),
+        );
+        expect(twoLineFlips).toBeGreaterThanOrEqual(7);
 
-        // Repeated page-mode notches (even in a tiny viewport < 40px) also renew.
         const pageModeGate = createWheelFlipGate();
-        pageModeGate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 24,
-            deltaMode: 2,
-            cancelable: true,
-        });
-        expect(
-            pageModeGate.shouldBlockFlip(1, {
-                timeStamp: 140,
-                deltaY: 24,
-                deltaMode: 2,
-                cancelable: true,
-            }),
-        ).toBe(true);
-        expect(
-            pageModeGate.shouldBlockFlip(1, {
-                timeStamp: 280,
-                deltaY: 24,
-                deltaMode: 2,
-                cancelable: true,
-            }),
-        ).toBe(false);
+        pageModeGate.recordFlip({timeStamp: 0, deltaY: 24, deltaMode: 2, cancelable: true});
+        expect(pageModeGate.shouldBlockFlip({timeStamp: 140, deltaY: 24, deltaMode: 2, cancelable: true})).toBe(true);
+        expect(pageModeGate.shouldBlockFlip({timeStamp: 280, deltaY: 24, deltaMode: 2, cancelable: true})).toBe(false);
 
-        // A decaying line-mode sequence stays blocked.
         const decayingLineGate = createWheelFlipGate();
-        decayingLineGate.recordFlip(1, {
-            timeStamp: 0,
-            deltaY: 48,
-            deltaMode: 1,
-            cancelable: true,
-        });
-        expect(
-            decayingLineGate.shouldBlockFlip(1, {
-                timeStamp: 140,
-                deltaY: 32,
-                deltaMode: 1,
-                cancelable: true,
-            }),
-        ).toBe(true);
-        expect(
-            decayingLineGate.shouldBlockFlip(1, {
-                timeStamp: 280,
-                deltaY: 16,
-                deltaMode: 1,
-                cancelable: true,
-            }),
-        ).toBe(true);
+        decayingLineGate.recordFlip({timeStamp: 0, deltaY: 48, deltaMode: 1, cancelable: true});
+        expect(decayingLineGate.shouldBlockFlip({timeStamp: 140, deltaY: 32, deltaMode: 1, cancelable: true})).toBe(true);
+        expect(decayingLineGate.shouldBlockFlip({timeStamp: 280, deltaY: 16, deltaMode: 1, cancelable: true})).toBe(true);
     });
 
-    it('renews rapid follow-up flicks after proven decay even when weaker than the first flick or gentle', () => {
-        function countFlips(samples: ReadonlyArray<readonly [timeStamp: number, deltaY: number, deltaMode?: number]>) {
-            const gate = createWheelFlipGate();
-            let flips = 0;
-            for (const [timeStamp, deltaY, deltaMode] of samples) {
-                const packet = {timeStamp, deltaY, deltaMode, cancelable: true};
-                if (!gate.shouldBlockFlip(1, packet)) {
-                    gate.recordFlip(1, packet);
-                    flips += 1;
+    it('blocks native momentum tails completely and turns immediately on post-momentum active contact', () => {
+        // Flagged momentum from idle produces zero flips.
+        expect(
+            countFlips([
+                {timeStamp: 0, deltaY: 80, momentum: true},
+                {timeStamp: 16, deltaY: 60, momentum: true},
+                {timeStamp: 32, deltaY: 40, momentum: true},
+            ]),
+        ).toBe(0);
+
+        // Single flick with a long flagged momentum tail -> exactly 1 flip.
+        expect(
+            countFlips([
+                {timeStamp: 0, deltaY: 20, momentum: false},
+                {timeStamp: 16, deltaY: 45, momentum: false},
+                {timeStamp: 32, deltaY: 60, momentum: false},
+                {timeStamp: 48, deltaY: 40, momentum: false},
+                ...Array.from({length: 60}, (_, index) => ({
+                    timeStamp: 64 + index * 16,
+                    deltaY: Math.max(2, Math.round(50 * Math.exp(-index / 15))),
+                    momentum: true,
+                })),
+            ]),
+        ).toBe(1);
+
+        // Rapid flagged re-flicks every 120ms, 200ms, and 300ms each flip once immediately.
+        for (const spacingMs of [120, 200, 300]) {
+            const samples: IWheelSample[] = [];
+            for (let flick = 0; flick < 6; flick += 1) {
+                const t0 = flick * spacingMs;
+                samples.push({timeStamp: t0, deltaY: 30, momentum: false});
+                samples.push({timeStamp: t0 + 16, deltaY: 40, momentum: false});
+                samples.push({timeStamp: t0 + 32, deltaY: 24, momentum: false});
+                for (let tail = 48; tail < spacingMs; tail += 16) {
+                    samples.push({timeStamp: t0 + tail, deltaY: 12, momentum: true});
                 }
             }
-            return flips;
+            expect(countFlips(samples)).toBe(6);
         }
 
-        // Second weaker flick during first flick's decaying tail -> exactly 2 flips.
-        expect(
-            countFlips([
-                [0, 140],
-                [32, 100],
-                [64, 65],
-                [96, 40],
-                [128, 22],
-                [160, 10],
-                [192, 22],
-                [208, 42],
-                [224, 56],
-                [256, 36],
-                [288, 20],
-                [320, 8],
-            ]),
-        ).toBe(2);
-
-        // Four rapid flicks each starting during the prior tail, including gentle 30px-peak flicks -> exactly 4 flips.
-        expect(
-            countFlips([
-                // Flick 1 (peak 140)
-                [0, 140],
-                [60, 60],
-                [120, 24],
-                [170, 8],
-                // Flick 2 (peak 56)
-                [190, 20],
-                [206, 40],
-                [222, 56],
-                [280, 26],
-                [340, 10],
-                [380, 6],
-                // Flick 3 (gentle peak 30)
-                [400, 14],
-                [416, 24],
-                [432, 30],
-                [490, 14],
-                [560, 5],
-                // Flick 4 (gentle peak 28)
-                [600, 12],
-                [616, 20],
-                [632, 28],
-                [690, 12],
-                [760, 4],
-            ]),
-        ).toBe(4);
-
-        // Stronger second flick starting after proven decay -> exactly 2 flips.
-        expect(
-            countFlips([
-                [0, 30],
-                [60, 18],
-                [120, 12],
-                [160, 10],
-                [190, 40],
-                [206, 55],
-                [260, 32],
-                [320, 12],
-            ]),
-        ).toBe(2);
-
-        // Deliberate 30px follow-up after decaying to 16px valley -> exactly 2 flips.
-        expect(
-            countFlips([
-                [0, 140],
-                [16, 110],
-                [48, 80],
-                [96, 45],
-                [160, 24],
-                [192, 16],
-                [208, 21],
-                [224, 26],
-                [240, 30],
-                [256, 22],
-                [272, 14],
-            ]),
-        ).toBe(2);
-
-        // Sharp 8 -> 30 -> 24 follow-up flick at both 16ms and 50ms cadence -> exactly 2 flips.
-        expect(
-            countFlips([
-                [0, 140],
-                [32, 90],
-                [64, 50],
-                [112, 24],
-                [160, 12],
-                [192, 8],
-                [208, 30],
-                [224, 24],
-                [240, 16],
-                [256, 10],
-            ]),
-        ).toBe(2);
-        expect(countFlips([140, 90, 50, 24, 12, 8, 30, 24, 16, 10].map((deltaY, index) => [index * 50, deltaY] as const))).toBe(2);
-
-        // 120Hz trackpad gentle follow-up (10 -> 14 -> 12 at 8ms cadence) -> exactly 2 flips.
-        expect(
-            countFlips([
-                [0, 60],
-                [8, 45],
-                [16, 32],
-                [24, 22],
-                [32, 16],
-                [48, 9],
-                [64, 6],
-                [96, 4],
-                [144, 3],
-                [176, 3],
-                [184, 10],
-                [192, 14],
-                [200, 12],
-                [208, 8],
-            ]),
-        ).toBe(2);
+        // Zero-delta packets after momentum (such as Mac Mouse Fix MayBegin/Cancelled)
+        // must not break coasting or start a spurious gesture.
+        const gate = createWheelFlipGate();
+        const first = {timeStamp: 0, deltaY: 30, momentum: false};
+        expect(gate.shouldBlockFlip(first)).toBe(false);
+        gate.recordFlip(first);
+        expect(gate.shouldBlockFlip({timeStamp: 32, deltaY: 16, momentum: true})).toBe(true);
+        expect(gate.consumeGestureJitter({timeStamp: 64, deltaY: 0, momentum: false})).toBe(true);
+        expect(gate.shouldBlockFlip({timeStamp: 96, deltaY: 10, momentum: true})).toBe(true);
+        // Active moving packet after the zero-delta packet still starts a new gesture and flips.
+        expect(gate.shouldBlockFlip({timeStamp: 120, deltaY: 25, momentum: false})).toBe(false);
     });
 
-    it('keeps ramps with dips, long ramps, coalesced tail bumps, rate steps, and drags bounded to one flip', () => {
-        function countFlips(samples: ReadonlyArray<readonly [timeStamp: number, deltaY: number, deltaMode?: number]>) {
-            const gate = createWheelFlipGate();
-            let flips = 0;
-            for (const [timeStamp, deltaY, deltaMode] of samples) {
-                const packet = {timeStamp, deltaY, deltaMode, cancelable: true};
-                if (!gate.shouldBlockFlip(1, packet)) {
-                    gate.recordFlip(1, packet);
-                    flips += 1;
+    it('turns rapidly on Mac Mouse Fix-shaped notches/strokes, fluctuating macOS wheel spins, and 60Hz/120Hz constant drags', () => {
+        // Single Mac Mouse Fix-shaped notch: 220ms active base curve + flagged momentum tail -> 1 flip.
+        const singleMmfNotch: IWheelSample[] = [
+            ...Array.from({length: 13}, (_, index) => ({
+                timeStamp: index * 16,
+                deltaY: Math.max(4, Math.round(18 * (1 - index / 14))),
+                momentum: false,
+            })),
+            ...Array.from({length: 12}, (_, index) => ({
+                timeStamp: 208 + index * 16,
+                deltaY: Math.max(1, Math.round(6 * Math.exp(-index / 4))),
+                momentum: true,
+            })),
+        ];
+        expect(countFlips(singleMmfNotch)).toBe(1);
+
+        // Slow Mac Mouse Fix notches 250ms and 400ms apart (momentum tail bridges 200ms idle gap) -> 1 flip per notch.
+        for (const periodMs of [250, 400]) {
+            const samples: IWheelSample[] = [];
+            for (let notch = 0; notch < 6; notch += 1) {
+                const t0 = notch * periodMs;
+                for (let step = 0; step < 8; step += 1) {
+                    samples.push({timeStamp: t0 + step * 16, deltaY: 12, momentum: false});
+                }
+                for (let t = 128; t < periodMs; t += 16) {
+                    samples.push({timeStamp: t0 + t, deltaY: 4, momentum: true});
                 }
             }
-            return flips;
+            expect(countFlips(samples)).toBe(6);
         }
+
+        // Fluctuating macOS-accelerated wheel spin (120, 80, 90, 75, 110, 85 @ 16ms over 1s).
+        const pattern = [120, 80, 90, 75, 110, 85];
+        const fluctuatingFlips = countFlips(
+            Array.from({length: 62}, (_, index) => ({
+                timeStamp: index * 16,
+                deltaY: pattern[index % pattern.length]!,
+                momentum: false,
+            })),
+        );
+        expect(fluctuatingFlips).toBeGreaterThanOrEqual(15);
+
+        // Equal-speed 60Hz and 120Hz constant drags both turn fast (120Hz is no longer blocked below 40px/packet)
+        // and stay closely matched in throughput.
+        const drag60HzMedium = countFlips(
+            Array.from({length: 62}, (_, index) => ({
+                timeStamp: index * 16,
+                deltaY: 24,
+                momentum: false,
+            })),
+        );
+        const drag120HzMedium = countFlips(
+            Array.from({length: 124}, (_, index) => ({
+                timeStamp: index * 8,
+                deltaY: 12,
+                momentum: false,
+            })),
+        );
+        expect(drag60HzMedium).toBeGreaterThanOrEqual(9);
+        expect(Math.abs(drag60HzMedium - drag120HzMedium)).toBeLessThanOrEqual(1);
+
+        const drag120HzFast = countFlips(
+            Array.from({length: 124}, (_, index) => ({
+                timeStamp: index * 8,
+                deltaY: 20,
+                momentum: false,
+            })),
+        );
+        expect(drag120HzFast).toBeGreaterThanOrEqual(16);
+
+        // Steady ~30px drag every 30ms over 600ms (1 px/ms active constant scroll) turns multiple pages.
+        const steadyDragFlips = countFlips(
+            Array.from({length: 20}, (_, index) => ({
+                timeStamp: index * 30,
+                deltaY: 28 + (index % 4),
+                momentum: false,
+            })),
+        );
+        expect(steadyDragFlips).toBeGreaterThanOrEqual(3);
+    });
+
+    it('keeps ramps with dips, long ramps, coalesced tail bumps, rate steps, and slow micro-creep bounded to one flip', () => {
+        const tupleSamples = (tuples: ReadonlyArray<readonly [timeStamp: number, deltaY: number, deltaMode?: number]>) =>
+            tuples.map(([timeStamp, deltaY, deltaMode]) => ({timeStamp, deltaY, deltaMode}));
 
         // Finger ramp with a mid-ramp dip followed by decay -> 1 flip.
         expect(
-            countFlips([
-                [0, 6],
-                [16, 14],
-                [32, 11],
-                [48, 22],
-                [64, 30],
-                [96, 24],
-                [140, 16],
-                [200, 10],
-                [260, 5],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 6],
+                    [16, 14],
+                    [32, 11],
+                    [48, 22],
+                    [64, 30],
+                    [96, 24],
+                    [140, 16],
+                    [200, 10],
+                    [260, 5],
+                ]),
+            ),
         ).toBe(1);
 
-        // Long ramp with a single deep dip near cooldown -> 1 flip.
+        // Long ramp with a single deep dip near hold -> 1 flip.
         expect(
-            countFlips([
-                [0, 6],
-                [40, 20],
-                [104, 40],
-                [168, 18],
-                [184, 25],
-                [200, 34],
-                [216, 42],
-                [232, 35],
-                [264, 19],
-                [300, 8],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 6],
+                    [40, 20],
+                    [104, 40],
+                    [168, 18],
+                    [184, 25],
+                    [200, 34],
+                    [216, 42],
+                    [232, 35],
+                    [264, 19],
+                    [300, 8],
+                ]),
+            ),
         ).toBe(1);
 
-        // Monotone ramp longer than cooldown (160ms) -> 1 flip.
+        // Monotone ramp longer than 160ms then decays -> 1 flip.
         expect(
-            countFlips([
-                [0, 6],
-                [32, 12],
-                [64, 18],
-                [96, 24],
-                [128, 30],
-                [160, 36],
-                [192, 39],
-                [224, 24],
-                [280, 10],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 6],
+                    [32, 12],
+                    [64, 18],
+                    [96, 24],
+                    [128, 30],
+                    [160, 36],
+                    [192, 39],
+                    [224, 24],
+                    [280, 10],
+                ]),
+            ),
         ).toBe(1);
 
         // Long plateau ramp with a mid-ramp dip to 19 -> 1 flip.
         expect(
             countFlips(
-                [6, 14, 23, 29, 36, 40, 41, 41, 41, 40, 32, 19, 26, 30, 35, 37, 31, 24, 17, 9].map(
-                    (deltaY, index) => [index * 16, deltaY] as const,
-                ),
+                [6, 14, 23, 29, 36, 40, 41, 41, 41, 40, 32, 19, 26, 30, 35, 37, 31, 24, 17, 9].map((deltaY, index) => ({
+                    timeStamp: index * 16,
+                    deltaY,
+                })),
             ),
         ).toBe(1);
 
-        // Decaying late coalesced tail (60 -> 16/16ms -> 90/96ms -> 14/16ms -> 52/64ms) -> 1 flip.
+        // Decaying late coalesced tail -> 1 flip.
         expect(
-            countFlips([
-                [0, 60],
-                [16, 45],
-                [32, 32],
-                [48, 22],
-                [64, 18],
-                [80, 17],
-                [96, 16],
-                [192, 90],
-                [208, 14],
-                [272, 52],
-                [288, 12],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 60],
+                    [16, 45],
+                    [32, 32],
+                    [48, 22],
+                    [64, 18],
+                    [80, 17],
+                    [96, 16],
+                    [192, 90],
+                    [208, 14],
+                    [272, 52],
+                    [288, 12],
+                ]),
+            ),
         ).toBe(1);
 
-        // Decaying tail delivered in coalesced 1, 2, then 4-sample batches (16, 30, 54) -> 1 flip.
+        // Decaying tail delivered in coalesced 1, 2, then 4-sample batches -> 1 flip.
         expect(
-            countFlips([
-                [0, 140],
-                [16, 100],
-                [32, 70],
-                [48, 48],
-                [64, 34],
-                [80, 24],
-                [96, 19],
-                [112, 17],
-                [128, 16],
-                [144, 16],
-                [160, 16],
-                [176, 16],
-                [192, 16],
-                [224, 30],
-                [288, 54],
-                [304, 12],
-            ]),
-        ).toBe(1);
-
-        // Single late packet before coalesced 2- and 4-sample batches still stays bounded to 1 flip.
-        expect(
-            countFlips([
-                [0, 140],
-                [16, 100],
-                [32, 70],
-                [48, 48],
-                [64, 34],
-                [80, 24],
-                [96, 19],
-                [112, 17],
-                [128, 16],
-                [144, 16],
-                [160, 16],
-                [192, 16],
-                [224, 30],
-                [288, 54],
-                [304, 12],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 140],
+                    [16, 100],
+                    [32, 70],
+                    [48, 48],
+                    [64, 34],
+                    [80, 24],
+                    [96, 19],
+                    [112, 17],
+                    [128, 16],
+                    [144, 16],
+                    [160, 16],
+                    [176, 16],
+                    [192, 16],
+                    [224, 30],
+                    [288, 54],
+                    [304, 12],
+                ]),
+            ),
         ).toBe(1);
 
         // Two long 192ms coalesced tail batches (96px then 92px) use actual elapsed time -> 1 flip.
         expect(
-            countFlips([
-                [0, 140],
-                [16, 100],
-                [32, 70],
-                [48, 48],
-                [64, 34],
-                [80, 24],
-                [96, 19],
-                [112, 17],
-                [128, 16],
-                [144, 13],
-                [160, 10],
-                [176, 8],
-                [192, 8],
-                [384, 96],
-                [576, 92],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 140],
+                    [16, 100],
+                    [32, 70],
+                    [48, 48],
+                    [64, 34],
+                    [80, 24],
+                    [96, 19],
+                    [112, 17],
+                    [128, 16],
+                    [144, 13],
+                    [160, 10],
+                    [176, 8],
+                    [192, 8],
+                    [384, 96],
+                    [576, 92],
+                ]),
+            ),
         ).toBe(1);
 
         // Decaying tail with one coalesced pair -> 1 flip.
         expect(
-            countFlips([
-                [0, 140],
-                [60, 80],
-                [120, 40],
-                [180, 20],
-                [196, 38],
-                [212, 18],
-                [228, 14],
-                [244, 10],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 140],
+                    [60, 80],
+                    [120, 40],
+                    [180, 20],
+                    [196, 38],
+                    [212, 18],
+                    [228, 14],
+                    [244, 10],
+                ]),
+            ),
         ).toBe(1);
 
         // Decaying tail where event rate halves (16ms -> 32ms, 2x step then decays) -> 1 flip.
         expect(
-            countFlips([
-                [0, 140],
-                [16, 110],
-                [32, 80],
-                [48, 55],
-                [64, 38],
-                [80, 26],
-                [96, 20],
-                [112, 18],
-                [128, 17],
-                [144, 16],
-                [160, 15],
-                [176, 14],
-                [208, 26],
-                [240, 24],
-                [272, 22],
-                [304, 20],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 140],
+                    [16, 110],
+                    [32, 80],
+                    [48, 55],
+                    [64, 38],
+                    [80, 26],
+                    [96, 20],
+                    [112, 18],
+                    [128, 17],
+                    [144, 16],
+                    [160, 15],
+                    [176, 14],
+                    [208, 26],
+                    [240, 24],
+                    [272, 22],
+                    [304, 20],
+                ]),
+            ),
         ).toBe(1);
 
         // Single dropped-frame stutter during flat low tail -> 1 flip.
         expect(
-            countFlips([
-                [0, 140],
-                [16, 90],
-                [32, 50],
-                [48, 24],
-                [64, 16],
-                [160, 16],
-                [192, 15],
-                [208, 16],
-                [224, 16],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 140],
+                    [16, 90],
+                    [32, 50],
+                    [48, 24],
+                    [64, 16],
+                    [160, 16],
+                    [192, 15],
+                    [208, 16],
+                    [224, 16],
+                ]),
+            ),
         ).toBe(1);
 
-        // Slow 1-3px drag over 800ms -> 1 flip.
-        expect(countFlips(Array.from({length: 25}, (_, index) => [index * 32, (index % 3) + 1] as const))).toBe(1);
-
-        // Steady ~30px drag over 600ms -> 1 flip.
-        expect(countFlips(Array.from({length: 20}, (_, index) => [index * 30, 28 + (index % 4)] as const))).toBe(1);
+        // Slow 1-3px micro-creep over 800ms -> 1 flip.
+        expect(countFlips(Array.from({length: 25}, (_, index) => ({timeStamp: index * 32, deltaY: (index % 3) + 1})))).toBe(1);
 
         // Decaying discrete line-mode tail with a single bump -> 1 flip.
         expect(
-            countFlips([
-                [0, 48, 1],
-                [100, 16, 1],
-                [200, 32, 1],
-                [300, 16, 1],
-            ]),
+            countFlips(
+                tupleSamples([
+                    [0, 48, 1],
+                    [100, 16, 1],
+                    [200, 32, 1],
+                    [300, 16, 1],
+                ]),
+            ),
         ).toBe(1);
     });
 });

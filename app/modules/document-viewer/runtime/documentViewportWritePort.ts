@@ -48,8 +48,6 @@ export interface IDocumentViewportWritePort {
     isCommandResidueLive(): boolean;
     /** The host reports that the browser began or ended a wheel scroll sequence. */
     observeWheelScrollSequence(boundary: 'begin' | 'end'): void;
-    /** Whether the host currently reports an open wheel scroll sequence on this viewport. */
-    isWheelSequenceOpen?(): boolean;
     /** True while residue must not scroll the viewport. */
     readonly userScrollSuppressed: Readonly<Ref<boolean>>;
     /**
@@ -119,16 +117,6 @@ const SCROLL_RESTORE_SETTLE_FLOOR_MS = 120;
 
 /** How long an open host sequence may go without any wheel activity before it is presumed lost. */
 const HOST_SEQUENCE_STALL_MS = 2000;
-
-const observedWheelPacketSequenceReaders = new WeakMap<object, () => boolean>();
-
-/**
- * Reports whether the host wheel scroll sequence associated with a packet
- * already observed by a viewport write port is still open.
- */
-export function isObservedWheelPacketSequenceOpen(packet: object): boolean {
-    return observedWheelPacketSequenceReaders.get(packet)?.() ?? false;
-}
 
 export function createDocumentViewportWritePort(options: IDocumentViewportWritePortOptions = {}): IDocumentViewportWritePort {
     const readSource = options.readSource ?? (() => null);
@@ -231,16 +219,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             (currentSequenceHasNonCancelable &&
                 sequenceId === wheelGestures.getSequenceId() &&
                 unclaimedSequenceStarts.some((start) => start.sequenceId === sequenceId))
-        );
-    }
-
-    function isHostWheelSequenceOpen() {
-        if (retired) {
-            return false;
-        }
-        const currentSequenceId = wheelGestures.getSequenceId();
-        return (
-            currentSequenceId > 0 && isSequenceOpen(currentSequenceId) && performance.now() - lastWheelActivityAtMs < HOST_SEQUENCE_STALL_MS
         );
     }
 
@@ -497,7 +475,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
                 // Nothing left to protect, and nothing to scroll by hand.
                 return 'user-input';
             }
-            observedWheelPacketSequenceReaders.set(packet, isHostWheelSequenceOpen);
             const nativeScrollUnavailable = userScrollSuppressed.value || scrollRestoreSettling;
             const previousGestureId = wheelGestures.getGestureId();
             const {gestureId, sequenceId, startsSequence, joinedByTiming} = wheelGestures.observe(packet);
@@ -573,7 +550,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             restoreUserScroll();
         },
         isCommandResidueLive,
-        isWheelSequenceOpen: isHostWheelSequenceOpen,
         userScrollSuppressed: readonly(userScrollSuppressed),
         retire() {
             retired = true;

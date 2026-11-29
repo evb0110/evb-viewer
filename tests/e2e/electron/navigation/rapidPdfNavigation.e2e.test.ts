@@ -1724,7 +1724,12 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
         // The toolbar click left the pointer on the toolbar; a person scrolls
         // with it back over the document.
         await session.page.mouse.move(viewportPoint.x, viewportPoint.y);
+        const fastBurstStart = Date.now();
+        let fastPostHoldPackets = 0;
         for (let packet = 0; packet < 24; packet += 1) {
+            if (Date.now() - fastBurstStart >= 250) {
+                fastPostHoldPackets += 1;
+            }
             await session.page.mouse.wheel({deltaY: 180});
             await delay(40);
         }
@@ -1799,7 +1804,7 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
         expectPagedStateConverged(reverseFinalState);
         expect(firstRecoveryCanvasReady).toBe(true);
         expectPagedStateConverged(firstRecoveryState);
-        expect(fastPage).toBeGreaterThanOrEqual(4);
+        expect(fastPage - 1).toBeGreaterThanOrEqual(Math.max(10, Math.ceil(0.6 * fastPostHoldPackets)));
         expect(fastCanvasReady).toBe(true);
         expectPagedStateConverged(fastState);
         expect(samePageRecoveryCanvasReady).toBe(true);
@@ -1896,41 +1901,46 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
         await waitForViewportQuiet(session.page, 250);
         expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(2);
 
-        // Four rapid flicks each starting during the prior decaying tail -> assert page after EACH flick (2, 3, 4, 5).
+        // Four rapid flagged flicks (active contact separated by native momentum tails) -> page 2, 3, 4, 5.
         await jumpToPageAndWaitForCanvas(session, 1);
         await waitForToolbarCurrentPage(session, 1);
         await waitForViewportQuiet(session.page, 250);
-        const firstFlick = await startTrustedWheelFling(session.page, {
-            x: viewportPoint.x,
-            y: viewportPoint.y,
-            initialDeltaY: 140,
-            finalDeltaY: 8,
-            durationMs: 220,
-            intervalMs: 16,
-        });
-        await firstFlick.finished;
-        expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(2);
-        const followUpPeaks = [
-            {expectedPage: 3, peak: 60},
-            {expectedPage: 4, peak: 48},
-            {expectedPage: 5, peak: 30},
-        ] as const;
-        for (const {expectedPage, peak} of followUpPeaks) {
-            await dispatchWheelBurst([
-                {deltaY: Math.round(peak * 0.55), delayAfterMs: 16},
-                {deltaY: Math.round(peak * 0.85), delayAfterMs: 16},
-                {deltaY: peak, delayAfterMs: 16},
-            ]);
-            const tail = await startTrustedWheelFling(session.page, {
-                x: viewportPoint.x,
-                y: viewportPoint.y,
-                initialDeltaY: Math.round(peak * 0.7),
-                finalDeltaY: 6,
-                durationMs: 200,
-                intervalMs: 16,
-            });
-            await tail.finished;
-            expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(expectedPage);
+        const dispatchFlaggedFlick = (peak: number) =>
+            session.page.evaluate(async (peakDelta: number) => {
+                const viewer = document.querySelector<HTMLElement>('#pdf-viewer');
+                if (!viewer) {
+                    throw new Error('Missing #pdf-viewer');
+                }
+                const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+                const send = (deltaY: number, momentum: boolean) => {
+                    viewer.dispatchEvent(
+                        new WheelEvent('wheel', {
+                            bubbles: true,
+                            cancelable: true,
+                            deltaMode: 0,
+                            deltaX: 0,
+                            deltaY,
+                            momentum,
+                        } as WheelEventInit),
+                    );
+                };
+                for (const ratio of [0.55, 0.85, 1]) {
+                    send(Math.round(peakDelta * ratio), false);
+                    await nextFrame();
+                }
+                for (let step = 0; step < 8; step += 1) {
+                    send(Math.max(4, Math.round(peakDelta * 0.7 * Math.exp(-step / 4))), true);
+                    await nextFrame();
+                }
+            }, peak);
+        for (const [expectedPage, peak] of [
+            [2, 140],
+            [3, 60],
+            [4, 48],
+            [5, 30],
+        ] as const) {
+            await dispatchFlaggedFlick(peak);
+            await waitForToolbarCurrentPage(session, expectedPage);
         }
         await waitForViewportQuiet(session.page, 250);
         expect((await getWorkspaceToolbarSnapshot(session.page))?.currentPage).toBe(5);
