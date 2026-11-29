@@ -607,9 +607,11 @@ function readStartGeometry(page: Page) {
     });
 }
 
-// Owner-reported: the prerendered page painted the desktop toolbar and an
-// empty pane, and the phone layout appeared only once the app had started.
-it('paints the settled phone layout before the app starts', async () => {
+// Owner-reported: first-paint layout jumped on phone (desktop toolbar before
+// hydration) and on desktop (Scan Cleanup / OCR buttons popped in after mount,
+// while Recent Files, install hint, and UI preferences waited for hydration
+// instead of rendering directly from SSR cookies).
+it('paints the settled phone and desktop layouts from SSR before scripts run', async () => {
     const phone = await lifecycle.browser.newContext({
         ...devices['Pixel 7'],
         viewport: {
@@ -652,7 +654,7 @@ it('paints the settled phone layout before the app starts', async () => {
         await expect.poll(() => page.locator('.recent-row--data:not(.recent-row--skeleton)').count()).toBe(2);
         await page.close();
 
-        // The first paint: the prerendered HTML, its styles and inline head
+        // The first paint: backend SSR HTML, its styles and inline head
         // scripts, before any app script runs.
         const firstPaintPage = await phone.newPage();
         await firstPaintPage.route('**/*', (route) => (route.request().resourceType() === 'script' ? route.abort() : route.continue()));
@@ -673,12 +675,11 @@ it('paints the settled phone layout before the app starts', async () => {
     } finally {
         await phone.close();
     }
+
+    await assertDesktopSsrFirstPaint();
 }, 120_000);
 
-// Owner-reported: desktop reload jumped the menubar (Scan Cleanup / OCR buttons
-// popped in after mount) and Recent Files / UI preferences waited for client
-// hydration instead of rendering directly from SSR cookies.
-it('paints the settled desktop toolbar, preferences and recent files from SSR cookies before scripts run', async () => {
+async function assertDesktopSsrFirstPaint() {
     const desktop = await lifecycle.browser.newContext({
         viewport: {
             width: 1280,
@@ -788,7 +789,7 @@ it('paints the settled desktop toolbar, preferences and recent files from SSR co
     } finally {
         await desktop.close();
     }
-});
+}
 
 // Owner-reported: a pinch zoomed the whole interface instead of the document.
 it('pinches the document, not the interface, on a touch phone', async () => {
