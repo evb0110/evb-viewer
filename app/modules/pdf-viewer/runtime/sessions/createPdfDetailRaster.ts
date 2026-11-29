@@ -6,7 +6,14 @@ import type {
     IPdfRasterDemand,
     IPdfRasterRenderTarget,
 } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import type {IPdfPageRegion, usePdfCanvasRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
+import {
+    isCanvasContextLost,
+    isNativeCanvas2dContextLost,
+    watchCanvasContextLoss,
+    watchCanvasContextRestore,
+    type IPdfPageRegion,
+    type usePdfCanvasRenderer,
+} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import type {TPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
@@ -38,6 +45,7 @@ interface IDetailJob {
     readonly area: IPdfPageRegion;
     readonly scale: number;
     readonly outputScale: number;
+    readonly revalidationVersion: number;
     readonly base: IPdfLayerRenderResult;
     readonly content: IDetailContent;
     readonly demand: IPdfRasterDemand;
@@ -122,9 +130,15 @@ export function createPdfDetailRaster(options: {
     getSourceMaxPixels: (pageNumber: TPageNumber) => number | null;
     isCommittedVisual: (pageNumber: TPageNumber) => boolean;
     canStartWork: () => boolean;
+    onCanvasContextLost?: (() => void) | undefined;
 }) {
     const shown = new Map<TPageNumber, IShownDetail>();
+    const contextDisposers = new Map<TPageNumber, () => void>();
+    const pendingRestoreDisposers = new Map<TPageNumber, () => void>();
+    const contextLostKeys = new Set<string>();
+    const retriedContextLostKeys = new Set<string>();
     const jobs = new Map<string, IDetailJob>();
+    let revalidationVersion = 0;
     // Render keys the budget evicted or that failed every attempt, per page;
     // asking again while the page stays in view would only repeat that.
     const refused = new Map<TPageNumber, Set<string>>();
@@ -132,6 +146,26 @@ export function createPdfDetailRaster(options: {
         refused.set(pageNumber, (refused.get(pageNumber) ?? new Set<string>()).add(renderKey));
     };
     let scheduler: IPdfPageRasterScheduler | null = null;
+
+    function clearPendingRestore(pageNumber: TPageNumber) {
+        pendingRestoreDisposers.get(pageNumber)?.();
+        pendingRestoreDisposers.delete(pageNumber);
+    }
+
+    function watchPendingRestore(pageNumber: TPageNumber, canvas: HTMLCanvasElement) {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            options.onCanvasContextLost?.();
+            return;
+        }
+        clearPendingRestore(pageNumber);
+        pendingRestoreDisposers.set(
+            pageNumber,
+            watchCanvasContextRestore(canvas, () => {
+                clearPendingRestore(pageNumber);
+                options.onCanvasContextLost?.();
+            }),
+        );
+    }
 
     const isSameScale = (left: number, right: number) => Math.abs(left - right) <= Math.max(1, Math.abs(right)) * SCALE_RELATIVE_TOLERANCE;
 
@@ -149,6 +183,8 @@ export function createPdfDetailRaster(options: {
     }
 
     function removeShown(pageNumber: TPageNumber) {
+        contextDisposers.get(pageNumber)?.();
+        contextDisposers.delete(pageNumber);
         const detail = shown.get(pageNumber);
         if (!detail) {
             return;
@@ -180,6 +216,10 @@ export function createPdfDetailRaster(options: {
                 },
                 maxCanvasPixels: options.budgetPixels,
                 hiddenAnnotationIds: options.getHiddenAnnotationIds,
+                onContextLost: (canvas) => {
+                    contextLostKeys.add(job.demand.renderKey);
+                    watchPendingRestore(job.pageNumber, canvas);
+                },
                 pageRenderCoordination: {
                     owner: options.sourceId,
                     priority: 50,
@@ -208,6 +248,17 @@ export function createPdfDetailRaster(options: {
             if (!host || !isJobCurrent(job)) {
                 return false;
             }
+            if (isCanvasContextLost(render.canvas)) {
+                if (isNativeCanvas2dContextLost(render.canvas)) {
+                    contextLostKeys.add(job.demand.renderKey);
+                    watchPendingRestore(job.pageNumber, render.canvas);
+                } else if (!retriedContextLostKeys.has(job.demand.renderKey)) {
+                    contextLostKeys.add(job.demand.renderKey);
+                    retriedContextLostKeys.add(job.demand.renderKey);
+                    options.onCanvasContextLost?.();
+                }
+                return false;
+            }
             const previous = shown.get(job.pageNumber);
             // Shown before the scheduler takes it, so a budget eviction during
             // that commit removes this canvas. The scheduler releases the one
@@ -226,6 +277,26 @@ export function createPdfDetailRaster(options: {
                 }
                 return false;
             }
+            retriedContextLostKeys.delete(job.demand.renderKey);
+            clearPendingRestore(job.pageNumber);
+            contextDisposers.get(job.pageNumber)?.();
+            contextDisposers.set(
+                job.pageNumber,
+                watchCanvasContextLoss(render.canvas, (state) => {
+                    if (shown.get(job.pageNumber)?.render !== render) {
+                        return;
+                    }
+                    if (state === 'restored' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+                        clear(job.pageNumber);
+                        options.onCanvasContextLost?.();
+                    } else {
+                        // Establish restore ownership before cleanup so cleanupCanvas keeps
+                        // the detached lost canvas at 1x1 instead of zeroing it to 0x0.
+                        watchPendingRestore(job.pageNumber, render.canvas);
+                        clear(job.pageNumber, true);
+                    }
+                }),
+            );
             if (previous) {
                 options.canvasRenderer.cleanupCanvasRenderResult(previous.render);
             }
@@ -248,7 +319,10 @@ export function createPdfDetailRaster(options: {
             removeShown(pageNumber);
         },
         onRenderUncommitted(outcome) {
-            refuse(outcome.demand.pageNumber, outcome.demand.renderKey);
+            const wasContextLoss = contextLostKeys.delete(outcome.demand.renderKey);
+            if (!wasContextLoss) {
+                refuse(outcome.demand.pageNumber, outcome.demand.renderKey);
+            }
             jobs.delete(outcome.demand.renderKey);
             logPdfRenderTrace('renderer-detail-raster-exhausted', {
                 pageNumber: outcome.demand.pageNumber,
@@ -354,6 +428,7 @@ export function createPdfDetailRaster(options: {
             baseDensity: quality.pixelScaleFactor,
             current:
                 current &&
+                current.revalidationVersion === revalidationVersion &&
                 isSameScale(current.scale, scale) &&
                 isSameScale(current.outputScale, outputScale) &&
                 current.content.rotation === rotation
@@ -366,7 +441,7 @@ export function createPdfDetailRaster(options: {
         if (area === null) {
             return 'drop';
         }
-        const renderKey = [pageNumber, scale, outputScale, rotation, area.x0, area.y0, area.x1, area.y1].join(':');
+        const renderKey = [revalidationVersion, pageNumber, scale, outputScale, rotation, area.x0, area.y0, area.x1, area.y1].join(':');
         if (refused.get(pageNumber)?.has(renderKey)) {
             return 'keep';
         }
@@ -379,6 +454,7 @@ export function createPdfDetailRaster(options: {
             area,
             scale,
             outputScale,
+            revalidationVersion,
             base,
             content: readBaseContent(base),
             demand: {
@@ -407,7 +483,10 @@ export function createPdfDetailRaster(options: {
         if (activeScheduler !== scheduler) {
             void scheduler?.releaseSource(options.sourceId);
             [...shown.keys()].forEach(removeShown);
+            [...pendingRestoreDisposers.keys()].forEach(clearPendingRestore);
             jobs.clear();
+            contextLostKeys.clear();
+            retriedContextLostKeys.clear();
             refused.clear();
             scheduler = activeScheduler;
         }
@@ -478,11 +557,16 @@ export function createPdfDetailRaster(options: {
     }
 
     /** Drops a page's detail raster and any work for it. */
-    function clear(pageNumber: TPageNumber) {
+    function clear(pageNumber: TPageNumber, preservePendingRestore = false) {
+        if (!preservePendingRestore) {
+            clearPendingRestore(pageNumber);
+        }
         removeShown(pageNumber);
         for (const [key, job] of jobs) {
             if (job.pageNumber === pageNumber) {
                 jobs.delete(key);
+                contextLostKeys.delete(key);
+                retriedContextLostKeys.delete(key);
             }
         }
         scheduler?.invalidate({
@@ -495,6 +579,22 @@ export function createPdfDetailRaster(options: {
     return {
         reconcile,
         clear,
+        /**
+         * Drops any detail canvas whose context was lost and forces healthy
+         * shown details to repaint and swap atomically without an interim blur.
+         */
+        revalidateAll() {
+            for (const [pageNumber, detail] of [...shown]) {
+                if (isCanvasContextLost(detail.render.canvas)) {
+                    clear(pageNumber);
+                }
+            }
+            [...pendingRestoreDisposers.keys()].forEach(clearPendingRestore);
+            contextLostKeys.clear();
+            retriedContextLostKeys.clear();
+            refused.clear();
+            revalidationVersion += 1;
+        },
         /** Called as a new whole-page raster is published; other content ends the detail. */
         handleBaseCommit(pageNumber: TPageNumber, render: IPdfLayerRenderResult) {
             const content = readBaseContent(render);
@@ -513,7 +613,10 @@ export function createPdfDetailRaster(options: {
         release() {
             const release = scheduler?.releaseSource(options.sourceId) ?? Promise.resolve();
             [...shown.keys()].forEach(removeShown);
+            [...pendingRestoreDisposers.keys()].forEach(clearPendingRestore);
             jobs.clear();
+            contextLostKeys.clear();
+            retriedContextLostKeys.clear();
             refused.clear();
             return release;
         },

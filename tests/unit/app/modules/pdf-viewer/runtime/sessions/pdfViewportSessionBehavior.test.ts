@@ -16,6 +16,8 @@ import {createPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-p
 import {usePdfViewerNavigationDiagnostics} from '@app/modules/pdf-viewer/runtime/lifecycle/usePdfViewerNavigationDiagnostics';
 import {createWorkspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 import {createPdfRenderingSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
+import {renderPdfDocumentThumbnail} from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
+import {createDocumentThumbnailScheduler} from '@app/modules/document-viewer/thumbnails/createDocumentThumbnailScheduler';
 import type {
     IPdfPageRasterScheduler,
     IPdfRasterDemand,
@@ -5032,6 +5034,783 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(summarize).not.toHaveBeenCalled();
         } finally {
             scope.stop();
+        }
+    });
+
+    it('hides a page immediately on visible contextlost, waits for contextrestored, and repaints onto a fresh canvas', async () => {
+        const geometry = installGeometryObservers();
+        const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
+        let gpuContextLost = false;
+        let probeCanvas: HTMLCanvasElement | null = null;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 400 * scale,
+                height: 600 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 400, pageHeight: 600},
+            }),
+            render: () => ({promise: Promise.resolve(), cancel() {}}),
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+            if (gpuContextLost && !probeCanvas && !this.isConnected) {
+                probeCanvas = this;
+            }
+            return {
+                isContextLost: () => gpuContextLost || lostByCanvas.get(this) === true,
+            } as unknown as CanvasRenderingContext2D;
+        });
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            pageCanvas.append(canvasHost);
+            pageBox.append(pageCanvas);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            const firstCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(firstCanvas).toBeTruthy();
+
+            // Simulate process-wide GPU context loss while visible: old canvas clears immediately (showing skeleton)
+            // and a 1x1 probe waits for contextrestored before repainting.
+            gpuContextLost = true;
+            lostByCanvas.set(firstCanvas, true);
+            firstCanvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
+            await expect.poll(() => probeCanvas !== null, {timeout: 2_000}).toBe(true);
+            expect(probeCanvas!.width).toBe(1);
+            expect(probeCanvas!.height).toBe(1);
+
+            // Once restored, the page repaints with a fresh canvas and the detached probe is zeroed.
+            gpuContextLost = false;
+            probeCanvas!.dispatchEvent(new Event('contextrestored'));
+            await expect
+                .poll(
+                    () => {
+                        const current = canvasHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== firstCanvas && fixture.rendering!.isPagePainted(requirePageNumber(1));
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
+            expect(probeCanvas!.width).toBe(0);
+            expect(probeCanvas!.height).toBe(0);
+
+            // Returning from a short hide with the old canvas still natively lost (and no contextrestored)
+            // immediately replaces it with a fresh canvas instead of waiting indefinitely.
+            const secondCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            lostByCanvas.set(secondCanvas, true);
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await expect
+                .poll(
+                    () => {
+                        const current = canvasHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== secondCanvas && fixture.rendering!.isPagePainted(requirePageNumber(1));
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
+        } finally {
+            Reflect.deleteProperty(document, 'visibilityState');
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('rejects an in-flight render that loses context before commit and recovers cleanly', async () => {
+        const geometry = installGeometryObservers();
+        let renderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 400 * scale,
+                height: 600 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 400, pageHeight: 600},
+            }),
+            render: ({canvas}: {canvas: HTMLCanvasElement}) => {
+                renderCalls += 1;
+                if (renderCalls === 1) {
+                    canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                    canvas.dispatchEvent(new Event('contextrestored'));
+                }
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            isContextLost: () => false,
+        } as unknown as CanvasRenderingContext2D);
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            pageCanvas.append(canvasHost);
+            pageBox.append(pageCanvas);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            expect(renderCalls).toBe(2);
+            expect(fixture.rendering!.isPageRenderFailed(requirePageNumber(1))).toBe(false);
+        } finally {
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('seamlessly revalidates shown canvases after prolonged backgrounding without re-rendering on brief visibility toggles', async () => {
+        const geometry = installGeometryObservers();
+        let nowMs = 100_000;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        let renderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 400 * scale,
+                height: 600 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 400, pageHeight: 600},
+            }),
+            render: () => {
+                renderCalls += 1;
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            isContextLost: () => false,
+        } as unknown as CanvasRenderingContext2D);
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            pageCanvas.append(canvasHost);
+            pageBox.append(pageCanvas);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            const initialCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(renderCalls).toBe(1);
+
+            // A brief <5 s tab hide does not needlessly re-render healthy canvases.
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            nowMs += 1_000;
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await yieldToBrowser();
+            expect(renderCalls).toBe(1);
+            expect(canvasHost.querySelector('canvas')).toBe(initialCanvas);
+
+            // A prolonged >=5 s background hide keeps the old canvas on screen while repainting a fresh one.
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            nowMs += 6_000;
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(true);
+            await expect
+                .poll(
+                    () => {
+                        const current = canvasHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== initialCanvas && fixture.rendering!.isPageVisualReady(requirePageNumber(1));
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
+            expect(renderCalls).toBe(2);
+        } finally {
+            Reflect.deleteProperty(document, 'visibilityState');
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            nowSpy.mockRestore();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('invalidates a PDF thumbnail lease when its canvas loses context, deferring while hidden', async () => {
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 200 * scale,
+                height: 300 * scale,
+                userUnit: 1,
+            }),
+            render: () => ({promise: Promise.resolve(), cancel() {}}),
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(64 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            isContextLost: () => false,
+        } as unknown as CanvasRenderingContext2D);
+        const controller = new AbortController();
+        let lease: Awaited<ReturnType<typeof renderPdfDocumentThumbnail>> | null = null;
+        try {
+            lease = await renderPdfDocumentThumbnail({
+                scheduler,
+                sourceId: 'thumb-context-loss',
+                request: {
+                    pageNumber: 1,
+                    widthPx: 120,
+                    priority: 'visible',
+                    signal: controller.signal,
+                },
+                surfaceBudget: createWorkspaceSurfaceBudgetController(64 * 1024 * 1024),
+                rotation: 0,
+                hiddenAnnotationIds: new Set(),
+            });
+            const onInvalidated = vi.fn();
+            lease.onInvalidated?.(onInvalidated);
+            const canvas = lease.surface as HTMLCanvasElement;
+
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+            canvas.dispatchEvent(new Event('contextrestored'));
+            expect(onInvalidated).not.toHaveBeenCalled();
+
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+            expect(onInvalidated).toHaveBeenCalledOnce();
+        } finally {
+            lease?.release();
+            Reflect.deleteProperty(document, 'visibilityState');
+            controller.abort();
+            await scheduler.dispose();
+            context.mockRestore();
+        }
+    });
+
+    it('recovers when an in-flight first render finishes while its 2D context is still lost until contextrestored', async () => {
+        const geometry = installGeometryObservers();
+        const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
+        let firstCanvas: HTMLCanvasElement | null = null;
+        let renderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 400 * scale,
+                height: 600 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 400, pageHeight: 600},
+            }),
+            render: ({canvas}: {canvas: HTMLCanvasElement}) => {
+                renderCalls += 1;
+                if (renderCalls === 1) {
+                    firstCanvas = canvas;
+                    lostByCanvas.set(canvas, true);
+                    canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                }
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+            return {
+                isContextLost: () => lostByCanvas.get(this) === true,
+            } as unknown as CanvasRenderingContext2D;
+        });
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            pageCanvas.append(canvasHost);
+            pageBox.append(pageCanvas);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            await expect.poll(() => renderCalls, {timeout: 2_000}).toBe(1);
+            await yieldToBrowser();
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
+            expect(firstCanvas).toBeTruthy();
+
+            // Restoring the lost context after discard must wake the session and repaint the page.
+            lostByCanvas.set(firstCanvas!, false);
+            firstCanvas!.dispatchEvent(new Event('contextrestored'));
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            expect(renderCalls).toBe(2);
+            expect(fixture.rendering!.isPageRenderFailed(requirePageNumber(1))).toBe(false);
+        } finally {
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('rejects and retries a page whose annotation appearance canvas lost and restored context before commit', async () => {
+        const geometry = installGeometryObservers();
+        let renderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 400 * scale,
+                height: 600 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 400, pageHeight: 600},
+            }),
+            render: ({annotationCanvasMap}: {annotationCanvasMap?: Map<string, HTMLCanvasElement>}) => {
+                renderCalls += 1;
+                const appearanceCanvas = document.createElement('canvas');
+                appearanceCanvas.width = 40;
+                appearanceCanvas.height = 40;
+                annotationCanvasMap?.set('annot-1', appearanceCanvas);
+                if (renderCalls === 1) {
+                    appearanceCanvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                    appearanceCanvas.dispatchEvent(new Event('contextrestored'));
+                }
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            isContextLost: () => false,
+        } as unknown as CanvasRenderingContext2D);
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            pageCanvas.append(canvasHost);
+            pageBox.append(pageCanvas);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            expect(renderCalls).toBe(2);
+        } finally {
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('retains thumbnail demand and retries when a thumbnail loses context during rendering while hidden', async () => {
+        let renderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 200 * scale,
+                height: 300 * scale,
+                userUnit: 1,
+            }),
+            render: ({canvas}: {canvas: HTMLCanvasElement}) => {
+                renderCalls += 1;
+                if (renderCalls === 1) {
+                    canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                    canvas.dispatchEvent(new Event('contextrestored'));
+                }
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const rasterScheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(64 * 1024 * 1024),
+        });
+        const surfaceBudget = createWorkspaceSurfaceBudgetController(64 * 1024 * 1024);
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            isContextLost: () => false,
+        } as unknown as CanvasRenderingContext2D);
+        const committedSurfaces = new Map<number, HTMLCanvasElement | null>();
+        const thumbnailScheduler = createDocumentThumbnailScheduler({
+            maxConcurrency: 1,
+            onStateChange(pageNumber, state) {
+                committedSurfaces.set(pageNumber, (state?.surface as HTMLCanvasElement | undefined) ?? null);
+            },
+            prepareSurface: async () => undefined,
+            render: (request) =>
+                renderPdfDocumentThumbnail({
+                    scheduler: rasterScheduler,
+                    sourceId: 'thumb-in-flight-context-loss',
+                    request,
+                    surfaceBudget,
+                    rotation: 0,
+                    hiddenAnnotationIds: new Set(),
+                }),
+        });
+        try {
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            thumbnailScheduler.reconcile([
+                {
+                    distance: 0,
+                    pageNumber: 1,
+                    priority: 'visible',
+                    rank: 0,
+                    revision: 'rev-1',
+                    widthPx: 120,
+                },
+            ]);
+            await expect.poll(() => renderCalls, {timeout: 2_000}).toBe(1);
+            const firstSurface = committedSurfaces.get(1);
+            expect(firstSurface).toBeTruthy();
+
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await expect
+                .poll(() => renderCalls === 2 && committedSurfaces.get(1) !== null && committedSurfaces.get(1) !== firstSurface, {
+                    timeout: 2_000,
+                })
+                .toBe(true);
+        } finally {
+            Reflect.deleteProperty(document, 'visibilityState');
+            thumbnailScheduler.dispose();
+            await rasterScheduler.dispose();
+            context.mockRestore();
+        }
+    });
+
+    it('recovers a zoom-detail raster after in-flight context loss and swaps healthy details atomically on resume', async () => {
+        const geometry = installGeometryObservers();
+        let nowMs = 200_000;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
+        let detailRenderCalls = 0;
+        let lostDetailCanvas: HTMLCanvasElement | null = null;
+        const heldDetail: {resolve: (() => void) | null} = {resolve: null};
+        let holdNextDetail = false;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 1_000 * scale,
+                height: 1_000 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 1_000, pageHeight: 1_000},
+            }),
+            render: ({canvas, transform}: {canvas: HTMLCanvasElement; transform?: number[]}) => {
+                const isDetail = Boolean(transform && (transform[4] !== 0 || transform[5] !== 0 || canvas.style.left !== ''));
+                if (isDetail) {
+                    detailRenderCalls += 1;
+                    if (detailRenderCalls === 1) {
+                        lostDetailCanvas = canvas;
+                        lostByCanvas.set(canvas, true);
+                        canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                        return {promise: Promise.resolve(), cancel() {}};
+                    }
+                    if (holdNextDetail) {
+                        holdNextDetail = false;
+                        return {
+                            promise: new Promise<void>((resolve) => {
+                                heldDetail.resolve = resolve;
+                            }),
+                            cancel() {},
+                        };
+                    }
+                }
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(512 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+            return {
+                isContextLost: () => lostByCanvas.get(this) === true,
+            } as unknown as CanvasRenderingContext2D;
+        });
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            fixture.zoom.value = 10;
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            defineDimension(fixture.container, 'scrollWidth', 10_000);
+            defineDimension(fixture.container, 'scrollHeight', 10_000);
+            vi.spyOn(fixture.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
+            const pageBox = appendPageBox(fixture.container, 1, {height: 10_000, top: 0, width: 10_000});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            const detailHost = document.createElement('div');
+            detailHost.className = 'page_canvas__detail-layer';
+            pageCanvas.append(canvasHost, detailHost);
+            pageBox.append(pageCanvas);
+            const pageRect = () => new DOMRect(0, 0, 10_000, 10_000);
+            vi.spyOn(pageBox, 'getBoundingClientRect').mockImplementation(pageRect);
+            vi.spyOn(pageCanvas, 'getBoundingClientRect').mockImplementation(pageRect);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            // First detail render loses context in-flight and stays lost until restored.
+            await expect.poll(() => detailRenderCalls, {timeout: 2_000}).toBe(1);
+            await yieldToBrowser();
+            expect(detailHost.querySelector('canvas')).toBeNull();
+            expect(lostDetailCanvas).toBeTruthy();
+
+            // Restoring the lost context must not stay refused; detail renders and mounts.
+            lostByCanvas.set(lostDetailCanvas!, false);
+            lostDetailCanvas!.dispatchEvent(new Event('contextrestored'));
+            await expect.poll(() => detailHost.querySelector('canvas') !== null, {timeout: 2_000}).toBe(true);
+            const healthyDetailCanvas = detailHost.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(detailRenderCalls).toBe(2);
+
+            // Prolonged background resume keeps the healthy detail mounted while repainting a fresh detail, then swaps atomically.
+            holdNextDetail = true;
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            document.dispatchEvent(new Event('visibilitychange'));
+            nowMs += 6_000;
+            Reflect.deleteProperty(document, 'visibilityState');
+            document.dispatchEvent(new Event('visibilitychange'));
+
+            await expect.poll(() => detailRenderCalls, {timeout: 2_000}).toBe(3);
+            expect(detailHost.querySelector('canvas')).toBe(healthyDetailCanvas);
+
+            heldDetail.resolve?.();
+            await expect
+                .poll(
+                    () => {
+                        const current = detailHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== healthyDetailCanvas;
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
+
+            // Losing native context on a mounted shown detail keeps the detached canvas at 1x1 while awaiting restore.
+            const swappedDetailCanvas = detailHost.querySelector<HTMLCanvasElement>('canvas')!;
+            lostByCanvas.set(swappedDetailCanvas, true);
+            swappedDetailCanvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+            expect(detailHost.querySelector('canvas')).toBeNull();
+            expect(swappedDetailCanvas.width).toBe(1);
+            expect(swappedDetailCanvas.height).toBe(1);
+
+            lostByCanvas.set(swappedDetailCanvas, false);
+            swappedDetailCanvas.dispatchEvent(new Event('contextrestored'));
+            await expect
+                .poll(
+                    () => {
+                        const current = detailHost.querySelector<HTMLCanvasElement>('canvas');
+                        return current !== null && current !== swappedDetailCanvas;
+                    },
+                    {timeout: 2_000},
+                )
+                .toBe(true);
+            expect(swappedDetailCanvas.width).toBe(0);
+            expect(swappedDetailCanvas.height).toBe(0);
+        } finally {
+            Reflect.deleteProperty(document, 'visibilityState');
+            heldDetail.resolve?.();
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            nowSpy.mockRestore();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('recovers a zoom-detail raster when its 2D context is already lost at canvas acquisition', async () => {
+        const geometry = installGeometryObservers();
+        const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
+        let canvasCreateCount = 0;
+        let acquiredLostDetailCanvas: HTMLCanvasElement | null = null;
+        let detailRenderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 1_000 * scale,
+                height: 1_000 * scale,
+                userUnit: 1,
+                rawDims: {pageWidth: 1_000, pageHeight: 1_000},
+            }),
+            render: ({canvas, transform}: {canvas: HTMLCanvasElement; transform?: number[]}) => {
+                const isDetail = Boolean(transform && (transform[4] !== 0 || transform[5] !== 0 || canvas.style.left !== ''));
+                if (isDetail) {
+                    detailRenderCalls += 1;
+                }
+                return {promise: Promise.resolve(), cancel() {}};
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
+            leasePage: async () => ({page, release() {}}),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(512 * 1024 * 1024),
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+            if (!lostByCanvas.has(this)) {
+                canvasCreateCount += 1;
+                // Canvas #1 is the base raster; canvas #2 is the first detail raster, already lost on acquisition.
+                const isAlreadyLost = canvasCreateCount === 2;
+                lostByCanvas.set(this, isAlreadyLost);
+                if (isAlreadyLost) {
+                    acquiredLostDetailCanvas = this;
+                }
+            }
+            return {
+                isContextLost: () => lostByCanvas.get(this) === true,
+            } as unknown as CanvasRenderingContext2D;
+        });
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+            viewportWritePort: createDocumentViewportWritePort(),
+            zoomMode: 'custom',
+        });
+        document.body.append(fixture.container);
+        try {
+            fixture.zoom.value = 10;
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            defineDimension(fixture.container, 'scrollWidth', 10_000);
+            defineDimension(fixture.container, 'scrollHeight', 10_000);
+            vi.spyOn(fixture.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
+            const pageBox = appendPageBox(fixture.container, 1, {height: 10_000, top: 0, width: 10_000});
+            const pageCanvas = document.createElement('div');
+            pageCanvas.className = 'page_canvas';
+            const canvasHost = document.createElement('div');
+            canvasHost.className = 'page_canvas__render-layer';
+            const detailHost = document.createElement('div');
+            detailHost.className = 'page_canvas__detail-layer';
+            pageCanvas.append(canvasHost, detailHost);
+            pageBox.append(pageCanvas);
+            const pageRect = () => new DOMRect(0, 0, 10_000, 10_000);
+            vi.spyOn(pageBox, 'getBoundingClientRect').mockImplementation(pageRect);
+            vi.spyOn(pageCanvas, 'getBoundingClientRect').mockImplementation(pageRect);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+
+            await expect.poll(() => acquiredLostDetailCanvas !== null, {timeout: 2_000}).toBe(true);
+            await yieldToBrowser();
+            expect(detailRenderCalls).toBe(0);
+            expect(detailHost.querySelector('canvas')).toBeNull();
+
+            // Restoring the lost canvas context must wake the detail raster instead of leaving the key refused.
+            lostByCanvas.set(acquiredLostDetailCanvas!, false);
+            acquiredLostDetailCanvas!.dispatchEvent(new Event('contextrestored'));
+            await expect.poll(() => detailHost.querySelector('canvas') !== null, {timeout: 2_000}).toBe(true);
+            expect(detailRenderCalls).toBe(1);
+        } finally {
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
         }
     });
 });

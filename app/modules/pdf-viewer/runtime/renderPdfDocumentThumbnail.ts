@@ -9,6 +9,11 @@ import type {
     IDocumentRenderLease,
 } from '@app/modules/document-viewer/public';
 import {resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
+import {
+    isCanvasContextLost,
+    isNativeCanvas2dContextLost,
+    watchCanvasContextLoss,
+} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 
 const PDF_THUMBNAIL_MAX_PIXELS = 4 * 1024 * 1024;
 
@@ -16,6 +21,8 @@ interface IPreparedPdfThumbnail {
     canvas: HTMLCanvasElement;
     context: CanvasRenderingContext2D;
     viewport: ReturnType<IPdfPage['getViewport']>;
+    stopContextWatch: () => void;
+    isInitiallyLost: boolean;
 }
 
 /**
@@ -39,7 +46,39 @@ export async function renderPdfDocumentThumbnail(options: {
     let priority = request.priority;
     let invalidate: (() => void) | undefined;
     let budgetLease: ReturnType<IWorkspaceSurfaceBudgetController['reserve']> | null = null;
+    let stopVisibilityWatch: (() => void) | null = null;
     let cancelled = false;
+    const clearVisibilityWatch = () => {
+        stopVisibilityWatch?.();
+        stopVisibilityWatch = null;
+    };
+    const watchVisibilityForInvalidation = () => {
+        if (typeof document === 'undefined' || stopVisibilityWatch) {
+            return;
+        }
+        const onVisible = () => {
+            if (document.visibilityState !== 'hidden') {
+                clearVisibilityWatch();
+                invalidate?.();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        stopVisibilityWatch = () => document.removeEventListener('visibilitychange', onVisible);
+    };
+    const notifyInvalidatedWhenVisible = (canvas: HTMLCanvasElement) => {
+        if (!invalidate) {
+            return;
+        }
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            watchVisibilityForInvalidation();
+            return;
+        }
+        if (!isNativeCanvas2dContextLost(canvas)) {
+            invalidate();
+        } else {
+            watchVisibilityForInvalidation();
+        }
+    };
     const cancel = () => {
         if (cancelled) {
             return;
@@ -83,20 +122,38 @@ export async function renderPdfDocumentThumbnail(options: {
                     canvas.width = dimensions.width;
                     canvas.height = dimensions.height;
                     const context = canvas.getContext('2d');
-                    return Promise.resolve(
-                        context
-                            ? {
-                                  canvas,
-                                  context,
-                                  viewport: page.getViewport({
-                                      scale: requestedScale * dimensions.scale,
-                                      ...rotation,
-                                  }),
-                              }
-                            : null,
-                    );
+                    if (!context) {
+                        canvas.width = 0;
+                        canvas.height = 0;
+                        return Promise.resolve(null);
+                    }
+                    const isInitiallyLost = isNativeCanvas2dContextLost(canvas);
+                    const stopContextWatch = watchCanvasContextLoss(canvas, (state) => {
+                        if (!lease) {
+                            return;
+                        }
+                        if (state === 'restored' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+                            notifyInvalidatedWhenVisible(canvas);
+                        }
+                    });
+                    return Promise.resolve({
+                        canvas,
+                        context,
+                        stopContextWatch,
+                        isInitiallyLost,
+                        viewport: page.getViewport({
+                            scale: requestedScale * dimensions.scale,
+                            ...rotation,
+                        }),
+                    });
                 },
                 start(prepared, page) {
+                    if (prepared.isInitiallyLost || isCanvasContextLost(prepared.canvas)) {
+                        return {
+                            cancel() {},
+                            promise: Promise.resolve(),
+                        };
+                    }
                     const hiddenAnnotationIds = toPdfjsHiddenAnnotationIds(options.hiddenAnnotationIds);
                     return page.render({
                         annotationMode: AnnotationMode?.ENABLE_STORAGE ?? AnnotationMode?.ENABLE_FORMS ?? 1,
@@ -107,7 +164,7 @@ export async function renderPdfDocumentThumbnail(options: {
                     });
                 },
                 commit(prepared) {
-                    const {canvas} = prepared;
+                    const {canvas, stopContextWatch} = prepared;
                     lease = {
                         widthPx: canvas.width,
                         heightPx: canvas.height,
@@ -115,6 +172,15 @@ export async function renderPdfDocumentThumbnail(options: {
                         surface: canvas,
                         onInvalidated(listener) {
                             invalidate = listener;
+                            if (isCanvasContextLost(canvas)) {
+                                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                                    notifyInvalidatedWhenVisible(canvas);
+                                } else if (!isNativeCanvas2dContextLost(canvas)) {
+                                    queueMicrotask(() => notifyInvalidatedWhenVisible(canvas));
+                                } else {
+                                    watchVisibilityForInvalidation();
+                                }
+                            }
                             return () => {
                                 invalidate = undefined;
                             };
@@ -124,6 +190,8 @@ export async function renderPdfDocumentThumbnail(options: {
                             budgetLease?.setPriority?.(nextPriority === 'visible' ? 100 : nextPriority === 'thumbnail' ? 20 : 0);
                         },
                         release() {
+                            stopContextWatch();
+                            clearVisibilityWatch();
                             invalidate = undefined;
                             budgetLease?.release();
                             canvas.width = 0;
@@ -133,6 +201,7 @@ export async function renderPdfDocumentThumbnail(options: {
                     return true;
                 },
                 discard(prepared) {
+                    prepared.stopContextWatch();
                     prepared.canvas.width = 0;
                     prepared.canvas.height = 0;
                 },
