@@ -363,6 +363,7 @@ function createDefaultMcpRequestOptions(
         return {
             identity,
             callerKind,
+            getDefaultTabId: () => (requestBinding === undefined ? resolveAssistantMcpSessionScope() : requestBinding)?.tabId ?? null,
             getWorkspaceSnapshot: async (windowId) => {
                 const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
                 const snapshot = await requestAgentWorkspaceSnapshot(window, undefined, createAssistantCommandExecutionScope(binding));

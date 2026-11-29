@@ -272,8 +272,8 @@ function createOpenDocumentsResponse(snapshot: IAgentWorkspaceSnapshot) {
     };
 }
 
-function getTargetTab(snapshot: IAgentWorkspaceSnapshot, tabId?: TTabId) {
-    const resolvedTabId = tabId ?? snapshot.activeTabId;
+function getTargetTab(snapshot: IAgentWorkspaceSnapshot, tabId?: TTabId, defaultTabId?: TTabId | null) {
+    const resolvedTabId = tabId ?? defaultTabId ?? snapshot.activeTabId;
     if (!resolvedTabId) {
         throw new Error('No active tab is available.');
     }
@@ -291,7 +291,7 @@ async function getTargetTabFromParams(params: unknown, options: IProcessMcpReque
     return {
         windowId,
         snapshot,
-        tab: getTargetTab(snapshot, getOptionalTabId(params)),
+        tab: getTargetTab(snapshot, getOptionalTabId(params), options.getDefaultTabId?.()),
     };
 }
 
@@ -327,7 +327,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
         const tabId = id === 'view.activate_tab' ? getRequiredTabId(actionParams) : getOptionalTabId(actionParams);
         const page = id === 'view.go_to_page' ? getRequiredPage(actionParams) : undefined;
         const snapshot = await options.getWorkspaceSnapshot(windowId);
-        const tab = getTargetTab(snapshot, tabId);
+        const tab = getTargetTab(snapshot, tabId, options.getDefaultTabId?.());
         return {
             actionId: id,
             dryRun: true,
@@ -392,8 +392,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
         id === 'annotation.list' ||
         id === 'annotation.list_notes'
     ) {
-        const snapshot = await options.getWorkspaceSnapshot(windowId);
-        const tab = getTargetTab(snapshot, getOptionalTabId(actionParams));
+        const {tab} = await getTargetTabFromParams(actionParams, options);
         let resourceKind = 'notes';
         if (id === 'toc.read') {
             resourceKind = 'toc';
@@ -851,6 +850,10 @@ export async function processMcpRequest(rawRequest: unknown, options: IProcessMc
     }
 
     try {
+        if (method === 'ping') {
+            return isNotification ? null : createResultResponse(id, {});
+        }
+
         if (method === 'initialize') {
             return createResultResponse(id, {
                 protocolVersion: getClientProtocolVersion(request.params),

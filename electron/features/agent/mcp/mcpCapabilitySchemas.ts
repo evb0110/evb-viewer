@@ -41,7 +41,11 @@ export const SEARCH_INPUT_SCHEMA = v.strictObject({
     query: v.pipe(v.string(), v.description('Text or regex query to search for in the PDF.')),
     maxResults: v.optional(v.pipe(v.number(), v.description('Maximum results to return. Defaults to 25 and is capped at 100.'))),
     pages: v.optional(
-        v.pipe(v.array(v.number()), v.description('Optional one-based pages to search. Use this for bounded probes in large PDFs.')),
+        v.pipe(
+            v.array(v.number()),
+            v.minLength(1),
+            v.description('Optional one-based pages to search. Use this for bounded probes in large PDFs.'),
+        ),
     ),
     startPage: v.optional(v.pipe(v.number(), v.description('Optional first page in a one-based inclusive search range.'))),
     endPage: v.optional(v.pipe(v.number(), v.description('Optional last page in a one-based inclusive search range.'))),
@@ -51,7 +55,9 @@ export const SEARCH_INPUT_SCHEMA = v.strictObject({
 });
 export const READ_PAGES_INPUT_SCHEMA = v.strictObject({
     tabId: v.optional(TAB_ID_SCHEMA),
-    pages: v.optional(v.pipe(v.array(v.number()), v.description('One-based page numbers to read. If omitted, reads the current page.'))),
+    pages: v.optional(
+        v.pipe(v.array(v.number()), v.minLength(1), v.description('One-based page numbers to read. If omitted, reads the current page.')),
+    ),
     startPage: v.optional(v.pipe(v.number(), v.description('Optional first page in a one-based inclusive range.'))),
     endPage: v.optional(v.pipe(v.number(), v.description('Optional last page in a one-based inclusive range.'))),
     maxCharsPerPage: v.optional(
@@ -267,17 +273,19 @@ const BOOKMARK_PATH_BOOKMARKS_SCHEMA = v.pipe(
 );
 // The outline revision bookmarks.read and each write return. A write that
 // passes it is refused once the reader has changed the outline since.
-const BOOKMARK_REVISION_PROPERTIES = {
-    revision: v.optional(
-        v.pipe(
-            v.number(),
-            v.integer(),
-            v.minValue(0),
-            v.description(
-                'The bookmarks revision from bookmarks.read or the previous write. Pass it with paths: a write against an outline that changed since is refused.',
-            ),
-        ),
+const BOOKMARK_REVISION_SCHEMA = v.pipe(
+    v.number(),
+    v.integer(),
+    v.minValue(0),
+    v.description(
+        'The bookmarks revision from bookmarks.read or the previous write. Pass it with paths: a write against an outline that changed since is refused.',
     ),
+);
+const BOOKMARK_REVISION_PROPERTIES = {
+    revision: v.optional(BOOKMARK_REVISION_SCHEMA),
+};
+const BOOKMARK_REQUIRED_REVISION_PROPERTIES = {
+    revision: BOOKMARK_REVISION_SCHEMA,
 };
 const BOOKMARK_PATH_SELECTOR_PROPERTIES = {
     ...BOOKMARK_REVISION_PROPERTIES,
@@ -331,10 +339,11 @@ export const BOOKMARK_TREE_INPUT_SCHEMA = v.strictObject({
     outline: v.optional(v.pipe(v.array(BOOKMARK_FLAT_ENTRY_SCHEMA), v.description('Alias for entries.'))),
 });
 export const BOOKMARK_PLAN_INPUT_SCHEMA = BOOKMARK_TREE_INPUT_SCHEMA;
+const {parentPath: _parentPath, index: _index, ...BOOKMARK_UPDATE_ENTRY_PROPERTIES} = BOOKMARK_ENTRY_PROPERTIES;
 export const BOOKMARK_ADD_INPUT_SCHEMA = v.strictObject({
     ...BOOKMARK_REVISION_PROPERTIES,
     ...BOOKMARK_ENTRY_PROPERTIES,
-    bookmark: v.optional(BOOKMARK_ENTRY_SCHEMA),
+    bookmark: v.optional(v.strictObject(BOOKMARK_UPDATE_ENTRY_PROPERTIES)),
 });
 export const BOOKMARK_ADD_BATCH_INPUT_SCHEMA = v.strictObject({
     ...BOOKMARK_REVISION_PROPERTIES,
@@ -343,7 +352,6 @@ export const BOOKMARK_ADD_BATCH_INPUT_SCHEMA = v.strictObject({
     items: v.optional(v.array(BOOKMARK_ENTRY_SCHEMA)),
 });
 // An update edits a bookmark in place; placement fields would be ignored, so they are refused.
-const {parentPath: _parentPath, index: _index, ...BOOKMARK_UPDATE_ENTRY_PROPERTIES} = BOOKMARK_ENTRY_PROPERTIES;
 export const BOOKMARK_UPDATE_INPUT_SCHEMA = v.strictObject({
     ...BOOKMARK_REVISION_PROPERTIES,
     path: BOOKMARK_PATH_SCHEMA,
@@ -351,11 +359,12 @@ export const BOOKMARK_UPDATE_INPUT_SCHEMA = v.strictObject({
     bookmark: v.optional(v.strictObject(BOOKMARK_UPDATE_ENTRY_PROPERTIES)),
 });
 export const BOOKMARK_DELETE_INPUT_SCHEMA = v.strictObject({
-    ...BOOKMARK_REVISION_PROPERTIES,
+    ...BOOKMARK_REQUIRED_REVISION_PROPERTIES,
     path: BOOKMARK_PATH_SCHEMA,
 });
 const BOOKMARK_DELETE_BATCH_PROPERTIES = {
     ...BOOKMARK_PATH_SELECTOR_PROPERTIES,
+    ...BOOKMARK_REQUIRED_REVISION_PROPERTIES,
     paths: v.optional(v.pipe(BOOKMARK_PATH_SELECTOR_SCHEMA, v.description('Zero-based bookmark paths to delete in one metadata edit.'))),
 };
 export const BOOKMARK_DELETE_BATCH_INPUT_SCHEMA = v.intersect([

@@ -520,7 +520,12 @@ const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
             models: live?.models ?? [],
             loginCode: loginCodes.value[instance.id] ?? '',
             loginUrl: loginUrls.value[instance.id] ?? '',
-            canSignIn: Boolean(live?.canSignIn) && !loginPending && instance.enabled,
+            canSignIn:
+                Boolean(live?.canSignIn) &&
+                live?.state !== 'missing' &&
+                live?.auth !== 'authenticated' &&
+                !loginPending &&
+                instance.enabled,
             loginPending,
             launchArgsHint: instance.launchArgsSecret && instance.launchArgsConfigured ? t('assistant.secretConfigured') : '',
         };

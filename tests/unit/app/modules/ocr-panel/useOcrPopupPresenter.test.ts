@@ -335,7 +335,7 @@ describe('useOcrPopupPresenter', () => {
         });
 
         try {
-            const result = await harness.presenter.runOcrForAgent({
+            const resultPromise = harness.presenter.runOcrForAgent({
                 open: true,
                 pageRange: 'custom',
                 customRange: '2-5',
@@ -346,6 +346,19 @@ describe('useOcrPopupPresenter', () => {
                 supersessionPolicy: 'replace-all',
                 replaceAllAcknowledged: true,
             });
+            let settled = false;
+            void resultPromise.finally(() => {
+                settled = true;
+            });
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalled();
+            });
+            await nextTick();
+            expect(settled).toBe(false);
+            expect(harness.presenter.showSuccessState.value).toBe(false);
+            expect(harness.presenter.viewState.value).toBe('applying');
+            await harness.completeApply();
+            const result = await resultPromise;
 
             expect(harness.ocr.settings.value).toMatchObject({
                 pageRange: 'custom',
@@ -372,9 +385,6 @@ describe('useOcrPopupPresenter', () => {
                     selectedLanguages: ['rus'],
                 },
             });
-            expect(harness.presenter.showSuccessState.value).toBe(false);
-            expect(harness.presenter.viewState.value).toBe('applying');
-            await harness.completeApply();
             expect(harness.presenter.showSuccessState.value).toBe(true);
             expect(harness.presenter.viewState.value).toBe('results');
         } finally {
@@ -418,11 +428,44 @@ describe('useOcrPopupPresenter', () => {
 
         try {
             expect(harness.presenter.canRunOcr.value).toBe(true);
-            await expect(harness.presenter.runOcrForAgent({open: false})).resolves.toMatchObject({
+            const pending = harness.presenter.runOcrForAgent({open: false});
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalled();
+            });
+            await harness.completeApply();
+            await expect(pending).resolves.toMatchObject({
                 ok: true,
                 ocr: {hasResults: true},
             });
             expect(harness.ocr.runOcr).toHaveBeenCalledWith(3, 12, '/tmp/source.pdf');
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('reports agent OCR success even if the dialog closes while the searchable PDF is applying before runOcr finishes', async () => {
+        const harness = createPresenterHarness();
+        const postResultRefresh = Promise.withResolvers<undefined>();
+        harness.ocr.runOcr.mockImplementation(async () => {
+            setSearchableResult(harness.ocr, 'req-close-during-apply', '/tmp/close-during-apply.pdf');
+            // Hold runOcr open after publishing the result (mirroring the final language refresh).
+            await postResultRefresh.promise;
+        });
+
+        try {
+            harness.isOpen.value = true;
+            await nextTick();
+            const pending = harness.presenter.runOcrForAgent({open: true});
+            await vi.waitFor(() => {
+                expect(harness.events.onOcrComplete).toHaveBeenCalled();
+            });
+            // Dismiss the dialog before runOcr's trailing refresh resolves.
+            harness.isOpen.value = false;
+            await nextTick();
+            postResultRefresh.resolve(undefined);
+            await nextTick();
+            await harness.completeApply();
+            await expect(pending).resolves.toMatchObject({ok: true});
         } finally {
             stopHarness(harness.scope);
         }

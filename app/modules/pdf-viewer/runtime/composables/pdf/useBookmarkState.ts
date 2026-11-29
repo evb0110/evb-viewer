@@ -46,6 +46,12 @@ export const useBookmarkState = (deps: {
         onBookmarksSynchronized?.();
     }
 
+    function restoreBookmarks(bookmarks: IPdfBookmarkEntry[]) {
+        bookmarksResolved.value = true;
+        bookmarkItems.value = bookmarks;
+        bookmarkRevision += 1;
+    }
+
     function getBookmarksRevision() {
         return bookmarkRevision;
     }
@@ -76,6 +82,7 @@ export const useBookmarkState = (deps: {
         bookmarksDirty,
         bookmarkEditMode,
         markBookmarksSaved,
+        restoreBookmarks,
         getBookmarksRevision,
         handleBookmarksChange,
         captureRecovery,

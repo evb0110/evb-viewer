@@ -192,7 +192,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         }
     }
 
-    async function replaceOcrWorkingCopy(payload: IOcrCompletePayload) {
+    async function replaceOcrWorkingCopy(payload: IOcrCompletePayload, onCommitted?: (revision: TDocumentRevisionToken) => void) {
         try {
             if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
                 return null;
@@ -214,6 +214,9 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
             if (!(await refreshDocumentRevision(payload.sourceWorkingCopyPath))) {
                 throw new Error('Failed to refresh the working-copy revision after OCR apply');
             }
+            if (documentRevisionToken.value !== null) {
+                onCommitted?.(documentRevisionToken.value);
+            }
             // The searchable PDF keeps every page's geometry: each view keeps
             // its picture and reading point while the text layers are rebuilt.
             if (documentRevisionToken.value !== null) {
@@ -231,12 +234,15 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         }
     }
 
-    async function applyOcrCompleteResult(payload: IOcrCompletePayload): Promise<boolean> {
+    async function applyOcrCompleteResult(
+        payload: IOcrCompletePayload,
+        onCommitted?: (revision: TDocumentRevisionToken) => void,
+    ): Promise<boolean> {
         const warmupPageCountHint = totalPages.value > 0 ? totalPages.value : undefined;
         const applyReload = () =>
             metadata.runWithPreservedMetadataReload(
                 async () => {
-                    const job = await replaceOcrWorkingCopy(payload);
+                    const job = await replaceOcrWorkingCopy(payload, onCommitted);
                     return job && {outcome: views.viewPorts.value.size ? await job.finished : null};
                 },
                 () => views.prepareReload(),
@@ -270,9 +276,9 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         return true;
     }
 
-    async function handleOcrComplete(payload: IOcrCompletePayload) {
+    async function handleOcrComplete(payload: IOcrCompletePayload, onCommitted?: (revision: TDocumentRevisionToken) => void) {
         try {
-            return await applyOcrCompleteResult(payload);
+            return await applyOcrCompleteResult(payload, onCommitted);
         } catch (error) {
             if (isStaleRevisionError(error)) {
                 await acknowledgeOcrResultFile(payload);

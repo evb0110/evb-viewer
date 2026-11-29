@@ -55,7 +55,7 @@ export function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgent
         }),
         getBookmarksRevision: () => 0,
         updateTextMarkupColorWithHistory: vi.fn(() => true),
-        handleDeleteAnnotationComment: vi.fn(async () => undefined),
+        handleDeleteAnnotationComment: vi.fn(async () => true),
         handleDropdownOpen: vi.fn(),
         handleExportDocx: vi.fn(async () => undefined),
         handleExportImages: vi.fn(async () => undefined),

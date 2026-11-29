@@ -1,4 +1,5 @@
 import type {TAnnotationTool} from '@app/types/annotations';
+import {isNoteEligibleComment} from '@app/modules/pdf-viewer/public';
 import {isAgentRecord} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import type {
     IAgentOcrRunOptions,
@@ -172,6 +173,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         pageLabelRanges,
         pageLabels,
         pageLabelsDirty,
+        whenPageLabelsSettled,
         pageOpsDelete,
         pageOpsExtract,
         pageOpsInsert,
@@ -284,6 +286,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         sortedAnnotationNoteWindows,
         tabId,
         totalPages,
+        whenPageLabelsSettled,
         workingCopyPath,
     });
     const {
@@ -460,6 +463,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                     context && {
                         signal: context.signal,
                         assertCurrentDocument: () => context.assertCurrentDocument(),
+                        ...(context.recordDocumentCommit ? {recordDocumentCommit: context.recordDocumentCommit} : {}),
                     },
                 );
             },
@@ -477,32 +481,52 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             ids: ['document.capture_page_image', 'document.screenshot_page'],
             parse: parseAgentPageImageInput,
             run: (captureInput: Record<string, unknown>, actionId, context) =>
-                captureAgentPageImage(captureInput, actionId, () => context?.assertCurrentDocument()),
+                captureAgentPageImage(captureInput, actionId, () => context?.assertCurrentDocument(), context?.signal),
         },
         {
             ids: ['page_labels.read', 'page_numbering.read'],
             parse: parseEmptyAgentActionInput,
-            run: () => createAgentPageLabelSnapshot(),
+            async run(_input, _actionId, context) {
+                await whenPageLabelsSettled?.();
+                context?.assertCurrentDocument();
+                return createAgentPageLabelSnapshot();
+            },
         },
         {
             ids: ['page_labels.preview', 'page_numbering.preview'],
-            parse: (input, actionId) => previewAgentPageLabelPlan(input, actionId),
-            run: (plan: object) => plan,
+            parse: parseAgentActionInput,
+            async run(planInput: Record<string, unknown>, actionId, context) {
+                await whenPageLabelsSettled?.();
+                context?.assertCurrentDocument();
+                return previewAgentPageLabelPlan(planInput, actionId);
+            },
         },
         {
             ids: ['page_labels.apply_plan', 'page_numbering.apply_plan'],
             policy: {mutatesDocument: true},
-            parse: (input, actionId) => {
-                previewAgentPageLabelPlan(input, actionId);
-                return input;
+            async parse(planInput: Record<string, unknown>, actionId, context, dryRun) {
+                if (dryRun) {
+                    await whenPageLabelsSettled?.();
+                    context?.assertCurrentDocument();
+                    previewAgentPageLabelPlan(planInput, actionId);
+                }
+                return parseAgentActionInput(planInput);
             },
-            run: createSettledMutationRunner(applyAgentPageLabelPlan, nextTick),
+            async run(planInput: Record<string, unknown>, actionId, context) {
+                await whenPageLabelsSettled?.();
+                context?.assertCurrentDocument();
+                const snapshot = applyAgentPageLabelPlan(planInput, actionId);
+                await nextTick();
+                return snapshot;
+            },
         },
         {
             ids: ['page_labels.set_ranges', 'page_numbering.set_ranges'],
             policy: {mutatesDocument: true},
             parse: (input, actionId) => getAgentPageLabelRangesInput(input, actionId),
-            async run(ranges: ReturnType<typeof getAgentPageLabelRangesInput>) {
+            async run(ranges: ReturnType<typeof getAgentPageLabelRangesInput>, _actionId, context) {
+                await whenPageLabelsSettled?.();
+                context?.assertCurrentDocument();
                 const snapshot = updateAgentPageLabelRanges(ranges);
                 await nextTick();
                 return snapshot;
@@ -512,7 +536,9 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             ids: ['page_labels.apply_range', 'page_numbering.apply_range'],
             policy: {mutatesDocument: true},
             parse: parseAgentPageLabelApplyRangeInput,
-            async run(rangeInput: Record<string, unknown>, actionId) {
+            async run(rangeInput: Record<string, unknown>, actionId, context) {
+                await whenPageLabelsSettled?.();
+                context?.assertCurrentDocument();
                 const snapshot = applyAgentPageLabelsToRange(rangeInput, actionId);
                 await nextTick();
                 return snapshot;
@@ -522,7 +548,9 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             ids: ['page_labels.set_labels', 'page_numbering.set_labels'],
             policy: {mutatesDocument: true},
             parse: parseAgentPageLabelSetLabelsInput,
-            async run(labelsInput: Record<string, unknown>, actionId) {
+            async run(labelsInput: Record<string, unknown>, actionId, context) {
+                await whenPageLabelsSettled?.();
+                context?.assertCurrentDocument();
                 const snapshot = setAgentPageLabels(labelsInput, actionId);
                 await nextTick();
                 return snapshot;
@@ -624,6 +652,9 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseAgentAnnotationRef,
             async run(annotationInput: Record<string, unknown>) {
                 const comment = findAgentAnnotationComment(annotationInput);
+                if (!isNoteEligibleComment(comment)) {
+                    throw new Error('This annotation does not support a separate note.');
+                }
                 handleOpenAnnotationNote(comment);
                 return {comment: normalizeAgentAnnotationComment(comment)};
             },
@@ -654,7 +685,10 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             async run(annotationInput: Record<string, unknown>, _actionId, context) {
                 const comment = findAgentAnnotationComment(annotationInput);
                 context?.assertCurrentDocument();
-                await handleDeleteAnnotationComment(comment);
+                const deleted = await handleDeleteAnnotationComment(comment);
+                if (!deleted) {
+                    throw new Error('Annotation could not be deleted.');
+                }
                 return {deletedStableKey: comment.stableKey};
             },
         },
@@ -1029,11 +1063,11 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         if (!handler) {
             throw new Error(`Unsupported EVB agent action: ${actionId}`);
         }
-        const parsedAction = handler.parse(input, actionId);
         const guardedContext = context && {
             ...context,
-            assertCurrentDocument: () => assertAgentCommandContext(context, parsedAction.policy),
+            assertCurrentDocument: () => assertAgentCommandContext(context, handler.policy),
         };
+        const parsedAction = await handler.parse(input, actionId, guardedContext, Boolean(actionOptions.dryRun));
         assertAgentCommandContext(context, parsedAction.policy);
         if (actionOptions.dryRun) {
             return createAgentActionResult(actionId, {

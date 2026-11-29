@@ -1,7 +1,7 @@
 import type {Ref} from 'vue';
 import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import {normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
+import {isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {parseAgentResourceUri} from '@contracts/agentResourceUri';
 
@@ -28,6 +28,7 @@ interface ICreateDocumentAgentResourcesOptions {
     sortedAnnotationNoteWindows: Ref<IAnnotationNoteWindowViewModel[]>;
     tabId: string;
     totalPages: Ref<number>;
+    whenPageLabelsSettled?: (() => Promise<void>) | undefined;
     workingCopyPath: Ref<TDocumentRef | null>;
 }
 
@@ -67,10 +68,11 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
         sortedAnnotationNoteWindows,
         tabId,
         totalPages,
+        whenPageLabelsSettled,
         workingCopyPath,
     } = options;
 
-    function createAgentResource(uri: string): Record<string, unknown> {
+    async function createAgentResource(uri: string): Promise<Record<string, unknown>> {
         const parsed = parseAgentResourceUri(uri);
         if (parsed.host !== 'document') {
             throw new Error(`Unsupported workspace resource host: ${parsed.host}`);
@@ -116,9 +118,10 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
             const notes = annotationComments.value
                 .filter(
                     (comment) =>
-                        comment.hasNote === true ||
-                        comment.text.trim().length > 0 ||
-                        openNoteByAnnotationId.has(annotationIdForSummary(comment)),
+                        isNoteEligibleComment(comment) &&
+                        (comment.hasNote === true ||
+                            comment.text.trim().length > 0 ||
+                            openNoteByAnnotationId.has(annotationIdForSummary(comment))),
                 )
                 .map((comment) => {
                     const openNote = openNoteByAnnotationId.get(annotationIdForSummary(comment)) ?? null;
@@ -159,6 +162,7 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
         }
 
         if (resourceKind === 'page-labels' || resourceKind === 'page-numbering') {
+            await whenPageLabelsSettled?.();
             return {
                 uri,
                 tabId,
@@ -171,7 +175,7 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
     }
 
     function readAgentResource(uri: string): Promise<Record<string, unknown>> {
-        return Promise.resolve(createAgentResource(uri));
+        return createAgentResource(uri);
     }
 
     return {readAgentResource};

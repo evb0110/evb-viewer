@@ -309,7 +309,25 @@ describe('provider instance settings', () => {
         expect(api.saveAssistantInstances).toHaveBeenLastCalledWith([]);
     });
 
-    it('refreshes and starts device-code login for the chosen instance', async () => {
+    it('refreshes and starts device-code login only when an instance is not authenticated', async () => {
+        const authenticatedHost = mount();
+        await settle();
+        expect(authenticatedHost.textContent).not.toContain('assistant.signIn');
+        expect(authenticatedHost.textContent).not.toContain('assistant.signInDeviceCode');
+
+        api.getAssistantState.mockResolvedValue(
+            createAssistantState({
+                instances: [
+                    createAssistantInstance({
+                        label: 'Work account',
+                        state: 'warning',
+                        auth: 'unauthenticated',
+                        message: 'Sign in required',
+                        canSignIn: true,
+                    }),
+                ],
+            }),
+        );
         const host = mount();
         await settle();
         click(host, 'assistant.refresh');

@@ -101,7 +101,7 @@ export const useWorkspaceViewState = (deps: IWorkspaceViewStateDeps) => {
             targetPage,
             currentPageBefore: deps.currentPage.value,
         });
-        deps.requestPageNavigation(createPdfPageNavigationRequest(targetPage, options));
+        return deps.requestPageNavigation(createPdfPageNavigationRequest(targetPage, options));
     }
 
     return {

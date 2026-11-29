@@ -113,11 +113,11 @@ export const createPageAnnotationDeleteActions = <TViewer extends TPageAnnotatio
         return queueDeferredEmbeddedDelete(comment);
     }
 
-    async function performDeleteAnnotationComment(comment: IAnnotationCommentSummary) {
+    async function performDeleteAnnotationComment(comment: IAnnotationCommentSummary): Promise<boolean> {
         closeAnnotationContextMenu();
         const viewer = pdfViewerRef.value;
         if (!viewer) {
-            return;
+            return false;
         }
         BrowserLogger.debug('annotations', 'Delete annotation comment requested', {
             stableKey: comment.stableKey,
@@ -140,22 +140,22 @@ export const createPageAnnotationDeleteActions = <TViewer extends TPageAnnotatio
                 }
                 if (!deleted) {
                     handleAnnotationDeleteFailure(comment);
-                    return;
+                    return false;
                 }
                 if (!canonicalDeleteHandled && viewer.deleteEmbeddedAnnotationDeferred?.(comment) !== true) {
                     handleAnnotationDeleteFailure(comment);
-                    return;
+                    return false;
                 }
                 invalidateAnnotationPage(comment);
             } else {
                 const deleted = deleteAnnotationCommentWithFallbacks(comment, false);
                 if (!deleted) {
                     handleAnnotationDeleteFailure(comment);
-                    return;
+                    return false;
                 }
             }
             clearDeletedAnnotationSelection(comment);
-            return;
+            return true;
         }
 
         const viewerDeleted = await viewer.deleteAnnotationComment(comment);
@@ -166,15 +166,20 @@ export const createPageAnnotationDeleteActions = <TViewer extends TPageAnnotatio
         const deleted = deleteAnnotationCommentWithFallbacks(comment, viewerDeleted);
         if (!deleted) {
             handleAnnotationDeleteFailure(comment);
-            return;
+            return false;
         }
         clearDeletedAnnotationSelection(comment);
         invalidateAnnotationPage(comment);
+        return true;
     }
 
-    async function handleDeleteAnnotationComment(comment: IAnnotationCommentSummary) {
-        annotationDeleteQueue = annotationDeleteQueue.catch(() => undefined).then(() => performDeleteAnnotationComment(comment));
-        await annotationDeleteQueue;
+    async function handleDeleteAnnotationComment(comment: IAnnotationCommentSummary): Promise<boolean> {
+        const result = annotationDeleteQueue.catch(() => false).then(() => performDeleteAnnotationComment(comment));
+        annotationDeleteQueue = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        return result;
     }
 
     return {handleDeleteAnnotationComment};

@@ -92,7 +92,7 @@ const MAX_AGENT_BOOKMARK_STYLE_TARGET_PATHS = 200;
 const MIN_CHILDREN_SHARING_PARENT_DESTINATION_FOR_ANCHOR_WARNING = 2;
 
 function pushIssue(issues: IAgentMetadataIssue[], issue: IAgentMetadataIssue) {
-    if (issues.length < MAX_ISSUE_COUNT) {
+    if (issue.severity === 'error' || issues.length < MAX_ISSUE_COUNT) {
         issues.push(issue);
     }
 }
@@ -504,6 +504,62 @@ function createBookmarkDiff(current: IAgentBookmarkSnapshot, proposed: IAgentBoo
     };
 }
 
+function getBookmarkOriginalDestinationMatchKey(entry: Pick<IPdfBookmarkEntry, 'title' | 'pageIndex' | 'namedDest' | 'pageYRatio'>) {
+    return JSON.stringify([
+        entry.title.trim(),
+        entry.pageIndex,
+        entry.namedDest,
+        normalizeBookmarkPageYRatioValue(entry.pageIndex, entry.pageYRatio),
+    ]);
+}
+
+function preserveMatchingOriginalDestinations(proposed: TAgentMutableBookmarkEntry[], current: readonly IPdfBookmarkEntry[]) {
+    const currentByKey = new Map<string, IPdfBookmarkEntry | 'ambiguous'>();
+    const indexCurrent = (items: readonly IPdfBookmarkEntry[]) => {
+        for (const entry of items) {
+            const key = getBookmarkOriginalDestinationMatchKey(entry);
+            currentByKey.set(key, currentByKey.has(key) ? 'ambiguous' : entry);
+            if (entry.items.length > 0) {
+                indexCurrent(entry.items);
+            }
+        }
+    };
+    indexCurrent(current);
+
+    const proposedCounts = new Map<string, number>();
+    const countProposed = (items: readonly TAgentMutableBookmarkEntry[]) => {
+        for (const entry of items) {
+            const key = getBookmarkOriginalDestinationMatchKey(entry);
+            proposedCounts.set(key, (proposedCounts.get(key) ?? 0) + 1);
+            if (entry.items.length > 0) {
+                countProposed(entry.items);
+            }
+        }
+    };
+    countProposed(proposed);
+
+    const applyPreserved = (items: TAgentMutableBookmarkEntry[]) => {
+        for (const nextEntry of items) {
+            if (nextEntry.originalDestination === undefined) {
+                const key = getBookmarkOriginalDestinationMatchKey(nextEntry);
+                const matched = proposedCounts.get(key) === 1 ? currentByKey.get(key) : undefined;
+                if (matched && matched !== 'ambiguous' && matched.originalDestination !== undefined) {
+                    const {sourceTarget, coordinates, kind} = matched.originalDestination;
+                    nextEntry.originalDestination = {
+                        kind,
+                        sourceTarget: typeof sourceTarget === 'number' ? sourceTarget : {num: sourceTarget.num, gen: sourceTarget.gen},
+                        coordinates: [...coordinates],
+                    };
+                }
+            }
+            if (nextEntry.items.length > 0) {
+                applyPreserved(nextEntry.items);
+            }
+        }
+    };
+    applyPreserved(proposed);
+}
+
 export function createAgentBookmarkPlan(options: {
     input: Record<string, unknown>;
     currentBookmarks: readonly IPdfBookmarkEntry[];
@@ -514,6 +570,7 @@ export function createAgentBookmarkPlan(options: {
 }): IAgentBookmarkPlan {
     requireAgentPdfPageCount(options.totalPages, options.actionId);
     const normalized = normalizeBookmarkTreeInput(options);
+    preserveMatchingOriginalDestinations(normalized.bookmarks, options.currentBookmarks);
     const current = createAgentBookmarkSnapshot(options.currentBookmarks, {dirty: options.dirty});
     const proposed = createAgentBookmarkSnapshot(normalized.bookmarks, {dirty: options.dirty});
     const issues = [...normalized.issues, ...proposed.issues];
@@ -546,10 +603,16 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
 
     // A path names a place in the outline as the agent last read it; after the
     // reader edits the outline it can name another bookmark. A write that
-    // brings the revision it read is refused once the outline has moved on.
-    function assertAgentBookmarkRevision(input: Record<string, unknown>, actionId: string) {
+    // brings the revision it read is refused once the outline has moved on,
+    // and destructive path-based deletes require it.
+    function assertAgentBookmarkRevision(input: Record<string, unknown>, actionId: string, options: {required?: boolean} = {}) {
         const expected = getAgentNumberInput(input, 'revision');
         const current = getBookmarksRevision();
+        if (options.required && expected === null) {
+            throw new Error(
+                `${actionId} requires input.revision from bookmarks.read or the previous bookmark write (current revision ${String(current)}).`,
+            );
+        }
         if (expected !== null && expected !== current) {
             throw new Error(
                 `${actionId} refused: the bookmarks changed since revision ${String(expected)} (now ${String(current)}). Read them again.`,
@@ -887,13 +950,20 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
             throw new Error(`${actionId} requires input.bookmarks or input.items.`);
         }
 
-        rawItems.filter(isAgentRecord).forEach((item) => {
+        const plannedInsertions = rawItems.filter(isAgentRecord).map((item) => {
             const parentPath = getAgentBookmarkPathInput(item, 'parentPath') ?? batchParentPath;
             const list = getBookmarkListAtPath(bookmarks, parentPath, actionId);
             const insertIndex = getAgentNumberInput(item, 'index');
             const bookmark = normalizeAgentBookmarkEntry(item, actionId);
-            list.splice(insertIndex === null ? list.length : Math.min(list.length, Math.max(0, Math.trunc(insertIndex))), 0, bookmark);
+            return {
+                list,
+                insertIndex,
+                bookmark,
+            };
         });
+        for (const {list, insertIndex, bookmark} of plannedInsertions) {
+            list.splice(insertIndex === null ? list.length : Math.min(list.length, Math.max(0, Math.trunc(insertIndex))), 0, bookmark);
+        }
         assertAgentBookmarkChangeIsAllowed(bookmarks, actionId);
         return updateAgentBookmarks(bookmarks);
     }
@@ -952,7 +1022,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
     }
 
     function deleteAgentBookmark(input: Record<string, unknown>, actionId: string) {
-        assertAgentBookmarkRevision(input, actionId);
+        assertAgentBookmarkRevision(input, actionId, {required: true});
         const bookmarks = cloneAgentBookmarks();
         const location = getBookmarkLocationAtPath(bookmarks, getAgentBookmarkPathInput(input), actionId);
         location.list.splice(location.index, 1);
@@ -960,7 +1030,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
     }
 
     function deleteAgentBookmarks(input: Record<string, unknown>, actionId: string) {
-        assertAgentBookmarkRevision(input, actionId);
+        assertAgentBookmarkRevision(input, actionId, {required: true});
         const bookmarks = cloneAgentBookmarks();
         const paths = getAgentBookmarkPathListInput(input, actionId);
         paths.forEach((path) => getBookmarkLocationAtPath(bookmarks, path, actionId));

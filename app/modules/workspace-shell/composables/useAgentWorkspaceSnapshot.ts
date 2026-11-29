@@ -165,12 +165,17 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         };
     }
 
-    function createCommandErrorResponse(request: IAgentCommandRequest, error: unknown): IAgentCommandResponse {
+    function createCommandErrorResponse(
+        request: IAgentCommandRequest,
+        error: unknown,
+        successor?: IAgentCommandResponse['successor'],
+    ): IAgentCommandResponse {
         return {
             requestId: request.requestId,
             ...(request.windowId === undefined ? {} : {windowId: request.windowId}),
             ok: false,
             error: getErrorMessage(error),
+            ...(successor === undefined ? {} : {successor}),
         };
     }
 
@@ -458,6 +463,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             // Only these preview handlers execute passively without dryRun.
             const passive =
                 request.command.arguments.dryRun === true ||
+                request.command.arguments.id === 'ocr.status' ||
                 request.command.arguments.id === 'bookmarks.preview_tree' ||
                 request.command.arguments.id === 'page_labels.preview' ||
                 request.command.arguments.id === 'toc.preview_tree' ||
@@ -498,7 +504,30 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             throw new Error(`Workspace for tab ${tabId} is not available.`);
         }
 
-        workspace.handleGoToPage(request.command.arguments.page);
+        const ticket = workspace.handleGoToPage(request.command.arguments.page);
+        if (ticket) {
+            const outcome = await new Promise<Awaited<typeof ticket.finished>>((resolve, reject) => {
+                if (signal.aborted) {
+                    reject(new Error('Agent command was aborted.'));
+                    return;
+                }
+                const onAbort = () => reject(new Error('Agent command was aborted.'));
+                signal.addEventListener('abort', onAbort, {once: true});
+                void ticket.finished.then(
+                    (value) => {
+                        signal.removeEventListener('abort', onAbort);
+                        resolve(value);
+                    },
+                    (error: unknown) => {
+                        signal.removeEventListener('abort', onAbort);
+                        reject(error);
+                    },
+                );
+            });
+            if (outcome.kind !== 'arrived') {
+                throw new Error(`Navigation to page ${request.command.arguments.page} did not complete (${outcome.kind}).`);
+            }
+        }
         await nextTick();
         assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
         const snapshot = workspace.getToolbarSnapshot();
@@ -568,7 +597,10 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
                         ...(successor === undefined ? {} : {successor}),
                     });
                 })
-                .catch((error) => submitCommandResponseWithAck(createCommandErrorResponse(request, error)))
+                .catch((error) => {
+                    const successor = describeCommandSuccessor(request.scope, activeCommands.get(request.requestId)?.committedRevision);
+                    return submitCommandResponseWithAck(createCommandErrorResponse(request, error, successor));
+                })
                 .finally(() => {
                     abortController.abort();
                     // Main has adopted any successor by the time it acknowledges.

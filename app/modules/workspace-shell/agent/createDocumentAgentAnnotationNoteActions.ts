@@ -3,7 +3,7 @@ import {parseAgentAnnotationRef} from '@contracts/agent';
 import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
 import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
-import {normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
+import {isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
 import type {IWorkspacePdfViewerAgentAnnotationNotePort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {getAgentRawStringInput, getAgentStringInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {
@@ -122,15 +122,21 @@ export function createDocumentAgentAnnotationNoteActions(
             parse: parseAgentUpdateNoteInput,
             async run(parsedInput: IAgentUpdateNoteInput, _actionId, context?: IWorkspaceAgentCommandContext) {
                 const comment = options.findAgentAnnotationComment(parsedInput.input);
+                const supportsPopUpNote = isNoteEligibleComment(comment);
+                if (!supportsPopUpNote && comment.annotationKind !== 'text-box') {
+                    throw new Error('This annotation does not support a separate note.');
+                }
                 const previousMarkerRect = comment.markerRect ?? null;
                 const commentForUpdate = parsedInput.markerRect
                     ? {
                           ...comment,
                           markerRect: parsedInput.markerRect,
-                          hasNote: true,
+                          ...(supportsPopUpNote ? {hasNote: true} : {}),
                       }
                     : comment;
-                options.handleOpenAnnotationNote(commentForUpdate);
+                if (supportsPopUpNote) {
+                    options.handleOpenAnnotationNote(commentForUpdate);
+                }
                 // The open window's draft is what the reader sees and Undo must
                 // bring back, saved or not; the stored text may be older.
                 const previousText = findOpenAgentAnnotationNote(commentForUpdate)?.draftText ?? comment.text;

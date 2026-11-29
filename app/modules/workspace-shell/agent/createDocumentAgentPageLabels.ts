@@ -15,7 +15,6 @@ import {
     applySparsePageLabelUpdates,
     buildPageLabelSegments,
     buildPageLabelsFromRanges,
-    countPageLabelDifferences,
     createPageLabelModel,
     derivePageLabelRangesFromLabels,
     isImplicitDefaultPageLabels,
@@ -358,6 +357,10 @@ function createRangesFromPageLabelInput(
                 ? rawLabels
                 : rawLabels.map((label) => (typeof label === 'string' ? label : ''));
             ranges = derivePageLabelRangesFromLabels(exactLabels, totalPages);
+            if (Array.isArray(input.updates) || hasInputKey(input, 'label')) {
+                const {labels: _labels, ...restInput} = input;
+                ranges = applyExplicitLabelsToRanges(ranges, restInput, totalPages, actionId);
+            }
         } else {
             ranges = applyExplicitLabelsToRanges(ranges, input, totalPages, actionId);
         }
@@ -545,9 +548,6 @@ function createPageLabelDiff(options: {
     let lastChangedPage: number | null = null;
     let changedPageCount = 0;
 
-    const beforeLookup = createPageLabelLookup(options.totalPages, [...options.beforeRanges], options.beforeLabels);
-    const afterLookup = createPageLabelLookup(options.totalPages, [...options.afterRanges], options.afterLabels);
-
     if (options.beforeLabels !== null && options.afterLabels !== null && options.totalPages <= PAGE_LABEL_SMALL_COMPATIBILITY_MAX_PAGES) {
         const pageCount = Math.max(options.beforeLabels.length, options.afterLabels.length);
         for (let index = 0; index < pageCount; index += 1) {
@@ -568,58 +568,53 @@ function createPageLabelDiff(options: {
                 });
             }
         }
-    } else {
-        changedPageCount = countPageLabelDifferences(options.totalPages, options.beforeRanges, options.afterRanges);
-        const samplePages = new Set<number>([1, 2, options.totalPages - 1, options.totalPages]);
-        for (const range of [...options.beforeRanges, ...options.afterRanges]) {
-            samplePages.add(range.startPage);
-            samplePages.add(range.startPage + 1);
-            samplePages.add(range.startPage - 1);
+    } else if (options.totalPages > 0) {
+        const beforeSegments = buildPageLabelSegments(options.totalPages, options.beforeRanges);
+        const afterSegments = buildPageLabelSegments(options.totalPages, options.afterRanges);
+        const boundaries = new Set<number>([1, options.totalPages + 1]);
+        for (const segment of beforeSegments) {
+            boundaries.add(segment.startPage);
         }
-        for (const page of Array.from(samplePages).sort((left, right) => left - right)) {
-            if (page < 1 || page > options.totalPages) {
+        for (const segment of afterSegments) {
+            boundaries.add(segment.startPage);
+        }
+        const sortedBoundaries = Array.from(boundaries).sort((left, right) => left - right);
+        for (let index = 0; index + 1 < sortedBoundaries.length; index += 1) {
+            const startPage = sortedBoundaries[index] ?? 1;
+            const endPage = Math.min(options.totalPages, (sortedBoundaries[index + 1] ?? options.totalPages + 1) - 1);
+            if (endPage < startPage) {
                 continue;
             }
-            const before = lookupLabel(beforeLookup, page);
-            const after = lookupLabel(afterLookup, page);
-            const beforeRange =
-                beforeLookup && !isPageLabelArray(beforeLookup)
-                    ? findPageLabelSegment(beforeLookup.segments, page)
-                    : {
-                          startPage: page,
-                          style: null,
-                          prefix: isPageLabelArray(beforeLookup) ? (beforeLookup[page - 1] ?? '') : '',
-                          startNumber: 1,
-                      };
-            const afterRange =
-                afterLookup && !isPageLabelArray(afterLookup)
-                    ? findPageLabelSegment(afterLookup.segments, page)
-                    : {
-                          startPage: page,
-                          style: null,
-                          prefix: isPageLabelArray(afterLookup) ? (afterLookup[page - 1] ?? '') : '',
-                          startNumber: 1,
-                      };
+            const beforeRange = findPageLabelSegment(beforeSegments, startPage);
+            const afterRange = findPageLabelSegment(afterSegments, startPage);
+            if (!beforeRange || !afterRange) {
+                continue;
+            }
             if (
-                beforeRange &&
-                afterRange &&
-                pageLabelValuesMatch(beforeRange, page - beforeRange.startPage, afterRange, page - afterRange.startPage)
+                beforeRange.style === afterRange.style &&
+                beforeRange.prefix === afterRange.prefix &&
+                (beforeRange.style === null ||
+                    beforeRange.startNumber - beforeRange.startPage === afterRange.startNumber - afterRange.startPage)
             ) {
                 continue;
             }
-            firstChangedPage = firstChangedPage === null ? page : Math.min(firstChangedPage, page);
-            lastChangedPage = lastChangedPage === null ? page : Math.max(lastChangedPage, page);
-            if (changedPages.length < MAX_DIFF_SAMPLE_COUNT) {
-                changedPages.push({
-                    page,
-                    before,
-                    after,
-                });
+            for (let page = startPage; page <= endPage; page += 1) {
+                const beforeOffset = page - beforeRange.startPage;
+                const afterOffset = page - afterRange.startPage;
+                if (pageLabelValuesMatch(beforeRange, beforeOffset, afterRange, afterOffset)) {
+                    continue;
+                }
+                changedPageCount += 1;
+                firstChangedPage ??= page;
+                lastChangedPage = page;
+                if (changedPages.length < MAX_DIFF_SAMPLE_COUNT) {
+                    changedPages.push({
+                        page,
+                        before: formatPageLabelForDisplay(beforeRange, beforeOffset),
+                        after: formatPageLabelForDisplay(afterRange, afterOffset),
+                    });
+                }
             }
-        }
-        if (changedPageCount > 0 && firstChangedPage === null) {
-            firstChangedPage = 1;
-            lastChangedPage = options.totalPages;
         }
     }
 
@@ -883,8 +878,12 @@ export function createDocumentAgentPageLabels(options: ICreateDocumentAgentPageL
         };
     }
 
-    function applyAgentPageLabelPlan(input: Record<string, unknown>, actionId: string) {
-        const plan = previewAgentPageLabelPlan(input, actionId);
+    function applyAgentPageLabelPlan(
+        input: Record<string, unknown>,
+        actionId: string,
+        precomputedPlan?: ReturnType<typeof previewAgentPageLabelPlan>,
+    ) {
+        const plan = precomputedPlan ?? previewAgentPageLabelPlan(input, actionId);
         const snapshot = updateAgentPageLabelRanges(plan.ranges);
         return {
             ...snapshot,

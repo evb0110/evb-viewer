@@ -38,6 +38,13 @@ const LONG_RUNNING_AGENT_ACTION_IDS = new Set([
     'export.images',
     'export.multi_page_tiff',
     'page_ops.convert_to_pdf',
+    'page_ops.delete_selected',
+    'page_ops.extract_selected',
+    'page_ops.rotate_cw_selected',
+    'page_ops.rotate_ccw_selected',
+    'page_ops.insert_pages',
+    'page_ops.crop',
+    'page_ops.remove_crop',
 ]);
 
 interface ICachedWorkspaceSnapshot {
@@ -522,20 +529,21 @@ export function submitAgentCommandResponse(event: TAgentResponseSender, rawRespo
         return rejectedAck;
     }
 
-    if (!response.ok) {
-        rejectPendingRequest(pendingCommandRequests, response.requestId, new Error(normalizeResponseError(response)));
-        return acceptRendererAck();
-    }
-
     if (response.successor && pendingCommandRequests.has(response.requestId)) {
         // A turn that cannot adopt the successor is refused on its next
-        // request; this command's own result still arrives.
+        // request; this command's own result or error still arrives.
         try {
             commandSuccessorHandlers.get(response.requestId)?.(response.successor);
         } catch (error) {
             logger.warn(`Agent command successor was not adopted: ${getErrorMessage(error)}`);
         }
     }
+
+    if (!response.ok) {
+        rejectPendingRequest(pendingCommandRequests, response.requestId, new Error(normalizeResponseError(response)));
+        return acceptRendererAck();
+    }
+
     resolvePendingRequest(pendingCommandRequests, response.requestId, response.result ?? {});
     return acceptRendererAck();
 }

@@ -2,7 +2,7 @@ import type {ComputedRef, Ref} from 'vue';
 import {until} from '@vueuse/core';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IWorkspaceOpenFailure, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type {IDocumentNavigationTicket, IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {
@@ -46,7 +46,7 @@ interface IUseWorkspaceDocumentLifecycleOptions {
     /** An open this view ran showed its document, or accepted it where no view had to. */
     onOpened: () => void;
     hasWorkingCopy: () => boolean;
-    goToPage: (page: number, options?: IScrollToPageOptions) => void;
+    goToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
 }
 
 /**
@@ -292,14 +292,14 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
     // While an open has not claimed a surface yet, a page command waits for it.
     function goToPage(page: number, scrollOptions?: IScrollToPageOptions) {
         if (!activeOpen.value && !checkingOpenSource) {
-            options.goToPage(page, scrollOptions);
-            return;
+            return options.goToPage(page, scrollOptions);
         }
         if (options.openSurface.viewportSession.value.identity === null) {
             pendingPage = page;
-            return;
+            return null;
         }
         options.openSurface.requestNavigation(page);
+        return null;
     }
 
     function captureViewState() {
