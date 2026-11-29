@@ -63,6 +63,82 @@ export function readCodexUserToolConfig(configReadResponse: unknown): ICodexUser
     };
 }
 
+function readOptionalNullableString(value: unknown): string | null | undefined {
+    if (value === undefined || value === null) {
+        return value;
+    }
+    return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Adapted from T3 Code apps/server/src/provider/CodexProvider.ts (1feecb3713), MIT.
+ * Null is Codex's auth-dependent OpenAI default; undefined is a route that cannot be read.
+ */
+function codexRouteBaseUrl(configReadResponse: unknown): string | null | undefined {
+    const config =
+        typeof configReadResponse === 'object' && configReadResponse !== null
+            ? (configReadResponse as {config?: unknown}).config
+            : undefined;
+    if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+        return undefined;
+    }
+    const record = config as Record<string, unknown>;
+    const modelProviderRaw = record.model_provider;
+    if (modelProviderRaw !== undefined && modelProviderRaw !== null && typeof modelProviderRaw !== 'string') {
+        return undefined;
+    }
+    const providerId = modelProviderRaw ?? 'openai';
+    if (providerId === 'openai') {
+        const openaiBaseUrl = record.openai_base_url;
+        if (openaiBaseUrl !== undefined && openaiBaseUrl !== null && typeof openaiBaseUrl !== 'string') {
+            return undefined;
+        }
+        return openaiBaseUrl || null;
+    }
+    const modelProviders = record.model_providers;
+    if (typeof modelProviders !== 'object' || modelProviders === null || Array.isArray(modelProviders)) {
+        return undefined;
+    }
+    const provider = (modelProviders as Record<string, unknown>)[providerId];
+    if (typeof provider !== 'object' || provider === null || Array.isArray(provider)) {
+        return undefined;
+    }
+    const baseUrlRaw = (provider as Record<string, unknown>).base_url;
+    if (baseUrlRaw !== undefined && baseUrlRaw !== null && typeof baseUrlRaw !== 'string') {
+        return undefined;
+    }
+    return readOptionalNullableString(baseUrlRaw) ?? null;
+}
+
+/** Adapted from T3 Code apps/server/src/provider/CodexProvider.ts (1feecb3713), MIT. */
+function routesToNativeOpenai(configReadResponse: unknown): boolean {
+    const baseUrl = codexRouteBaseUrl(configReadResponse);
+    if (baseUrl === undefined) {
+        return false;
+    }
+    if (baseUrl === null) {
+        return true;
+    }
+    if (!URL.canParse(baseUrl)) {
+        return false;
+    }
+    const url = new URL(baseUrl);
+    return url.protocol === 'https:' && (url.hostname === 'api.openai.com' || url.hostname === 'chatgpt.com');
+}
+
+/**
+ * Adapted from T3 Code apps/server/src/provider/CodexProvider.ts (1feecb3713), MIT.
+ * Returns the origin of the custom HTTP(S) endpoint Codex sends model requests to, if any.
+ */
+export function codexCustomEndpoint(configReadResponse: unknown): string | undefined {
+    const baseUrl = codexRouteBaseUrl(configReadResponse);
+    if (!baseUrl || !URL.canParse(baseUrl)) {
+        return undefined;
+    }
+    const url = new URL(baseUrl);
+    return /^https?:$/u.test(url.protocol) && !routesToNativeOpenai(configReadResponse) ? url.origin : undefined;
+}
+
 /**
  * Per-process overrides that turn an instance's real Codex home into EVB's
  * document assistant. Codex merges `-c` tables, so every MCP server and

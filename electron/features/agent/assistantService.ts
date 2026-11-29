@@ -17,11 +17,8 @@ import {
     type IAssistantChatRequest,
     type IAssistantEvent,
     type IAssistantInstanceConfig,
-    type IAssistantInstanceRequest,
     type IAssistantInstanceStatus,
     type IAssistantItem,
-    type IAssistantLoginRequest,
-    type IAssistantLoginResult,
     type IAssistantOperationResult,
     type IAssistantSelection,
     type IAssistantSendRequest,
@@ -229,6 +226,41 @@ function codexAuthLabel(account: IAssistantInstanceStatus['account']) {
     return account.email;
 }
 
+function formatCliCommand(fallback: 'codex' | 'claude', configuredBinary: string | null | undefined) {
+    const trimmed = configuredBinary?.trim();
+    if (!trimmed) {
+        return fallback;
+    }
+    if (!/[\s"'`$&|;<>()]/u.test(trimmed)) {
+        return trimmed;
+    }
+    if (process.platform === 'win32') {
+        return `& '${trimmed.replace(/'/gu, "''")}'`;
+    }
+    return `'${trimmed.replace(/'/gu, "'\\''")}'`;
+}
+
+function codexSignInMessage(homePath: string | null, configuredBinary?: string | null) {
+    const command = formatCliCommand('codex', configuredBinary);
+    return homePath
+        ? te('dialogs.agentAssistant.codexSignInHome', {
+              command,
+              home: JSON.stringify(homePath),
+          })
+        : te('dialogs.agentAssistant.codexSignIn', {command});
+}
+
+function claudeSignInMessage(configDir: string | null | undefined, configuredBinary?: string | null) {
+    const command = formatCliCommand('claude', configuredBinary);
+    const trimmed = configDir?.trim();
+    return trimmed
+        ? te('dialogs.agentAssistant.claudeSignInHome', {
+              command,
+              home: JSON.stringify(trimmed),
+          })
+        : te('dialogs.agentAssistant.claudeSignIn', {command});
+}
+
 function initialStatus(config: IAssistantInstanceConfig, previous?: IAssistantInstanceStatus): IAssistantInstanceStatus {
     const models = mergeInstanceModels([], config.customModels);
     return {
@@ -250,8 +282,6 @@ function initialStatus(config: IAssistantInstanceConfig, previous?: IAssistantIn
         ...(config.hiddenModels?.length ? {hiddenModels: [...config.hiddenModels]} : {}),
         defaultModel: previous?.defaultModel ?? defaultModelOf(models, null, config.hiddenModels),
         checkedAt: previous?.checkedAt ?? null,
-        canSignIn: config.driver === 'codex',
-        loginPending: false,
     };
 }
 
@@ -263,17 +293,14 @@ function publishInstances() {
 }
 
 function instanceStatuses() {
-    return [...instances.values()].map((entry) => ({
-        ...entry.status,
-        loginPending: entry.codex?.isLoginPending() ?? false,
-    }));
+    return [...instances.values()].map((entry) => ({...entry.status}));
 }
 
-function updateStatus(entry: IInstanceEntry, patch: Partial<IAssistantInstanceStatus>) {
+function updateStatus(entry: IInstanceEntry, patch: Partial<IAssistantInstanceStatus>, options?: {trustedMessage?: boolean}) {
     const next = {
         ...entry.status,
         ...patch,
-        ...(patch.message ? {message: createAssistantErrorEnvelope(patch.message).message} : {}),
+        ...(patch.message ? {message: options?.trustedMessage ? patch.message : createAssistantErrorEnvelope(patch.message).message} : {}),
     };
     if (patch.message === undefined && 'message' in patch) {
         delete next.message;
@@ -372,12 +399,6 @@ async function syncInstancesNow() {
                 resolveContext: () => resolveAssistantLaunchContext(config.id, binaryResolvers),
                 cwd: assistantCwd,
                 embeddedMcp,
-                onLoginFinished: (error) => {
-                    if (error) {
-                        updateStatus(entry, {message: error});
-                    }
-                    startProbe(entry, true);
-                },
             });
         }
         ordered.set(config.id, entry);
@@ -413,13 +434,13 @@ async function probeEntry(entry: IInstanceEntry) {
     updateStatus(entry, {
         binaryPath: context.binaryPath,
         homePath: context.homePath,
-        customEndpoint: context.customEndpoint,
     });
     if (!context.binaryPath) {
         updateStatus(entry, {
             state: 'missing',
             auth: 'unknown',
             authLabel: undefined,
+            customEndpoint: false,
             message: te(config.driver === 'codex' ? 'dialogs.agentAssistant.codexMissing' : 'dialogs.agentAssistant.claudeMissing'),
             checkedAt: nowIso(),
         });
@@ -434,25 +455,31 @@ async function probeEntry(entry: IInstanceEntry) {
             const result = await entry.codex.probe(undefined, Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)));
             entry.reportedModels = result.models;
             const mergedModels = mergeInstanceModels(result.models, entry.config.customModels);
-            const authLabel = codexAuthLabel(result.account);
-            updateStatus(entry, {
-                state: result.auth === 'unauthenticated' ? 'error' : result.warning || !mergedModels.length ? 'warning' : 'ready',
-                auth: result.auth,
-                authLabel,
-                account: result.account,
-                version,
-                message:
-                    result.auth === 'unauthenticated'
-                        ? te('dialogs.agentAssistant.codexSignIn')
+            const authLabel = result.customEndpoint ? undefined : codexAuthLabel(result.account);
+            const configuredBinary = entry.config.binaryPath?.trim() ? context.binaryPath : null;
+            const useCliGuidance = result.auth === 'unauthenticated';
+            updateStatus(
+                entry,
+                {
+                    state: result.auth === 'unauthenticated' ? 'error' : result.warning || !mergedModels.length ? 'warning' : 'ready',
+                    auth: result.auth,
+                    authLabel,
+                    account: result.account,
+                    customEndpoint: result.customEndpoint,
+                    version,
+                    message: useCliGuidance
+                        ? codexSignInMessage(context.homePath, configuredBinary)
                         : (result.warning ?? (mergedModels.length ? undefined : te('dialogs.agentAssistant.modelListEmpty'))),
-                models: mergedModels,
-                defaultModel: defaultModelOf(
-                    mergedModels,
-                    result.models.find((model) => model.isDefault)?.id ?? null,
-                    entry.config.hiddenModels,
-                ),
-                checkedAt: nowIso(),
-            });
+                    models: mergedModels,
+                    defaultModel: defaultModelOf(
+                        mergedModels,
+                        result.models.find((model) => model.isDefault)?.id ?? null,
+                        entry.config.hiddenModels,
+                    ),
+                    checkedAt: nowIso(),
+                },
+                {trustedMessage: useCliGuidance},
+            );
             return;
         }
         const {discoverClaudeAssistantModels} = await import('@electron/features/agent/claudeAgentSdkAssistant');
@@ -463,13 +490,15 @@ async function probeEntry(entry: IInstanceEntry) {
             context.claudeExtraArgs,
             Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)),
         );
+        const customEndpoint = Boolean(context.env.ANTHROPIC_BASE_URL?.trim());
         entry.reportedModels = result.models;
         const models = mergeInstanceModels(result.models, entry.config.customModels);
         updateStatus(entry, {
             state: models.length ? 'ready' : 'warning',
             version,
-            auth: result.account || context.customEndpoint ? 'authenticated' : 'unknown',
-            authLabel: result.account?.email,
+            customEndpoint,
+            auth: result.account || customEndpoint ? 'authenticated' : 'unknown',
+            authLabel: customEndpoint ? undefined : result.account?.email,
             account: result.account?.email
                 ? {
                       type: 'other',
@@ -483,12 +512,21 @@ async function probeEntry(entry: IInstanceEntry) {
         });
     } catch (error) {
         const message = createAssistantErrorEnvelope(error).message;
-        updateStatus(entry, {
-            state: 'error',
-            auth: config.driver === 'claude' && isClaudeAuthErrorMessage(message) ? 'unauthenticated' : entry.status.auth,
-            message,
-            checkedAt: nowIso(),
-        });
+        const isClaudeUnauth = config.driver === 'claude' && isClaudeAuthErrorMessage(message);
+        const isCustomClaudeEndpoint = config.driver === 'claude' && Boolean(context.env.ANTHROPIC_BASE_URL?.trim());
+        const useCliGuidance = isClaudeUnauth && !isCustomClaudeEndpoint;
+        const configuredBinary = entry.config.binaryPath?.trim() ? context.binaryPath : null;
+        updateStatus(
+            entry,
+            {
+                state: 'error',
+                auth: isClaudeUnauth ? 'unauthenticated' : entry.status.auth,
+                customEndpoint: isCustomClaudeEndpoint ? true : entry.status.customEndpoint,
+                message: useCliGuidance ? claudeSignInMessage(context.env.CLAUDE_CONFIG_DIR, configuredBinary) : message,
+                checkedAt: nowIso(),
+            },
+            {trustedMessage: useCliGuidance},
+        );
     }
 }
 
@@ -1079,7 +1117,7 @@ function codexListener(session: IChatSession): ICodexThreadListener {
     };
 }
 
-function claudeCallbacks(session: IChatSession) {
+function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefined) {
     let reasoningItemId: string | null = null;
     // Claude names its own turns; a callback from an earlier, interrupted
     // turn must not touch the current one.
@@ -1173,11 +1211,17 @@ function claudeCallbacks(session: IChatSession) {
             if (isClaudeAuthErrorMessage(message)) {
                 const entry = instances.get(session.instanceId);
                 if (entry) {
-                    updateStatus(entry, {
-                        state: 'error',
-                        auth: 'unauthenticated',
-                        message,
-                    });
+                    const useCliGuidance = !entry.status.customEndpoint;
+                    const configuredBinary = entry.config.binaryPath?.trim() ? entry.status.binaryPath : null;
+                    updateStatus(
+                        entry,
+                        {
+                            state: 'error',
+                            auth: 'unauthenticated',
+                            message: useCliGuidance ? claudeSignInMessage(claudeConfigDir, configuredBinary) : message,
+                        },
+                        {trustedMessage: useCliGuidance},
+                    );
                 }
             }
             if (currentTurn(providerTurnId)) {
@@ -1489,7 +1533,7 @@ async function startClaudeTurn(
             env: context.env,
             extraArgs: context.claudeExtraArgs,
             callbacks: {
-                ...claudeCallbacks(session),
+                ...claudeCallbacks(session, context.env.CLAUDE_CONFIG_DIR),
                 onInitialized: (info) => {
                     if (info.sessionId) {
                         session.providerThreadId = info.sessionId;
@@ -1701,39 +1745,6 @@ export async function resetAgentAssistantChat(request: IAssistantChatRequest) {
               }
             : undefined,
     );
-}
-
-export async function startAgentAssistantLogin(request: IAssistantLoginRequest): Promise<IAssistantLoginResult> {
-    await syncInstances();
-    const entry = instances.get(request.instanceId);
-    if (!entry?.codex) {
-        return {
-            ok: false,
-            state: await buildState(null, undefined),
-            error: createAssistantErrorEnvelope(te('dialogs.agentAssistant.claudeSignIn')),
-        };
-    }
-    try {
-        const urls = await entry.codex.startLogin(request.mode);
-        publishInstances();
-        return {
-            ok: true,
-            state: await buildState(null, undefined),
-            ...urls,
-        };
-    } catch (error) {
-        return {
-            ok: false,
-            state: await buildState(null, undefined),
-            error: createAssistantErrorEnvelope(getErrorMessage(error)),
-        };
-    }
-}
-
-export async function cancelAgentAssistantLogin(request: IAssistantInstanceRequest) {
-    await instances.get(request.instanceId)?.codex?.cancelLogin();
-    publishInstances();
-    return buildState(null, undefined);
 }
 
 /** Retires the current instances before releasing their document grants. */

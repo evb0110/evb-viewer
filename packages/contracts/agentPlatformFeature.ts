@@ -11,11 +11,8 @@ import {
 import {
     ASSISTANT_CHAT_REQUEST_SCHEMA,
     ASSISTANT_EVENT_SCHEMA,
-    ASSISTANT_INSTANCE_REQUEST_SCHEMA,
     ASSISTANT_INSTANCES_RESULT_SCHEMA,
     ASSISTANT_INSTANCES_SCHEMA,
-    ASSISTANT_LOGIN_REQUEST_SCHEMA,
-    ASSISTANT_LOGIN_RESULT_SCHEMA,
     ASSISTANT_OPERATION_RESULT_SCHEMA,
     ASSISTANT_SEND_REQUEST_SCHEMA,
     ASSISTANT_STATE_REQUEST_SCHEMA,
@@ -59,8 +56,6 @@ const optionalAssistantStateArgs = v.pipe(
     v.transform(([request]) => (request == null ? [] : [request])),
 );
 const assistantChatArgs = v.strictTuple([ASSISTANT_CHAT_REQUEST_SCHEMA]);
-const assistantInstanceArgs = v.strictTuple([ASSISTANT_INSTANCE_REQUEST_SCHEMA]);
-const assistantLoginArgs = v.message(v.strictTuple([ASSISTANT_LOGIN_REQUEST_SCHEMA]), 'invalid assistant login request');
 const assistantMessageArgs = v.strictTuple([ASSISTANT_SEND_REQUEST_SCHEMA]);
 const assistantInstancesArgs = v.strictTuple([ASSISTANT_INSTANCES_SCHEMA]);
 // Response envelopes reach the bridge as plain objects so a malformed one can still reject its pending request by id.
@@ -93,18 +88,6 @@ export const AGENT_PLATFORM_FEATURE = definePlatformFeature({
             name: 'getAssistantState',
             channel: 'agent:getAssistantState',
             args: optionalAssistantStateArgs,
-            result: ASSISTANT_STATE_SCHEMA,
-        }),
-        startAssistantLogin: defineAgentMethod({
-            name: 'startAssistantLogin',
-            channel: 'agent:startAssistantLogin',
-            args: assistantLoginArgs,
-            result: ASSISTANT_LOGIN_RESULT_SCHEMA,
-        }),
-        cancelAssistantLogin: defineAgentMethod({
-            name: 'cancelAssistantLogin',
-            channel: 'agent:cancelAssistantLogin',
-            args: assistantInstanceArgs,
             result: ASSISTANT_STATE_SCHEMA,
         }),
         sendAssistantMessage: defineAgentMethod({

@@ -32,8 +32,6 @@ export default {
         emptyDraft: 'Напишите сообщение или прикрепите изображение.',
         copyFailed: 'Не удалось скопировать. Повторите попытку.',
         copyCode: 'Копировать код',
-        signIn: 'Войти',
-        signInDeviceCode: 'Войти по коду устройства',
         interrupted: 'Прервано',
         conversation: 'Переписка',
         workingFor: 'Работа: {seconds} с',
@@ -172,10 +170,6 @@ export default {
         unsupportedDescription:
             'EVB Assistant работает в настольном приложении, потому что использует локальный Codex и инструменты документов EVB.',
         runtimeErrorTitle: 'Не удалось запустить EVB Assistant',
-        cancelLogin: 'Отменить вход',
-        deviceCode: 'Введите этот код',
-        loginPending:
-            'Завершите вход через ChatGPT в браузере. Если после этого откроется Codex, вернитесь в EVB Viewer, чтобы продолжить.',
         emptyDocumentTitle: 'Спросите о текущем документе',
         emptyDocumentDescription: 'Ищите темы, проверяйте страницы, состояние OCR или переходите к результатам поиска.',
         emptyDocumentDescriptionNamed: 'Ищите темы, проверяйте страницы, состояние OCR или переходите по документу {name}.',
@@ -1366,8 +1360,11 @@ export default {
             invalidExecutable: '{provider} не распознан как поддерживаемая программа. Проверьте исполняемый файл в настройках.',
             claudeMissing:
                 'Claude Code не найден. Установите Claude Code или укажите исполняемый файл claude для этого экземпляра в настройках.',
-            codexSignIn: 'Войдите через ChatGPT, чтобы использовать этот экземпляр Codex.',
-            claudeSignIn: 'Вход из EVB Viewer доступен для экземпляров Codex. Войдите в Claude через Claude Code.',
+            codexSignIn: 'Codex CLI не авторизован. Выполните `{command} login` и обновите статус.',
+            codexSignInHome: 'Codex CLI не авторизован. Выполните `{command} login` с CODEX_HOME, заданным как {home}, и обновите статус.',
+            claudeSignIn: 'Claude Code не авторизован. Выполните `{command} auth login` и обновите статус.',
+            claudeSignInHome:
+                'Claude Code не авторизован. Выполните `{command} auth login` с CLAUDE_CONFIG_DIR, заданным как {home}, и обновите статус.',
             instanceUnavailable: 'Этот экземпляр провайдера отключён или больше не настроен. Выберите другой.',
             emptyMessage: 'Сообщение пустое.',
             otherDocumentBusy: 'EVB Assistant ещё работает в другом документе. Сначала остановите тот ответ.',
@@ -1384,8 +1381,6 @@ export default {
             providerFailureFallback: 'Провайдер не смог выполнить этот запрос.',
             modelListEmpty: 'Провайдер не сообщил о доступных моделях. Обновите конфигурацию или проверьте её в настройках.',
             modelListUnavailable: 'Codex запустился, но список моделей недоступен: {reason}',
-            signInTimedOut: 'Время ожидания входа истекло.',
-            signInCanceled: 'Вход отменён.',
             noThread: 'Codex не вернул ветку разговора.',
             notAccepted: 'Codex не принял сообщение.',
             secureStorageUnavailable:

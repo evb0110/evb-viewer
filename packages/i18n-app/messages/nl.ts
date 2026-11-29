@@ -550,8 +550,6 @@ export default {
         emptyDraft: 'Schrijf een bericht of voeg een afbeelding toe.',
         copyFailed: 'Kopiëren mislukt. Probeer opnieuw.',
         copyCode: 'Code kopiëren',
-        signIn: 'Aanmelden',
-        signInDeviceCode: 'Aanmelden met apparaatcode',
         interrupted: 'Onderbroken',
         conversation: 'Gesprek',
         workingFor: 'Bezig sinds {seconds}s',
@@ -685,10 +683,6 @@ export default {
         unsupportedTitle: 'Desktop-app vereist',
         unsupportedDescription: 'EVB Assistant draait in de desktop-app omdat deze lokale Codex- en EVB-documenttools gebruikt.',
         runtimeErrorTitle: 'EVB Assistant kon niet starten',
-        cancelLogin: 'Aanmelden annuleren',
-        deviceCode: 'Voer deze code in',
-        loginPending:
-            'Voltooi het aanmelden met ChatGPT in uw browser. Als Codex daarna opent, keer dan terug naar EVB Viewer om verder te gaan.',
         emptyDocumentTitle: 'Stel een vraag over het huidige document',
         emptyDocumentDescription: "Vind onderwerpen, bekijk pagina's, controleer of OCR klaar is of navigeer naar zoekresultaten.",
         emptyDocumentDescriptionNamed: "Vind onderwerpen, bekijk pagina's, controleer of OCR klaar is of navigeer door {name}.",
@@ -1356,8 +1350,12 @@ export default {
             invalidExecutable: '{provider} is niet herkend als ondersteund programma. Controleer het bestand in Instellingen.',
             claudeMissing:
                 'Claude Code is niet gevonden. Installeer Claude Code of stel het claude-programma voor deze instantie in bij Instellingen.',
-            codexSignIn: 'Meld je aan met ChatGPT om deze Codex-instantie te gebruiken.',
-            claudeSignIn: 'Aanmelden vanuit EVB Viewer is beschikbaar voor Codex-instanties. Meld je bij Claude aan met Claude Code.',
+            codexSignIn: 'Codex CLI is niet aangemeld. Voer `{command} login` uit en vernieuw de status.',
+            codexSignInHome:
+                'Codex CLI is niet aangemeld. Voer `{command} login` uit met CODEX_HOME ingesteld op {home} en vernieuw de status.',
+            claudeSignIn: 'Claude Code is niet aangemeld. Voer `{command} auth login` uit en vernieuw de status.',
+            claudeSignInHome:
+                'Claude Code is niet aangemeld. Voer `{command} auth login` uit met CLAUDE_CONFIG_DIR ingesteld op {home} en vernieuw de status.',
             instanceUnavailable: 'Deze providerinstantie is uitgeschakeld of niet meer ingesteld. Kies een andere.',
             emptyMessage: 'Het bericht is leeg.',
             otherDocumentBusy: 'EVB Assistant werkt nog in een ander document. Stop eerst dat antwoord.',
@@ -1376,8 +1374,6 @@ export default {
             modelListEmpty:
                 'De aanbieder heeft geen beschikbare modellen gemeld. Vernieuw de configuratie of controleer deze in Instellingen.',
             modelListUnavailable: 'Codex is gestart, maar de lijst met modellen is niet beschikbaar: {reason}',
-            signInTimedOut: 'Het aanmelden duurde te lang.',
-            signInCanceled: 'Het aanmelden is geannuleerd.',
             noThread: 'Codex gaf geen gespreksthread terug.',
             notAccepted: 'Codex heeft het bericht niet aangenomen.',
             secureStorageUnavailable:

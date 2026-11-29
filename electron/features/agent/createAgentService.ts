@@ -2,13 +2,11 @@ import {BrowserWindow, type IpcMainInvokeEvent} from 'electron';
 import {AGENT_PLATFORM_FEATURE, type IAgentEventMap} from '@contracts/agentPlatformFeature';
 import type {TFeatureMainBindings} from '@contracts/platformFeature';
 import {
-    cancelAgentAssistantLogin,
     getAgentAssistantState,
     interruptAgentAssistant,
     resetAgentAssistantChat,
     sendAgentAssistantMessage,
     shutdownAgentAssistantIfLoaded,
-    startAgentAssistantLogin,
 } from '@electron/features/agent/lazyAgentAssistant';
 import {getAgentMcpIntegrationStatus, setAgentMcpIntegrationEnabled} from '@electron/features/agent/codexMcpIntegration';
 import {getAssistantInstanceConfigs, saveAssistantInstanceConfigs} from '@electron/features/agent/assistantInstances';
@@ -46,8 +44,6 @@ export function createAgentService() {
                 return result;
             }),
         getAssistantState: (_context, request) => getAgentAssistantState(request),
-        startAssistantLogin: (_context, request) => startAgentAssistantLogin(request),
-        cancelAssistantLogin: (_context, request) => cancelAgentAssistantLogin(request),
         sendAssistantMessage: (context, request) =>
             sendAgentAssistantMessage(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
         interruptAssistant: (_context, request) => interruptAgentAssistant(request),
@@ -55,7 +51,6 @@ export function createAgentService() {
         getAssistantInstances: async () => ({
             ok: true,
             instances: await getAssistantInstanceConfigs(),
-            notices: [],
         }),
         saveAssistantInstances: (_context, instances) => saveAssistantInstanceConfigs(instances),
         submitWorkspaceSnapshot: (context, response) => Promise.resolve(submitAgentWorkspaceSnapshotResponse(context, response)),

@@ -10,8 +10,6 @@ const api = vi.hoisted(() => ({
     getAssistantState: vi.fn(),
     saveAssistantInstances: vi.fn(),
     onAssistantEvent: vi.fn(),
-    startAssistantLogin: vi.fn(),
-    cancelAssistantLogin: vi.fn(),
 }));
 vi.mock('@app/utils/getAgentCapability', () => ({getAgentCapability: () => api}));
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -196,7 +194,6 @@ beforeEach(() => {
     api.getAssistantInstances.mockImplementation(async () => ({
         ok: true,
         instances: structuredClone(storedConfigs),
-        notices: [],
     }));
     api.getAssistantState.mockResolvedValue(
         createAssistantState({
@@ -205,7 +202,6 @@ beforeEach(() => {
                     label: 'Work account',
                     state: 'warning',
                     message: 'Actual probe warning',
-                    canSignIn: true,
                 }),
             ],
         }),
@@ -224,18 +220,11 @@ beforeEach(() => {
         return {
             ok: true,
             instances: structuredClone(next),
-            notices: ['Saved provider configuration'],
         };
     });
     api.onAssistantEvent.mockImplementation((callback) => {
         event = callback;
         return () => {};
-    });
-    api.startAssistantLogin.mockResolvedValue({
-        ok: true,
-        state: createAssistantState(),
-        userCode: 'ABCD',
-        verificationUrl: 'https://example.com/device',
     });
 });
 afterEach(() => unmounts.splice(0).forEach((unmount) => unmount()));
@@ -273,7 +262,6 @@ describe('provider instance settings', () => {
                 ],
             }),
         ]);
-        expect(host.textContent).toContain('Saved provider configuration');
 
         event({
             type: 'instances',
@@ -309,27 +297,24 @@ describe('provider instance settings', () => {
         expect(api.saveAssistantInstances).toHaveBeenLastCalledWith([]);
     });
 
-    it('refreshes and starts device-code login only when an instance is not authenticated', async () => {
-        const authenticatedHost = mount();
-        await settle();
-        expect(authenticatedHost.textContent).not.toContain('assistant.signIn');
-        expect(authenticatedHost.textContent).not.toContain('assistant.signInDeviceCode');
-
+    it('refreshes an unauthenticated instance and renders CLI sign-in guidance without in-app sign-in buttons', async () => {
         api.getAssistantState.mockResolvedValue(
             createAssistantState({
                 instances: [
                     createAssistantInstance({
                         label: 'Work account',
-                        state: 'warning',
+                        state: 'error',
                         auth: 'unauthenticated',
-                        message: 'Sign in required',
-                        canSignIn: true,
+                        message: 'Codex CLI is not authenticated. Run `codex login` and refresh status.',
                     }),
                 ],
             }),
         );
         const host = mount();
         await settle();
+        expect(host.textContent).toContain('Run `codex login`');
+        expect(host.textContent).not.toContain('assistant.signIn');
+        expect(host.textContent).not.toContain('assistant.signInDeviceCode');
         click(host, 'assistant.refresh');
         await settle();
         expect(api.getAssistantState).toHaveBeenLastCalledWith({
@@ -341,14 +326,6 @@ describe('provider instance settings', () => {
             },
             probe: true,
         });
-        click(host, 'assistant.signInDeviceCode');
-        await settle();
-        expect(api.startAssistantLogin).toHaveBeenCalledWith({
-            instanceId: 'codex',
-            mode: 'device-code',
-        });
-        expect(host.textContent).toContain('ABCD');
-        expect(host.querySelector('a')?.href).toBe('https://example.com/device');
     });
 
     it('shows save errors without replacing the edited list', async () => {
@@ -357,7 +334,6 @@ describe('provider instance settings', () => {
         api.saveAssistantInstances.mockResolvedValue({
             ok: false,
             instances: [],
-            notices: [],
             error: 'Secure storage unavailable',
         });
         click(host, 'assistant.enableProvider{"name":"Work account"}');

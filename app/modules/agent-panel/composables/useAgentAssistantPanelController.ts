@@ -1,6 +1,6 @@
 import {cloneAssistantScope} from '@app/modules/agent-panel/utils/assistantScope';
 import type {IAgentAssistantChatScope, TAgentAssistantPresetId} from '@contracts/agent';
-import {assistantSessionKey, type IAssistantEvent, type IAssistantOperationResult, type IAssistantState} from '@contracts/assistant';
+import {assistantSessionKey, type IAssistantEvent, type IAssistantState} from '@contracts/assistant';
 import {defaultWindow, useEventListener} from '@vueuse/core';
 import {getAgentCapability} from '@app/utils/getAgentCapability';
 import {getErrorMessage} from '@app/utils/error';
@@ -50,8 +50,6 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     const draft = ref('');
     const composerImages = ref<TAssistantComposerImage[]>([]);
     const composerError = ref('');
-    const deviceCode = ref('');
-    const verificationUrl = ref('');
     const busyAction = ref<string | null>(null);
     const sending = ref(false);
     const interrupting = ref(false);
@@ -191,17 +189,6 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             }
         }
     }
-    function applyResult(result: IAssistantOperationResult, owner: string | null) {
-        if (!mounted || owner !== sessionKey.value) {
-            return;
-        }
-        applyState(result.state);
-        if (!result.ok && result.error) {
-            if (instance.value?.message !== result.error.message) {
-                reportFailure(new Error(result.error.message), 'login');
-            }
-        }
-    }
     /**
      * Sends the composer's draft, or an explicit payload (retry, preset). Only
      * a composer send clears the composer, so a retry keeps what is being typed.
@@ -338,39 +325,6 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             }
         });
     }
-    function login(mode: 'chatgpt' | 'device-code') {
-        if (!selection.value) {
-            return;
-        }
-        const instanceId = selection.value.instanceId;
-        const owner = sessionKey.value;
-        void run('login', async () => {
-            const result = await getAgentCapability().startAssistantLogin({
-                instanceId,
-                mode,
-            });
-            applyResult(result, owner);
-            if (mounted && owner === sessionKey.value) {
-                deviceCode.value = result.userCode ?? '';
-                verificationUrl.value = result.verificationUrl ?? result.authUrl ?? '';
-            }
-        });
-    }
-    function cancelLogin() {
-        if (!selection.value) {
-            return;
-        }
-        const instanceId = selection.value.instanceId;
-        const owner = sessionKey.value;
-        void run('cancel', async () => {
-            const next = await getAgentCapability().cancelAssistantLogin({instanceId});
-            if (mounted && owner === sessionKey.value) {
-                applyState(next);
-                deviceCode.value = '';
-                verificationUrl.value = '';
-            }
-        });
-    }
     const presetLabel = (id: TAgentAssistantPresetId) =>
         t(
             id === 'add-bookmarks'
@@ -396,8 +350,6 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             draft.value = '';
             imageComposer.clearComposerImages();
             imageComposer.closeExpandedImage();
-            deviceCode.value = '';
-            verificationUrl.value = '';
         }
     });
     watch(
@@ -443,8 +395,6 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         draft,
         composerImages,
         composerError,
-        deviceCode,
-        verificationUrl,
         busyAction,
         sending,
         interrupting,
@@ -457,8 +407,6 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         retry,
         interrupt,
         reset,
-        login,
-        cancelLogin,
         presetLabel,
         sendPreset,
         presets: ASSISTANT_PRESETS,

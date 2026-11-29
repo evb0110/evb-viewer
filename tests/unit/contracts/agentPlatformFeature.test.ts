@@ -54,9 +54,6 @@ function createAssistantState(): IAssistantState {
                 ],
                 defaultModel: 'gpt-5.4',
                 checkedAt: requireIsoTimestamp('2026-11-12T00:00:00.000Z'),
-
-                canSignIn: true,
-                loginPending: false,
             },
         ],
         chat: {
@@ -83,7 +80,7 @@ describe('Agent platform feature with assistant instances', () => {
                 manifestPath: ['agent'],
             },
         ]);
-        expect(AGENT_PLATFORM_FEATURE.platformDescriptors.methods).toHaveLength(17);
+        expect(AGENT_PLATFORM_FEATURE.platformDescriptors.methods).toHaveLength(15);
     });
     it('reconstructs state and nested instances and items at the main IPC boundary', () => {
         const state = createAssistantState();
@@ -113,7 +110,7 @@ describe('Agent platform feature with assistant instances', () => {
             }),
         ).toThrow('invalid assistant state');
     });
-    it('decodes required instance selection and chat/login request payloads', () => {
+    it('decodes required instance selection and chat request payloads', () => {
         expect(
             v.parse(methods.sendAssistantMessage.ipc.args, [
                 {
@@ -150,22 +147,8 @@ describe('Agent platform feature with assistant instances', () => {
                 instanceId: 'codex_proxy',
             },
         ]);
-        expect(
-            v.parse(methods.startAssistantLogin.ipc.args, [
-                {
-                    instanceId: 'codex_proxy',
-                    mode: 'device-code',
-                },
-            ]),
-        ).toEqual([
-            {
-                instanceId: 'codex_proxy',
-                mode: 'device-code',
-            },
-        ]);
-        expect(() => v.parse(methods.cancelAssistantLogin.ipc.args, [])).toThrow();
     });
-    it('reconstructs operation, login and instance-save results', () => {
+    it('reconstructs operation and instance-save results', () => {
         const state = createAssistantState();
         const error = {
             code: 'RUNTIME_UNAVAILABLE',
@@ -186,30 +169,14 @@ describe('Agent platform feature with assistant instances', () => {
             error,
         });
         expect(
-            v.parse(methods.startAssistantLogin.ipc.result, {
-                ok: true,
-                state,
-                authUrl: 'https://auth.example.test',
-                userCode: 'ABCD',
-                ignored: true,
-            }),
-        ).toEqual({
-            ok: true,
-            state,
-            authUrl: 'https://auth.example.test',
-            userCode: 'ABCD',
-        });
-        expect(
             v.parse(methods.saveAssistantInstances.ipc.result, {
                 ok: true,
                 instances: [],
-                notices: [],
                 ignored: true,
             }),
         ).toEqual({
             ok: true,
             instances: [],
-            notices: [],
         });
     });
     it('accepts the ordered timeline event variants and rejects old or malformed payloads', () => {

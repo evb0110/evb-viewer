@@ -49,13 +49,6 @@
             role="alert"
             >{{ instanceError }}</p
         >
-        <p
-            v-for="notice in notices"
-            :key="notice"
-            class="settings-field-hint"
-            role="status"
-            >{{ notice }}</p
-        >
 
         <div class="providers-split-host">
             <div class="providers-split">
@@ -127,6 +120,7 @@
                 </div>
 
                 <div
+                    ref="detailPaneRef"
                     class="providers-detail-pane"
                     data-provider-detail
                 >
@@ -135,8 +129,6 @@
                         :card="selectedCard"
                         :disabled="!!activeAction"
                         @refresh="refreshInstance(selectedCard.instance.id)"
-                        @login="loginInstance(selectedCard.instance.id, $event)"
-                        @cancel-login="cancelInstanceLogin(selectedCard.instance.id)"
                         @reset="requestConfirm('reset', selectedCard)"
                         @remove="requestConfirm('delete', selectedCard)"
                         @commit-instance="commitInstancePatch(selectedCard.instance.id, $event)"
@@ -370,7 +362,6 @@ import {
     type IAssistantInstanceConfig,
     type IAssistantInstanceStatus,
     type IAssistantInstancesResult,
-    type IAssistantOperationResult,
     type IAssistantState,
 } from '@contracts/assistant';
 import {instanceInitials} from '@app/modules/agent-panel/public/providerPresentation';
@@ -408,16 +399,18 @@ const confirmAction = ref<{kind: 'reset' | 'delete'; instanceId: string; display
 const instances = ref<IEditableAssistantInstanceConfig[]>([]);
 const environmentDrafts = ref(new Map<string, IEditableAssistantEnvironmentEntry[]>());
 const selectedInstanceId = ref<string | null>(null);
+const detailPaneRef = ref<HTMLElement | null>(null);
 const liveState = ref<IAssistantState | null>(null);
 const instanceError = ref('');
-const notices = ref<string[]>([]);
-const activeAction = ref<'refresh' | 'login' | 'cancel' | 'save' | null>(null);
-const loginCodes = ref<Record<string, string>>({});
-const loginUrls = ref<Record<string, string>>({});
+const activeAction = ref<'refresh' | 'save' | null>(null);
 const nowMs = ref(Date.now());
 useIntervalFn(() => {
     nowMs.value = Date.now();
 }, 30_000);
+
+watch(selectedInstanceId, () => {
+    detailPaneRef.value?.scrollTo({top: 0});
+});
 
 let disposed = false;
 let nextEnvironmentEntryUiId = 0;
@@ -487,8 +480,6 @@ const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
                     models: [],
                     defaultModel: null,
                     checkedAt: null,
-                    canSignIn: false,
-                    loginPending: false,
                 };
         const statusModel = getSettingsAssistantStatusModel(effectiveStatus);
         const displayName = resolveAssistantInstanceDisplayName(instance);
@@ -500,7 +491,6 @@ const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
                     : t('assistant.statusAuthenticated')
                 : t(statusModel.label.key);
         const resolvedParts = [live?.binaryPath || instance.binaryPath, live?.homePath || instance.homePath].filter(Boolean);
-        const loginPending = Boolean(live?.loginPending);
         const effectiveInstance: IEditableAssistantInstanceConfig = {
             ...instance,
             environment: environmentDrafts.value.get(instance.id) ?? instance.environment,
@@ -518,15 +508,6 @@ const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
             resolvedSummary: resolvedParts.join(' · '),
             versionLabel: statusModel.versionLabel,
             models: live?.models ?? [],
-            loginCode: loginCodes.value[instance.id] ?? '',
-            loginUrl: loginUrls.value[instance.id] ?? '',
-            canSignIn:
-                Boolean(live?.canSignIn) &&
-                live?.state !== 'missing' &&
-                live?.auth !== 'authenticated' &&
-                !loginPending &&
-                instance.enabled,
-            loginPending,
             launchArgsHint: instance.launchArgsSecret && instance.launchArgsConfigured ? t('assistant.secretConfigured') : '',
         };
     }),
@@ -583,7 +564,6 @@ function applyInstances(result: IAssistantInstancesResult, preserveExistingError
     if (disposed) {
         return;
     }
-    notices.value = result.notices;
     if (!preserveExistingError || result.error) {
         instanceError.value = result.error ?? '';
     }
@@ -830,16 +810,6 @@ function executeConfirmedAction() {
     );
 }
 
-function applyOperation(result: IAssistantOperationResult) {
-    if (disposed) {
-        return;
-    }
-    liveState.value = result.state;
-    if (!result.ok) {
-        instanceError.value = result.error?.message ?? '';
-    }
-}
-
 function run(action: NonNullable<typeof activeAction.value>, callback: () => Promise<void>) {
     return runSettingsAssistantAction({
         action,
@@ -903,33 +873,6 @@ function refreshInstance(instanceId: string) {
         if (!disposed) {
             liveState.value = state;
         }
-    });
-}
-
-function loginInstance(instanceId: string, mode: 'chatgpt' | 'device-code') {
-    void run('login', async () => {
-        const result = await getAgentCapability().startAssistantLogin({
-            instanceId,
-            mode,
-        });
-        applyOperation(result);
-        if (disposed) {
-            return;
-        }
-        loginCodes.value[instanceId] = result.userCode ?? '';
-        loginUrls.value[instanceId] = result.verificationUrl ?? result.authUrl ?? '';
-    });
-}
-
-function cancelInstanceLogin(instanceId: string) {
-    void run('cancel', async () => {
-        const state = await getAgentCapability().cancelAssistantLogin({instanceId});
-        if (disposed) {
-            return;
-        }
-        liveState.value = state;
-        loginCodes.value[instanceId] = '';
-        loginUrls.value[instanceId] = '';
     });
 }
 
@@ -1154,13 +1097,14 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 
 .providers-split-host {
+    container-name: providers-split;
     container-type: inline-size;
     min-width: 0;
 }
 
 .providers-split {
     display: grid;
-    grid-template-columns: var(--app-assistant-provider-rail-width) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--ui-border);
     border-radius: var(--app-radius-2xl);
     background: var(--ui-bg-elevated);
@@ -1170,7 +1114,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .providers-rail {
     display: flex;
     flex-direction: column;
-    border-right: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--ui-border);
     background: color-mix(in oklab, var(--ui-bg-muted) 35%, transparent);
     min-width: 0;
 }
@@ -1498,14 +1442,23 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     align-self: flex-end;
 }
 
-@container (max-width: 44rem) {
+@container providers-split (min-width: 48rem) {
     .providers-split {
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: var(--app-assistant-provider-rail-width) minmax(0, 1fr);
+        height: var(--app-assistant-provider-split-height);
+        min-height: var(--app-assistant-provider-split-min-height);
     }
 
     .providers-rail {
-        border-right: 0;
-        border-bottom: 1px solid var(--ui-border);
+        border-right: 1px solid var(--ui-border);
+        border-bottom: 0;
+        min-height: 0;
+        overflow-y: auto;
+    }
+
+    .providers-detail-pane {
+        min-height: 0;
+        overflow-y: auto;
     }
 }
 

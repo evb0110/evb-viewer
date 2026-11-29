@@ -360,13 +360,6 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
         },
     ],
     'agent:setMcpIntegrationEnabled': [true],
-    'agent:startAssistantLogin': [
-        {
-            instanceId: 'codex',
-            mode: 'chatgpt',
-        },
-    ],
-    'agent:cancelAssistantLogin': [{instanceId: 'codex'}],
     'agent:interruptAssistant': [
         {
             instanceId: 'codex',

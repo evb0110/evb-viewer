@@ -22,12 +22,12 @@ use it.
 1. Open Settings and enable the assistant panel.
 2. Make sure a provider is signed in. EVB uses the command-line tools you
    already have, with their own logins:
-   - **Codex** uses the installed Codex CLI's official app-server protocol and
-     your `~/.codex` login. Install Codex first. You can also sign in with
-     ChatGPT from the panel.
-   - **Claude** uses Claude Code and your `~/.claude` login. Install Claude Code
-     and sign in there first. A Claude subscription and an Anthropic API key
-     both work.
+    - **Codex** uses the installed Codex CLI's official app-server protocol and
+      your `~/.codex` login. Install Codex and sign in with `codex login` first
+      (setting `CODEX_HOME` for custom or shadow homes).
+    - **Claude** uses Claude Code and your `~/.claude` login. Install Claude Code
+      and sign in there first. A Claude subscription and an Anthropic API key
+      both work.
 3. Open the panel from the toolbar, and open a document.
 
 Usage is billed to whichever account the provider is signed in with.
@@ -117,8 +117,7 @@ wrong with the selected instance, in that provider's own words:
 
 - **Not installed**: install the provider on this machine, or set its existing
   executable in Settings, then Refresh.
-- **Sign in**: the instance has no login. Codex signs in with ChatGPT in your
-  browser; for Claude, sign in with Claude Code.
+- **Sign in**: the instance has no login. Sign in through the provider CLI (`codex login` or `claude auth login`, setting `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for custom homes), then use **Refresh**.
 - **Did not answer**: Codex has 10 seconds from spawn to `initialize`
   and 15 seconds for a whole status check; Claude has 15 seconds. On expiry EVB
   reports the provider as not answering. A

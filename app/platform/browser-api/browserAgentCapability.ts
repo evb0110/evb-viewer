@@ -54,12 +54,6 @@ export const browserAgentCapability = {
             status: createBrowserAgentMcpStatus(),
         }),
     getAssistantState: (_request?: IAssistantStateRequest) => Promise.resolve(createBrowserAssistantState()),
-    startAssistantLogin: (_request) =>
-        Promise.resolve({
-            ok: false,
-            state: createBrowserAssistantState(),
-        }),
-    cancelAssistantLogin: () => Promise.resolve(createBrowserAssistantState()),
     sendAssistantMessage: (_request) =>
         Promise.resolve({
             ok: false,
@@ -71,13 +65,11 @@ export const browserAgentCapability = {
         Promise.resolve({
             ok: false,
             instances: [],
-            notices: [],
         }),
     saveAssistantInstances: (_instances) =>
         Promise.resolve({
             ok: false,
             instances: [],
-            notices: [],
         }),
     onAssistantEvent: (_callback) => () => {},
 } as const satisfies IAgentCapability;

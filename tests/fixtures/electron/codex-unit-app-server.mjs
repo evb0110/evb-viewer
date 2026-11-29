@@ -14,17 +14,56 @@ input.on('line', line => {
     const request = JSON.parse(line);
     if (request.id === undefined) {return;}
     if (mode === 'hang') {return;}
+    const accountResult =
+        mode === 'custom-route'
+            ? {
+                  account: null,
+                  requiresOpenaiAuth: false,
+              }
+            : {
+                  account: {
+                      type: 'chatgpt',
+                      email: 'reader@example.test',
+                      planType: 'plus',
+                  },
+              };
+    const configResult =
+        mode === 'custom-route'
+            ? {
+                  config: {
+                      model_provider: 'proxy',
+                      model_providers: {
+                          proxy: {base_url: 'https://proxy.example.test/v1'},
+                      },
+                  },
+              }
+            : mode === 'native-with-unused-proxy'
+              ? {
+                    config: {
+                        model_provider: 'openai',
+                        openai_base_url: 'https://api.openai.com/v1',
+                        model_providers: {
+                            proxy: {base_url: 'https://proxy.example.test/v1'},
+                        },
+                    },
+                }
+              : mode === 'unreadable-route'
+                ? {
+                      config: {
+                          model_provider: 'missing',
+                          model_providers: {},
+                      },
+                  }
+                : {
+                      config: {
+                          mcp_servers: {outside: {}},
+                          plugins: {helper: {}},
+                      },
+                  };
     const result = {
         initialize: {userAgent: 'codex-unit'},
-        'account/read': {account: {
-            type: 'chatgpt',
-            email: 'reader@example.test',
-            planType: 'plus',
-        }},
-        'config/read': {config: {
-            mcp_servers: {outside: {}},
-            plugins: {helper: {}},
-        }},
+        'account/read': accountResult,
+        'config/read': configResult,
         'model/list': {data: [{
             id: 'model-1',
             model: 'gpt-5.4',
