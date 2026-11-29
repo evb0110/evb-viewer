@@ -3,6 +3,7 @@ import {BrowserRecentFilesStorageUnavailableError, BrowserRecentFilesStore} from
 import {RECENT_FILES_LIMIT} from '@contracts/shared';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import {parseRecentFilesCookieSnapshot, RECENT_FILES_COOKIE_KEY} from '@app/utils/recentFilesPersistence';
 
 describe('BrowserRecentFilesStore', () => {
     beforeEach(() => {
@@ -40,5 +41,38 @@ describe('BrowserRecentFilesStore', () => {
         );
 
         expect(JSON.parse(globalThis.localStorage.getItem(BROWSER_RECENT_FILES_STORAGE_KEY)!)).toEqual(existingRecentFiles);
+    });
+
+    it('preserves the stored truncated flag when list() refreshes the SSR cookie', () => {
+        const cookieWrites: string[] = [];
+        vi.stubGlobal('document', {
+            get cookie() {
+                return '';
+            },
+            set cookie(value: string) {
+                cookieWrites.push(value);
+            },
+        });
+        globalThis.localStorage.setItem(
+            BROWSER_RECENT_FILES_STORAGE_KEY,
+            JSON.stringify({
+                truncated: true,
+                files: [
+                    {
+                        originalPath: 'browser://documents/partial.pdf',
+                        backend: 'browser',
+                        fileName: 'partial.pdf',
+                        timestamp: 123,
+                        fileSize: 456,
+                    },
+                ],
+            }),
+        );
+        const store = new BrowserRecentFilesStore();
+
+        expect(store.list()).toHaveLength(1);
+        const written = cookieWrites[0] ?? '';
+        const encoded = written.split(';')[0]?.slice(`${RECENT_FILES_COOKIE_KEY}=`.length) ?? '';
+        expect(parseRecentFilesCookieSnapshot(decodeURIComponent(encoded)).truncated).toBe(true);
     });
 });

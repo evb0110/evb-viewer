@@ -1,7 +1,14 @@
-import {useStorage, useTimeoutFn} from '@vueuse/core';
+import {useTimeoutFn} from '@vueuse/core';
 import type {Ref} from 'vue';
-import {BROWSER_INSTALL_HINT_STORAGE_KEY, migrateLegacyBrowserInstallHintCookie} from '@app/utils/browserRuntimePersistence';
-import {getLocalStorageForVueUse} from '@app/utils/localStorage';
+import {
+    BROWSER_INSTALL_HINT_COOKIE_KEY,
+    BROWSER_INSTALL_HINT_STORAGE_KEY,
+    BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
+    readBrowserCookieValue,
+    writeBrowserInstallHintCookie,
+} from '@app/utils/browserRuntimePersistence';
+import {safeDecodeURIComponent} from '@app/utils/browserSafe';
+import {safeGetLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
 import {trackWebEvent} from '@app/utils/trackWebEvent';
 
 const BROWSER_INSTALL_HINT_AUTO_DISMISS_MS = 60_000;
@@ -12,8 +19,26 @@ interface IUseBrowserInstallHintOptions {
 
 export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) => {
     const runtimeConfig = useRuntimeConfig();
-    const browserInstallHintDismissed = useStorage(BROWSER_INSTALL_HINT_STORAGE_KEY, false, getLocalStorageForVueUse());
-    const isBrowserInstallHintClientReady = ref(false);
+    // DO NOT REMOVE this SSR cookie: reading dismissal via `useCookie` lets the
+    // backend omit or show the install-hint banner on the first HTML byte with
+    // zero post-hydration vertical jump.
+    const installHintCookie =
+        typeof useCookie === 'function'
+            ? useCookie<string | null>(BROWSER_INSTALL_HINT_COOKIE_KEY, {
+                  decode: safeDecodeURIComponent,
+                  encode: (value) => encodeURIComponent(value ?? ''),
+                  default: () => null,
+                  maxAge: BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
+                  path: '/',
+                  sameSite: 'lax',
+                  secure: import.meta.client && window.location.protocol === 'https:',
+                  watch: false,
+              })
+            : ref<string | null>(readBrowserCookieValue(BROWSER_INSTALL_HINT_COOKIE_KEY));
+    const browserInstallHintDismissed = useState(
+        'browser-install-hint:dismissed',
+        () => installHintCookie.value === '1' || installHintCookie.value === 'true',
+    );
     const didTrackInstallHintShown = useState('analytics:install-hint-shown', () => false);
     const browserInstallUrl = computed(() => {
         if (!options.isBrowserRuntime.value) {
@@ -24,11 +49,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         return url || undefined;
     });
     const showBrowserInstallHint = computed(
-        () =>
-            options.isBrowserRuntime.value &&
-            isBrowserInstallHintClientReady.value &&
-            Boolean(browserInstallUrl.value) &&
-            !browserInstallHintDismissed.value,
+        () => options.isBrowserRuntime.value && Boolean(browserInstallUrl.value) && !browserInstallHintDismissed.value,
     );
 
     function getBrowserInstallHost() {
@@ -54,6 +75,12 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         trackBrowserInstallHint('clicked');
     }
 
+    function persistBrowserInstallHintDismissed() {
+        installHintCookie.value = '1';
+        writeBrowserInstallHintCookie(true);
+        safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
+    }
+
     function dismissBrowserInstallHint(reason: 'manual' | 'auto' = 'manual') {
         if (browserInstallHintDismissed.value) {
             return;
@@ -66,6 +93,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         }
 
         browserInstallHintDismissed.value = true;
+        persistBrowserInstallHintDismissed();
     }
 
     const {start: startBrowserInstallHintAutoDismiss} = useTimeoutFn(
@@ -74,31 +102,46 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         {immediate: false},
     );
 
-    onMounted(() => {
-        if (migrateLegacyBrowserInstallHintCookie()) {
-            browserInstallHintDismissed.value = true;
-        }
-        isBrowserInstallHintClientReady.value = true;
+    const hasResolvedClientInstallHintState = ref(false);
 
-        if (!options.isBrowserRuntime.value || browserInstallHintDismissed.value) {
+    function recordInstallHintShownIfVisible() {
+        if (!import.meta.client || !hasResolvedClientInstallHintState.value || !options.isBrowserRuntime.value) {
+            return;
+        }
+        if (!showBrowserInstallHint.value || didTrackInstallHintShown.value) {
+            return;
+        }
+        didTrackInstallHintShown.value = true;
+        trackBrowserInstallHint('shown');
+    }
+
+    onMounted(() => {
+        if (browserInstallHintDismissed.value) {
+            // Keep localStorage mirrored alongside the SSR cookie.
+            safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
+            hasResolvedClientInstallHintState.value = true;
+            return;
+        }
+        if (safeGetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY) === 'true') {
+            // Backfill the SSR cookie for users who dismissed before cookie persistence.
+            browserInstallHintDismissed.value = true;
+            persistBrowserInstallHintDismissed();
+            hasResolvedClientInstallHintState.value = true;
             return;
         }
 
+        hasResolvedClientInstallHintState.value = true;
+        if (!options.isBrowserRuntime.value) {
+            return;
+        }
+
+        recordInstallHintShownIfVisible();
         startBrowserInstallHintAutoDismiss();
     });
 
-    watch(
-        showBrowserInstallHint,
-        (isVisible) => {
-            if (!options.isBrowserRuntime.value || !isVisible || didTrackInstallHintShown.value) {
-                return;
-            }
-
-            didTrackInstallHintShown.value = true;
-            trackBrowserInstallHint('shown');
-        },
-        {immediate: true},
-    );
+    watch(showBrowserInstallHint, () => {
+        recordInstallHintShownIfVisible();
+    });
 
     return {
         browserInstallUrl,

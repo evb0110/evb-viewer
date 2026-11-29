@@ -2,13 +2,22 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {effectScope, nextTick, ref, watch} from 'vue';
 import type {EffectScope, Ref} from 'vue';
 import type {StorageLike} from '@vueuse/core';
-import {BROWSER_INSTALL_HINT_COOKIE_KEY, BROWSER_INSTALL_HINT_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import {
+    BROWSER_INSTALL_HINT_COOKIE_KEY,
+    BROWSER_INSTALL_HINT_STORAGE_KEY,
+    BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
+} from '@app/utils/browserRuntimePersistence';
 
 const mocks = vi.hoisted(() => ({
     mountedCallbacks: [] as Array<() => void>,
     startAutoDismiss: vi.fn(),
+    trackWebEvent: vi.fn(),
     useStorage: vi.fn(),
     useTimeoutFn: vi.fn(),
+}));
+
+vi.mock('@app/utils/trackWebEvent', () => ({
+    trackWebEvent: mocks.trackWebEvent,
 }));
 
 vi.mock('vue', async (importOriginal) => ({
@@ -29,6 +38,15 @@ const cookieWrites: string[] = [];
 const scopes: EffectScope[] = [];
 let cookieHeader = '';
 
+function readCookieFromHeader(key: string) {
+    const prefix = `${key}=`;
+    const match = cookieHeader
+        .split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(prefix));
+    return match ? decodeURIComponent(match.slice(prefix.length)) : null;
+}
+
 function installBrowserGlobals() {
     const localStorage = {
         getItem: (key: string) => browserStorage.get(key) ?? null,
@@ -44,9 +62,16 @@ function installBrowserGlobals() {
         },
         set cookie(value: string) {
             cookieWrites.push(value);
+            const [pair] = value.split(';');
+            if (pair) {
+                cookieHeader = pair;
+            }
         },
     });
     vi.stubGlobal('useRuntimeConfig', () => ({public: {landingUrl: 'https://evb-viewer.com'}}));
+    vi.stubGlobal('useCookie', (key: string, options?: {default?: () => string | null}) =>
+        ref(readCookieFromHeader(key) ?? options?.default?.() ?? null),
+    );
     vi.stubGlobal('useState', <T>(key: string, init: () => T) => {
         const existing = stateStore.get(key);
         if (existing) {
@@ -58,7 +83,7 @@ function installBrowserGlobals() {
     });
 }
 
-async function createBrowserInstallHint() {
+async function createBrowserInstallHint(options: {runMount?: boolean} = {}) {
     const scope = effectScope();
     scopes.push(scope);
     const {useBrowserInstallHint} = await import('@app/modules/workspace-shell/composables/useBrowserInstallHint');
@@ -66,10 +91,12 @@ async function createBrowserInstallHint() {
     if (!hint) {
         throw new Error('Failed to create browser install hint composable');
     }
-    for (const callback of mocks.mountedCallbacks.splice(0)) {
-        callback();
+    if (options.runMount !== false) {
+        for (const callback of mocks.mountedCallbacks.splice(0)) {
+            callback();
+        }
+        await nextTick();
     }
-    await nextTick();
     return {hint};
 }
 
@@ -99,18 +126,23 @@ describe('useBrowserInstallHint persistence', () => {
         vi.unstubAllGlobals();
     });
 
-    it('migrates a legacy dismissal cookie to local storage and expires it securely', async () => {
+    it('hides the hint before mount from the SSR dismissal cookie and mirrors it to local storage without expiring it', async () => {
         cookieHeader = `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; unrelated=value`;
 
-        const {hint} = await createBrowserInstallHint();
+        const {hint} = await createBrowserInstallHint({runMount: false});
+        expect(hint.showBrowserInstallHint.value).toBe(false);
+
+        for (const callback of mocks.mountedCallbacks.splice(0)) {
+            callback();
+        }
+        await nextTick();
 
         expect(browserStorage.get(BROWSER_INSTALL_HINT_STORAGE_KEY)).toBe('true');
         expect(hint.showBrowserInstallHint.value).toBe(false);
-        const expectedExpiry = `${BROWSER_INSTALL_HINT_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
-        expect(cookieWrites).toEqual([expectedExpiry]);
+        expect(cookieWrites).toEqual([]);
     });
 
-    it('persists a new manual dismissal only in local storage', async () => {
+    it('persists a new manual dismissal in both local storage and the SSR cookie', async () => {
         const {hint} = await createBrowserInstallHint();
         expect(hint.showBrowserInstallHint.value).toBe(true);
 
@@ -118,17 +150,21 @@ describe('useBrowserInstallHint persistence', () => {
 
         expect(browserStorage.get(BROWSER_INSTALL_HINT_STORAGE_KEY)).toBe('true');
         expect(hint.showBrowserInstallHint.value).toBe(false);
-        expect(cookieWrites).toEqual([]);
+        expect(cookieWrites).toEqual([
+            `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
+        ]);
     });
 
-    it('does not write cookies on later visits once local storage is canonical', async () => {
+    it('backfills the SSR cookie on mount when local storage already recorded dismissal without tracking shown', async () => {
         browserStorage.set(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
 
         const {hint} = await createBrowserInstallHint();
-        hint.dismissBrowserInstallHint('auto');
 
         expect(hint.showBrowserInstallHint.value).toBe(false);
         expect(browserStorage.get(BROWSER_INSTALL_HINT_STORAGE_KEY)).toBe('true');
-        expect(cookieWrites).toEqual([]);
+        expect(mocks.trackWebEvent).not.toHaveBeenCalled();
+        expect(cookieWrites).toEqual([
+            `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
+        ]);
     });
 });

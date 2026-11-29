@@ -1,7 +1,13 @@
 import {omit} from 'es-toolkit/object';
-import {assertSupportedSettingsSchema, DEFAULT_SETTINGS, migrateSettings, UnsupportedSettingsSchemaError} from '@contracts/settings';
+import {
+    assertSupportedSettingsSchema,
+    decodeUiScalePreference,
+    DEFAULT_SETTINGS,
+    migrateSettings,
+    UnsupportedSettingsSchemaError,
+} from '@contracts/settings';
 import {isRecord} from '@contracts/runtimeGuards';
-import type {ISettingsData, TAppLocale, TAppTheme} from '@contracts/shared';
+import type {ISettingsData, TAppLocale, TAppTheme, TUiScalePreference} from '@contracts/shared';
 import type {TPerformanceMode} from '@contracts/hostResourceProfile';
 import {LOCALE_CODES} from '@i18n-core';
 import {safeDecodeURIComponent} from '@app/utils/browserSafe';
@@ -11,8 +17,12 @@ import * as v from 'valibot';
 
 export const BROWSER_SETTINGS_COOKIE_KEY = 'evb_viewer_settings';
 export const BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180;
+// DO NOT REMOVE these first-party bootstrap cookies: Nuxt SSR reads them on the
+// backend (`useSettings`) so theme, locale, and `--app-ui-scale` paint cleanly
+// on the first byte without a post-hydration jump.
 export const BROWSER_THEME_COOKIE_KEY = 'nuxt-color-mode';
 export const BROWSER_LOCALE_COOKIE_KEY = 'i18n_redirected';
+export const BROWSER_UI_SCALE_COOKIE_KEY = 'evb_viewer_ui_scale';
 
 type TBrowserSettingsCookiePayload = Omit<ISettingsData, 'agentMcpEnabled' | 'clientDiagnosticsPreference' | 'theme' | 'locale'>;
 const SUPPORTED_LOCALES: ReadonlySet<string> = new Set<TAppLocale>(LOCALE_CODES);
@@ -184,6 +194,7 @@ export function readBrowserSettingsCookies() {
     let rawSettings: string | null = null;
     let locale: TAppLocale | undefined;
     let theme: TAppTheme | undefined;
+    let uiScale: TUiScalePreference | undefined;
     for (const cookie of document.cookie.split(';')) {
         const separatorIndex = cookie.indexOf('=');
         if (separatorIndex === -1) {
@@ -198,10 +209,15 @@ export function readBrowserSettingsCookies() {
             locale = value;
         } else if (name === BROWSER_THEME_COOKIE_KEY && isAppTheme(value)) {
             theme = value;
+        } else if (name === BROWSER_UI_SCALE_COOKIE_KEY) {
+            const parsedUiScale = decodeUiScalePreference(value);
+            if (parsedUiScale !== null) {
+                uiScale = parsedUiScale;
+            }
         }
     }
 
-    if (rawSettings === null && locale === undefined && theme === undefined) {
+    if (rawSettings === null && locale === undefined && theme === undefined && uiScale === undefined) {
         return null;
     }
 
@@ -210,6 +226,7 @@ export function readBrowserSettingsCookies() {
         fallbackSettings: {
             ...(locale === undefined ? {} : {locale}),
             ...(theme === undefined ? {} : {theme}),
+            ...(uiScale === undefined ? {} : {uiScale}),
         } satisfies Partial<ISettingsData>,
     };
 }

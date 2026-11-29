@@ -4,7 +4,8 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
 import {hasElectronAPI, shouldPreferDesktopPlatform} from '@app/utils/platform';
 import {take} from 'es-toolkit/array';
-import {readBrowserRecentFilesSnapshot, RECENT_FILES_LIMIT} from '@app/utils/recentFilesPersistence';
+import {safeDecodeURIComponent} from '@app/utils/browserSafe';
+import {readBrowserRecentFilesSnapshot, RECENT_FILES_COOKIE_KEY, RECENT_FILES_LIMIT} from '@app/utils/recentFilesPersistence';
 import {usePlatformHydratedState} from '@app/composables/usePlatformHydratedState';
 import {useFailureToast} from '@app/composables/useFailureToast';
 import {BrowserLogger} from '@app/utils/browserLogger';
@@ -20,7 +21,17 @@ export const useRecentFiles = () => {
     const {presentFailureToast, presentNoticeToast} = useFailureToast();
     const {isDesktopRuntime} = useRuntimeEnvironment();
     const route = useRoute();
-    const initialCookieSnapshot = readBrowserRecentFilesSnapshot();
+    // DO NOT REMOVE this SSR cookie read: it lets the server render the browser's
+    // Recent Files table on the first byte without skeleton rows or layout shift.
+    const recentFilesCookie =
+        typeof useCookie === 'function'
+            ? useCookie<string | null>(RECENT_FILES_COOKIE_KEY, {
+                  decode: safeDecodeURIComponent,
+                  default: () => null,
+                  watch: false,
+              })
+            : ref<string | null>(null);
+    const initialCookieSnapshot = readBrowserRecentFilesSnapshot(recentFilesCookie.value);
     const hasResolvedCookieSnapshot = initialCookieSnapshot.hasSnapshot && !initialCookieSnapshot.truncated;
     const shouldPreferElectronRuntime = computed(() => shouldPreferDesktopPlatform(route.path, isDesktopRuntime.value));
     const hasUsableInitialSnapshot = computed(() => !shouldPreferElectronRuntime.value && hasResolvedCookieSnapshot);

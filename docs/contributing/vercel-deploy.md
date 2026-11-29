@@ -5,7 +5,7 @@ For the Russia mirror, use the separate [Yandex deployment command](yandex-deplo
 ## Project
 
 - Vercel project name: `evb-viewer-web`
-- Runtime target: prerendered Nuxt web app with client-side runtime personalization
+- Runtime target: server-rendered Nuxt web app (`/`) with cookie-backed initial state and prerendered static pages (`/privacy`, `/robots.txt`, `/sitemap.xml`)
 - Production browser domains: `web.evb-viewer.com` and
   `evb-viewer-web.vercel.app`. Both belong to this project and serve the same
   production deployment; keep the Vercel domain attached without a redirect.
@@ -28,7 +28,7 @@ For the Russia mirror, use the separate [Yandex deployment command](yandex-deplo
 - This deploy path is for the browser app, not the Electron shell.
 - The generated app serves the web workspace at `/`.
 - Electron-only routes such as `/electron` are not part of the intended Vercel product surface.
-- Keep `/` prerendered for production Vercel builds. Browser settings, recent files, and install-hint visibility are seeded from client-readable cookies/local runtime storage after the static shell loads; do not reintroduce request-time SSR for that personalization path.
+- Keep `/` server-rendered at request time for production Vercel builds (with `Cache-Control: private, no-cache, max-age=0, must-revalidate` and `Vary: Cookie`). First-party state cookies (`i18n_redirected`, `nuxt-color-mode`, `evb_viewer_ui_scale`, `evb_viewer_browser_capabilities`, `evb_viewer_web_install_hint_dismissed`, and `evb_viewer_recent_files`) let the server paint the settled toolbar, theme, UI scale, install hint, and Recent Files on the first byte without hydration jumps. Do not remove these cookies or revert `/` to static prerendering on Vercel (static-only targets such as Yandex Object Storage opt into prerendering via `NUXT_PRERENDER_ROOT=1`).
 - `nuxt.config.ts` writes Nitro output to `.vercel/output` for Vercel-hosted builds and local `vercel build`, which lets Vercel consume the Build Output API artifact while Electron and release flows keep using `nuxt-output/`.
 - Browser Rust/WASM builds are not committed. `pnpm deploy:web` uploads the local `public/wasm/` files (run `pnpm build` or `node scripts/ensure-wasm-artifacts.mjs` first), and `pnpm build` verifies they are present in `.vercel/output/static/wasm/` during Vercel builds.
 - Desktop release artifacts are intentionally written to `release/`, not `dist/`, so they cannot be mistaken for web output during Vercel deploys.

@@ -37,10 +37,11 @@ describe('browserSettingsCapability', () => {
             },
         });
 
-        const {BROWSER_LOCALE_COOKIE_KEY, BROWSER_SETTINGS_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY} =
+        const {BROWSER_LOCALE_COOKIE_KEY, BROWSER_SETTINGS_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY, BROWSER_UI_SCALE_COOKIE_KEY} =
             await import('@app/utils/browserSettingsPersistence');
         cookies.set(BROWSER_LOCALE_COOKIE_KEY, encodeURIComponent('ru'));
         cookies.set(BROWSER_THEME_COOKIE_KEY, encodeURIComponent('dark'));
+        cookies.set(BROWSER_UI_SCALE_COOKIE_KEY, encodeURIComponent('comfortable'));
 
         const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
         await browserSettingsCapability.save({
@@ -53,10 +54,14 @@ describe('browserSettingsCapability', () => {
         expect(settings.assistantPanelEnabled).toBe(false);
         expect(settings.locale).toBe('ru');
         expect(settings.theme).toBe('dark');
+        expect(settings.uiScale).toBe('comfortable');
         expect(cookies.has(BROWSER_SETTINGS_COOKIE_KEY)).toBe(false);
-        expect(Array.from(cookies.keys()).sort()).toEqual([BROWSER_LOCALE_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY].sort());
+        expect(Array.from(cookies.keys()).sort()).toEqual(
+            [BROWSER_LOCALE_COOKIE_KEY, BROWSER_THEME_COOKIE_KEY, BROWSER_UI_SCALE_COOKIE_KEY].sort(),
+        );
         expect(localStorage.getItem('evb-viewer:browser:settings')).not.toBeNull();
         expect(cookieWrites.filter((value) => !value.includes('Max-Age=0'))).toEqual([
+            expect.stringContaining('; SameSite=Lax; Secure'),
             expect.stringContaining('; SameSite=Lax; Secure'),
             expect.stringContaining('; SameSite=Lax; Secure'),
         ]);

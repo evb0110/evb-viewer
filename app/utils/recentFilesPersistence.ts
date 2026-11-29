@@ -4,10 +4,14 @@ import {inferDocumentRefBackend, parseDocumentRef, type TDocumentBackend} from '
 import {parseEpochMs} from '@contracts/timestamps';
 import {isRecord} from '@contracts/runtimeGuards';
 import {safeGetLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import {BROWSER_RECENT_FILES_STORAGE_KEY, readBrowserCookieValue, writeBrowserCookie} from '@app/utils/browserRuntimePersistence';
 import * as v from 'valibot';
 
+// DO NOT REMOVE this first-party cookie: Nuxt SSR reads it via `useCookie`
+// inside `useRecentFiles` so the Start page renders the real Recent Files list
+// on the backend without a skeleton flash or post-hydration layout jump.
 export const RECENT_FILES_COOKIE_KEY = 'evb_viewer_recent_files';
+const RECENT_FILES_COOKIE_MAX_ENCODED_BYTES = 3_200;
 export {RECENT_FILES_LIMIT};
 // Browser lists written before Recent kept desktop's ten held up to 30. They
 // are read whole, so their documents stay protected until a change to the
@@ -307,61 +311,87 @@ export function parseRecentFilesCookieSnapshot(raw: string | null | undefined): 
     }
 }
 
-function readCookieValue(key: string) {
-    if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
-        return null;
+type TCompactRecentFileTuple =
+    [string, string, number, number | null, TDocumentBackend] | [string, string, number, number | null, TDocumentBackend, number];
+
+function toCompactRecentFileTuple(file: IRecentFile): TCompactRecentFileTuple {
+    const fileSize = typeof file.fileSize === 'number' && Number.isFinite(file.fileSize) ? file.fileSize : null;
+    const backend = normalizeRecentFileBackend(file.backend, file.originalPath) ?? 'browser';
+    return file.modifiedAt === undefined
+        ? [file.originalPath, file.fileName, file.timestamp, fileSize, backend]
+        : [file.originalPath, file.fileName, file.timestamp, fileSize, backend, file.modifiedAt];
+}
+
+/**
+ * Encodes the browser Recent Files list into a compact, byte-bounded SSR cookie
+ * payload (`<= 3200` URI-encoded bytes) so the server renders Recent Files on
+ * first paint while staying safely within standard 4 KiB cookie limits.
+ */
+export function serializeRecentFilesCookieSnapshot(recentFiles: IRecentFile[], alreadyTruncated = false): string {
+    const bounded = take(recentFiles, RECENT_FILES_LIMIT);
+    const tuples: TCompactRecentFileTuple[] = [];
+    let truncated = alreadyTruncated;
+
+    for (const file of bounded) {
+        const candidateTuples = [...tuples, toCompactRecentFileTuple(file)];
+        const candidateJson = JSON.stringify({
+            v: 1,
+            t: truncated,
+            f: candidateTuples,
+        });
+        if (encodeURIComponent(candidateJson).length > RECENT_FILES_COOKIE_MAX_ENCODED_BYTES) {
+            truncated = true;
+            break;
+        }
+        tuples.push(toCompactRecentFileTuple(file));
     }
 
-    const prefix = `${key}=`;
-    const cookie = document.cookie
-        .split(';')
-        .map((part) => part.trim())
-        .find((part) => part.startsWith(prefix));
-    if (!cookie) {
-        return null;
-    }
+    return JSON.stringify({
+        v: 1,
+        t: truncated,
+        f: tuples,
+    });
+}
 
-    try {
-        return decodeURIComponent(cookie.slice(prefix.length));
-    } catch {
-        return cookie.slice(prefix.length);
+export function writeRecentFilesCookieSnapshot(recentFiles: IRecentFile[], alreadyTruncated = false) {
+    const serialized = serializeRecentFilesCookieSnapshot(recentFiles, alreadyTruncated);
+    if (readBrowserCookieValue(RECENT_FILES_COOKIE_KEY) !== serialized) {
+        writeBrowserCookie(RECENT_FILES_COOKIE_KEY, serialized);
     }
 }
 
-export function expireLegacyRecentFilesCookie() {
-    if (typeof document === 'undefined') {
-        return;
-    }
-    const secureAttribute = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${RECENT_FILES_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax${secureAttribute}`;
-}
-
-export function readBrowserRecentFilesSnapshot(): IRecentFilesCookieSnapshot {
-    const legacySnapshot = parseLegacyRecentFilesCookieSnapshot(readCookieValue(RECENT_FILES_COOKIE_KEY));
-    if (legacySnapshot.hasSnapshot) {
-        const committed = safeSetLocalStorageItem(
-            BROWSER_RECENT_FILES_STORAGE_KEY,
-            legacySnapshot.truncated
-                ? JSON.stringify({
-                      files: legacySnapshot.recentFiles,
-                      truncated: true,
-                  })
-                : serializeRecentFilesPayload(legacySnapshot.recentFiles),
-        );
-        if (committed) {
-            expireLegacyRecentFilesCookie();
-        }
-        return legacySnapshot;
-    }
-    expireLegacyRecentFilesCookie();
-
-    const rawStorageSnapshot = safeGetLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
-    if (rawStorageSnapshot !== null) {
-        const storageSnapshot = parseRecentFilesStorageSnapshot(rawStorageSnapshot);
-        if (storageSnapshot.hasSnapshot) {
-            return storageSnapshot;
+export function readBrowserRecentFilesSnapshot(rawCookieOverride?: string | null): IRecentFilesCookieSnapshot {
+    // On the client, localStorage is canonical (carrying full metadata and the
+    // newest mutations across tabs) while the cookie is a downstream SSR mirror.
+    // Always prefer valid localStorage and repair/backfill the cookie mirror.
+    if (typeof window !== 'undefined') {
+        const rawStorageSnapshot = safeGetLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
+        if (rawStorageSnapshot !== null) {
+            const storageSnapshot = parseRecentFilesStorageSnapshot(rawStorageSnapshot);
+            if (storageSnapshot.hasSnapshot) {
+                writeRecentFilesCookieSnapshot(storageSnapshot.recentFiles, storageSnapshot.truncated);
+                return storageSnapshot;
+            }
         }
     }
+
+    const rawCookie = rawCookieOverride !== undefined ? rawCookieOverride : readBrowserCookieValue(RECENT_FILES_COOKIE_KEY);
+    const cookieSnapshot = parseLegacyRecentFilesCookieSnapshot(rawCookie);
+    if (cookieSnapshot.hasSnapshot) {
+        if (typeof window !== 'undefined') {
+            safeSetLocalStorageItem(
+                BROWSER_RECENT_FILES_STORAGE_KEY,
+                cookieSnapshot.truncated
+                    ? JSON.stringify({
+                          files: cookieSnapshot.recentFiles,
+                          truncated: true,
+                      })
+                    : serializeRecentFilesPayload(cookieSnapshot.recentFiles),
+            );
+        }
+        return cookieSnapshot;
+    }
+
     return {
         recentFiles: [],
         hasSnapshot: false,

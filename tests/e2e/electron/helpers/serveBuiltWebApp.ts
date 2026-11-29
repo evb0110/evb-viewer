@@ -6,6 +6,7 @@ import {extname, join, normalize, sep} from 'node:path';
 import {projectRoot} from '@scripts/electron-run/projectRoot';
 
 const WEB_ROOT = join(projectRoot, 'nuxt-output', 'public');
+const FALLBACK_SHELL_HTML = join(WEB_ROOT, 'electron', 'index.html');
 const CONTENT_TYPES: Record<string, string> = {
     '.css': 'text/css',
     '.html': 'text/html; charset=utf-8',
@@ -25,14 +26,25 @@ async function resolveFile(pathname: string) {
     }
     const stats = await stat(candidate).catch(() => null);
     if (stats?.isDirectory()) {
-        return join(candidate, 'index.html');
+        const indexPath = join(candidate, 'index.html');
+        const indexStats = await stat(indexPath).catch(() => null);
+        if (indexStats?.isFile()) {
+            return indexPath;
+        }
+        // Dynamic SSR builds omit a prerendered root index.html (CI E2E packs
+        // only nuxt-output/public), so serve the built client SPA shell at `/`.
+        if (candidate === WEB_ROOT || candidate === `${WEB_ROOT}${sep}`) {
+            const fallbackStats = await stat(FALLBACK_SHELL_HTML).catch(() => null);
+            return fallbackStats?.isFile() ? FALLBACK_SHELL_HTML : null;
+        }
+        return null;
     }
     return stats?.isFile() ? candidate : null;
 }
 
 /**
- * Serves the built web renderer, the same nuxt-output the Electron E2E app
- * loads, so a test can compare the browser build with the desktop one.
+ * Serves the built web renderer, the same nuxt-output/public the Electron E2E
+ * app loads, so a test can compare the browser build with the desktop one.
  */
 export async function serveBuiltWebApp() {
     const server = createServer((request, response) => {

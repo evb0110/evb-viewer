@@ -121,7 +121,7 @@
                 class="recent-row recent-row--data"
                 role="row"
                 :class="{'is-disabled': row.disabled}"
-                :data-recent-open-actionable="row.readyAttr"
+                :data-recent-open-actionable="row.actionableAttr"
                 :data-recent-open-ready="row.readyAttr"
                 :data-recent-source="row.source"
                 @pointerdown="pressRecent(row.file, $event)"
@@ -386,7 +386,9 @@ const recentItemsLabel = computed(() =>
 // render. It ticks only while the list is on screen, catches up as soon as the
 // list is shown again or its window regains focus, and stops when hidden.
 const RELATIVE_TIME_REFRESH_MS = 30_000;
-const now = ref(Date.now());
+// Share the initial render timestamp through Nuxt state so SSR and client
+// hydration compute identical relative-time labels for cookie-seeded rows.
+const now = typeof useState === 'function' ? useState<number>('recent-files:render-now', () => Date.now()) : ref(Date.now());
 function refreshNow() {
     now.value = Date.now();
 }
@@ -450,6 +452,7 @@ interface IRenderedRecentFile {
     key: IRecentFile['originalPath'];
     source: string;
     disabled: boolean;
+    actionableAttr: 'true' | 'false';
     readyAttr: 'true' | 'false';
     fileKind: ReturnType<typeof getDocumentKindFromPath>;
     namePrefix: string;
@@ -469,6 +472,9 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
             key: file.originalPath,
             source: String(file.originalPath),
             disabled: !ready,
+            // SSR renders cookie-backed rows before client click handlers attach;
+            // advertise actionability only once the component has mounted.
+            actionableAttr: isMounted.value && ready ? 'true' : 'false',
             readyAttr: ready ? 'true' : 'false',
             fileKind: getFileKind(file),
             namePrefix: nameParts.prefix,

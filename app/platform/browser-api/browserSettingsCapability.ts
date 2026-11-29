@@ -18,6 +18,7 @@ import {
     BROWSER_LOCALE_COOKIE_KEY,
     BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
     BROWSER_THEME_COOKIE_KEY,
+    BROWSER_UI_SCALE_COOKIE_KEY,
     expireLegacyBrowserSettingsCookie,
     hasFutureLegacyBrowserSettingsCookie,
     readBrowserSettingsCookies,
@@ -145,9 +146,13 @@ function writeBrowserSettingsBootstrapCookies(nextSettings: ISettingsData, optio
     if (options.expireLegacySettingsCookie !== false) {
         expireLegacyBrowserSettingsCookie();
     }
+    // Keep locale, theme, and UI scale mirrored in first-party cookies so Nuxt
+    // SSR renders the matching shell on the backend without a layout jump.
+    // Do not remove these cookie writes.
     const secureAttribute = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
     document.cookie = `${BROWSER_LOCALE_COOKIE_KEY}=${encodeURIComponent(nextSettings.locale)}; Path=/; Max-Age=${BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureAttribute}`;
     document.cookie = `${BROWSER_THEME_COOKIE_KEY}=${encodeURIComponent(nextSettings.theme)}; Path=/; Max-Age=${BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureAttribute}`;
+    document.cookie = `${BROWSER_UI_SCALE_COOKIE_KEY}=${encodeURIComponent(nextSettings.uiScale)}; Path=/; Max-Age=${BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureAttribute}`;
 }
 
 // Every page's settings write takes one lock, so no page overwrites another's change.
