@@ -23,7 +23,12 @@ export default defineNuxtPlugin({
             }
             if (import.meta.client) {
                 scheduleIdleWork(
-                    () => import('@app/platform/browserPlatformApi').then((platform) => platform.warmBrowserPdfOpenEngines()),
+                    () =>
+                        import('@app/platform/browserPlatformApi')
+                            .then((platform) => platform.warmBrowserPdfOpenEngines())
+                            .catch((error: unknown) =>
+                                BrowserLogger.warn('browser-platform', 'The PDF engines could not be prefetched', error),
+                            ),
                     {timeoutMs: 2_000},
                 );
             }

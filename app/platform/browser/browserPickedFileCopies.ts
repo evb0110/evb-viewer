@@ -118,7 +118,8 @@ export function keepPickedFileCopy(key: string, file: File) {
         return;
     }
     copied.set(key, name);
-    void (async () => {
+    // One copy of a file is written at a time, in the order its reads came, so the copy of the last read stays.
+    const keep = async () => {
         const directory = await (await copiesDirectory(true)).getDirectoryHandle(key, {create: true});
         const target = await directory.getFileHandle(name, {create: true});
         if ((await target.getFile()).size !== file.size) {
@@ -132,7 +133,8 @@ export function keepPickedFileCopy(key: string, file: File) {
                 }
             }
         });
-    })().catch((error: unknown) => {
+    };
+    void (navigator.locks ? navigator.locks.request(`evb-picked-file-copy-write:${key}`, keep) : keep()).catch((error: unknown) => {
         if (copied.get(key) === name) {
             copied.delete(key);
         }

@@ -586,18 +586,23 @@ function pickedFileBrowser(userAgent: string) {
         },
     });
     const copies = () => origin.entries.get('picked-file-copies') as MemoryDirectory | undefined;
-    return {picked, permission, copies};
+    /** What the copies hold, once their writes committed. */
+    const copiedTexts = () =>
+        [...(copies()?.entries.values() ?? [])]
+            .flatMap((file) => [...(file as MemoryDirectory).entries.values()].map((copy) => decode((copy as MemoryFile).bytes)))
+            .sort();
+    return {picked, permission, copies, copiedTexts};
 }
 
 const ANDROID_CHROME =
     'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36';
 
 it('reopens a picked file whose read permission ended with its tabs from its copy on Android, and reads the file once it may', async () => {
-    const {picked, permission, copies} = pickedFileBrowser(ANDROID_CHROME);
+    const {picked, permission, copies, copiedTexts} = pickedFileBrowser(ANDROID_CHROME);
     const {repo: first} = await repository();
     const ref = await first.registerFile(picked.file(), {saveHandle: picked.handle});
     await first.getDocumentRevision(ref);
-    await vi.waitFor(() => expect(copies()?.entries.size).toBe(1));
+    await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes']));
     await first.release(ref);
 
     // A new session: Chrome forgot the permission, and another program then changed the file.
@@ -634,11 +639,11 @@ it('asks for a picked file whose read permission ended where the browser keeps n
 });
 
 it('drops the copy of a picked file that leaves Recent Files on Android', async () => {
-    const {picked, copies} = pickedFileBrowser(ANDROID_CHROME);
+    const {picked, copies, copiedTexts} = pickedFileBrowser(ANDROID_CHROME);
     const {repo} = await repository();
     const ref = await repo.registerFile(picked.file(), {saveHandle: picked.handle});
     await repo.getDocumentRevision(ref);
-    await vi.waitFor(() => expect(copies()?.entries.size).toBe(1));
+    await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes']));
     await repo.release(ref);
 
     await repo.removeRecentFile(ref);
@@ -671,7 +676,7 @@ it('builds a Save As of a document reopened from its copy on the file as it is n
 });
 
 it('keeps the copies of two picked files that open together on Android, before either reaches Recent Files', async () => {
-    const {picked, copies} = pickedFileBrowser(ANDROID_CHROME);
+    const {picked, copiedTexts} = pickedFileBrowser(ANDROID_CHROME);
     const other = pickedFile('other.pdf', 'other bytes');
     const {repo} = await repository();
     const refs = await Promise.all([
@@ -679,7 +684,5 @@ it('keeps the copies of two picked files that open together on Android, before e
         repo.registerFile(other.file(), {saveHandle: other.handle}),
     ]);
     await Promise.all(refs.map((ref) => repo.getDocumentRevision(ref)));
-    await vi.waitFor(() => expect(copies()?.entries.size).toBe(2));
-    await new Promise((settled) => setTimeout(settled, 50));
-    expect(copies()?.entries.size).toBe(2);
+    await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes', 'other bytes']));
 });
