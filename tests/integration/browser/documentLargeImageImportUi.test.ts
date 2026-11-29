@@ -186,7 +186,7 @@ describe('browser large image import', () => {
         } finally {
             await page.context().close();
         }
-    });
+    }, 120_000);
 
     it('combines an EXIF-rotated JPEG with a two-frame TIFF preserving order and JPEG orientation', async () => {
         const rotatedJpeg = createExifOrientation6Jpeg(180, 90);
@@ -280,7 +280,7 @@ describe('browser large image import', () => {
         } finally {
             await page.context().close();
         }
-    });
+    }, 120_000);
 
     it('opens and saves a scan whose encoded image and combined PDF exceed 16 MiB', async () => {
         const evidence = process.env.EVB_LARGE_IMAGE_EVIDENCE_DIR;

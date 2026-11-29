@@ -545,6 +545,19 @@ fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
             )?;
             bilevel_image_page(image, dpi_x, dpi_y)?
         } else {
+            // tiff 0.11.3 computes tiled bottom-row padding from the global chunk
+            // index instead of the per-plane index (image-rs/image-tiff#403), which
+            // panics in `expand_chunk` on planes 1+ when `height % TileLength != 0`.
+            if is_planar {
+                if let Some(tile_length) = decoder.find_tag_unsigned::<u32>(Tag::TileLength)? {
+                    if tile_length == 0 || height % tile_length != 0 {
+                        return Err(
+                            "Planar tiled TIFF frames with partial bottom tiles are not supported by tiff 0.11.3"
+                                .into(),
+                        );
+                    }
+                }
+            }
             let source_channels = tiff_pdf_source_channels(color_type)?;
             decoder =
                 configure_tiff_frame_limits(decoder, width, height, source_channels, is_planar)?;
@@ -617,21 +630,12 @@ fn resolve_tiff_pdf_color_type<R: Read + Seek>(decoder: &mut Decoder<R>) -> Resu
     let color_type = decoder.colortype()?;
     match color_type {
         TiffColorType::Gray(1) => Ok(TiffColorType::Gray(1)),
-        TiffColorType::Gray(8) => {
+        TiffColorType::Gray(8)
+        | TiffColorType::GrayA(8)
+        | TiffColorType::RGB(8)
+        | TiffColorType::RGBA(8) => {
             ensure_unsigned_tiff_samples(decoder, "native PDF fast path")?;
-            Ok(TiffColorType::Gray(8))
-        }
-        TiffColorType::GrayA(8) => {
-            ensure_unsigned_tiff_samples(decoder, "native PDF fast path")?;
-            Ok(TiffColorType::GrayA(8))
-        }
-        TiffColorType::RGB(8) => {
-            ensure_unsigned_tiff_samples(decoder, "native PDF fast path")?;
-            Ok(TiffColorType::RGB(8))
-        }
-        TiffColorType::RGBA(8) => {
-            ensure_unsigned_tiff_samples(decoder, "native PDF fast path")?;
-            Ok(TiffColorType::RGBA(8))
+            Ok(color_type)
         }
         // `tiff 0.11` reports 2-sample grayscale+alpha (BlackIsZero with omitted
         // ExtraSamples or ExtraSamples 1/2) as `Multiband { bit_depth: 8, num_samples: 2 }`.
@@ -763,6 +767,8 @@ fn composite_rgba_onto_white_in_place(mut pixels: Vec<u8>, associated_alpha: boo
     pixels
 }
 
+const DECODED_LEN_ERR: &str = "Decoded TIFF payload length does not match image dimensions";
+
 #[allow(clippy::too_many_arguments)]
 fn composite_planar_tiff_pixels(
     mut pixels: Vec<u8>,
@@ -776,76 +782,51 @@ fn composite_planar_tiff_pixels(
 ) -> Result<Vec<u8>> {
     let source_channels = tiff_pdf_source_channels(color_type)?;
     if planes < source_channels || row_stride < width {
-        return Err("Decoded TIFF payload length does not match image dimensions".into());
+        return Err(DECODED_LEN_ERR.into());
     }
-    let plane_used = row_stride
-        .checked_mul(height)
-        .ok_or("Decoded TIFF payload length does not match image dimensions")?;
+    let plane_used = row_stride.checked_mul(height).ok_or(DECODED_LEN_ERR)?;
     let required_len = plane_stride
         .checked_mul(source_channels - 1)
         .and_then(|offset| offset.checked_add(plane_used))
-        .ok_or("Decoded TIFF payload length does not match image dimensions")?;
+        .ok_or(DECODED_LEN_ERR)?;
     if plane_stride < plane_used || pixels.len() < required_len {
-        return Err("Decoded TIFF payload length does not match image dimensions".into());
+        return Err(DECODED_LEN_ERR.into());
     }
-    let pixel_count = width
-        .checked_mul(height)
-        .ok_or("Decoded TIFF payload length does not match image dimensions")?;
+    let pixel_count = width.checked_mul(height).ok_or(DECODED_LEN_ERR)?;
     match color_type {
         TiffColorType::GrayA(8) => {
             for y in 0..height {
                 let row_src = y * row_stride;
                 let row_dst = y * width;
                 for x in 0..width {
-                    let gray = pixels[row_src + x];
-                    let alpha = pixels[plane_stride + row_src + x];
-                    pixels[row_dst + x] = composite_alpha_sample(gray, alpha, associated_alpha);
+                    pixels[row_dst + x] = composite_alpha_sample(
+                        pixels[row_src + x],
+                        pixels[plane_stride + row_src + x],
+                        associated_alpha,
+                    );
                 }
             }
             pixels.truncate(pixel_count);
             Ok(pixels)
         }
-        TiffColorType::RGB(8) => {
-            let mut rgb = Vec::with_capacity(
-                pixel_count
-                    .checked_mul(3)
-                    .ok_or("Decoded TIFF payload length does not match image dimensions")?,
-            );
+        TiffColorType::RGB(8) | TiffColorType::RGBA(8) => {
+            let has_alpha = color_type == TiffColorType::RGBA(8);
+            let mut rgb = Vec::with_capacity(pixel_count.checked_mul(3).ok_or(DECODED_LEN_ERR)?);
             for y in 0..height {
                 let row_src = y * row_stride;
                 for x in 0..width {
-                    rgb.push(pixels[row_src + x]);
-                    rgb.push(pixels[plane_stride + row_src + x]);
-                    rgb.push(pixels[plane_stride * 2 + row_src + x]);
-                }
-            }
-            Ok(rgb)
-        }
-        TiffColorType::RGBA(8) => {
-            let mut rgb = Vec::with_capacity(
-                pixel_count
-                    .checked_mul(3)
-                    .ok_or("Decoded TIFF payload length does not match image dimensions")?,
-            );
-            for y in 0..height {
-                let row_src = y * row_stride;
-                for x in 0..width {
-                    let alpha = pixels[plane_stride * 3 + row_src + x];
-                    rgb.push(composite_alpha_sample(
-                        pixels[row_src + x],
-                        alpha,
-                        associated_alpha,
-                    ));
-                    rgb.push(composite_alpha_sample(
-                        pixels[plane_stride + row_src + x],
-                        alpha,
-                        associated_alpha,
-                    ));
-                    rgb.push(composite_alpha_sample(
-                        pixels[plane_stride * 2 + row_src + x],
-                        alpha,
-                        associated_alpha,
-                    ));
+                    let alpha = if has_alpha {
+                        pixels[plane_stride * 3 + row_src + x]
+                    } else {
+                        255
+                    };
+                    for plane in 0..3 {
+                        rgb.push(composite_alpha_sample(
+                            pixels[plane_stride * plane + row_src + x],
+                            alpha,
+                            associated_alpha,
+                        ));
+                    }
                 }
             }
             Ok(rgb)
@@ -949,14 +930,13 @@ fn build_tiff_pdf_page_from_layout(
     };
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
-        .ok_or("Decoded TIFF payload length does not match image dimensions")?;
+        .ok_or(DECODED_LEN_ERR)?;
 
     let opaque_pixels = if planes > 1 {
         if pixels.len() < complete_len {
-            return Err("Decoded TIFF payload length does not match image dimensions".into());
+            return Err(DECODED_LEN_ERR.into());
         }
-        let plane_stride =
-            plane_stride.ok_or("Decoded TIFF payload length does not match image dimensions")?;
+        let plane_stride = plane_stride.ok_or(DECODED_LEN_ERR)?;
         let row_stride = row_stride.unwrap_or(width as usize);
         composite_planar_tiff_pixels(
             pixels,
@@ -971,9 +951,9 @@ fn build_tiff_pdf_page_from_layout(
     } else {
         let expected_len = pixel_count
             .checked_mul(source_channels)
-            .ok_or("Decoded TIFF payload length does not match image dimensions")?;
+            .ok_or(DECODED_LEN_ERR)?;
         if pixels.len() != expected_len {
-            return Err("Decoded TIFF payload length does not match image dimensions".into());
+            return Err(DECODED_LEN_ERR.into());
         }
         match color_type {
             TiffColorType::GrayA(8) => {
