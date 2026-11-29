@@ -1,4 +1,4 @@
-import {DEFAULT_TIFF_DECODE_LIMITS, readTiffFrameDimensionsFromBytes} from '@pdf-core/iterateDecodedTiffFrames';
+import {DEFAULT_TIFF_DECODE_MAX_FRAMES, readTiffFrameDimensionsFromBytes} from '@pdf-core/iterateDecodedTiffFrames';
 import type {
     IBrowserPdfCombineInput,
     IBrowserPdfCombineWasmImagePreprocessing,
@@ -75,9 +75,10 @@ function validateWorkerInput(input: IBrowserPdfCombineInput) {
         return;
     }
     if (extension === '.tif' || extension === '.tiff') {
-        // Frame sizes come from the page directories; WASM decodes the pixels once.
+        // Frame sizes come from the page directories; WASM decodes one frame at a time, as desktop does.
         const frames = readTiffFrameDimensionsFromBytes(input.data, {
-            ...DEFAULT_TIFF_DECODE_LIMITS,
+            maxFrames: DEFAULT_TIFF_DECODE_MAX_FRAMES,
+            maxPixels: BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS,
             sourceLabel: input.fileName,
         });
         for (const {width, height} of frames) {

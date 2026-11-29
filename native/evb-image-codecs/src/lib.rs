@@ -58,7 +58,7 @@ pub fn is_rgb_data_grayscale(pixels: &[u8], total_pixels: usize) -> bool {
 }
 
 #[inline]
-pub(crate) fn composite_channel_over_white(value: u8, alpha: u8) -> u8 {
+pub fn composite_channel_over_white(value: u8, alpha: u8) -> u8 {
     ((u32::from(value) * u32::from(alpha) + 255 * u32::from(255 - alpha) + 127) / 255) as u8
 }
 
