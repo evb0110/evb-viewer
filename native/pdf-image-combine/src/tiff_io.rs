@@ -710,7 +710,12 @@ fn configure_tiff_frame_limits<R: Read + Seek>(
         limits
             .decoding_buffer_size
             .max(if is_planar { raw_bytes } else { decoded_bytes });
-    limits.intermediate_buffer_size = limits.intermediate_buffer_size.max(raw_bytes);
+    // Allow bounded framing overhead on single-strip compressed frames (such as
+    // Deflate stored blocks) without widening the decoded raster buffer limit.
+    let encoded_strip_allowance = raw_bytes
+        .saturating_add(raw_bytes / 64)
+        .saturating_add(64 * 1024);
+    limits.intermediate_buffer_size = limits.intermediate_buffer_size.max(encoded_strip_allowance);
     Ok(decoder.with_limits(limits))
 }
 

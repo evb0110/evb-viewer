@@ -1168,9 +1168,11 @@ fn encode_rgba_tiff_with_tags(
     bytes.into_inner()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_directory_tiff(
     width: u32,
     height: u32,
+    compression: u16,
     photometric: u16,
     samples_per_pixel: u16,
     extra_samples: &[u16],
@@ -1193,7 +1195,7 @@ fn encode_directory_tiff(
         &vec![8u16; usize::from(samples_per_pixel)][..],
     )
     .unwrap();
-    dir.write_tag(Tag::Compression, 1u16).unwrap();
+    dir.write_tag(Tag::Compression, compression).unwrap();
     dir.write_tag(Tag::PhotometricInterpretation, photometric)
         .unwrap();
     dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
@@ -1279,7 +1281,7 @@ fn reads_gray_alpha_planar_and_unspecified_extra_sample_tiffs() {
         (&[1u16][..], &[100u8, 255, 64, 128][..], vec![100u8, 191]),
         (&[][..], &[100u8, 255, 0, 128][..], vec![100u8, 127]),
     ] {
-        let tiff = encode_directory_tiff(2, 1, 1, 2, extra, false, &[pixels]);
+        let tiff = encode_directory_tiff(2, 1, 1, 1, 2, extra, false, &[pixels]);
         let pages = read_tiff_pdf_pages_from_bytes(&tiff, 1_000_000, None, 10).unwrap();
         assert_eq!(pages[0].color_space, "DeviceGray");
         let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
@@ -1291,6 +1293,7 @@ fn reads_gray_alpha_planar_and_unspecified_extra_sample_tiffs() {
     // Standard planar RGBA (PlanarConfiguration=2, 4 separate planes) composites over white.
     let planar_rgba = encode_directory_tiff(
         2,
+        1,
         1,
         2,
         4,
@@ -1308,7 +1311,7 @@ fn reads_gray_alpha_planar_and_unspecified_extra_sample_tiffs() {
     );
 
     // Planar GrayA (PlanarConfiguration=2, 2 separate planes) composites over white.
-    let planar_graya = encode_directory_tiff(2, 1, 1, 2, &[2], true, &[&[100, 0], &[255, 128]]);
+    let planar_graya = encode_directory_tiff(2, 1, 1, 1, 2, &[2], true, &[&[100, 0], &[255, 128]]);
     let pages = read_tiff_pdf_pages_from_bytes(&planar_graya, 1_000_000, None, 10).unwrap();
     let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
         panic!("expected RawFlate payload for planar GrayA");
@@ -1331,7 +1334,10 @@ fn reads_gray_alpha_planar_and_unspecified_extra_sample_tiffs() {
 
 #[test]
 fn decodes_single_strip_rgba_tiff_above_default_128_mib_strip_limit() {
-    // 600 DPI US Letter (5100 x 6600) uncompressed single-strip RGBA = 134,640,000 bytes,
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    // 600 DPI US Letter (5100 x 6600) single-strip RGBA = 134,640,000 raw bytes,
     // matching EVB Viewer's browser multi-page TIFF export and exceeding tiff's 128 MiB default.
     const WIDTH: u32 = 5_100;
     const HEIGHT: u32 = 6_600;
@@ -1349,9 +1355,28 @@ fn decodes_single_strip_rgba_tiff_above_default_128_mib_strip_limit() {
             .unwrap();
         image.write_data(&strip).unwrap();
     }
-    drop(strip);
     let pages =
         read_tiff_pdf_pages_from_bytes(tiff.get_ref(), crate::DEFAULT_MAX_IMAGE_PIXELS, None, 10)
+            .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!((pages[0].width, pages[0].height), (WIDTH, HEIGHT));
+    assert_eq!(pages[0].color_space, "DeviceGray");
+    drop(tiff);
+
+    // Same frame stored in a single Deflate stored-block strip (StripByteCounts > raw_bytes).
+    let mut zlib = ZlibEncoder::new(
+        Vec::with_capacity(strip.len() + 16_384),
+        Compression::none(),
+    );
+    zlib.write_all(&strip).unwrap();
+    let deflated_strip = zlib.finish().unwrap();
+    assert!(deflated_strip.len() > strip.len());
+    drop(strip);
+    let deflated_tiff =
+        encode_directory_tiff(WIDTH, HEIGHT, 8, 2, 4, &[1], false, &[&deflated_strip]);
+    drop(deflated_strip);
+    let pages =
+        read_tiff_pdf_pages_from_bytes(&deflated_tiff, crate::DEFAULT_MAX_IMAGE_PIXELS, None, 10)
             .unwrap();
     assert_eq!(pages.len(), 1);
     assert_eq!((pages[0].width, pages[0].height), (WIDTH, HEIGHT));

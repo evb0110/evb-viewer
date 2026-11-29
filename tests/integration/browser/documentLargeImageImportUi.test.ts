@@ -165,6 +165,7 @@ describe('browser large image import', () => {
                 {timeout: 30_000},
             );
             expect(await page.locator('body').innerText()).not.toContain('The files could not be combined.');
+            expect(await page.locator('[data-combine-page]').count()).toBe(0);
             await settleActiveOpen(page);
 
             const combinedDownload = page.waitForEvent('download');
@@ -175,8 +176,12 @@ describe('browser large image import', () => {
                 })
                 .click();
             const combinedPdfBytes = await readDownloadBytes(await combinedDownload);
+            expect(Buffer.compare(Buffer.from(combinedPdfBytes), sourcePdf)).not.toBe(0);
             const combinedPdf = await PDFDocument.load(combinedPdfBytes);
             expect(combinedPdf.getPageCount()).toBe(2);
+            const pageSizes = combinedPdf.getPages().map((pdfPage) => effectivePageSize(pdfPage));
+            expect(pageSizes[0]!.width).toBeLessThan(pageSizes[0]!.height);
+            expect(pageSizes[1]!.width).toBeGreaterThan(pageSizes[1]!.height);
             expect(consoleProblems).toEqual([]);
         } finally {
             await page.context().close();
