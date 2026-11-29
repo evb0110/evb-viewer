@@ -20,6 +20,72 @@ import {isAbortError} from '@contracts/isAbortError';
 import type {TPdfViewRotation} from '@contracts/shared';
 import {resolvePdfPageViewportRotation} from '@app/utils/pdfViewRotation';
 
+const lostCanvases = new WeakSet<HTMLCanvasElement>();
+const canvasContextWatchers = new WeakMap<HTMLCanvasElement, () => void>();
+const awaitingContextRestore = new WeakSet<HTMLCanvasElement>();
+
+export function isNativeCanvas2dContextLost(canvas: HTMLCanvasElement) {
+    const context = canvas.getContext('2d');
+    return typeof context?.isContextLost === 'function' && context.isContextLost();
+}
+
+export function isCanvasContextLost(canvas: HTMLCanvasElement) {
+    return lostCanvases.has(canvas) || isNativeCanvas2dContextLost(canvas);
+}
+
+/**
+ * Tracks 2D canvas context loss and restoration. A browser that restores a lost
+ * 2D context clears its backing store to transparent pixels and resets
+ * `isContextLost()` to `false`, so once either event fires the canvas stays
+ * marked lost for its lifetime.
+ */
+export function watchCanvasContextLoss(canvas: HTMLCanvasElement, onLost?: (state: 'lost' | 'restored') => void) {
+    if (typeof canvas.addEventListener !== 'function' || typeof canvas.removeEventListener !== 'function') {
+        return () => {};
+    }
+    const handleContextLost = () => {
+        lostCanvases.add(canvas);
+        onLost?.(isNativeCanvas2dContextLost(canvas) ? 'lost' : 'restored');
+    };
+    const handleContextRestored = () => {
+        lostCanvases.add(canvas);
+        onLost?.('restored');
+    };
+    canvas.addEventListener('contextlost', handleContextLost);
+    canvas.addEventListener('contextrestored', handleContextRestored);
+    return () => {
+        canvas.removeEventListener('contextlost', handleContextLost);
+        canvas.removeEventListener('contextrestored', handleContextRestored);
+    };
+}
+
+/**
+ * Keeps a lost canvas at a minimal non-empty 1x1 size while awaiting
+ * `contextrestored` so Chromium's resource-provider restoration can succeed
+ * instead of stalling on a 0x0 canvas, then zeroes detached canvases on dispose.
+ */
+export function watchCanvasContextRestore(canvas: HTMLCanvasElement, onRestored: () => void) {
+    awaitingContextRestore.add(canvas);
+    let active = true;
+    const stop = watchCanvasContextLoss(canvas, (state) => {
+        if (active && state === 'restored') {
+            onRestored();
+        }
+    });
+    return () => {
+        if (!active) {
+            return;
+        }
+        active = false;
+        stop();
+        awaitingContextRestore.delete(canvas);
+        if (!canvas.isConnected) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
+    };
+}
+
 interface ICanvasRenderResult extends IPdfLayerRenderResult {
     additionalResourceBytes: number;
     paintsAnnotations: boolean;
@@ -65,6 +131,7 @@ interface IRenderCanvasOptions {
     onRenderStall?: (payload: IPageRenderStallPayload) => void;
     contentIntent?: TPdfPageRenderContentIntent;
     reserveSurface?: ((bytes: number) => {release: () => void} | null) | undefined;
+    onContextLost?: ((canvas: HTMLCanvasElement) => void) | undefined;
     pageRenderCoordination?: {
         owner: string;
         priority: number;
@@ -103,8 +170,15 @@ export const usePdfCanvasRenderer = (deps: {
     }
 
     function cleanupCanvas(canvas: HTMLCanvasElement) {
-        canvas.width = 0;
-        canvas.height = 0;
+        canvasContextWatchers.get(canvas)?.();
+        canvasContextWatchers.delete(canvas);
+        if (awaitingContextRestore.has(canvas)) {
+            canvas.width = 1;
+            canvas.height = 1;
+        } else {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
         canvas.remove();
     }
 
@@ -185,6 +259,20 @@ export const usePdfCanvasRenderer = (deps: {
         canvas.style.margin = '0';
     }
 
+    function createTrackedAnnotationCanvasMap() {
+        const map = new Map<string, HTMLCanvasElement>();
+        const originalSet = map.set.bind(map);
+        map.set = (key, value) => {
+            for (const canvas of [value].flat()) {
+                if (!canvasContextWatchers.has(canvas)) {
+                    canvasContextWatchers.set(canvas, watchCanvasContextLoss(canvas));
+                }
+            }
+            return originalSet(key, value);
+        };
+        return map;
+    }
+
     async function createAnnotationRenderOptions(pdfPage: IPdfPage, options?: IRenderCanvasOptions) {
         if (options?.region) {
             const {annotationInput, annotationOutput} = options.region.base;
@@ -225,7 +313,7 @@ export const usePdfCanvasRenderer = (deps: {
                         ),
                 )
                     ? null
-                    : new Map<string, HTMLCanvasElement>(),
+                    : createTrackedAnnotationCanvasMap(),
             annotationMode: AnnotationMode.ENABLE,
             hiddenAnnotationIds,
         };
@@ -283,6 +371,8 @@ export const usePdfCanvasRenderer = (deps: {
             !region &&
             !options.reserveSurface &&
             pixelSize.wasClamped &&
+            !isCanvasContextLost(reusable.canvas) &&
+            !reusable.annotationOutput?.ownCanvases.some(([, annotationCanvas]) => isCanvasContextLost(annotationCanvas)) &&
             reusable.canvas.width === pixelSize.pixelWidth &&
             reusable.canvas.height === pixelSize.pixelHeight
         ) {
@@ -344,9 +434,24 @@ export const usePdfCanvasRenderer = (deps: {
             surfaceReservation?.release();
             throw new Error(`PDF page ${pdfPage.pageNumber} has no 2D context`);
         }
+        if (typeof context.isContextLost === 'function' && context.isContextLost()) {
+            lostCanvases.add(canvas);
+            surfaceReservation?.release();
+            options?.onContextLost?.(canvas);
+            if (awaitingContextRestore.has(canvas)) {
+                canvas.width = 1;
+                canvas.height = 1;
+            } else {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+            return null;
+        }
+        canvasContextWatchers.set(canvas, watchCanvasContextLoss(canvas));
         try {
             setupCanvas(canvas, cssWidth, pixelSize, region);
         } catch (error) {
+            cleanupCanvas(canvas);
             surfaceReservation?.release();
             throw error;
         }

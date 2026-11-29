@@ -615,4 +615,17 @@ describe('usePdfCanvasRenderer', () => {
         expect(pdfPage.getOperatorList).not.toHaveBeenCalled();
         expect(pdfPage.render).not.toHaveBeenCalled();
     });
+
+    it('returns null and releases reservation when a newly acquired 2D context is already lost', async () => {
+        const canvas = createCanvas();
+        canvas.getContext.mockReturnValue({isContextLost: () => true});
+        installCanvasDocument(canvas);
+        const release = vi.fn();
+        const renderer = usePdfCanvasRenderer({outputScale: 1});
+
+        await expect(renderer.prepareCanvasRender(createPdfPage() as never, 1, {reserveSurface: () => ({release})})).resolves.toBeNull();
+        expect(release).toHaveBeenCalledOnce();
+        expect(canvas.width).toBe(0);
+        expect(canvas.height).toBe(0);
+    });
 });

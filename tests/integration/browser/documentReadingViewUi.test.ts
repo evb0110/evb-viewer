@@ -705,3 +705,121 @@ it('B01 A26-2 preserves an unsaved note through OCR Undo and Redo', async () => 
         await context.close();
     }
 }, 120_000);
+
+// L2: returning to a tab whose 2D canvas backing store was lost or evicted
+// while hidden or frozen must repaint the affected pages instead of leaving
+// blank white surfaces until a full page reload.
+it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
+    'repaints PDF pages whose canvas backing store was lost while the tab was inactive (%s)',
+    async (mode) => {
+        const context = await lifecycle.browser.newContext({
+            viewport: {
+                width: 412,
+                height: 915,
+            },
+        });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        const countCanvasInkPixels = (pageNumber: number) =>
+            page.evaluate((targetPage: number) => {
+                const canvas = document.querySelector<HTMLCanvasElement>(
+                    `.workspace-host[data-workspace-active="true"] .page_container[data-page="${targetPage}"] .page_canvas__render-layer canvas`,
+                );
+                if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
+                    return null;
+                }
+                const sample = document.createElement('canvas');
+                sample.width = 64;
+                sample.height = 64;
+                const ctx = sample.getContext('2d', {willReadFrequently: true});
+                if (!ctx) {
+                    return null;
+                }
+                ctx.drawImage(canvas, 0, 0, sample.width, sample.height);
+                const {data} = ctx.getImageData(0, 0, sample.width, sample.height);
+                let ink = 0;
+                for (let index = 0; index < data.length; index += 4) {
+                    if (data[index + 3]! > 0 && Math.min(data[index]!, data[index + 1]!, data[index + 2]!) < 240) {
+                        ink += 1;
+                    }
+                }
+                return ink;
+            }, pageNumber);
+        try {
+            await page.addInitScript(() => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+            });
+            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(page);
+            keepFileChooserInterceptionEnabled(page);
+            await openReadingBook(page, 'InactiveTab', 'inactive-tab-blank.pdf');
+
+            // Wait for page 1 (visible) and pre-rendered nearby page 3 to paint.
+            await expect.poll(() => countCanvasInkPixels(1), {timeout: 15_000}).toBeGreaterThan(0);
+            await expect.poll(() => countCanvasInkPixels(3), {timeout: 15_000}).toBeGreaterThan(0);
+
+            // Simulate the browser tab going to the background and purging the
+            // 2D canvas backing store of page 3 (with or without contextlost).
+            await page.evaluate((scenario) => {
+                Object.defineProperty(document, 'visibilityState', {
+                    configurable: true,
+                    get: () => 'hidden',
+                });
+                Object.defineProperty(document, 'hidden', {
+                    configurable: true,
+                    get: () => true,
+                });
+                document.dispatchEvent(new Event('visibilitychange'));
+                if (scenario === 'silent-eviction-on-resume') {
+                    document.dispatchEvent(new Event('freeze'));
+                }
+                const canvas = document.querySelector<HTMLCanvasElement>(
+                    '.workspace-host[data-workspace-active="true"] .page_container[data-page="3"] .page_canvas__render-layer canvas',
+                );
+                if (!canvas) {
+                    throw new Error('Expected pre-rendered page 3 canvas');
+                }
+                const ctx = canvas.getContext('2d');
+                ctx?.clearRect(0, 0, canvas.width, canvas.height);
+                if (scenario === 'context-lost-while-hidden') {
+                    canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                    canvas.dispatchEvent(new Event('contextrestored'));
+                }
+            }, mode);
+
+            // Return to the tab.
+            await page.evaluate((scenario) => {
+                Reflect.deleteProperty(document, 'visibilityState');
+                Reflect.deleteProperty(document, 'hidden');
+                if (scenario === 'silent-eviction-on-resume') {
+                    document.dispatchEvent(new Event('resume'));
+                }
+                document.dispatchEvent(new Event('visibilitychange'));
+            }, mode);
+
+            // Scroll to page 3 using trusted wheel input, matching the video.
+            const viewportBox = await page
+                .locator('.workspace-host[data-workspace-active="true"] [data-document-viewer-chassis-viewport]')
+                .first()
+                .boundingBox();
+            expect(viewportBox).not.toBeNull();
+            await page.mouse.move(viewportBox!.x + viewportBox!.width / 2, viewportBox!.y + viewportBox!.height / 2);
+            for (let step = 0; step < 12; step += 1) {
+                const indicator = (await readReadingView(page)).indicator;
+                if (indicator === '3') {
+                    break;
+                }
+                await page.mouse.wheel(0, 220);
+                await page.waitForTimeout(80);
+            }
+            await expect.poll(async () => (await readReadingView(page)).indicator, {timeout: 10_000}).toBe('3');
+            // L2: page 3 must have painted ink pixels, not a blank white surface.
+            await expect.poll(() => countCanvasInkPixels(3), {timeout: 10_000}).toBeGreaterThan(0);
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    },
+    120_000,
+);
