@@ -2497,11 +2497,24 @@ describe('createDocumentWorkspaceAgent', () => {
             text: 'Box text',
             hasNote: false,
         });
+        const textBoxComment = createAnnotationComment({
+            id: 'textbox-1',
+            stableKey: 'ann:0:textbox-1',
+            subtype: 'FreeText',
+            annotationKind: 'text-box',
+            kindLabel: 'Text box',
+            text: 'Original box',
+            hasNote: false,
+        });
+        const handleOpenAnnotationNote = vi.fn();
+        const viewerPort = createAgentViewerPort();
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({
-                annotationComments: ref([shapeComment]),
+                annotationComments: ref([shapeComment, textBoxComment]),
                 canUndo: ref(true),
                 canRedo: ref(true),
+                handleOpenAnnotationNote,
+                pdfViewerRef: ref(viewerPort),
                 handleDeleteAnnotationComment: vi.fn(async () => false),
                 handleUndo: vi.fn(async () => false),
                 handleRedo: vi.fn(async () => false),
@@ -2511,12 +2524,29 @@ describe('createDocumentWorkspaceAgent', () => {
         await expect(agent.runAgentAction('annotation.open_note', {stableKey: shapeComment.stableKey})).rejects.toThrow(
             /does not support a separate note/iu,
         );
+        await expect(agent.runAgentAction('annotation.open_note', {stableKey: textBoxComment.stableKey})).rejects.toThrow(
+            /does not support a separate note/iu,
+        );
         await expect(
             agent.runAgentAction('annotation.update_note', {
                 stableKey: shapeComment.stableKey,
                 text: 'Edited',
             }),
         ).rejects.toThrow(/does not support a separate note/iu);
+        await expect(
+            agent.runAgentAction('annotation.update_note', {
+                stableKey: textBoxComment.stableKey,
+                text: 'Edited box',
+            }),
+        ).resolves.toMatchObject({
+            ok: true,
+            updated: true,
+        });
+        expect(handleOpenAnnotationNote).not.toHaveBeenCalled();
+        expect(viewerPort.updateAnnotationComment).toHaveBeenCalledWith(
+            expect.objectContaining({stableKey: textBoxComment.stableKey}),
+            'Edited box',
+        );
         await expect(agent.runAgentAction('annotation.delete', {stableKey: shapeComment.stableKey})).rejects.toThrow(
             /could not be deleted/iu,
         );

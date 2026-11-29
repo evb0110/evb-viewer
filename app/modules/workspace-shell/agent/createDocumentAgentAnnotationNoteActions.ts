@@ -122,7 +122,8 @@ export function createDocumentAgentAnnotationNoteActions(
             parse: parseAgentUpdateNoteInput,
             async run(parsedInput: IAgentUpdateNoteInput, _actionId, context?: IWorkspaceAgentCommandContext) {
                 const comment = options.findAgentAnnotationComment(parsedInput.input);
-                if (!isNoteEligibleComment(comment)) {
+                const supportsPopUpNote = isNoteEligibleComment(comment);
+                if (!supportsPopUpNote && comment.annotationKind !== 'text-box') {
                     throw new Error('This annotation does not support a separate note.');
                 }
                 const previousMarkerRect = comment.markerRect ?? null;
@@ -130,10 +131,12 @@ export function createDocumentAgentAnnotationNoteActions(
                     ? {
                           ...comment,
                           markerRect: parsedInput.markerRect,
-                          hasNote: true,
+                          ...(supportsPopUpNote ? {hasNote: true} : {}),
                       }
                     : comment;
-                options.handleOpenAnnotationNote(commentForUpdate);
+                if (supportsPopUpNote) {
+                    options.handleOpenAnnotationNote(commentForUpdate);
+                }
                 // The open window's draft is what the reader sees and Undo must
                 // bring back, saved or not; the stored text may be older.
                 const previousText = findOpenAgentAnnotationNote(commentForUpdate)?.draftText ?? comment.text;
