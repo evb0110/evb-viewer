@@ -1,5 +1,4 @@
 import type {TDocumentViewMode} from '@contracts/shared';
-import {isObservedWheelPacketSequenceOpen} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 import {createWheelFlipGate} from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
 import {
     canScrollWithinPageBounds,
@@ -21,6 +20,7 @@ interface IPageSourceWheelEvent {
     deltaMode?: number;
     deltaX: number;
     deltaY: number;
+    momentum?: boolean;
     timeStamp?: number;
     preventDefault(): void;
 }
@@ -38,15 +38,8 @@ export function createPageSourcePagedWheelNavigation(pageGutterPx: number) {
         if (state.continuousScroll || !state.container) {
             return null;
         }
-        const packet = {
-            cancelable: event.cancelable ?? true,
-            deltaMode: event.deltaMode,
-            deltaY: deltaPx,
-            hostSequenceOpen: isObservedWheelPacketSequenceOpen(event),
-            timeStamp: event.timeStamp ?? performance.now(),
-        };
         if (deltaPx === 0 || Math.abs(event.deltaY) < Math.abs(event.deltaX)) {
-            if (wheelFlipGate.consumeGestureJitter(packet)) {
+            if (wheelFlipGate.consumeGestureJitter(event)) {
                 event.preventDefault();
             }
             return null;
@@ -62,11 +55,11 @@ export function createPageSourcePagedWheelNavigation(pageGutterPx: number) {
             max: Math.max(0, pageHeight + pageGutterPx * 2 - state.container.clientHeight),
         };
         if (canScrollWithinPageBounds(state.container, bounds, direction)) {
-            wheelFlipGate.recordInteriorScroll(packet);
+            wheelFlipGate.recordInteriorScroll(event, deltaPx);
             return null;
         }
         event.preventDefault();
-        if (wheelFlipGate.shouldBlockFlip(direction, packet)) {
+        if (wheelFlipGate.shouldBlockFlip(event, deltaPx)) {
             return null;
         }
         const target = resolveWheelTargetPage(desiredPage, state.viewMode, state.pageCount, direction);
@@ -74,7 +67,7 @@ export function createPageSourcePagedWheelNavigation(pageGutterPx: number) {
             return null;
         }
         cursorPage = target;
-        wheelFlipGate.recordFlip(direction, packet);
+        wheelFlipGate.recordFlip(event, deltaPx);
         return target;
     }
 

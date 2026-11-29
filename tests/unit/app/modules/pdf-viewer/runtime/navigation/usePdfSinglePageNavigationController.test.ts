@@ -897,9 +897,7 @@ describe('usePdfSinglePageNavigationController', () => {
         }
     });
 
-    it('keeps a cancelable tail fenced across a >200ms gap while the viewport write port reports an open host sequence', async () => {
-        const {createDocumentViewportWritePort, observeDocumentViewportWheelInteraction} =
-            await import('@app/modules/document-viewer/runtime/documentViewportWritePort');
+    it('blocks native momentum tails at the page edge and flips immediately on post-momentum active input', async () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
@@ -942,7 +940,7 @@ describe('usePdfSinglePageNavigationController', () => {
         if (!layout) {
             throw new Error('Expected PDF layout metrics');
         }
-        const port = createDocumentViewportWritePort();
+        const viewportWrites = createTestPdfViewportWritePort();
 
         try {
             const controller = scope.run(() =>
@@ -962,7 +960,7 @@ describe('usePdfSinglePageNavigationController', () => {
                         start: 1,
                         end: 1,
                     }),
-                    viewportWritePort: port,
+                    viewportWritePort: viewportWrites.port,
                     getPageLayoutMetrics: () => layout,
                     getPhysicalScrollOrigin: () => 0,
                     getDocumentRevision: () => 1,
@@ -973,84 +971,35 @@ describe('usePdfSinglePageNavigationController', () => {
                 throw new Error('Expected navigation controller');
             }
 
-            const makeEvent = (timeStamp: number, deltaY: number) => {
-                const event = {
-                    cancelable: true,
-                    clientX: 100,
-                    clientY: 100,
-                    defaultPrevented: false,
-                    deltaMode: 0,
-                    deltaX: 0,
-                    deltaY,
-                    timeStamp,
-                    preventDefault: vi.fn(() => {
-                        event.defaultPrevented = true;
-                    }),
-                };
-                return event;
-            };
+            const makeEvent = (timeStamp: number, deltaY: number, momentum: boolean) => ({
+                cancelable: true,
+                deltaMode: 0,
+                deltaX: 0,
+                deltaY,
+                momentum,
+                timeStamp,
+                preventDefault: vi.fn(),
+            });
 
-            // 1. Interior scroll starts the host sequence unprevented.
-            const interiorEvent = makeEvent(0, 40);
-            observeDocumentViewportWheelInteraction(
-                port,
-                {
-                    deltaPx: 40,
-                    event: interiorEvent,
-                    intent: 'scroll',
-                },
-                viewer,
-            );
-            expect(controller.handleWheel(interiorEvent, 40)).toBe(false);
-            port.observeWheelScrollSequence('begin');
+            // 1. Interior scroll on a tall page.
+            expect(controller.handleWheel(makeEvent(0, 40, false), 40)).toBe(false);
 
-            // 2. Reaching the bottom edge flips once to page 2.
+            // 2. Reaching the bottom edge with active input flips once to page 2.
             viewer.scrollTop = 340;
-            const flipEvent = makeEvent(40, 120);
-            observeDocumentViewportWheelInteraction(
-                port,
-                {
-                    deltaPx: 120,
-                    event: flipEvent,
-                    intent: 'scroll',
-                },
-                viewer,
-            );
-            expect(controller.handleWheel(flipEvent, 120)).toBe(true);
+            expect(controller.handleWheel(makeEvent(40, 120, false), 120)).toBe(true);
             await vi.waitFor(() => {
                 expect(controller.viewportAuthority.currentPage.value).toBe(2);
                 expect(controller.isProgrammaticNavigationActive.value).toBe(false);
             });
 
-            // 3. A cancelable decaying tail after a 260ms gap stays blocked while the host sequence is open.
+            // 3. Native momentum tail stays blocked even across a >200ms gap.
             viewer.scrollTop = 340;
-            const delayedTailEvent = makeEvent(300, 60);
-            observeDocumentViewportWheelInteraction(
-                port,
-                {
-                    deltaPx: 60,
-                    event: delayedTailEvent,
-                    intent: 'scroll',
-                },
-                viewer,
-            );
-            expect(controller.handleWheel(delayedTailEvent, 60)).toBe(true);
+            expect(controller.handleWheel(makeEvent(300, 60, true), 60)).toBe(true);
             await yieldToBrowser();
             expect(controller.viewportAuthority.currentPage.value).toBe(2);
 
-            // 4. After the host ends the sequence and a quiet gap passes, a new gesture flips to page 3.
-            port.observeWheelScrollSequence('end');
-            const nextGestureEvent = makeEvent(560, 120);
-            observeDocumentViewportWheelInteraction(
-                port,
-                {
-                    deltaPx: 120,
-                    event: nextGestureEvent,
-                    intent: 'scroll',
-                },
-                viewer,
-            );
-            expect(controller.handleWheel(nextGestureEvent, 120)).toBe(true);
+            // 4. Active input immediately after momentum flips to page 3 with no idle wait.
+            expect(controller.handleWheel(makeEvent(340, 40, false), 40)).toBe(true);
             await vi.waitFor(() => {
                 expect(controller.viewportAuthority.currentPage.value).toBe(3);
             });

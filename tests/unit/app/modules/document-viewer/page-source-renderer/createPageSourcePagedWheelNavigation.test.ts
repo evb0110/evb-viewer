@@ -1,8 +1,4 @@
 import {describe, expect, it, vi} from 'vitest';
-import {
-    createDocumentViewportWritePort,
-    observeDocumentViewportWheelInteraction,
-} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 import {createPageSourcePagedWheelNavigation} from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
 
 function createContainer() {
@@ -210,40 +206,23 @@ describe('createPageSourcePagedWheelNavigation', () => {
         expect(targets.length).toBeGreaterThanOrEqual(5);
     });
 
-    it('keeps a cancelable tail fenced across a >200ms gap while the viewport write port reports an open host sequence', () => {
-        const port = createDocumentViewportWritePort();
+    it('blocks native momentum tails at the page edge and flips immediately on post-momentum active input', () => {
         const navigation = createPageSourcePagedWheelNavigation(20);
         const container = createContainer();
         container.scrollTop = 0;
 
-        const makeEvent = (timeStamp: number, deltaY: number) => {
-            const event = {
-                cancelable: true,
-                clientX: 100,
-                clientY: 100,
-                defaultPrevented: false,
-                deltaMode: 0,
-                deltaX: 0,
-                deltaY,
-                timeStamp,
-                preventDefault: vi.fn(() => {
-                    event.defaultPrevented = true;
-                }),
-            };
-            return event;
-        };
+        const makeEvent = (timeStamp: number, deltaY: number, momentum: boolean) => ({
+            cancelable: true,
+            deltaMode: 0,
+            deltaX: 0,
+            deltaY,
+            momentum,
+            timeStamp,
+            preventDefault: vi.fn(),
+        });
 
-        // 1. Interior scroll starts the host sequence unprevented.
-        const interiorEvent = makeEvent(0, 40);
-        observeDocumentViewportWheelInteraction(
-            port,
-            {
-                deltaPx: 40,
-                event: interiorEvent,
-                intent: 'scroll',
-            },
-            container,
-        );
+        // 1. Interior scroll on a tall page.
+        const interiorEvent = makeEvent(0, 40, false);
         expect(
             navigation.handle(
                 interiorEvent,
@@ -258,20 +237,28 @@ describe('createPageSourcePagedWheelNavigation', () => {
                 40,
             ),
         ).toBeNull();
-        port.observeWheelScrollSequence('begin');
 
-        // 2. Reaching the page edge flips once to page 2.
+        // 2. Native momentum arriving at the edge is blocked (even after interior scroll).
         container.scrollTop = 440;
-        const flipEvent = makeEvent(40, 120);
-        observeDocumentViewportWheelInteraction(
-            port,
-            {
-                deltaPx: 120,
-                event: flipEvent,
-                intent: 'scroll',
-            },
-            container,
-        );
+        const momentumEdgeEvent = makeEvent(40, 60, true);
+        expect(
+            navigation.handle(
+                momentumEdgeEvent,
+                {
+                    container,
+                    continuousScroll: false,
+                    currentPage: 1,
+                    pageCount: 20,
+                    pageHeights: Array.from({length: 20}, () => 1_200),
+                    viewMode: 'single',
+                },
+                60,
+            ),
+        ).toBeNull();
+        expect(momentumEdgeEvent.preventDefault).toHaveBeenCalledOnce();
+
+        // 3. Active input after momentum flips immediately to page 2.
+        const flipEvent = makeEvent(80, 120, false);
         expect(
             navigation.handle(
                 flipEvent,
@@ -287,17 +274,8 @@ describe('createPageSourcePagedWheelNavigation', () => {
             ),
         ).toBe(2);
 
-        // 3. A cancelable decaying tail after a 260ms gap stays blocked while the host sequence is open.
-        const delayedTailEvent = makeEvent(300, 60);
-        observeDocumentViewportWheelInteraction(
-            port,
-            {
-                deltaPx: 60,
-                event: delayedTailEvent,
-                intent: 'scroll',
-            },
-            container,
-        );
+        // 4. Native momentum tail stays blocked across a >200ms gap, then active input flips immediately to page 3.
+        const delayedTailEvent = makeEvent(340, 60, true);
         expect(
             navigation.handle(
                 delayedTailEvent,
@@ -314,21 +292,10 @@ describe('createPageSourcePagedWheelNavigation', () => {
         ).toBeNull();
         expect(delayedTailEvent.preventDefault).toHaveBeenCalledOnce();
 
-        // 4. Once the host closes the sequence, a new gesture after the quiet gap flips to page 3.
-        port.observeWheelScrollSequence('end');
-        const nextGestureEvent = makeEvent(560, 120);
-        observeDocumentViewportWheelInteraction(
-            port,
-            {
-                deltaPx: 120,
-                event: nextGestureEvent,
-                intent: 'scroll',
-            },
-            container,
-        );
+        const nextActiveEvent = makeEvent(380, 40, false);
         expect(
             navigation.handle(
-                nextGestureEvent,
+                nextActiveEvent,
                 {
                     container,
                     continuousScroll: false,
@@ -337,7 +304,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                     pageHeights: Array.from({length: 20}, () => 760),
                     viewMode: 'single',
                 },
-                120,
+                40,
             ),
         ).toBe(3);
     });

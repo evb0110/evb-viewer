@@ -71,6 +71,7 @@ interface IPdfSinglePageWheelEvent {
     deltaMode?: number;
     deltaX: number;
     deltaY: number;
+    momentum?: boolean;
     timeStamp: number;
     preventDefault: () => void;
 }
@@ -119,7 +120,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     // settle into the shorter document.
     const toBoundedPageNumber = (page: number) => toPageNumber(clamp(Math.trunc(page), 1, pageCount()));
     let intentSequence = 0;
-    const wheelFlipGate = createWheelFlipGate(options.viewportWritePort);
+    const wheelFlipGate = createWheelFlipGate();
     let geometry: IPdfViewportGeometry | null = null;
     const navigationRuntime = options.chassisAuthority;
     const navigationTicket = computed(() => navigationRuntime?.navigationTicket.value ?? null);
@@ -1096,14 +1097,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         if (options.continuousScroll.value || !container) {
             return false;
         }
-        const packet = {
-            cancelable: event.cancelable,
-            deltaMode: event.deltaMode,
-            deltaY: deltaPx,
-            timeStamp: event.timeStamp,
-        };
         if (!deltaPx || Math.abs(event.deltaY) < Math.abs(event.deltaX)) {
-            if (!wheelFlipGate.consumeGestureJitter(packet)) {
+            if (!wheelFlipGate.consumeGestureJitter(event)) {
                 return false;
             }
             event.preventDefault();
@@ -1121,10 +1116,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             return false;
         }
         if (canScrollWithinPageBounds(container, bounds, dir)) {
-            wheelFlipGate.recordInteriorScroll(packet);
+            wheelFlipGate.recordInteriorScroll(event, deltaPx);
             return false;
         }
-        if (wheelFlipGate.shouldBlockFlip(dir, packet)) {
+        if (wheelFlipGate.shouldBlockFlip(event, deltaPx)) {
             event.preventDefault();
             return true;
         }
@@ -1142,7 +1137,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         ) {
             return false;
         }
-        wheelFlipGate.recordFlip(dir, packet);
+        wheelFlipGate.recordFlip(event, deltaPx);
         return true;
     }
 

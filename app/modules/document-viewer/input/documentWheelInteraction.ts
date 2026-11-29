@@ -48,6 +48,7 @@ export interface IDocumentWheelSourceEvent {
     readonly deltaMode?: number;
     readonly deltaX: number;
     readonly deltaY: number;
+    readonly momentum?: boolean;
     readonly timeStamp: number;
     preventDefault(): void;
 }

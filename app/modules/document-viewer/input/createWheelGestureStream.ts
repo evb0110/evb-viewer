@@ -15,7 +15,7 @@ export interface IWheelGesturePacket {
     readonly deltaY: number;
     readonly cancelable: boolean;
     readonly defaultPrevented?: boolean;
-    readonly hostSequenceOpen?: boolean | undefined;
+    readonly momentum?: boolean | undefined;
 }
 
 export interface IWheelGestureStreamOptions {
@@ -90,6 +90,8 @@ export function createWheelGestureStream(options: IWheelGestureStreamOptions = {
     // With no non-passive wheel listener every packet is non-cancelable and
     // the flag carries no information, so timing has to decide instead.
     let cancelableSeen = false;
+    // Whether the latest non-zero packet belonged to native OS inertia.
+    let coasting = false;
 
     function isWithinIdleGap(nowMs: number) {
         if (lastPacket === null) {
@@ -99,14 +101,17 @@ export function createWheelGestureStream(options: IWheelGestureStreamOptions = {
         return sinceLastPacketMs >= 0 && sinceLastPacketMs < WHEEL_GESTURE_IDLE_MS;
     }
 
-    function continuesSequence(packet: IWheelGesturePacket, hostSequenceOpen: boolean) {
+    function continuesSequence(packet: IWheelGesturePacket, hostSequenceOpen: boolean, hasDelta: boolean) {
         if (lastPacket === null) {
             return false;
         }
         if (!packet.cancelable) {
-            return cancelableSeen || isWithinIdleGap(packet.timeStamp);
+            return packet.momentum === true || (!(coasting && hasDelta) && (cancelableSeen || isWithinIdleGap(packet.timeStamp)));
         }
-        return lastPacket.cancelable && (hostSequenceOpen || isWithinIdleGap(packet.timeStamp));
+        return (
+            lastPacket.cancelable &&
+            (packet.momentum === true || (!(coasting && hasDelta) && (hostSequenceOpen || isWithinIdleGap(packet.timeStamp))))
+        );
     }
 
     return {
@@ -117,21 +122,22 @@ export function createWheelGestureStream(options: IWheelGestureStreamOptions = {
         getSequenceId: () => sequenceId,
         observe(packet: IWheelGesturePacket): IWheelGestureObservation {
             const hasDelta = packet.deltaX !== 0 || packet.deltaY !== 0;
-            const hostSequenceOpen =
-                lastPacket !== null && (packet.hostSequenceOpen === true || (options.isSequenceOpen?.(sequenceId) ?? false));
-            const startsSequence = !continuesSequence(packet, hostSequenceOpen);
-            const joinedByTiming = !startsSequence && packet.cancelable && !hostSequenceOpen;
+            const hostSequenceOpen = lastPacket !== null && (options.isSequenceOpen?.(sequenceId) ?? false);
+            const startsSequence = !continuesSequence(packet, hostSequenceOpen, hasDelta);
+            const joinedByTiming = !startsSequence && packet.cancelable && packet.momentum !== true && !hostSequenceOpen;
             const reverses =
                 !startsSequence && hasDelta && lastDelta !== null && packet.deltaX * lastDelta.x + packet.deltaY * lastDelta.y < 0;
             if (startsSequence) {
                 sequenceId += 1;
                 lastDelta = null;
+                coasting = false;
             }
             if (startsSequence || reverses) {
                 gestureId += 1;
             }
             cancelableSeen ||= packet.cancelable;
             if (hasDelta) {
+                coasting = packet.momentum === true;
                 lastDelta = {
                     x: packet.deltaX,
                     y: packet.deltaY,

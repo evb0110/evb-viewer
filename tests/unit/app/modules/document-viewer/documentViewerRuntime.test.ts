@@ -821,12 +821,10 @@ describe('document viewer chassis authority', () => {
 
                 send(0, 60);
                 port.observeWheelScrollSequence('begin');
-                expect(port.isWheelSequenceOpen?.()).toBe(true);
                 port.fenceCommandAgainstLiveGesture(10);
                 const navigation = port.beginIntent('navigate:2');
 
                 expect(send(260, 40)).toBe('command-residue');
-                expect(port.isWheelSequenceOpen?.()).toBe(true);
                 expect(
                     port.apply(container, {
                         intent: navigation,
@@ -836,7 +834,6 @@ describe('document viewer chassis authority', () => {
                 ).toBe(true);
 
                 port.observeWheelScrollSequence('end');
-                expect(port.isWheelSequenceOpen?.()).toBe(false);
                 vi.advanceTimersByTime(400);
                 expect(send(520, 60)).toBe('user-input');
             });
@@ -851,14 +848,53 @@ describe('document viewer chassis authority', () => {
                 send(0, 60);
                 port.observeWheelScrollSequence('begin');
                 port.fenceCommandAgainstLiveGesture(10);
-                expect(port.isWheelSequenceOpen?.()).toBe(true);
 
                 // Host end never arrives: once the 2s stall window expires and
                 // restore settles, a new cancelable gesture is treated as user input.
                 vi.advanceTimersByTime(2_400);
-                expect(port.isWheelSequenceOpen?.()).toBe(false);
                 expect(port.userScrollSuppressed.value).toBe(false);
                 expect(send(2_400, 60)).toBe('user-input');
+            });
+
+            it('treats moving active input after native momentum as a new gesture while ignoring zero-delta packets', () => {
+                const port = createDocumentViewerRuntime(ref('pdf')).viewportWritePort;
+                const container = createViewportContainer();
+                const send = (timeStamp: number, deltaY: number, momentum: boolean) => {
+                    const interaction = scrollInteraction(timeStamp, deltaY, 0, true);
+                    return observeDocumentViewportWheelInteraction(
+                        port,
+                        {...interaction, event: {...interaction.event, momentum}},
+                        container,
+                    );
+                };
+
+                expect(send(0, 60, false)).toBe('user-input');
+                expect(send(16, 40, true)).toBe('user-input');
+                port.fenceCommandAgainstLiveGesture(20);
+
+                // Momentum packets stay residue even across a >200ms gap, and a zero-delta
+                // packet (e.g. MayBegin/Cancelled) does not release the command fence.
+                expect(send(280, 20, true)).toBe('command-residue');
+                expect(send(300, 0, false)).toBe('command-residue');
+                expect(send(320, 10, true)).toBe('command-residue');
+
+                // A new moving active packet (momentum: false) starts a fresh gesture immediately.
+                expect(send(340, 40, false)).toBe('adopted-user-input');
+
+                // The same momentum -> active boundary holds on non-cancelable streams too.
+                const sendNonCancelable = (timeStamp: number, deltaY: number, momentum: boolean) => {
+                    const interaction = scrollInteraction(timeStamp, deltaY, 0, false);
+                    return observeDocumentViewportWheelInteraction(
+                        port,
+                        {...interaction, event: {...interaction.event, momentum}},
+                        container,
+                    );
+                };
+                expect(sendNonCancelable(600, 40, true)).toBe('user-input');
+                port.fenceCommandAgainstLiveGesture(610);
+                expect(sendNonCancelable(860, 20, true)).toBe('command-residue');
+                expect(sendNonCancelable(880, 0, false)).toBe('command-residue');
+                expect(sendNonCancelable(900, 40, false)).toBe('user-input');
             });
         });
 
