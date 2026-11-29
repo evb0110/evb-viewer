@@ -256,6 +256,10 @@ async function createCombinedPdfFromPreparedPaths(
     }
 
     const isPdf = (path: string) => isPdfFileName(getBrowserDocumentFileName(path));
+    const isTiff = (path: string) => {
+        const extension = getExtension(getBrowserDocumentFileName(path));
+        return extension === '.tif' || extension === '.tiff';
+    };
     const images = paths.filter((path) => !isPdf(path));
     const imageBytes = (await Promise.all(images.map((path) => browserDocumentStore.stat(path)))).reduce(
         (total, {size}) => total + size,
@@ -266,7 +270,10 @@ async function createCombinedPdfFromPreparedPaths(
     }
     const {fileName, ...stored} = output;
     const options = {...stored, mimeType: 'application/pdf', saveKind: 'pdf'} as const;
-    if (images.length === paths.length) {
+    // Keep TIFF runs separate from other images so EXIF-rotated JPEGs use V5 page specs
+    // without breaking TIFF frame streaming (V1).
+    const splitsTiffFromOtherImages = images.some(isTiff) && images.some((path) => !isTiff(path));
+    if (images.length === paths.length && !splitsTiffFromOtherImages) {
         const data = await combineImages(paths, signal);
         emitBatchOpenProgress(progressOptions, paths.length, paths.length, startedAt, 95);
         return browserDocumentStore.createStoredDocument(fileName, data, options);
@@ -279,8 +286,9 @@ async function createCombinedPdfFromPreparedPaths(
             sources.push(await browserDocumentStore.readableBlob(paths[index]!));
             index += 1;
         } else {
+            const chunkIsTiff = isTiff(paths[index]!);
             let end = index;
-            while (end < paths.length && !isPdf(paths[end]!)) {
+            while (end < paths.length && !isPdf(paths[end]!) && isTiff(paths[end]!) === chunkIsTiff) {
                 end += 1;
             }
             sources.push(new Blob([(await combineImages(paths.slice(index, end), signal)) as Uint8Array<ArrayBuffer>]));

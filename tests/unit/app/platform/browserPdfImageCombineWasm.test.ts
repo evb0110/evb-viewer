@@ -4,7 +4,7 @@ import {PDFDocument} from 'pdf-lib';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as utifModule from 'utif';
 import {buildTiffImageIfd, encodeTiffIfds} from '@pdf-core';
-import type {ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {encodeMultiPageTiffHeader, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
 import {createTiffBytes} from '../../pdf-core/createTiffBytes';
 
 const NativeWebAssembly = WebAssembly;
@@ -556,6 +556,87 @@ describe('tryCombineImageInputsWithWasm', () => {
         ]);
         expect(fetchMock).toHaveBeenCalledOnce();
         expect(tiff).toEqual(createTwoFrameTiffBytes());
+    });
+
+    it('combines a browser-exported multi-page RGBA TIFF back into an ordered PDF', async () => {
+        const fetchMock = await stubSuccessfulImageCombineWasmFetch();
+        const pages = [
+            {
+                width: 2,
+                height: 1,
+                dataLength: 8,
+                dpiX: 144,
+                dpiY: 144,
+            },
+            {
+                width: 1,
+                height: 2,
+                dataLength: 8,
+                dpiX: 72,
+                dpiY: 72,
+            },
+        ];
+        const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(pages, UTIF);
+        const tiff = new Uint8Array(totalByteLength);
+        tiff.set(header);
+        tiff.set(Uint8Array.of(220, 30, 40, 255, 20, 180, 50, 255), firstDataOffset);
+        tiff.set(Uint8Array.of(60, 60, 60, 255, 200, 200, 200, 255), firstDataOffset + 8);
+
+        const response = await runBrowserPdfCombineWorker([
+            {
+                fileName: 'exported.tif',
+                data: tiff,
+            },
+        ]);
+
+        expect(response).toMatchObject({
+            id: 1,
+            type: 'combinePdfs',
+            ok: true,
+        });
+        if (!response || typeof response !== 'object' || !('data' in response) || !(response.data instanceof Uint8Array)) {
+            throw new Error('Expected the browser combine worker to return PDF bytes for exported RGBA TIFF');
+        }
+        const combined = await PDFDocument.load(response.data);
+        expect(combined.getPages().map((page) => page.getSize())).toEqual([
+            {
+                width: 1,
+                height: 0.5,
+            },
+            {
+                width: 1,
+                height: 2,
+            },
+        ]);
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('does not enforce a browser-only aggregate TIFF pixel cap before calling WASM', async () => {
+        const fetchMock = await stubSuccessfulImageCombineWasmFetch();
+        // 5 frames of 8000x8000 = 320M aggregate pixels (each frame is 64M <= 80M),
+        // with corrupt Deflate strips so WASM reports a decode failure rather than preflight rejecting it.
+        const tiff = createTiffBytes(
+            Array.from({length: 5}, () => ({
+                width: 8_000,
+                height: 8_000,
+                grayPixels: new Uint8Array(16).fill(0xff),
+                compression: 8,
+            })),
+        );
+
+        const response = await runBrowserPdfCombineWorker([
+            {
+                fileName: 'high-dpi-multipage.tif',
+                data: tiff,
+            },
+        ]);
+
+        expect(response).toMatchObject({
+            id: 1,
+            ok: false,
+            errorEnvelope: {code: 'native-failure'},
+        });
+        expect(fetchMock).toHaveBeenCalledOnce();
     });
 
     it('combines JP2 and grayscale pages through real WASM without re-encoding the JP2', async () => {

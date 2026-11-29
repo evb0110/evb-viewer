@@ -81,6 +81,7 @@ fn applies_tiff_orientation_before_building_pdf_page() {
         (300, 300),
         TiffColorType::RGB(8),
         6,
+        false,
         DecodingResult::U8(vec![255, 0, 0, 0, 255, 0]),
     )
     .unwrap();
@@ -1116,4 +1117,329 @@ fn unsupported_tiff_sample_types_are_rejected_before_decoding_the_raster() {
             .contains("Only unsigned 8-bit TIFF samples"),
         "unexpected error: {error}"
     );
+}
+
+fn inflate_up_filtered(data: &[u8], width: usize, height: usize, channels: usize) -> Vec<u8> {
+    use flate2::read::ZlibDecoder;
+    let mut inflated = Vec::new();
+    ZlibDecoder::new(data).read_to_end(&mut inflated).unwrap();
+    let row_bytes = width * channels;
+    assert_eq!(inflated.len(), height * (row_bytes + 1));
+    let mut pixels = vec![0u8; height * row_bytes];
+    for y in 0..height {
+        let src_offset = y * (row_bytes + 1);
+        assert_eq!(inflated[src_offset], 2, "expected PNG Up predictor");
+        let dst_offset = y * row_bytes;
+        for x in 0..row_bytes {
+            let up = if y == 0 {
+                0
+            } else {
+                pixels[dst_offset - row_bytes + x]
+            };
+            pixels[dst_offset + x] = inflated[src_offset + 1 + x].wrapping_add(up);
+        }
+    }
+    pixels
+}
+
+fn encode_rgba_tiff_with_tags(
+    width: u32,
+    height: u32,
+    extra_samples: Option<&[u16]>,
+    orientation: u16,
+    pixels: &[u8],
+) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
+    let mut image = encoder
+        .new_image::<colortype::RGBA8>(width, height)
+        .unwrap();
+    if let Some(samples) = extra_samples {
+        image
+            .encoder()
+            .write_tag(Tag::ExtraSamples, samples)
+            .unwrap();
+    }
+    image
+        .encoder()
+        .write_tag(Tag::Orientation, orientation)
+        .unwrap();
+    image.write_data(pixels).unwrap();
+    bytes.into_inner()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_directory_tiff(
+    width: u32,
+    height: u32,
+    compression: u16,
+    photometric: u16,
+    samples_per_pixel: u16,
+    extra_samples: &[u16],
+    planar: bool,
+    strips: &[&[u8]],
+) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let mut offsets = Vec::with_capacity(strips.len());
+    let mut counts = Vec::with_capacity(strips.len());
+    for strip in strips {
+        offsets.push(u32::try_from(dir.write_data(*strip).unwrap()).unwrap());
+        counts.push(u32::try_from(strip.len()).unwrap());
+    }
+    dir.write_tag(Tag::ImageWidth, width).unwrap();
+    dir.write_tag(Tag::ImageLength, height).unwrap();
+    dir.write_tag(
+        Tag::BitsPerSample,
+        &vec![8u16; usize::from(samples_per_pixel)][..],
+    )
+    .unwrap();
+    dir.write_tag(Tag::Compression, compression).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, photometric)
+        .unwrap();
+    dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, samples_per_pixel)
+        .unwrap();
+    dir.write_tag(Tag::RowsPerStrip, height).unwrap();
+    dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+    dir.write_tag(Tag::PlanarConfiguration, if planar { 2u16 } else { 1u16 })
+        .unwrap();
+    if !extra_samples.is_empty() {
+        dir.write_tag(Tag::ExtraSamples, extra_samples).unwrap();
+    }
+    dir.finish().unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn reads_rgba_tiff_pages_composited_over_white_for_associated_and_unassociated_alpha() {
+    // Associated alpha (ExtraSamples=1): premultiplied [0, 64, 128, 128] -> [127, 191, 255]
+    let associated =
+        encode_rgba_tiff_with_tags(2, 1, Some(&[1]), 1, &[200, 10, 20, 255, 0, 64, 128, 128]);
+    let pages = read_tiff_pdf_pages_from_bytes(&associated, 1_000_000, None, 10).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].color_space, "DeviceRGB");
+    let ImagePayload::RawFlate {
+        data,
+        decode_params,
+    } = &pages[0].payload
+    else {
+        panic!("expected RawFlate payload for RGBA TIFF");
+    };
+    assert!(decode_params.contains("/Colors 3"));
+    assert_eq!(
+        inflate_up_filtered(data, 2, 1, 3),
+        vec![200, 10, 20, 127, 191, 255]
+    );
+
+    // Unassociated alpha (ExtraSamples=2): straight [0, 128, 255, 128] -> [127, 191, 255]
+    let unassociated =
+        encode_rgba_tiff_with_tags(2, 1, Some(&[2]), 1, &[200, 10, 20, 255, 0, 128, 255, 128]);
+    let pages = read_tiff_pdf_pages_from_bytes(&unassociated, 1_000_000, None, 10).unwrap();
+    let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
+        panic!("expected RawFlate payload");
+    };
+    assert_eq!(
+        inflate_up_filtered(data, 2, 1, 3),
+        vec![200, 10, 20, 127, 191, 255]
+    );
+
+    // Omitted ExtraSamples (such as tiff::encoder::colortype::RGBA8) treats alpha as unassociated.
+    let encoded = encode_rgba_tiff_with_tags(2, 1, None, 1, &[200, 10, 20, 255, 0, 128, 255, 128]);
+    let pages = read_tiff_pdf_pages_from_bytes(&encoded, 1_000_000, None, 10).unwrap();
+    let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
+        panic!("expected RawFlate payload");
+    };
+    assert_eq!(
+        inflate_up_filtered(data, 2, 1, 3),
+        vec![200, 10, 20, 127, 191, 255]
+    );
+
+    // Neutral grayscale RGBA pages (like monochrome PDFs exported from canvas) emit compact DeviceGray.
+    let neutral_rgba =
+        encode_rgba_tiff_with_tags(2, 1, Some(&[1]), 6, &[40, 40, 40, 255, 0, 0, 0, 0]);
+    let pages = read_tiff_pdf_pages_from_bytes(&neutral_rgba, 1_000_000, None, 10).unwrap();
+    assert_eq!((pages[0].width, pages[0].height), (1, 2));
+    assert_eq!(pages[0].color_space, "DeviceGray");
+    let ImagePayload::RawFlate {
+        data,
+        decode_params,
+    } = &pages[0].payload
+    else {
+        panic!("expected RawFlate payload");
+    };
+    assert!(decode_params.contains("/Colors 1"));
+    assert_eq!(inflate_up_filtered(data, 1, 2, 1), vec![40, 255]);
+}
+
+#[test]
+fn reads_gray_alpha_planar_and_unspecified_extra_sample_tiffs() {
+    // 2-sample BlackIsZero + ExtraSamples=2 (unassociated alpha), ExtraSamples=1, and omitted ExtraSamples.
+    for (extra, pixels, expected) in [
+        (&[2u16][..], &[100u8, 255, 0, 128][..], vec![100u8, 127]),
+        (&[1u16][..], &[100u8, 255, 64, 128][..], vec![100u8, 191]),
+        (&[][..], &[100u8, 255, 0, 128][..], vec![100u8, 127]),
+    ] {
+        let tiff = encode_directory_tiff(2, 1, 1, 1, 2, extra, false, &[pixels]);
+        let pages = read_tiff_pdf_pages_from_bytes(&tiff, 1_000_000, None, 10).unwrap();
+        assert_eq!(pages[0].color_space, "DeviceGray");
+        let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
+            panic!("expected RawFlate payload");
+        };
+        assert_eq!(inflate_up_filtered(data, 2, 1, 1), expected);
+    }
+
+    // Standard planar RGBA (PlanarConfiguration=2, 4 separate planes) composites over white.
+    let planar_rgba = encode_directory_tiff(
+        2,
+        1,
+        1,
+        2,
+        4,
+        &[2],
+        true,
+        &[&[200, 0], &[10, 128], &[20, 255], &[255, 128]],
+    );
+    let pages = read_tiff_pdf_pages_from_bytes(&planar_rgba, 1_000_000, None, 10).unwrap();
+    let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
+        panic!("expected RawFlate payload for planar RGBA");
+    };
+    assert_eq!(
+        inflate_up_filtered(data, 2, 1, 3),
+        vec![200, 10, 20, 127, 191, 255]
+    );
+
+    // Planar GrayA (PlanarConfiguration=2, 2 separate planes) composites over white.
+    let planar_graya = encode_directory_tiff(2, 1, 1, 1, 2, &[2], true, &[&[100, 0], &[255, 128]]);
+    let pages = read_tiff_pdf_pages_from_bytes(&planar_graya, 1_000_000, None, 10).unwrap();
+    let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
+        panic!("expected RawFlate payload for planar GrayA");
+    };
+    assert_eq!(inflate_up_filtered(data, 2, 1, 1), vec![100, 127]);
+
+    // RGB with an unspecified auxiliary sample (ExtraSamples=0) keeps decoding as 3-channel RGB.
+    let rgb_with_aux =
+        encode_rgba_tiff_with_tags(2, 1, Some(&[0]), 1, &[10, 20, 30, 99, 40, 50, 60, 88]);
+    let pages = read_tiff_pdf_pages_from_bytes(&rgb_with_aux, 1_000_000, None, 10).unwrap();
+    assert_eq!(pages[0].color_space, "DeviceRGB");
+    let ImagePayload::RawFlate { data, .. } = &pages[0].payload else {
+        panic!("expected RawFlate payload for RGB+unspecified extra sample");
+    };
+    assert_eq!(
+        inflate_up_filtered(data, 2, 1, 3),
+        vec![10, 20, 30, 40, 50, 60]
+    );
+}
+
+#[test]
+fn decodes_single_strip_rgba_tiff_above_default_128_mib_strip_limit() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    // 600 DPI US Letter (5100 x 6600) single-strip RGBA = 134,640,000 raw bytes,
+    // matching EVB Viewer's browser multi-page TIFF export and exceeding tiff's 128 MiB default.
+    const WIDTH: u32 = 5_100;
+    const HEIGHT: u32 = 6_600;
+    let strip = vec![0xffu8; (WIDTH as usize) * (HEIGHT as usize) * 4];
+    let mut tiff = Cursor::new(Vec::new());
+    {
+        let mut encoder = TiffEncoder::new(&mut tiff).unwrap();
+        let mut image = encoder
+            .new_image::<colortype::RGBA8>(WIDTH, HEIGHT)
+            .unwrap();
+        image.rows_per_strip(HEIGHT).unwrap();
+        image
+            .encoder()
+            .write_tag(Tag::ExtraSamples, &[1u16][..])
+            .unwrap();
+        image.write_data(&strip).unwrap();
+    }
+    let pages =
+        read_tiff_pdf_pages_from_bytes(tiff.get_ref(), crate::DEFAULT_MAX_IMAGE_PIXELS, None, 10)
+            .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!((pages[0].width, pages[0].height), (WIDTH, HEIGHT));
+    assert_eq!(pages[0].color_space, "DeviceGray");
+    drop(tiff);
+
+    // Same frame stored in a single Deflate stored-block strip (StripByteCounts > raw_bytes).
+    let mut zlib = ZlibEncoder::new(
+        Vec::with_capacity(strip.len() + 16_384),
+        Compression::none(),
+    );
+    zlib.write_all(&strip).unwrap();
+    let deflated_strip = zlib.finish().unwrap();
+    assert!(deflated_strip.len() > strip.len());
+    drop(strip);
+    let deflated_tiff =
+        encode_directory_tiff(WIDTH, HEIGHT, 8, 2, 4, &[1], false, &[&deflated_strip]);
+    drop(deflated_strip);
+    let pages =
+        read_tiff_pdf_pages_from_bytes(&deflated_tiff, crate::DEFAULT_MAX_IMAGE_PIXELS, None, 10)
+            .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!((pages[0].width, pages[0].height), (WIDTH, HEIGHT));
+    assert_eq!(pages[0].color_space, "DeviceGray");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn incompressible_rgba8_tiff_reservation_covers_retained_buffer_and_flate_peak() {
+    const WIDTH: u32 = 256;
+    const HEIGHT: u32 = 256;
+    let pixels_count = (WIDTH as usize) * (HEIGHT as usize);
+    let mut state = 0x2468_ace1u32;
+    let mut pixels = Vec::with_capacity(pixels_count * 4);
+    for _ in 0..pixels_count {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        pixels.push((state & 0xff) as u8);
+        pixels.push(((state >> 8) & 0xff) as u8);
+        pixels.push(((state >> 16) & 0xff) as u8);
+        pixels.push(255);
+    }
+
+    let mut tiff_bytes = Vec::new();
+    {
+        let mut encoder = TiffEncoder::new(Cursor::new(&mut tiff_bytes)).unwrap();
+        encoder
+            .write_image::<colortype::RGBA8>(WIDTH, HEIGHT, &pixels)
+            .unwrap();
+    }
+
+    let budget = crate::PipelineBudget::new(4, 16 * 1024 * 1024);
+    let mut reservation = budget.empty_reservation(0);
+    let mut actual_stream_capacity = 0u64;
+    let pages = visit_tiff_pdf_pages_from_bytes_budgeted(
+        &tiff_bytes,
+        crate::DEFAULT_MAX_IMAGE_PIXELS,
+        None,
+        16,
+        Some(TiffBudget::Page(&mut reservation)),
+        |page| {
+            actual_stream_capacity = page.payload_bytes();
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(pages, 1);
+
+    let decoded_rgba_bytes = (pixels_count * 4) as u64;
+    let filter_row_bytes = u64::from(WIDTH) * 3 + 1;
+    let actual_peak = decoded_rgba_bytes + filter_row_bytes + actual_stream_capacity;
+    assert!(
+        budget.metrics().peak_in_flight_bytes >= actual_peak,
+        "RGBA8 peak reservation {} < actual peak {actual_peak}",
+        budget.metrics().peak_in_flight_bytes
+    );
+    assert!(
+        reservation.held_bytes() >= actual_stream_capacity,
+        "RGBA8 retained reservation {} < actual stream capacity {actual_stream_capacity}",
+        reservation.held_bytes()
+    );
+    let probed =
+        probe_tiff_pdf_peak_bytes_from_bytes(&tiff_bytes, crate::DEFAULT_MAX_IMAGE_PIXELS, 16);
+    assert_eq!(probed, budget.metrics().peak_in_flight_bytes);
 }
