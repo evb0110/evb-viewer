@@ -16,6 +16,7 @@ import {
     isBrowserQpdfEngineUnavailableError,
 } from '@app/utils/browserOpenErrors';
 import {BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
 
 export {BrowserQpdfEngineTimeoutError, BrowserQpdfEngineUnavailableError, isBrowserQpdfEngineUnavailableError};
 import {BrowserWorkerClient, BrowserWorkerRequestOwner, canUseBrowserWorker} from '@app/platform/browser-api/browserWorkerClient';
@@ -45,7 +46,11 @@ function createEngineClient() {
     return new BrowserWorkerClient<TPendingEngineRequest>({
         idleTtlMs: ENGINE_IDLE_TTL_MS,
         preloadWasmPaths: () => [`/wasm/evb-qpdf.wasm?revision=${BROWSER_QPDF_ENGINE_REVISION}`],
-        createWorker: () => new Worker(new URL('./browserQpdfEngine.worker.ts', import.meta.url), {type: 'module'}),
+        createWorker: () => {
+            // The worker downloads the engine itself, so a download started ahead of an open gives it the network.
+            stopPrefetchingBrowserPdfOpenEngines();
+            return new Worker(new URL('./browserQpdfEngine.worker.ts', import.meta.url), {type: 'module'});
+        },
         createError: (event) =>
             new BrowserQpdfEngineUnavailableError(
                 event.error instanceof Error ? event.error.message : event.message || 'The qpdf engine stopped',

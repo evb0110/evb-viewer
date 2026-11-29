@@ -21,6 +21,8 @@ import {
     fileFact,
     handleDestination,
     handleKeyOf,
+    readPickedFile,
+    readPickedFileItself,
     rememberFileHandle,
     resolveFileHandle,
     storeFileHandle,
@@ -125,21 +127,6 @@ const entryMeta = (options: IEntryOptions, extra: TEntryMeta = {}): TEntryMeta =
         ...extra,
     };
 };
-
-async function assertReadPermission(handle: FileSystemFileHandle, prompt: boolean) {
-    const {queryPermission, requestPermission} = handle as FileSystemFileHandle & {
-        queryPermission?: (descriptor: {mode: 'read'}) => Promise<PermissionState>;
-        requestPermission?: (descriptor: {mode: 'read'}) => Promise<PermissionState>;
-    };
-    if (
-        !queryPermission ||
-        (await queryPermission.call(handle, {mode: 'read'})) === 'granted' ||
-        (prompt && (await requestPermission?.call(handle, {mode: 'read'})) === 'granted')
-    ) {
-        return;
-    }
-    throw new DOMException('Open the file again to restore read permission.', 'NotAllowedError');
-}
 
 export class BrowserDocumentStore {
     private readonly entries = new Map<string, IBrowserDocumentEntry>();
@@ -404,7 +391,7 @@ export class BrowserDocumentStore {
             const key = browserDocumentRefId(source.ref);
             await storeFileHandle(key, source.saveHandle);
             entry = await this.createEntry(workingRef, {destination: handleDestination(key)}, meta);
-            entry.file = await source.saveHandle.getFile();
+            entry.file = await readPickedFile(key, source.saveHandle);
         } else if (source.doc && source.store) {
             const id = browserDocumentRefId(workingRef);
             const release = await this.lock(id, 0);
@@ -656,7 +643,7 @@ export class BrowserDocumentStore {
             throw new Error(`No file to back browser document ${ref}`);
         }
         const previous = this.tokenOf(entry);
-        const file = await handle.getFile();
+        const file = await readPickedFile(browserDocumentRefId(entry.ref), handle);
         await this.closeEntry(entry, true);
         const saveName = options.saveName ?? entry.saveName;
         const next = await this.attachHandleSource(
@@ -690,6 +677,9 @@ export class BrowserDocumentStore {
 
     public async save(ref: string, token: TExpectedToken, options: {commit?: string; saveAs?: string} = {}): Promise<TSaveResult> {
         const entry = await this.requireEntry(ref);
+        if (options.saveAs !== undefined) {
+            await readPickedFileItself(entry.doc?.state());
+        }
         const session = this.requireSession(entry);
         const previous = this.tokenOf(entry);
         try {
@@ -748,6 +738,9 @@ export class BrowserDocumentStore {
         {allowForeignBase = false}: {allowForeignBase?: boolean} = {},
     ) {
         const entry = await this.requireEntry(ref);
+        if (allowForeignBase) {
+            await readPickedFileItself(entry.doc?.state());
+        }
         const outcome = this.unwrapRevisionCheck(
             entry,
             token,
@@ -964,7 +957,7 @@ export class BrowserDocumentStore {
     }
 
     private async attachHandleSource(ref: TDocumentRef, handle: FileSystemFileHandle, file: File | null, meta: TEntryMeta) {
-        const current = file ?? (await handle.getFile().catch(() => null));
+        const current = file ?? (await readPickedFile(browserDocumentRefId(ref), handle).catch(() => null));
         const entry = this.attach(
             this.baseEntry(
                 ref,
@@ -1040,8 +1033,8 @@ export class BrowserDocumentStore {
         }
         const stored = await fileHandleStore.get(id).catch(() => undefined);
         if (stored) {
-            await assertReadPermission(stored.handle, true);
-            return this.attachHandleSource(parsed, stored.handle, null, {saveKind: /\.pdf$/iu.test(stored.name) ? 'pdf' : 'generic'});
+            const file = await readPickedFile(id, stored.handle, {prompt: true});
+            return this.attachHandleSource(parsed, stored.handle, file, {saveKind: /\.pdf$/iu.test(stored.name) ? 'pdf' : 'generic'});
         }
         const {durable} = await this.stores();
         if (!durable || !(await this.hasStoredDoc(durable, id))) {
@@ -1058,8 +1051,7 @@ export class BrowserDocumentStore {
             const key = handleKeyOf(entry.doc?.state().destination ?? null);
             const handle = key !== null && !entry.doc?.state().current ? await resolveFileHandle(key) : null;
             if (handle) {
-                await assertReadPermission(handle, true);
-                entry.file = await handle.getFile();
+                entry.file = await readPickedFile(key!, handle, {prompt: true});
             }
             return entry;
         } catch (error) {
@@ -1102,13 +1094,13 @@ export class BrowserDocumentStore {
         if (!handle) {
             throw new Error(`Browser document has no readable bytes: ${entry.ref}`);
         }
-        return (entry.file = await handle.getFile());
+        return (entry.file = await readPickedFile(key ?? browserDocumentRefId(entry.ref), handle));
     }
 
     private async refreshPickedFile(entry: IBrowserDocumentEntry) {
         if (!entry.doc && entry.saveHandle) {
             const previous = this.tokenOf(entry);
-            entry.file = await entry.saveHandle.getFile();
+            entry.file = await readPickedFile(browserDocumentRefId(entry.ref), entry.saveHandle);
             entry.fileSize = entry.file.size;
             if (this.tokenOf(entry) !== previous) {
                 entry.updatedAt = Date.now();
