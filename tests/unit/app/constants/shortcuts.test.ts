@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {getShortcutLabels, isMacPlatformHint} from '@app/constants/shortcuts';
+import {getShortcutHelpItems, getShortcutLabels, isMacPlatformHint} from '@app/constants/shortcuts';
 import {hasCommandShortcutModifiers, hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 
 describe('shortcuts', () => {
@@ -22,6 +22,27 @@ describe('shortcuts', () => {
     it('orders macOS shortcut modifiers like native menus', () => {
         expect(getShortcutLabels(true).saveAs).toBe('\u21E7\u2318S');
         expect(getShortcutLabels(false).saveAs).toBe('Ctrl+Shift+S');
+    });
+
+    it('exposes Back and Forward shortcuts only on desktop', () => {
+        expect(getShortcutLabels(true, true).navigateBack).toBe('\u2318[');
+        expect(getShortcutLabels(true, true).navigateForward).toBe('\u2318]');
+        expect(getShortcutLabels(false, true).navigateBack).toBe('Alt+\u2190');
+        expect(getShortcutLabels(false, true).navigateForward).toBe('Alt+\u2192');
+        expect(getShortcutLabels(true, false).navigateBack).toBe('');
+        expect(getShortcutLabels(false, false).navigateForward).toBe('');
+
+        const desktopMacHelp = getShortcutHelpItems(true, true);
+        expect(desktopMacHelp.find((item) => item.labelKey === 'toolbar.navigateBack')?.keys).toEqual(['\u2318', '[']);
+        expect(desktopMacHelp.find((item) => item.labelKey === 'toolbar.navigateForward')?.keys).toEqual(['\u2318', ']']);
+
+        const desktopNonMacHelp = getShortcutHelpItems(false, true);
+        expect(desktopNonMacHelp.find((item) => item.labelKey === 'toolbar.navigateBack')?.keys).toEqual(['Alt', '\u2190']);
+        expect(desktopNonMacHelp.find((item) => item.labelKey === 'toolbar.navigateForward')?.keys).toEqual(['Alt', '\u2192']);
+
+        const browserHelp = getShortcutHelpItems(true, false);
+        expect(browserHelp.some((item) => item.labelKey === 'toolbar.navigateBack')).toBe(false);
+        expect(browserHelp.some((item) => item.labelKey === 'toolbar.navigateForward')).toBe(false);
     });
 
     it('detects macOS from client userAgentData platform hints', () => {

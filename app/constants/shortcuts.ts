@@ -1,9 +1,10 @@
 import type {TTranslationKey} from '@i18n-app';
+import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
 import {isMacClientPlatform} from '@app/utils/clientPlatform';
 
 export {isMacPlatformHint} from '@app/utils/clientPlatform';
 
-type TModifier = 'mod' | 'shift';
+type TModifier = 'mod' | 'shift' | 'alt';
 
 interface IShortcutDef {
     key: string;
@@ -12,6 +13,8 @@ interface IShortcutDef {
         key: string;
         modifiers: TModifier[];
     };
+    /** Present only in the desktop runtime; browser leaves these keys to the browser. */
+    desktopOnly?: true;
     /** Listed in Settings' shortcut reference under this label. */
     helpLabelKey?: TTranslationKey;
 }
@@ -44,6 +47,26 @@ const SHORTCUTS = {
         key: 'F',
         modifiers: ['mod'],
         helpLabelKey: 'documentSourceSidebar.searchPlaceholder',
+    },
+    navigateBack: {
+        key: '[',
+        modifiers: ['mod'],
+        nonMacOverride: {
+            key: '\u2190',
+            modifiers: ['alt'],
+        },
+        desktopOnly: true,
+        helpLabelKey: 'toolbar.navigateBack',
+    },
+    navigateForward: {
+        key: ']',
+        modifiers: ['mod'],
+        nonMacOverride: {
+            key: '\u2192',
+            modifiers: ['alt'],
+        },
+        desktopOnly: true,
+        helpLabelKey: 'toolbar.navigateForward',
     },
     undo: {
         key: 'Z',
@@ -131,6 +154,9 @@ function resolveModifierLabel(m: TModifier, isMac: boolean): string {
     if (m === 'mod') {
         return isMac ? '\u2318' : 'Ctrl';
     }
+    if (m === 'alt') {
+        return isMac ? '\u2325' : 'Alt';
+    }
     return isMac ? '\u21E7' : 'Shift';
 }
 
@@ -139,7 +165,7 @@ function getOrderedModifiers(modifiers: TModifier[], isMac: boolean) {
         return modifiers;
     }
 
-    const macModifierOrder: TModifier[] = ['shift', 'mod'];
+    const macModifierOrder: TModifier[] = ['alt', 'shift', 'mod'];
 
     return [...modifiers].sort((a, b) => macModifierOrder.indexOf(a) - macModifierOrder.indexOf(b));
 }
@@ -149,8 +175,8 @@ function shortcutKeyParts(def: IShortcutDef, isMac: boolean) {
     return [...getOrderedModifiers(activeDef.modifiers, isMac).map((m) => resolveModifierLabel(m, isMac)), activeDef.key];
 }
 
-export function getShortcutLabels(isMac = isMacClientPlatform()) {
-    return createShortcutRecord((_, def) => shortcutKeyParts(def, isMac).join(isMac ? '' : '+'));
+export function getShortcutLabels(isMac = isMacClientPlatform(), isDesktop = false) {
+    return createShortcutRecord((_, def) => (def.desktopOnly && !isDesktop ? '' : shortcutKeyParts(def, isMac).join(isMac ? '' : '+')));
 }
 
 /** The labels Settings' shortcut reference uses, each one without parameters. */
@@ -159,9 +185,9 @@ type TShortcutHelpLabelKey = {
 }[TShortcutName];
 
 /** Settings' shortcut reference: the shortcuts with a help label, in registry order. */
-export function getShortcutHelpItems(isMac = isMacClientPlatform()) {
+export function getShortcutHelpItems(isMac = isMacClientPlatform(), isDesktop = false) {
     return Object.values<IShortcutDef>(SHORTCUTS).flatMap((def) =>
-        def.helpLabelKey === undefined
+        def.helpLabelKey === undefined || (def.desktopOnly && !isDesktop)
             ? []
             : [
                   {
@@ -183,10 +209,12 @@ function useMountedIsMac() {
 
 export const useShortcutHelpItems = () => {
     const isMac = useMountedIsMac();
-    return computed(() => getShortcutHelpItems(isMac.value));
+    const {isDesktopRuntime} = useRuntimeEnvironment();
+    return computed(() => getShortcutHelpItems(isMac.value, isDesktopRuntime.value));
 };
 
 export const useShortcutLabels = () => {
     const isMac = useMountedIsMac();
-    return computed(() => getShortcutLabels(isMac.value));
+    const {isDesktopRuntime} = useRuntimeEnvironment();
+    return computed(() => getShortcutLabels(isMac.value, isDesktopRuntime.value));
 };
