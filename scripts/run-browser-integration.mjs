@@ -677,6 +677,12 @@ export async function setup(project) {
         return () => {};
     }
 
+    // Specs that start their own server (the landing job runs
+    // landingBrowserEntry.test.ts this way) skip the viewer's Nuxt dev server.
+    if (process.env.EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER === '1') {
+        return () => {};
+    }
+
     // Direct Vitest invocations (e.g. Nightly Firefox/WebKit or single-spec runs)
     // do not launch a shared Chromium server; ordinary Chromium specs fall back to
     // local `chromium.launch()`. Install SIGHUP/SIGQUIT handlers before startup

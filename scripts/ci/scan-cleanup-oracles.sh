@@ -6,7 +6,7 @@ mode=${1:-}
 output_root=${2:-.devkit/scratch/scan-cleanup-oracles}
 
 run_catastrophe_oracle() {
-  cargo run --manifest-path native/Cargo.toml --locked --release \
+  cargo run --manifest-path native/Cargo.toml --locked --profile oracle \
     --package evb-scan-cleanup --bin scan-cleanup-harness -- \
     --baseline native/scan-cleanup/harness-baseline.json \
     --out "$output_root/native"

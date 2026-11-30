@@ -25,14 +25,12 @@ export const ALL_GATED_JOBS = Object.freeze([
 
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
 
-const PRODUCT_JOBS = Object.freeze([
-    'build_wasm',
-    'strict_build',
-    'electron_e2e',
-    'native_pdf_integration',
-    'windows_atomic_pdf_replacement',
-    'browser_integration',
-]);
+// The renderer cannot reach the native PDF writer or the Windows atomic
+// replacement path, so `app/**` skips those two jobs; every other product
+// path still selects them.
+const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);
+
+const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
 
 const STRICT_BUILD_CONSUMERS = Object.freeze(['electron_e2e', 'native_pdf_integration', 'scan_cleanup_oracles']);
 
@@ -40,10 +38,22 @@ const WASM_CONSUMERS = Object.freeze(['unit', 'strict_build', 'browser_integrati
 
 const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md', '.husky/**']);
 
-const LANDING_PATTERNS = Object.freeze(['landing/**', 'packages/contracts/**', 'packages/i18n-core/**', 'packages/release-selection/**']);
+const LANDING_PATTERNS = Object.freeze([
+    'landing/**',
+    'packages/contracts/**',
+    'packages/i18n-core/**',
+    'packages/release-selection/**',
+    'tests/integration/browser/browserIntegrationChromium.ts',
+    'tests/integration/browser/landingBrowserEntry.test.ts',
+]);
+
+const APP_PATTERNS = Object.freeze(['app/**']);
+
+// Nothing outside the extension imports it; its sources are bundled only by
+// scripts/build-browser-extension.mjs, which stays unclassified (fail-open).
+const CHROME_EXTENSION_PATTERNS = Object.freeze(['packages/chrome-extension/**']);
 
 const PRODUCT_PATTERNS = Object.freeze([
-    'app/**',
     'electron/**',
     'packages/**',
     'server/**',
@@ -57,6 +67,8 @@ const PRODUCT_PATTERNS = Object.freeze([
     'tests/fixtures/**',
     'tests/helpers/**',
     'tests/setup*.ts',
+    'scripts/evb-mcp-proxy.mjs',
+    'scripts/evb-pi-mcp-extension.mjs',
 ]);
 
 const NATIVE_PATTERNS = Object.freeze([
@@ -80,6 +92,59 @@ const SCAN_CLEANUP_PATTERNS = Object.freeze([
     'tests/unit/electron/scanCleanup*.test.ts',
     'tests/fixtures/release/scan-cleanup-*',
     'tests/fixtures/electron/test-scanned.pdf',
+]);
+
+const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
+    'scripts/release/**',
+    'scripts/ci/ci-health.mjs',
+    'scripts/deployVercelPrivate.*',
+    'scripts/deployYandex.ts',
+    'scripts/worktrees-prune.mjs',
+    'scripts/devLogs.ts',
+    'scripts/checkLocales.ts',
+    'scripts/checkProductionDependencyAudit.ts',
+    'scripts/checkGithubActionsSyntax.ts',
+    'scripts/check-web-deploy-source.*',
+    'scripts/check-build-artifacts-hygiene.mjs',
+    'scripts/check-dev-environment.mjs',
+    'scripts/check-electron-builder-asar-unpack.mjs',
+    'scripts/check-electron-install.mjs',
+    'scripts/check-publication-policy.mjs',
+    'scripts/lib/added-checks.mjs',
+    'scripts/lib/fix-chain.mjs',
+    'scripts/lib/local-artifact-policy.mjs',
+    'scripts/lib/sha256-file.mjs',
+]);
+
+const SCOPED_SCRIPT_BUILD_PATTERNS = Object.freeze([
+    'scripts/run-build-strict.mjs',
+    'scripts/build-electron.mjs',
+    'scripts/check-build-warnings.mjs',
+    'scripts/build-warning-allowlist.json',
+    'scripts/prune-build-artifacts.mjs',
+    'scripts/generateBuildArtifacts.ts',
+    'scripts/sync-pdfjs-viewer-css.mjs',
+    'scripts/verify-pdfjs-provenance.mjs',
+    'scripts/upload-sentry-sourcemaps.mjs',
+]);
+
+const SCOPED_SCRIPT_BUILD_SMOKE_LANE = 'e2e-smoke';
+
+const SCOPED_SCRIPT_BROWSER_PATTERNS = Object.freeze(['scripts/run-browser-integration.mjs']);
+
+const SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS = Object.freeze([
+    'scripts/electron-run/**',
+    'scripts/electronRun.ts',
+    'scripts/electron-run-headless.sh',
+    'scripts/test-electron-e2e-headless.sh',
+]);
+
+const WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS = Object.freeze([
+    'tests/unit/electron/atomicReplace.test.ts',
+    'tests/unit/electron/atomicReplaceRealFilesystem.test.ts',
+    'tests/unit/electron/documentStore.test.ts',
+    'tests/unit/electron/utils/nativeChildProcess.test.ts',
+    'tests/unit/packages/documentStore.test.ts',
 ]);
 
 const SCOPED_UNIT_AND_NIGHTLY_PATTERNS = Object.freeze(['tests/e2e/electron/nightly/**', 'tests/unit/**']);
@@ -209,10 +274,24 @@ export function classifyChangedFiles(files, options = {}) {
             continue;
         }
 
+        // Checked before the generic `packages/**` product pattern so an
+        // extension-only edit runs lint and unit tests alone.
+        if (matchesAny(file, CHROME_EXTENSION_PATTERNS)) {
+            continue;
+        }
+
         let matched = false;
 
         if (matchesAny(file, LANDING_PATTERNS)) {
-            addJobs(selected, ['landing', 'browser_integration']);
+            selected.add('landing');
+            matched = true;
+        }
+
+        if (matchesAny(file, APP_PATTERNS)) {
+            addJobs(selected, APP_JOBS);
+            for (const laneName of allLaneNames) {
+                selectedLanes.add(laneName);
+            }
             matched = true;
         }
 
@@ -237,7 +316,38 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
+        if (matchesAny(file, SCOPED_SCRIPT_UNIT_ONLY_PATTERNS)) {
+            matched = true;
+        }
+
+        if (matchesAny(file, SCOPED_SCRIPT_BUILD_PATTERNS)) {
+            if (!allLaneNames.includes(SCOPED_SCRIPT_BUILD_SMOKE_LANE)) {
+                return selectAll();
+            }
+            addJobs(selected, ['strict_build', 'electron_e2e']);
+            selectedLanes.add(SCOPED_SCRIPT_BUILD_SMOKE_LANE);
+            matched = true;
+        }
+
+        if (matchesAny(file, SCOPED_SCRIPT_BROWSER_PATTERNS)) {
+            addJobs(selected, ['browser_integration', 'landing']);
+            matched = true;
+        }
+
+        if (matchesAny(file, SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS)) {
+            addJobs(selected, ['strict_build', 'electron_e2e', 'browser_integration', 'landing']);
+            for (const laneName of allLaneNames) {
+                selectedLanes.add(laneName);
+            }
+            matched = true;
+        }
+
         if (matchesAny(file, SCOPED_UNIT_AND_NIGHTLY_PATTERNS)) {
+            matched = true;
+        }
+
+        if (matchesAny(file, WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS)) {
+            addJobs(selected, ['build_wasm', 'windows_atomic_pdf_replacement']);
             matched = true;
         }
 

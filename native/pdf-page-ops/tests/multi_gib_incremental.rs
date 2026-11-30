@@ -19,6 +19,7 @@ use std::{
 const SPARSE_STREAM_BYTES: u64 = 900 * 1024 * 1024;
 const SPARSE_STREAM_COUNT: u32 = 6;
 const STRUCTURAL_LOADER_STREAM_BYTES: u64 = 513 * 1024 * 1024;
+const PAGE_LOCAL_NOTE_PADDING_ARRAYS: std::ops::Range<u32> = 14..19;
 
 struct TempFiles {
     paths: Vec<PathBuf>,
@@ -419,7 +420,7 @@ fn write_page_local_note_pdf(path: &Path, padded: bool, heavy: bool) {
     }
     if padded {
         let array = format!("[{}]", "0 ".repeat(if heavy { 900_000 } else { 1 }));
-        for object_number in 14..19 {
+        for object_number in PAGE_LOCAL_NOTE_PADDING_ARRAYS {
             write_object(
                 &mut file,
                 &mut offsets,
@@ -651,8 +652,13 @@ fn save_mutations_with_qpdf(pdf: &Path, mutations: &Path, mode: &[&str], _qpdf: 
 }
 
 fn qpdf_objects_json(pdf: &Path) -> String {
+    qpdf_objects_json_for(pdf, [])
+}
+
+fn qpdf_objects_json_for(pdf: &Path, ids: impl IntoIterator<Item = String>) -> String {
     let output = Command::new(qpdf_path())
         .args(["--json=1", "--json-key=objects", "--json-stream-data=none"])
+        .args(ids.into_iter().map(|id| format!("--json-object={id}")))
         .arg("--")
         .arg(pdf)
         .output()
@@ -663,6 +669,11 @@ fn qpdf_objects_json(pdf: &Path) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+fn qpdf_selected_objects(pdf: &Path, ids: impl IntoIterator<Item = String>) -> Value {
+    let mut snapshot: Value = serde_json::from_str(&qpdf_objects_json_for(pdf, ids)).unwrap();
+    snapshot["objects"].take()
 }
 
 fn qpdf_json_v2(pdf: &Path) -> String {
@@ -747,24 +758,10 @@ fn qpdf_text_note_objects(pdf: &Path) -> Vec<((u32, u16), String)> {
         .collect()
 }
 
-/// Each `/Annots` entry of the page `page` (an object number) with its
-/// object number and what a reader sees: subtype, name, text and rectangle.
-fn page_annotations(pdf: &Path, page: u32) -> Vec<(u32, String)> {
-    let objects = |ids: &[String]| {
-        let mut command = Command::new(qpdf_path());
-        command.args(["--json=1", "--json-key=objects", "--json-stream-data=none"]);
-        for id in ids {
-            command.arg(format!("--json-object={id}"));
-        }
-        let output = command.arg("--").arg(pdf).output().unwrap();
-        assert!(
-            output.status.success(),
-            "qpdf object query failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        value["objects"].take()
-    };
+/// Each `/Annots` entry on the fixture's two pages, with its object number and
+/// what a reader sees: subtype, name, text and rectangle.
+fn note_page_annotations(pdf: &Path) -> [Vec<(u32, String)>; 2] {
+    let pages = [4_u32, 12];
     let number = |reference: &str| -> u32 {
         reference
             .split_whitespace()
@@ -773,67 +770,76 @@ fn page_annotations(pdf: &Path, page: u32) -> Vec<(u32, String)> {
             .parse()
             .unwrap()
     };
-    let mut annots = objects(&[page.to_string()])[format!("{page} 0 R")]["/Annots"].take();
-    if let Some(reference) = annots.as_str().map(str::to_string) {
-        annots = objects(&[number(&reference).to_string()])[&reference].take();
-    }
-    let Some(references) = annots.as_array() else {
-        return Vec::new();
-    };
-    let references = references
+    let mut objects = qpdf_selected_objects(pdf, pages.map(|page| page.to_string()));
+    let annots = pages.map(|page| objects[format!("{page} 0 R")]["/Annots"].take());
+    let indirect_ids = annots
         .iter()
-        .map(|reference| reference.as_str().unwrap().to_string())
+        .filter_map(Value::as_str)
+        .map(|reference| number(reference).to_string())
         .collect::<Vec<_>>();
-    let annotations = objects(
-        &references
-            .iter()
-            .map(|reference| number(reference).to_string())
-            .collect::<Vec<_>>(),
-    );
-    references
+    let indirect = if indirect_ids.is_empty() {
+        Value::Null
+    } else {
+        qpdf_selected_objects(pdf, indirect_ids)
+    };
+    let references = annots.each_ref().map(|annots| {
+        let array = annots
+            .as_str()
+            .map_or(annots, |reference| &indirect[reference]);
+        array.as_array().map(Vec::as_slice).unwrap_or_default()
+    });
+    let ids = references
         .iter()
-        .map(|reference| {
-            let annotation = &annotations[reference];
-            let rect = annotation["/Rect"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| format!("{:.2}", value.as_f64().unwrap()))
-                .collect::<Vec<_>>()
-                .join(" ");
-            (
-                number(reference),
-                format!(
-                    "{} {} {} [{rect}]",
-                    annotation["/Subtype"], annotation["/NM"], annotation["/Contents"]
-                ),
-            )
-        })
-        .collect()
-}
-
-/// What a reader sees on both pages of `write_page_local_note_pdf`, without
-/// object numbers, which depend on how many objects the base file had.
-fn note_pages_as_read(pdf: &Path) -> Vec<Vec<String>> {
-    [4, 12]
-        .into_iter()
-        .map(|page| {
-            page_annotations(pdf, page)
-                .into_iter()
-                .map(|(_, annotation)| annotation)
-                .collect()
-        })
-        .collect()
+        .flat_map(|page| page.iter())
+        .map(|reference| number(reference.as_str().unwrap()).to_string())
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return [Vec::new(), Vec::new()];
+    }
+    let annotations = qpdf_selected_objects(pdf, ids);
+    references.map(|page| {
+        page.iter()
+            .map(|reference| {
+                let reference = reference.as_str().unwrap();
+                let annotation = &annotations[reference];
+                let rect = annotation["/Rect"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| format!("{:.2}", value.as_f64().unwrap()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (
+                    number(reference),
+                    format!(
+                        "{} {} {} [{rect}]",
+                        annotation["/Subtype"], annotation["/NM"], annotation["/Contents"]
+                    ),
+                )
+            })
+            .collect()
+    })
 }
 
 /// The first page's rotation and the catalog's page labels and outline as qpdf
 /// reads them, with each outline item's own object number left out: files that
 /// number their objects differently compare equal when their outlines do.
-fn catalog_outline_as_read(pdf: &Path) -> Value {
-    // One snapshot per saved revision avoids reparsing the oversized fixture
-    // for every catalog and outline object.
-    let objects: Value = serde_json::from_str(&qpdf_objects_json(pdf)).unwrap();
-    let object = |id: &str| objects["objects"][id].clone();
+fn catalog_outline_as_read(pdf: &Path, padded: bool) -> Value {
+    let objects = if padded {
+        // Read every revision object except the fixture's unreferenced padding
+        // arrays, which would serialize millions of irrelevant JSON numbers.
+        let trailer = qpdf_selected_objects(pdf, ["trailer".to_string()]);
+        let size = u32::try_from(trailer["trailer"]["/Size"].as_u64().unwrap()).unwrap();
+        qpdf_selected_objects(
+            pdf,
+            (1..size)
+                .filter(|id| !PAGE_LOCAL_NOTE_PADDING_ARRAYS.contains(id))
+                .map(|id| id.to_string()),
+        )
+    } else {
+        qpdf_selected_objects(pdf, [])
+    };
+    let object = |id: &str| objects[id].clone();
     fn items(object: &dyn Fn(&str) -> Value, mut next: Value) -> Vec<Value> {
         let mut read = Vec::new();
         while let Some(id) = next.as_str().map(str::to_string) {
@@ -1331,7 +1337,19 @@ fn note_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_reader() {
                 pdf.display(),
                 String::from_utf8_lossy(&output.stderr)
             );
-            seen.push(note_pages_as_read(pdf));
+            let annotations = note_page_annotations(pdf);
+            if index == 1 {
+                added = annotations[0]
+                    .iter()
+                    .find(|(_, annotation)| annotation.contains("\"uid:0:added\""))
+                    .map(|(number, _)| *number)
+                    .expect("the added note is on page 1");
+            }
+            // Object numbers depend on how many objects the base file had.
+            seen.push(
+                annotations
+                    .map(|page| page.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>()),
+            );
             // The large file's structure is too large to parse whole.
             let whole = (pdf != &large).then(|| parse_annotations(pdf, &qpdf_path(), None).1);
             let scoped = [&[1][..], &[2], &[1, 2]].map(|pages| {
@@ -1342,13 +1360,6 @@ fn note_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_reader() {
                 (indices, entries)
             });
             parsed.push((whole, scoped));
-            if index == 1 {
-                added = page_annotations(pdf, 4)
-                    .into_iter()
-                    .find(|(_, annotation)| annotation.contains("\"uid:0:added\""))
-                    .map(|(number, _)| number)
-                    .expect("the added note is on page 1");
-            }
         }
         assert_qpdf_check(pdf);
     }
@@ -1430,7 +1441,7 @@ fn catalog_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_writer() {
                 pdf.display(),
                 String::from_utf8_lossy(&output.stderr)
             );
-            read.push(catalog_outline_as_read(pdf));
+            read.push(catalog_outline_as_read(pdf, pdf == &large));
         }
         assert_qpdf_check(pdf);
     }

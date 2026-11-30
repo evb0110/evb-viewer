@@ -30,7 +30,7 @@ parallel and the verdict lands in about fifteen minutes; see
 | `windows_atomic_pdf_replacement`, Windows Atomic PDF Replacement | Real Windows filesystem replacement | When `windows_atomic_pdf_replacement` is in `selected` |
 | `browser_integration`, Browser Integration | Browser integration suite in Chromium (depends on `build_wasm`, not `unit`) | When `browser_integration` is in `selected` |
 | `scan_cleanup_oracles`, Scan Cleanup Export Oracles | Preview, export and word-loss oracles against `strict_build`'s bundle | When `scan_cleanup_oracles` is in `selected` |
-| `landing`, Landing | Landing typecheck and build (root lint already lints it) | When `landing` is in `selected` |
+| `landing`, Landing | Landing typecheck, build, and `landingBrowserEntry.test.ts` (root lint already lints it) | When `landing` is in `selected` |
 | `electron_e2e`, Electron E2E (lane) | One Electron E2E lane per selected matrix entry on Linux | When `electron_e2e` is in `selected` |
 | `gates_ok` | Every job succeeded, or was skipped because its ID is absent from `selected` | Always |
 
@@ -63,15 +63,17 @@ with `pnpm run test:e2e <lane>`, which builds first.
 
 | Lane | Files |
 | --- | --- |
-| `e2e-smoke` | Blocking PDF save, OCR journey, startup, scan-cleanup toolbar, dialogs, DjVu print, performance profile |
-| `e2e-viewer` | `viewerSmoke` |
-| `e2e-annotations` | Annotation lifecycle, squiggly markup, stamp picker, interop acceptance |
-| `e2e-markup` | Text-box interaction, annotation controls |
-| `e2e-drawing` | Draw-shape lifecycle, stroke parity, shared PDF split |
-| `e2e-djvu` | DjVu conversion, bookmarks, inactive tabs |
-| `e2e-save` | Save pipeline, recovery close, compact page labels |
-| `e2e-documents` | Native save and reopen, large-PDF open and virtualization, Recent files, fling handoff |
-| `e2e-navigation` | Page navigation, fit modes, viewer invariants, zoom menu |
+| `e2e-smoke` | Blocking PDF save, startup, OCR models, scan-cleanup page operations, input and DjVu print |
+| `e2e-viewer` | Viewer smoke, zoom, page numbering and performance visuals |
+| `e2e-annotations` | Annotation interop, clipboard, OCR and stamp picker |
+| `e2e-markup` | Text interaction, markup, annotation controls, dialogs and MCP capture |
+| `e2e-drawing` | Annotation and shape lifecycle, stroke parity, shared PDF split |
+| `e2e-djvu` | DjVu conversion, bookmarks and inactive tabs |
+| `e2e-save` | Save pipeline, native save, page labels and optimization |
+| `e2e-documents` | PDF opening, Recent files and fling handoff |
+| `e2e-navigation` | Page navigation, fit modes, viewer invariants and zoom menu |
+| `e2e-recovery` | Crash, unsaved work and close recovery |
+| `e2e-scan-cleanup` | Scan cleanup and assistant model, draft and provider tests |
 
 Wall-clock budgets in these tests report a miss as a `[timing-budget]` log line
 and fail only when `EVB_E2E_TIMING_BUDGETS=enforce`, which the nightly macOS run
@@ -152,13 +154,20 @@ Electron E2E lanes).
 | Area or test scope | Paths | Extra jobs selected (beyond `lint`, `unit`, and `build_wasm` for consumers) |
 | --- | --- | --- |
 | `docs` | `docs/**`, `**/*.md`, `.husky/**`, workflows other than `ci.yml` | None |
-| `landing` | `landing/**`, `packages/contracts/**`, `packages/i18n-core/**`, `packages/release-selection/**` | `landing`, `browser_integration` |
-| `product` | `app/**`, `electron/**`, `packages/**`, `server/**`, `public/**`, `vendor/**`, `resources/**`, `build/**`, `types/**`, `nuxt.config.ts`, `electron-builder.yml`, `tests/fixtures/**`, `tests/helpers/**`, `tests/setup*.ts` | `build_wasm`, `strict_build`, all `electron_e2e` lanes, `native_pdf_integration`, `windows_atomic_pdf_replacement`, `browser_integration` |
-| `native` | `native/**`, `.cargo/**`, `rust-toolchain.toml`, `packages/contracts/**`, `public/fonts/annotation/**`, `public/pdf/standard_fonts/**`, `tests/fixtures/electron/interop/**` | `rust`, all `product` jobs, `scan_cleanup_oracles` |
+| `landing` | `landing/**`, `packages/contracts/**`, `packages/i18n-core/**`, `packages/release-selection/**`, `tests/integration/browser/browserIntegrationChromium.ts`, `tests/integration/browser/landingBrowserEntry.test.ts` | `landing`; overlapping paths also select their other matching jobs |
+| `app` | `app/**` | `build_wasm`, `strict_build`, all `electron_e2e` lanes, `browser_integration` |
+| Chrome extension | `packages/chrome-extension/**` | None; only `lint`, `unit`, and their `build_wasm` dependency run |
+| Other product | `electron/**`, `packages/**` (except Chrome extension), `server/**`, `public/**`, `vendor/**`, `resources/**`, `build/**`, `types/**`, `nuxt.config.ts`, `electron-builder.yml`, `tests/fixtures/**`, `tests/helpers/**`, `tests/setup*.ts`, `scripts/evb-mcp-proxy.mjs`, `scripts/evb-pi-mcp-extension.mjs` | `build_wasm`, `strict_build`, all `electron_e2e` lanes, `native_pdf_integration`, `windows_atomic_pdf_replacement`, `browser_integration` |
+| `native` | `native/**`, `.cargo/**`, `rust-toolchain.toml`, `packages/contracts/**`, `public/fonts/annotation/**`, `public/pdf/standard_fonts/**`, `tests/fixtures/electron/interop/**` | `rust`, all product jobs, `scan_cleanup_oracles` |
 | `scan_cleanup` (additive) | `app/modules/scan-cleanup/**`, `packages/scan-cleanup/**`, `electron/features/scan-cleanup/**`, `scripts/scan-cleanup-*`, `scripts/scanCleanup*.ts`, `scripts/diagnostics/**`, `tests/unit/{scripts,electron}/scanCleanup*.test.ts`, `tests/fixtures/release/scan-cleanup-*`, `tests/fixtures/electron/test-scanned.pdf` | `scan_cleanup_oracles` (plus `strict_build` and `build_wasm`) |
+| Scoped unit scripts | `scripts/release/**` and the unit-only script patterns in the classifier | None |
+| Scoped build scripts | `scripts/run-build-strict.mjs`, `scripts/build-electron.mjs`, and the other build script patterns in the classifier | `strict_build`, `electron_e2e` for `e2e-smoke` |
+| Browser runner script | `scripts/run-browser-integration.mjs` | `browser_integration`, `landing` |
+| Electron runner scripts | `scripts/electron-run/**`, `scripts/electronRun.ts`, `scripts/electron-run-headless.sh`, `scripts/test-electron-e2e-headless.sh` | `strict_build`, all `electron_e2e` lanes, `browser_integration`, `landing` |
 | Electron lane tests | `tests/e2e/electron/<lane>/**` | `strict_build`, `electron_e2e` for `<lane>` only |
-| Unit / nightly tests | `tests/unit/**`, `tests/e2e/electron/nightly/**` | None |
-| Browser integration tests | `tests/integration/browser/**` | `build_wasm`, `browser_integration` |
+| Unit / nightly tests | `tests/unit/**`, `tests/e2e/electron/nightly/**` | None, except the five Windows witness tests below |
+| Windows witness unit tests | `tests/unit/electron/{atomicReplace,atomicReplaceRealFilesystem,documentStore}.test.ts`, `tests/unit/electron/utils/nativeChildProcess.test.ts`, `tests/unit/packages/documentStore.test.ts` | `build_wasm`, `windows_atomic_pdf_replacement` |
+| Browser integration tests | `tests/integration/browser/**` | `build_wasm`, `browser_integration` (the landing entry test also selects `landing`) |
 | Native integration tests | `tests/integration/native/**` | `build_wasm`, `strict_build`, `native_pdf_integration`, `windows_atomic_pdf_replacement` |
 | Unmatched (fail-open) | Anything else (`ci.yml`, `.github/actions/**`, `scripts/**`, `package.json`, `pnpm-lock.yaml`, root configs) | Every gated job and all Electron lanes |
 
@@ -180,7 +189,7 @@ fully green run; dispatched runs do not touch the issue.
 | Electron E2E Large PDF | Large-PDF lane against generated fixtures |
 | Electron E2E Visible Window | Visible-window lifecycle |
 
-The ordinary macOS lanes run smoke Monday to Saturday and all eight lanes on
+The ordinary macOS lanes run smoke Monday to Saturday and all lanes on
 Sunday and manual dispatch. The producer shares its build with that run's
 macOS consumers; large-PDF and visible-window tests still run nightly.
 These also run hosted lanes under `tests/e2e/electron/nightly/`:

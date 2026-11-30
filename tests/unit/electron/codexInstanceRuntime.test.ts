@@ -4,7 +4,9 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import type {IAssistantLaunchContext} from '@electron/features/agent/assistantInstances';
 import {CodexInstanceRuntime} from '@electron/features/agent/codexInstanceRuntime';
-import {CodexAppServerClient, CODEX_INITIALIZE_TIMEOUT_MS} from '@electron/features/agent/codexAppServerClient';
+import {CodexAppServerClient} from '@electron/features/agent/codexAppServerClient';
+
+const {logInfo} = vi.hoisted(() => ({logInfo: vi.fn()}));
 
 vi.mock('electron', () => ({
     app: {getVersion: () => 'unit-test'},
@@ -20,7 +22,7 @@ vi.mock('@electron/features/agent/codexProcessLaunch', () => ({
 }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
-        info: vi.fn(),
+        info: logInfo,
         warn: vi.fn(),
         error: vi.fn(),
     }),
@@ -34,6 +36,7 @@ beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'codex-unit-'));
 });
 afterEach(async () => {
+    logInfo.mockReset();
     await Promise.all([
         ...runtimes.splice(0).map((runtime) => runtime.shutdown()),
         ...clients.splice(0).map((client) => client.shutdown()),
@@ -106,6 +109,8 @@ describe('Codex real subprocess transport and instance runtime', () => {
     });
     it('rejects a silent initialize at the configured deadline with stderr diagnostics', async () => {
         const launch = context('hang');
+        const timeoutMs = 1_000;
+        const diagnostic = 'fixture login refresh is blocked';
         const client = new CodexAppServerClient(
             binary,
             [],
@@ -115,13 +120,23 @@ describe('Codex real subprocess transport and instance runtime', () => {
             () => undefined,
         );
         clients.push(client);
+        // Stderr can arrive after spawn. Start the deadline once the client has read it.
+        await new Promise<void>((resolveReady) => {
+            logInfo.mockImplementation(() => {
+                if (client.diagnostic() === diagnostic) {
+                    resolveReady();
+                }
+            });
+        });
         const started = performance.now();
-        await expect(client.initialize()).rejects.toThrow(/Codex did not start within 10 seconds.*fixture login refresh is blocked/u);
-        expect(performance.now() - started).toBeLessThan(CODEX_INITIALIZE_TIMEOUT_MS + 1_500);
-        expect(client.diagnostic()).toBe('fixture login refresh is blocked');
+        await expect(client.initialize(timeoutMs)).rejects.toThrow(
+            /Codex did not start within 1 seconds.*fixture login refresh is blocked/u,
+        );
+        expect(performance.now() - started).toBeLessThan(timeoutMs + 1_500);
+        expect(client.diagnostic()).toBe(diagnostic);
         await client.shutdown();
         await expectChildrenExited();
-    }, 13_000);
+    });
     it('probes models and auth without starting an embedded MCP server and exits its child', async () => {
         const embeddedMcp = vi.fn(async () => ({
             url: 'http://127.0.0.1:1234/mcp',

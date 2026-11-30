@@ -16,22 +16,25 @@ interface IChangedAreaSelection {
     verifiedTree: boolean;
 }
 
+interface IElectronLane {
+    directory: string;
+    name: string;
+}
+
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
     classifyChangedFiles: (
         files: string[] | null,
         options?: {
             event?: string;
+            lanes?: IElectronLane[];
             verifiedTree?: boolean;
         },
     ) => IChangedAreaSelection;
 }
 
 interface IElectronLanesModule {
-    listRequiredElectronE2ELanes: () => Array<{
-        directory: string;
-        name: string;
-    }>;
+    listRequiredElectronE2ELanes: () => IElectronLane[];
 }
 
 function runGit(cwd: string, args: string[]) {
@@ -105,6 +108,17 @@ const {listRequiredElectronE2ELanes} = (await import(pathToFileURL(lanesModulePa
 const ALL_LANES = listRequiredElectronE2ELanes()
     .map((lane) => lane.name)
     .sort();
+const BASE_JOBS = ['publication_policy', 'lint', 'unit', 'build_wasm'];
+const LANDING_JOBS = [...BASE_JOBS, 'landing'];
+const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e'];
+const PRODUCT_JOBS = [
+    ...BASE_JOBS,
+    'strict_build',
+    'native_pdf_integration',
+    'windows_atomic_pdf_replacement',
+    'browser_integration',
+    'electron_e2e',
+];
 
 describe('changed-area classifier', () => {
     it('keeps docs, markdown, hooks, and non-ci workflows to lint, unit, and build_wasm', () => {
@@ -124,50 +138,92 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('selects landing and browser_integration for landing and shared landing package changes', () => {
+    it('selects landing for landing source changes', () => {
         const selection = classifyChangedFiles(['landing/app/pages/index.vue'], {event: 'pull_request'});
-        expect(selection.selected).toEqual(['publication_policy', 'lint', 'unit', 'build_wasm', 'browser_integration', 'landing']);
+        expect(selection.selected).toEqual(LANDING_JOBS);
         expect(selection.lanes).toEqual([]);
-
-        for (const file of ['packages/i18n-core/index.ts', 'packages/release-selection/index.ts']) {
-            const sharedSelection = classifyChangedFiles([file], {event: 'pull_request'});
-            expect(sharedSelection.selected, file).toContain('landing');
-            expect(sharedSelection.selected, file).toContain('electron_e2e');
-        }
     });
 
-    it('selects the product suite and all Electron lanes for product paths', () => {
-        for (const file of [
-            'app/app.vue',
-            'electron/main.ts',
-            'packages/pdf-core/index.ts',
-            'server/api/releases.get.ts',
-            'public/pdfjs/pdf.worker.min.mjs',
-            'vendor/pdfjs/pdf.mjs',
-            'resources/tesseract/tessdata/eng.traineddata',
-            'build/icons/icon.png',
-            'types/global.d.ts',
-            'nuxt.config.ts',
-            'electron-builder.yml',
-            'tests/fixtures/electron/generated-text.pdf',
-            'tests/helpers/pdfAnnotationCommentsListHarness.ts',
-            'tests/setup.ts',
-            'tests/setupApp.ts',
-        ]) {
+    it.each(['packages/i18n-core/index.ts', 'packages/release-selection/index.ts'])(
+        'selects landing, product jobs, and all Electron lanes for %s',
+        (file) => {
             const selection = classifyChangedFiles([file], {event: 'pull_request'});
-            expect(selection.selected, file).toEqual([
-                'publication_policy',
-                'lint',
-                'unit',
-                'build_wasm',
+            expect(selection.selected).toEqual([
+                ...BASE_JOBS,
                 'strict_build',
                 'native_pdf_integration',
                 'windows_atomic_pdf_replacement',
                 'browser_integration',
+                'landing',
                 'electron_e2e',
             ]);
-            expect(selection.lanes, file).toEqual(ALL_LANES);
-        }
+            expect(selection.lanes).toEqual(ALL_LANES);
+        },
+    );
+
+    it('selects browser integration and all Electron lanes for app changes', () => {
+        const selection = classifyChangedFiles(['app/app.vue'], {event: 'pull_request'});
+        expect(selection.selected).toEqual(BROWSER_AND_ELECTRON_JOBS);
+        expect(selection.lanes).toEqual(ALL_LANES);
+    });
+
+    it.each([
+        'electron/main.ts',
+        'packages/pdf-core/index.ts',
+        'server/api/releases.get.ts',
+        'public/pdfjs/pdf.worker.min.mjs',
+        'vendor/pdfjs/pdf.mjs',
+        'resources/tesseract/tessdata/eng.traineddata',
+        'build/icons/icon.png',
+        'types/global.d.ts',
+        'nuxt.config.ts',
+        'electron-builder.yml',
+        'tests/fixtures/electron/generated-text.pdf',
+        'tests/helpers/pdfAnnotationCommentsListHarness.ts',
+        'tests/setup.ts',
+        'tests/setupApp.ts',
+        'scripts/evb-mcp-proxy.mjs',
+        'scripts/evb-pi-mcp-extension.mjs',
+    ])('selects the product suite and all Electron lanes for %s', (file) => {
+        const selection = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(selection.selected).toEqual(PRODUCT_JOBS);
+        expect(selection.lanes).toEqual(ALL_LANES);
+    });
+
+    it.each([
+        ['app/app.vue', 'electron/main.ts'],
+        ['electron/main.ts', 'app/app.vue'],
+    ])('unions product jobs across %s and %s', (first, second) => {
+        const selection = classifyChangedFiles([first, second], {event: 'pull_request'});
+        expect(selection.selected).toEqual(PRODUCT_JOBS);
+        expect(selection.lanes).toEqual(ALL_LANES);
+    });
+
+    it.each(['packages/chrome-extension/src/serviceWorker.ts', 'packages/chrome-extension/manifest.json'])(
+        'selects only base jobs for %s',
+        (file) => {
+            const selection = classifyChangedFiles([file], {event: 'pull_request'});
+            expect(selection.selected).toEqual(BASE_JOBS);
+            expect(selection.lanes).toEqual([]);
+        },
+    );
+
+    it.each([
+        'tests/unit/electron/atomicReplace.test.ts',
+        'tests/unit/electron/atomicReplaceRealFilesystem.test.ts',
+        'tests/unit/electron/documentStore.test.ts',
+        'tests/unit/electron/utils/nativeChildProcess.test.ts',
+        'tests/unit/packages/documentStore.test.ts',
+    ])('selects Windows atomic PDF replacement for %s', (file) => {
+        const selection = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(selection.selected).toEqual([...BASE_JOBS, 'windows_atomic_pdf_replacement']);
+        expect(selection.lanes).toEqual([]);
+    });
+
+    it('selects landing and browser integration for the landing browser entry test', () => {
+        const selection = classifyChangedFiles(['tests/integration/browser/landingBrowserEntry.test.ts'], {event: 'pull_request'});
+        expect(selection.selected).toEqual([...BASE_JOBS, 'browser_integration', 'landing']);
+        expect(selection.lanes).toEqual([]);
     });
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
@@ -278,10 +334,83 @@ describe('changed-area classifier', () => {
         expect(nativeTests.lanes).toEqual([]);
     });
 
+    it.each([
+        'scripts/release/cut-release.mjs',
+        'scripts/ci/ci-health.mjs',
+        'scripts/deployVercelPrivate.mjs',
+        'scripts/deployYandex.ts',
+        'scripts/worktrees-prune.mjs',
+        'scripts/devLogs.ts',
+        'scripts/checkLocales.ts',
+        'scripts/checkProductionDependencyAudit.ts',
+        'scripts/checkGithubActionsSyntax.ts',
+        'scripts/check-web-deploy-source.mjs',
+        'scripts/check-build-artifacts-hygiene.mjs',
+        'scripts/check-dev-environment.mjs',
+        'scripts/check-electron-builder-asar-unpack.mjs',
+        'scripts/check-electron-install.mjs',
+        'scripts/check-publication-policy.mjs',
+        'scripts/lib/added-checks.mjs',
+        'scripts/lib/fix-chain.mjs',
+        'scripts/lib/local-artifact-policy.mjs',
+        'scripts/lib/sha256-file.mjs',
+    ])('selects only base jobs for %s', (file) => {
+        const selection = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(selection.selected).toEqual(BASE_JOBS);
+        expect(selection.lanes).toEqual([]);
+    });
+
+    it.each([
+        'scripts/run-build-strict.mjs',
+        'scripts/build-electron.mjs',
+        'scripts/check-build-warnings.mjs',
+        'scripts/build-warning-allowlist.json',
+        'scripts/prune-build-artifacts.mjs',
+        'scripts/generateBuildArtifacts.ts',
+        'scripts/sync-pdfjs-viewer-css.mjs',
+        'scripts/verify-pdfjs-provenance.mjs',
+        'scripts/upload-sentry-sourcemaps.mjs',
+    ])('selects strict build and the Electron smoke lane for %s', (file) => {
+        const selection = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(selection.selected).toEqual([...BASE_JOBS, 'strict_build', 'electron_e2e']);
+        expect(selection.lanes).toEqual(['e2e-smoke']);
+    });
+
+    it('fails open to every gated job and available lane when a build script needs an absent smoke lane', () => {
+        const lanes = listRequiredElectronE2ELanes().filter((lane) => lane.name !== 'e2e-smoke');
+        const selection = classifyChangedFiles(['scripts/run-build-strict.mjs'], {event: 'pull_request', lanes});
+        expect(selection.selected).toEqual(['publication_policy', ...ALL_GATED_JOBS]);
+        expect(selection.lanes).toEqual(ALL_LANES.filter((name) => name !== 'e2e-smoke'));
+    });
+
+    it('selects browser integration and landing for changes to the browser integration runner and shared Chromium helper', () => {
+        for (const file of ['scripts/run-browser-integration.mjs', 'tests/integration/browser/browserIntegrationChromium.ts']) {
+            const selection = classifyChangedFiles([file], {event: 'pull_request'});
+            expect(selection.selected, file).toEqual([...BASE_JOBS, 'browser_integration', 'landing']);
+            expect(selection.lanes, file).toEqual([]);
+        }
+    });
+
+    it.each([
+        'scripts/electron-run/electronRunProcessTree.ts',
+        'scripts/electronRun.ts',
+        'scripts/electron-run-headless.sh',
+        'scripts/test-electron-e2e-headless.sh',
+    ])('selects browser integration, landing, and all Electron lanes for %s', (file) => {
+        const selection = classifyChangedFiles([file], {event: 'pull_request'});
+        expect(selection.selected).toEqual([...BASE_JOBS, 'strict_build', 'browser_integration', 'landing', 'electron_e2e']);
+        expect(selection.lanes).toEqual(ALL_LANES);
+    });
+
     it('fails open to every gated job and all lanes for unmatched files or null diffs', () => {
         for (const file of [
             '.github/workflows/ci.yml',
             '.github/actions/setup-ci-env/action.yml',
+            'scripts/lib/cli-error.mjs',
+            'scripts/check-web-deploy-assets.mjs',
+            'scripts/lib/build-environment.mjs',
+            'scripts/copy-pdfjs-assets.mjs',
+            'scripts/build-browser-extension.mjs',
             'scripts/afterPack.cjs',
             'scripts/ci/classify-changed-areas.mjs',
             'package.json',
@@ -331,10 +460,7 @@ describe('changed-area classifier', () => {
 
             expect(result.status, result.stderr).toBe(0);
             const lines = readFileSync(outputPath, 'utf8').trim().split('\n');
-            expect(lines).toEqual([
-                'selected=["publication_policy","lint","unit","build_wasm","browser_integration","landing"]',
-                'lanes=[]',
-            ]);
+            expect(lines).toEqual(['selected=["publication_policy","lint","unit","build_wasm","landing"]', 'lanes=[]']);
         } finally {
             removeTemporaryDirectorySync(tempDir);
         }
@@ -353,8 +479,7 @@ describe('changed-area classifier', () => {
             const classification = runClassifierForRange(root, base, head, {event: 'pull_request'});
 
             expect(classification.files).toContain('landing/app/pages/removed.vue');
-            expect(classification.selected).toContain('landing');
-            expect(classification.selected).toContain('browser_integration');
+            expect(classification.selected).toEqual(LANDING_JOBS);
         } finally {
             removeTemporaryDirectorySync(root);
         }

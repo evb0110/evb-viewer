@@ -37,7 +37,15 @@ strip = "symbols"
 
 [profile.test]
 opt-level = 1
-
-# Keep test backtraces without generating full debugger data for every PDF test binary.
-[profile.test.package.evb-pdf-page-ops]
+# Keep test backtraces without generating full debugger data for every test binary.
 debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+# Optimized like release for the scan-cleanup catastrophe oracle, without the
+# single-codegen-unit LTO link that only shipped binaries need.
+[profile.oracle]
+inherits = "release"
+lto = false
+codegen-units = 16
