@@ -1269,6 +1269,57 @@ describe('timeline viewport', () => {
         }
     });
 
+    it('recomputes anchor space on assistant reply updates before ResizeObserver runs', async () => {
+        const props = timelineProps([]);
+        const host = mount(AssistantTimeline, props);
+        await settle();
+        const viewport = host.querySelector<HTMLElement>('.assistant-timeline');
+        const content = host.querySelector<HTMLElement>('.timeline-content');
+        if (!viewport || !content) {
+            throw new Error('Missing timeline');
+        }
+        let bodyHeight = 732;
+        geometry(viewport, 749, 1334);
+        Object.defineProperty(content, 'offsetHeight', {
+            configurable: true,
+            get: () => bodyHeight,
+        });
+        content.style.paddingTop = '16px';
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this === viewport) {
+                return DOMRect.fromRect({y: 0, height: 749});
+            }
+            if (this === content) {
+                return DOMRect.fromRect({y: 0, height: bodyHeight});
+            }
+            if (this.dataset.rowId === 'second-user') {
+                return DOMRect.fromRect({y: 601, height: 40});
+            }
+            return DOMRect.fromRect({y: 0, height: 0});
+        });
+        try {
+            props.items.push(item('first-user', 'user', 'First prompt', {turnId: 'turn-1'}));
+            await settle();
+            props.items.push(item('second-user', 'user', 'Follow up', {turnId: 'turn-2'}));
+            await settle();
+            expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('602px');
+
+            // Assistant reply grows content by 51px; anchor space must shrink in the post-flush pass.
+            bodyHeight = 783;
+            props.items.push(item('reply', 'assistant', 'Image received.', {turnId: 'turn-2'}));
+            await settle();
+            expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('551px');
+
+            // Streaming delta grows content again by 20px; anchor space keeps pace immediately.
+            bodyHeight = 803;
+            props.items[2]!.text += ' More text.';
+            await settle();
+            expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('531px');
+        } finally {
+            rect.mockRestore();
+        }
+    });
+
     it('only intercepts plain Cmd/Ctrl+C for selected assistant text, ignoring Shift+Cmd+C and Ctrl+Cmd+C', async () => {
         current = createAssistantState({chat: chat([item('answer', 'assistant', 'Selectable assistant text')])});
         const write = vi.fn(async () => {});

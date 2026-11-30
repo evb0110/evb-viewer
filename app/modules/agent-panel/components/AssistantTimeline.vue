@@ -267,15 +267,23 @@ function measureAnchorSpace() {
     return Math.max(0, Math.floor(viewportHeight - (bodyHeight - top) - gap));
 }
 async function layout() {
-    anchorSpace.value = measureAnchorSpace();
-    await nextTick();
+    const nextAnchorSpace = measureAnchorSpace();
+    if (anchorSpace.value !== nextAnchorSpace) {
+        anchorSpace.value = nextAnchorSpace;
+        await nextTick();
+    }
     if (follow.value === 'following') {
         scrollToEnd();
     }
 }
 const latestUser = computed(() => items.findLast((item) => item.kind === 'user') ?? null);
+const contentSignature = computed(() =>
+    items
+        .map((item) => `${item.id}:${item.status}:${item.text.length}:${item.toolDetail?.length ?? 0}:${item.attachments?.length ?? 0}`)
+        .join('|'),
+);
 watch(
-    () => [sessionKey, latestUser.value?.id] as const,
+    () => [sessionKey, latestUser.value?.id, running, turn?.id, contentSignature.value] as const,
     ([session, userId], [previousSession, previousUserId]) => {
         if (session !== previousSession) {
             anchorId.value = null;
