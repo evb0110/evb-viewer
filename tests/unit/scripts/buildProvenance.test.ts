@@ -111,6 +111,11 @@ describe('release build provenance', () => {
         await writeFile(join(repoDir, 'package.json'), `${JSON.stringify({...basePackage, version: '0.1.531'}, null, 2)}\n`);
         expect(resolveBuildGitSha(env, {cwd: repoDir})).toBe(headSha);
 
+        // Staged-only version stamp (porcelain `M  package.json`) also resolves HEAD SHA.
+        runGit(['add', 'package.json']);
+        expect(resolveBuildGitSha(env, {cwd: repoDir})).toBe(headSha);
+        runGit(['reset', '-q', 'HEAD', '--', 'package.json']);
+
         // Any non-version edit to package.json must withhold the git SHA.
         await writeFile(
             join(repoDir, 'package.json'),

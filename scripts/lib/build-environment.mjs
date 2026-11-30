@@ -65,7 +65,7 @@ const GIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
  * @param {{cwd?: string, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}} gitOptions
  */
 function isVersionOnlyPackageJsonDirty(statusLines, gitOptions) {
-    if (statusLines.length !== 1 || !/^[ M]M package\.json$/u.test(statusLines[0] ?? '')) {
+    if (statusLines.length !== 1 || !/^(?:M | M|MM) package\.json$/u.test(statusLines[0] ?? '')) {
         return false;
     }
     try {

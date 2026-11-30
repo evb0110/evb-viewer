@@ -176,10 +176,12 @@ After `pnpm run build`, `pnpm run build:native:e2e` and `pnpm run build:electron
 an Electron lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane>`,
 where `node scripts/electron-e2e-lanes.mjs` lists the lanes; a single file in a
 lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane> <file>`.
-Run Electron tests on a host with room and not beside other Electron sessions on
-the same host. Let hosted CI run the full parallel 11-lane Electron E2E and
-8-shard browser integration matrices instead of re-running every selected lane
-locally before push.
+Tests in the `e2e-visible-window` project cannot use the headless script; run them
+with `pnpm run test:e2e:visible-window` (or `pnpm exec vitest run --project e2e-visible-window <file>`
+after building). Run Electron tests on a host with room and not beside other
+Electron sessions on the same host. Let hosted CI run the full parallel 11-lane
+Electron E2E and 8-shard browser integration matrices instead of re-running every
+selected lane locally before push.
 
 Run the local real-app pass after unit tests and any comparison under
 [Refactors](#refactors), and fix what it finds before opening the pull request.
