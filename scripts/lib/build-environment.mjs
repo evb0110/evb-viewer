@@ -1,7 +1,8 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {getCargoRustcLauncher} from './cargo-rustc-launcher.mjs';
 
 // The environment values the viewer build reads. nuxt.config.ts and the build
@@ -57,23 +58,61 @@ export function readBuildEnvironment(env = process.env) {
 const GIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /**
- * The source revision a build embeds for provenance: HEAD of a clean
- * checkout, the CI or Vercel commit where git is unavailable, otherwise none.
- * @param {ReturnType<typeof readBuildEnvironment>} buildEnv
+ * Checks whether the sole dirty file in the checkout is a release version stamp
+ * on `package.json` (e.g. `release.yml` setting `package.json`'s `version` from
+ * the release tag before building).
+ * @param {string[]} statusLines
+ * @param {{cwd?: string, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}} gitOptions
  */
-export function resolveBuildGitSha(buildEnv) {
+function isVersionOnlyPackageJsonDirty(statusLines, gitOptions) {
+    if (statusLines.length !== 1 || !/^[ M]M package\.json$/u.test(statusLines[0] ?? '')) {
+        return false;
+    }
+    try {
+        const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], gitOptions).trim();
+        const committed = JSON.parse(execFileSync('git', ['show', 'HEAD:package.json'], gitOptions));
+        const working = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+        if (
+            !committed ||
+            typeof committed !== 'object' ||
+            Array.isArray(committed) ||
+            !working ||
+            typeof working !== 'object' ||
+            Array.isArray(working)
+        ) {
+            return false;
+        }
+        if (typeof working.version !== 'string' || working.version.length === 0) {
+            return false;
+        }
+        return isDeepStrictEqual({...committed, version: working.version}, working);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The source revision a build embeds for provenance: HEAD of a clean checkout
+ * (or one differing only in `package.json`'s release version stamp), the CI or
+ * Vercel commit where git is unavailable, otherwise none.
+ * @param {ReturnType<typeof readBuildEnvironment>} buildEnv
+ * @param {{cwd?: string}} [options]
+ */
+export function resolveBuildGitSha(buildEnv, {cwd} = {}) {
     const gitOptions = {
+        ...(cwd ? {cwd} : {}),
         encoding: /** @type {const} */ ('utf8'),
         stdio: /** @type {['ignore', 'pipe', 'ignore']} */ (['ignore', 'pipe', 'ignore']),
     };
-    let status;
+    let statusOutput;
     try {
-        status = execFileSync('git', ['status', '--porcelain'], gitOptions).trim();
+        statusOutput = execFileSync('git', ['status', '--porcelain'], gitOptions);
     } catch {
         const ciSha = (buildEnv.GITHUB_SHA || buildEnv.VERCEL_GIT_COMMIT_SHA || '').trim().toLowerCase();
         return GIT_SHA_PATTERN.test(ciSha) ? ciSha : null;
     }
-    if (status !== '') {
+    const statusLines = statusOutput.split(/\r?\n/u).filter((line) => line.length > 0);
+    if (statusLines.length > 0 && !isVersionOnlyPackageJsonDirty(statusLines, gitOptions)) {
         return null;
     }
     try {

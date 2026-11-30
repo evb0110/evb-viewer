@@ -165,23 +165,24 @@ exclusive from updating the branch through the merge: update it from `origin/mai
 `land-pr` describes, run the affected real-app lane on the result, merge. If `main` moves
 in between, update and revalidate.
 
-Test a viewer-core change on the lanes hosted CI will select before its first
-push, so that hosted CI confirms the change and does not discover its failures.
-`node scripts/ci/classify-changed-areas.mjs --base=origin/main --head=HEAD`
-prints the selected CI jobs (`selected`) and Electron E2E lanes (`lanes`). After `pnpm run build`,
-`pnpm run build:native:e2e` and `pnpm run build:electron`, an Electron lane runs
-with `bash scripts/test-electron-e2e-headless.sh --no-build <lane>`, where
-`node scripts/electron-e2e-lanes.mjs` lists the lanes; the browser lane runs with
-`pnpm test:integration:browser` and the arguments the `browser_integration` job
-in `.github/workflows/ci.yml` passes, which leave out the engines that job does
-not install. Run them on fleet hosts that admit heavy
-work, following "Run work on another host" in `~/fleet-hosts.md`, and not beside
-other Electron sessions on the same host. All the Electron lanes together take
-several hours on one host, so split them across the hosts that have room.
+Before the first push of a viewer-core change, run a focused local real-app
+pass rather than duplicating every CI-selected lane across fleet hosts:
+1. Run the real-app reproduction or verification script required by this standard
+   plus any changed or directly relevant E2E test file(s).
+2. Run one sanity lane (`e2e-smoke`, or the single directly affected Electron
+   lane when the change is scoped to one area).
 
-Run the lanes last. The unit tests, the comparison under [Refactors](#refactors)
-and the local review come first, and their findings are fixed first, because a
-finding that arrives after the lanes repeats them. Fix what the lanes find
-before opening the pull request. One run for each head you publish is enough:
-repeat it after a correction, not after every edit, and report a failure the
-change did not cause without chasing it.
+After `pnpm run build`, `pnpm run build:native:e2e` and `pnpm run build:electron`,
+an Electron lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane>`,
+where `node scripts/electron-e2e-lanes.mjs` lists the lanes; a single file in a
+lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane> <file>`.
+Run Electron tests on a host with room and not beside other Electron sessions on
+the same host. Let hosted CI run the full parallel 11-lane Electron E2E and
+8-shard browser integration matrices instead of re-running every selected lane
+locally before push.
+
+Run the local real-app pass after unit tests and any comparison under
+[Refactors](#refactors), and fix what it finds before opening the pull request.
+One run for each head you publish is enough: repeat it after a correction, not
+after every edit, and report a failure the change did not cause without chasing
+it.
