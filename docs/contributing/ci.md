@@ -67,10 +67,11 @@ with `pnpm run test:e2e <lane>`, which builds first.
 | `e2e-viewer` | `viewerSmoke` |
 | `e2e-annotations` | Annotation lifecycle, squiggly markup, stamp picker, interop acceptance |
 | `e2e-markup` | Text-box interaction, annotation controls |
-| `e2e-drawing` | Draw-shape lifecycle and stroke parity |
+| `e2e-drawing` | Draw-shape lifecycle, stroke parity, shared PDF split |
+| `e2e-djvu` | DjVu conversion, bookmarks, inactive tabs |
 | `e2e-save` | Save pipeline, recovery close, compact page labels |
-| `e2e-documents` | Native save and reopen, large-PDF open and virtualization, Recent files |
-| `e2e-navigation` | Page navigation, fit modes, inactive tabs, fling handoff, viewer invariants, zoom menu |
+| `e2e-documents` | Native save and reopen, large-PDF open and virtualization, Recent files, fling handoff |
+| `e2e-navigation` | Page navigation, fit modes, viewer invariants, zoom menu |
 
 Wall-clock budgets in these tests report a miss as a `[timing-budget]` log line
 and fail only when `EVB_E2E_TIMING_BUDGETS=enforce`, which the nightly macOS run
@@ -134,17 +135,19 @@ runs query by `scripts/ci/push-diff-base.sh`), so a lane that an unfinished or
 failed run did not prove is selected again. A new ref with an empty or all-zero
 `before` SHA fails open (`unavailable-push-base`).
 
-A merge to `main` runs only the Electron smoke lane, with Build Browser WASM,
-Strict Build, policy and classification, when four conditions hold:
+A merge to `main` reuses the pull request's proof and runs only policy,
+classification, and `build_wasm` (keeping the `browser-wasm` artifact and `main`
+WASM cache available for web deploys and later runs) when four conditions hold:
 
 - Its first parent is the pre-push commit, whose CI push run succeeded.
 - The pull request head contains that pre-push commit.
 - The merge tree equals the pull request head's tree.
-- CI succeeded on that pull request head.
+- A merged pull request targeting `main` binds the merge commit to that pull
+  request head and CI succeeded on that pull request head.
 
 `scripts/ci/push-diff-base.sh` then prints the merged head as the diff base,
-and the classifier selects only `publication_policy`, `build_wasm`,
-`strict_build`, and `electron_e2e` (`["e2e-smoke"]`).
+and the classifier selects only `publication_policy` and `build_wasm` (with no
+Electron E2E lanes).
 
 | Area or test scope | Paths | Extra jobs selected (beyond `lint`, `unit`, and `build_wasm` for consumers) |
 | --- | --- | --- |

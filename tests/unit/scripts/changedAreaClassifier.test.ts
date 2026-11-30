@@ -312,8 +312,8 @@ describe('changed-area classifier', () => {
             event: 'push',
             verifiedTree: true,
         });
-        expect(verified.selected).toEqual(['publication_policy', 'build_wasm', 'strict_build', 'electron_e2e']);
-        expect(verified.lanes).toEqual(['e2e-smoke']);
+        expect(verified.selected).toEqual(['publication_policy', 'build_wasm']);
+        expect(verified.lanes).toEqual([]);
         expect(verified.verifiedTree).toBe(true);
     });
 
@@ -392,8 +392,8 @@ describe('changed-area classifier', () => {
             const classification = runClassifierForRange(root, head, head, {event: 'push'});
 
             expect(classification.verifiedTree).toBe(true);
-            expect(classification.selected).toEqual(['publication_policy', 'build_wasm', 'strict_build', 'electron_e2e']);
-            expect(classification.lanes).toEqual(['e2e-smoke']);
+            expect(classification.selected).toEqual(['publication_policy', 'build_wasm']);
+            expect(classification.lanes).toEqual([]);
         } finally {
             removeTemporaryDirectorySync(root);
         }
@@ -484,11 +484,10 @@ describe('changed-area classifier', () => {
         });
 
         it.skipIf(process.platform === 'win32')(
-            'intersects push runs in one query, ignores in-flight before, and proves merged PR trees',
+            'intersects push runs, ignores in-flight before, and proves merged PR trees even when workflow_runs.pull_requests is empty',
             () => {
                 const root = createTempRepository();
                 const fakeBin = mkdtempSync(join(tmpdir(), 'evb-fake-gh-'));
-                const ghLog = join(fakeBin, 'gh-calls.log');
                 try {
                     const filePath = join(root, 'app/app.vue');
                     mkdirSync(resolve(filePath, '..'), {recursive: true});
@@ -511,7 +510,6 @@ describe('changed-area classifier', () => {
                         fakeGh,
                         `#!/usr/bin/env bash
 set -euo pipefail
-printf '%s\\n' "$*" >> "${ghLog}"
 exec "${process.execPath}" --input-type=module -e '
   const args = process.argv.slice(1);
   const query = args.join(" ");
@@ -524,23 +522,47 @@ exec "${process.execPath}" --input-type=module -e '
         console.log(run.head_sha);
       }
     }
-  } else if (query.includes("head_sha=${prHead}")) {
-    if (!jqFilter.includes("env.GITHUB_REF_NAME")) {
+  } else if (query.includes("/commits/${mergeHead}/pulls")) {
+    if (!jqFilter.includes("env.GITHUB_REF_NAME") || !jqFilter.includes("env.HEAD_SHA") || !jqFilter.includes("env.PR_HEAD_SHA")) {
       process.exit(2);
     }
-    const refName = process.env.GITHUB_REF_NAME ?? "";
+    const pulls = JSON.parse(process.env.FAKE_MERGE_PULLS_JSON ?? "[]");
+    const count = pulls.filter(pr =>
+      pr.merged_at != null
+      && pr.merge_commit_sha === process.env.HEAD_SHA
+      && pr.head?.sha === process.env.PR_HEAD_SHA
+      && pr.base?.ref === process.env.GITHUB_REF_NAME
+    ).length;
+    console.log(String(count));
+  } else if (query.includes("/commits/${prHead}/pulls")) {
+    if (!jqFilter.includes("env.GITHUB_REF_NAME") || !jqFilter.includes("env.HEAD_SHA") || !jqFilter.includes("env.PR_HEAD_SHA")) {
+      process.exit(2);
+    }
+    const pulls = JSON.parse(process.env.FAKE_PR_HEAD_PULLS_JSON ?? "[]");
+    const count = pulls.filter(pr =>
+      pr.merged_at != null
+      && pr.merge_commit_sha === process.env.HEAD_SHA
+      && pr.head?.sha === process.env.PR_HEAD_SHA
+      && pr.base?.ref === process.env.GITHUB_REF_NAME
+    ).length;
+    console.log(String(count));
+  } else if (query.includes("head_sha=${prHead}")) {
     const runs = JSON.parse(process.env.FAKE_PR_RUNS_JSON ?? "{\\"workflow_runs\\":[]}").workflow_runs;
-    const count = runs.filter(run =>
-      run.status === "completed"
-      && run.conclusion === "success"
-      && (
-        run.event === "push"
-        || (
-          run.event === "pull_request"
-          && Array.isArray(run.pull_requests)
-          && run.pull_requests.some(pr => pr.base?.ref === refName)
-        )
-      ),
+    for (const run of runs) {
+      if (run.status === "completed" && run.conclusion === "success" && (run.event === "push" || run.event === "pull_request")) {
+        console.log(run.event + " " + String(run.id ?? ""));
+      }
+    }
+  } else if (query.includes("/actions/runs/") && query.includes("/jobs")) {
+    if (!jqFilter.includes("env.EXPECTED_JOB")) {
+      process.exit(2);
+    }
+    const match = /\\/actions\\/runs\\/(\\d+)\\/jobs/u.exec(query);
+    const runId = match?.[1] ?? "";
+    const jobsByRun = JSON.parse(process.env.FAKE_RUN_JOBS_JSON ?? "{}");
+    const jobs = Array.isArray(jobsByRun[runId]) ? jobsByRun[runId] : [];
+    const count = jobs.filter(job =>
+      job.name === process.env.EXPECTED_JOB && job.conclusion === "success"
     ).length;
     console.log(String(count));
   } else {
@@ -570,10 +592,23 @@ exec "${process.execPath}" --input-type=module -e '
                         runs: Array<{
                             conclusion: string | null;
                             event: string;
+                            id: number;
                             pull_requests?: Array<{base: {ref: string}}>;
                             status: string;
                         }>,
                     ) => JSON.stringify({workflow_runs: runs});
+
+                    const runJobs = (jobsByRun: Record<number, Array<{conclusion: string | null; name: string}>>) =>
+                        JSON.stringify(jobsByRun);
+
+                    const mergedPulls = (
+                        pulls: Array<{
+                            base: {ref: string};
+                            head: {sha: string};
+                            merge_commit_sha: string | null;
+                            merged_at: string | null;
+                        }>,
+                    ) => JSON.stringify(pulls);
 
                     const provedBeforePushRuns = pushRuns([
                         {
@@ -588,21 +623,36 @@ exec "${process.execPath}" --input-type=module -e '
                         },
                     ]);
 
-                    const passingMainPrRuns = prRuns([
+                    // Real GitHub post-merge workflow_runs payloads have pull_requests: [].
+                    const passingPrRunsWithEmptyPullRequests = prRuns([
                         {
                             conclusion: 'success',
                             event: 'pull_request',
-                            pull_requests: [{base: {ref: 'main'}}],
+                            id: 101,
+                            pull_requests: [],
                             status: 'completed',
                         },
                     ]);
 
+                    const mainBaseRunJobs = runJobs({
+                        101: [{conclusion: 'success', name: 'Changed Area Detection (base:main)'}],
+                    });
+
+                    const matchingMergedPr = mergedPulls([
+                        {
+                            base: {ref: 'main'},
+                            head: {sha: prHead},
+                            merge_commit_sha: mergeHead,
+                            merged_at: '2026-11-30T10:00:00Z',
+                        },
+                    ]);
+
                     // Case 1: `inFlightBefore` is in_progress (not completed success);
-                    // walks back to `provedOld` in ONE query and does NOT prove the merge tree.
-                    writeFileSync(ghLog, '', 'utf8');
+                    // walks back to `provedOld` and does NOT prove the merge tree.
                     const baseWhenInFlight = runPushDiffBase(root, inFlightBefore, mergeHead, {
                         ...baseEnv,
-                        FAKE_PR_RUNS_JSON: passingMainPrRuns,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
                         FAKE_PUSH_RUNS_JSON: pushRuns([
                             {
                                 conclusion: null,
@@ -615,41 +665,87 @@ exec "${process.execPath}" --input-type=module -e '
                                 status: 'completed',
                             },
                         ]),
+                        FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
                     });
                     expect(baseWhenInFlight).toBe(provedOld);
-                    expect(readFileSync(ghLog, 'utf8').trim().split('\n')).toHaveLength(1);
 
-                    // Case 2: `inFlightBefore` IS proved and PR head passed against `main` with identical tree ->
-                    // returns `mergeHead` (verified tree) using 2 queries total (1 push + 1 pr head).
-                    writeFileSync(ghLog, '', 'utf8');
+                    // Case 2: `inFlightBefore` IS proved and merged PR targeting `main` passed CI
+                    // against `base:main` (even though workflow_runs.pull_requests is []) -> returns `mergeHead`.
                     const baseWhenProved = runPushDiffBase(root, inFlightBefore, mergeHead, {
                         ...baseEnv,
-                        FAKE_PR_RUNS_JSON: passingMainPrRuns,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
                         FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                        FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
                     });
                     expect(baseWhenProved).toBe(mergeHead);
-                    expect(readFileSync(ghLog, 'utf8').trim().split('\n')).toHaveLength(2);
 
-                    // Case 3: `inFlightBefore` IS proved, but PR head only passed against a DIFFERENT target branch ->
-                    // falls back to `inFlightBefore`, NOT `mergeHead`.
-                    const baseWhenPrTargetedOtherBranch = runPushDiffBase(root, inFlightBefore, mergeHead, {
+                    // Case 2b: `commits/{mergeHead}/pulls` lags and returns [], but `commits/{prHead}/pulls`
+                    // returns the merged PR -> still returns `mergeHead`.
+                    const baseWhenMergePullsLags = runPushDiffBase(root, inFlightBefore, mergeHead, {
                         ...baseEnv,
+                        FAKE_MERGE_PULLS_JSON: mergedPulls([]),
+                        FAKE_PR_HEAD_PULLS_JSON: matchingMergedPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
+                        FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                        FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
+                    });
+                    expect(baseWhenMergePullsLags).toBe(mergeHead);
+
+                    // Case 2c: a passing `push` run on `prHead` also proves the tree without needing a PR job check.
+                    const baseWhenPushRunPassed = runPushDiffBase(root, inFlightBefore, mergeHead, {
+                        ...baseEnv,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
                         FAKE_PR_RUNS_JSON: prRuns([
                             {
                                 conclusion: 'success',
-                                event: 'pull_request',
-                                pull_requests: [{base: {ref: 'other-branch'}}],
+                                event: 'push',
+                                id: 102,
                                 status: 'completed',
                             },
                         ]),
                         FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
                     });
+                    expect(baseWhenPushRunPassed).toBe(mergeHead);
+
+                    // Case 3: `inFlightBefore` IS proved, but PR targeted a DIFFERENT branch ->
+                    // falls back to `inFlightBefore`, NOT `mergeHead`.
+                    const wrongBranchPr = mergedPulls([
+                        {
+                            base: {ref: 'other-branch'},
+                            head: {sha: prHead},
+                            merge_commit_sha: mergeHead,
+                            merged_at: '2026-11-30T10:00:00Z',
+                        },
+                    ]);
+                    const baseWhenPrTargetedOtherBranch = runPushDiffBase(root, inFlightBefore, mergeHead, {
+                        ...baseEnv,
+                        FAKE_MERGE_PULLS_JSON: wrongBranchPr,
+                        FAKE_PR_HEAD_PULLS_JSON: wrongBranchPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
+                        FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                        FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
+                    });
                     expect(baseWhenPrTargetedOtherBranch).toBe(inFlightBefore);
 
-                    // Case 4: `inFlightBefore` IS proved but PR head has no passing run ->
+                    // Case 3b: PR was retargeted to `main` after CI only ran against an integration branch ->
+                    // `Changed Area Detection` job base does not match `main`, so fall back to `inFlightBefore`.
+                    const baseWhenRetargetedAfterCi = runPushDiffBase(root, inFlightBefore, mergeHead, {
+                        ...baseEnv,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
+                        FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                        FAKE_RUN_JOBS_JSON: runJobs({
+                            101: [{conclusion: 'success', name: 'Changed Area Detection (base:feature/integration)'}],
+                        }),
+                    });
+                    expect(baseWhenRetargetedAfterCi).toBe(inFlightBefore);
+
+                    // Case 4: `inFlightBefore` IS proved and PR matches `main`, but PR head has no passing run ->
                     // falls back to `inFlightBefore`, NOT `mergeHead`.
                     const baseWhenPrUnproved = runPushDiffBase(root, inFlightBefore, mergeHead, {
                         ...baseEnv,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
                         FAKE_PR_RUNS_JSON: prRuns([]),
                         FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
                     });
@@ -663,8 +759,10 @@ exec "${process.execPath}" --input-type=module -e '
                     const evilMergeHead = runGit(root, ['rev-parse', 'HEAD']);
                     const baseWhenTreeDiffers = runPushDiffBase(root, inFlightBefore, evilMergeHead, {
                         ...baseEnv,
-                        FAKE_PR_RUNS_JSON: passingMainPrRuns,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
                         FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                        FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
                     });
                     expect(baseWhenTreeDiffers).toBe(inFlightBefore);
 
@@ -675,8 +773,10 @@ exec "${process.execPath}" --input-type=module -e '
                     const rewrittenHead = commitAll(root, 'rewritten history');
                     const baseOnForcePush = runPushDiffBase(root, inFlightBefore, rewrittenHead, {
                         ...baseEnv,
-                        FAKE_PR_RUNS_JSON: passingMainPrRuns,
+                        FAKE_MERGE_PULLS_JSON: matchingMergedPr,
+                        FAKE_PR_RUNS_JSON: passingPrRunsWithEmptyPullRequests,
                         FAKE_PUSH_RUNS_JSON: provedBeforePushRuns,
+                        FAKE_RUN_JOBS_JSON: mainBaseRunJobs,
                     });
                     expect(baseOnForcePush).toBe('unavailable-push-base');
                 } finally {

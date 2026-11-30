@@ -337,6 +337,9 @@ describe('browserPlatformApi lazy capability loading', () => {
             createBrowserCombinedPdfFromPaths: vi.fn(),
             createBrowserDocumentsFileCapability: vi.fn(() => ({})),
         }));
+        vi.doMock('@app/platform/browser-api/browserWorkingCopyService', () => ({
+            repairBrowserWorkingCopy: vi.fn(),
+        }));
         vi.doMock('@app/platform/browser-api/createBrowserPageOpsCapability', async () => {
             await pageOpsImportGate.promise;
             return {

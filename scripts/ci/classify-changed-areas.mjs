@@ -169,12 +169,12 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     if (options.verifiedTree === true) {
-        const selected = new Set(['strict_build', 'electron_e2e']);
+        const selected = new Set(['build_wasm']);
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
         return {
-            lanes: ['e2e-smoke'],
+            lanes: [],
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
         };

@@ -533,7 +533,20 @@ describe('browser qpdf engine worker', () => {
         const rewrittenBlob = await run('rewrite', new SyncReadableBlob(pdf));
         const rewrittenBytes = await run('rewrite', pdf.slice());
         expect(rewrittenBlob.data.exitCode).toBe(0);
-        expect(rewrittenBlob.data.output).toEqual(rewrittenBytes.data.output);
+        // qpdf seeds /ID with the wall-clock second, which can tick between the two rewrites.
+        const normalizeTrailerId = (output: Uint8Array | null) => {
+            expect(output).toBeInstanceOf(Uint8Array);
+            const latin1 = Buffer.from(output!).toString('latin1');
+            const idPattern = /\/ID\s*\[\s*<[0-9a-fA-F]{32}>\s*<[0-9a-fA-F]{32}>\s*\]/gu;
+            expect(latin1).toMatch(idPattern);
+            return new Uint8Array(
+                Buffer.from(
+                    latin1.replace(idPattern, '/ID [<00000000000000000000000000000000> <00000000000000000000000000000000>]'),
+                    'latin1',
+                ),
+            );
+        };
+        expect(normalizeTrailerId(rewrittenBlob.data.output)).toEqual(normalizeTrailerId(rewrittenBytes.data.output));
         // The input was read in blocks, never whole, and about twice at most for a rewrite.
         expect(Math.max(...reads)).toBeLessThanOrEqual(256 * 1024);
         expect(Math.max(...reads)).toBeLessThan(pdf.byteLength);

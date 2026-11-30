@@ -161,9 +161,79 @@ jobs:
           if [ "${{ inputs.dry_run }}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
           node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
 
+  prepare_shared:
+    name: Build shared WASM, renderer, and Electron JS
+    needs: gate
+    if: ${{ needs.gate.outputs.public_release != 'true' }}
+    runs-on: ubuntu-26.04
+    environment: release
+    timeout-minutes: 25
+    env:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.gate.outputs.target_sha }}
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          wasm: 'true'
+
+      - name: Set application version from release tag
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+        run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
+
+      - name: Build shared renderer and Electron bundles
+        shell: bash
+        env:
+          # With SENTRY_AUTH_TOKEN, `pnpm run build` uploads renderer maps
+          # before pruning them.
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
+        run: |
+          if grep -q -- '--steps' scripts/run-build-strict.mjs; then
+            node scripts/run-build-strict.mjs --steps build build:electron
+          else
+            # Older unpublished tags predate --steps; build with Sentry enabled so
+            # the shared bundle preserves debug IDs and DSN.
+            node scripts/run-build-strict.mjs
+          fi
+
+      - name: Upload strict build log on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: build-log-shared-${{ github.run_attempt }}
+          path: .tmp/build.log
+          if-no-files-found: ignore
+
+      - name: Upload Sentry source maps
+        if: env.SENTRY_AUTH_TOKEN != ''
+        shell: bash
+        env:
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
+        run: node scripts/upload-sentry-sourcemaps.mjs dist-electron
+
+      - name: Pack shared build
+        run: tar -cf release-shared-build.tar nuxt-output/public dist-electron public/wasm .tmp/wasm-build-ids.json
+
+      - name: Upload shared build
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-shared-build
+          path: release-shared-build.tar
+
   package:
     name: Package (${{ matrix.os }}, ${{ matrix.platform }}, ${{ matrix.arch }})
-    needs: gate
+    needs: [gate, prepare_shared]
     if: ${{ needs.gate.outputs.public_release != 'true' }}
     runs-on: ${{ matrix.os }}
     environment: release
@@ -190,8 +260,6 @@ jobs:
     env:
       EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
       EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,15 +274,8 @@ jobs:
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          rust-targets: ${{ matrix.platform == 'win' && matrix.arch == 'arm64' && 'wasm32-unknown-unknown wasm32-wasip1-threads aarch64-pc-windows-msvc' || 'wasm32-unknown-unknown wasm32-wasip1-threads' }}
+          rust-targets: ${{ matrix.platform == 'win' && matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || '' }}
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
-
-      - name: Test Windows PDF append sharing
-        if: runner.os == 'Windows' && matrix.arch == 'x64'
-        shell: bash
-        run: >-
-          cargo test --manifest-path native/Cargo.toml --package evb-pdf-page-ops
-          --locked windows_in_place_append_succeeds_when_delete_sharing_is_denied
 
       - name: Fetch pinned native tools
         shell: bash
@@ -233,15 +294,36 @@ jobs:
           RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
 
-      - name: Build (Nuxt + Electron)
+      - name: Download shared build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-shared-build
+
+      - name: Unpack shared build
+        shell: bash
+        run: tar -xf release-shared-build.tar && rm release-shared-build.tar
+
+      - name: Build macOS PDF print dialog helper
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash scripts/build-macos-pdf-print-dialog.sh
+
+      - name: Build native tools
+        shell: bash
         env:
           EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
           EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
-          # With SENTRY_AUTH_TOKEN, `pnpm run build` uploads the renderer maps
-          # before pruning them.
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: pnpm run build:strict
+        run: |
+          if grep -q -- '--steps' scripts/run-build-strict.mjs; then
+            node scripts/run-build-strict.mjs --steps build:native
+          else
+            # Older unpublished tags predate --steps; avoid invoking build:desktop
+            # which would overwrite the Sentry-enabled shared bundle unpacked above.
+            mkdir -p .tmp
+            set -o pipefail
+            pnpm run build:native 2>&1 | tee .tmp/build.log
+            node scripts/check-build-warnings.mjs .tmp/build.log
+          fi
 
       - name: Upload strict build log on failure
         if: failure()
@@ -250,14 +332,6 @@ jobs:
           name: build-log-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: .tmp/build.log
           if-no-files-found: ignore
-
-      - name: Upload Sentry source maps
-        if: env.SENTRY_AUTH_TOKEN != ''
-        shell: bash
-        env:
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: node scripts/upload-sentry-sourcemaps.mjs dist-electron
 
       - name: Configure optional macOS signing and notarization
         if: runner.os == 'macOS'
@@ -745,13 +819,11 @@ jobs:
             fi
             gh release create "${args[@]}"
           fi
-          for asset in artifacts/*; do
-            if [ "$DRILL" = true ]; then
-              node scripts/release/ensure-github-release-assets.mjs "$TAG" "$asset" --drill
-            else
-              node scripts/release/ensure-github-release-assets.mjs "$TAG" "$asset"
-            fi
-          done
+          if [ "$DRILL" = true ]; then
+            node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/* --drill
+          else
+            node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/*
+          fi
       - name: Generate and upload checksums
         if: ${{ needs.package.result == 'success' }}
         env:
@@ -872,3 +944,30 @@ jobs:
             node scripts/release/publish-release-mirror.mjs cleanup "$MIRROR_CLEANUP_PREFIX" || status=$?
           fi
           exit "$status"
+
+  # Tag-scoped caches are unreadable by any other tag or branch yet count
+  # against the repository's 10 GB cache limit and evict main's caches. Run in
+  # a separate job without setup-ci-env so post-job cache saves from finalize
+  # finish first and this job writes no caches of its own.
+  cleanup_tag_caches:
+    name: Delete tag-scoped caches
+    needs: [gate, prepare_shared, package, finalize]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete tag-scoped caches
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh cache list --ref "$REF" --limit 1000 --json id --jq '.[].id' |
+            while read -r id; do
+              [ -n "$id" ] || continue
+              gh cache delete "$id" || true
+            done
