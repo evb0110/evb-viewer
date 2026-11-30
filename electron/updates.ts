@@ -50,6 +50,7 @@ const GITHUB_RELEASE_OWNER = 'evb0110';
 const GITHUB_RELEASE_REPOSITORY = 'evb-viewer';
 const GITHUB_RELEASE_DOWNLOAD_BASE_URL = `https://github.com/${GITHUB_RELEASE_OWNER}/${GITHUB_RELEASE_REPOSITORY}/releases/download`;
 let resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
+let configuredUpdaterFeedUrl: string | null = null;
 
 interface IUpdaterCheckDecision {
     shouldCheck: boolean;
@@ -270,9 +271,11 @@ function getUpdaterReleaseFeedUrl(version: string, baseUrl = resolvedReleaseFeed
 }
 
 function configureUpdaterFeed(autoUpdater: TAutoUpdater, targetVersion: string) {
+    const url = getUpdaterReleaseFeedUrl(targetVersion);
+    configuredUpdaterFeedUrl = url;
     autoUpdater.setFeedURL({
         provider: 'generic',
-        url: getUpdaterReleaseFeedUrl(targetVersion),
+        url,
         ...(process.platform === 'win32' ? {channel: `latest-win-${process.arch}`} : {}),
         // GitHub release downloads redirect through S3, whose responses do
         // not support electron-updater's multi-range request format.
@@ -1035,7 +1038,6 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                 return false;
             }
             if (lastCheckCompletedAt > 0 && Date.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS) {
-                const previousFeedBaseUrl = resolvedReleaseFeedBaseUrl;
                 const decision = await resolveUpdaterCheckDecision();
                 if (isShuttingDown || downloadCancelled) {
                     return false;
@@ -1072,7 +1074,8 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                 }
                 if (
                     decision.targetVersion &&
-                    (decision.targetVersion !== candidateVersion || resolvedReleaseFeedBaseUrl !== previousFeedBaseUrl)
+                    (decision.targetVersion !== candidateVersion ||
+                        getUpdaterReleaseFeedUrl(decision.targetVersion) !== configuredUpdaterFeedUrl)
                 ) {
                     candidateVersion = decision.targetVersion;
                     pendingVersion = candidateVersion;
