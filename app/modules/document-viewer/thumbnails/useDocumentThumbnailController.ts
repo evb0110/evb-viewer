@@ -886,7 +886,21 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         {immediate: true},
     );
     // A changed page revision replaces its pixels without changing row geometry.
+    // While the rail is hidden, release stale pages immediately so returning to
+    // the rail never exposes pixels from a deleted annotation or prior page state.
     watch(options.pageRevision, () => {
+        if (!options.isActive.value) {
+            const stalePages: number[] = [];
+            for (const [pageNumber, state] of states) {
+                if (state.revision !== resolvePageRevision(pageNumber)) {
+                    stalePages.push(pageNumber);
+                }
+            }
+            if (stalePages.length > 0) {
+                scheduler.releasePages(stalePages);
+            }
+            return;
+        }
         scheduleRefresh();
     });
     watch(options.currentPage, async () => {

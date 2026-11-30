@@ -434,9 +434,10 @@ describe('Electron E2E - Text Select over existing highlight', () => {
             await openPdfInApp(page, path);
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
-            const highlight = '.editor-pane.is-active .page_container[data-page="1"] [data-annotation-kind="text-markup"]';
+            const activeHost = '.editor-pane.is-active .workspace-host[data-workspace-active="true"]';
+            const highlight = `${activeHost} .page_container[data-page="1"] [data-annotation-kind="text-markup"]`;
             await page.waitForSelector(highlight);
-            await page.waitForSelector('.editor-pane.is-active .textLayer span, .editor-pane.is-active .text-layer span');
+            await page.waitForSelector(`${activeHost} .textLayer span, ${activeHost} .text-layer span`);
             await openAnnotationsTab(page);
             await clickAsUser(page, '.notes-panel .tool-button[data-tool="select"]');
             const hitTarget = `${highlight} [data-annotation-hit-target]`;
@@ -561,10 +562,11 @@ describe('Electron E2E - Text Select over existing highlight', () => {
         await openPdfInApp(page, await createMultiPageTextFixturePdf('two-line-copy.pdf', 1));
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
-        await page.waitForSelector('.editor-pane.is-active .page_container[data-page="1"] .text-layer[data-pdf-text-layer-ready="true"]');
+        const activeHost = '.editor-pane.is-active .workspace-host[data-workspace-active="true"]';
+        await page.waitForSelector(`${activeHost} .page_container[data-page="1"] .text-layer[data-pdf-text-layer-ready="true"]`);
         await waitForViewportQuiet(page);
         // From just inside the first line's box to just inside the end of the second.
-        const points = await page.$$eval('.editor-pane.is-active .page_container[data-page="1"] .text-layer span', (spans) => {
+        const points = await page.$$eval(`${activeHost} .page_container[data-page="1"] .text-layer span`, (spans) => {
             const [firstBox, secondBox] = spans.map((span) => span.getBoundingClientRect());
             return {
                 start: {

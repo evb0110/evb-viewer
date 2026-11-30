@@ -779,7 +779,7 @@ describe('Electron E2E - annotation controls', () => {
         let {page} = sessionFixture.getSession();
         await openPdfInApp(page, saved);
         await waitForViewerInteractive(page);
-        const selector = '.editor-pane.is-active .pdf-annotation-editor-text-box';
+        const selector = '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-annotation-editor-text-box';
         await page.waitForSelector(selector);
         const originalAnnotationId = await page.$eval(selector, (element) => element.getAttribute('data-annotation-id'));
 
@@ -1323,7 +1323,7 @@ describe('Electron E2E - annotation controls', () => {
                 const rawCanvas = await page.evaluate(
                     ({positions, pageScale, pageBounds, dpr}) => {
                         const canvas = document.querySelector<HTMLCanvasElement>(
-                            '.editor-pane.is-active .page_container[data-page="1"] .page_canvas canvas',
+                            '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .page_canvas canvas',
                         );
                         if (!canvas?.isConnected || !canvas.width || !canvas.height) {
                             throw new Error('Current connected page canvas unavailable');
@@ -1384,7 +1384,7 @@ describe('Electron E2E - annotation controls', () => {
                 const referenceCanvas = await page.evaluateHandle(
                     async (png) => {
                         const canvas = document.querySelector<HTMLCanvasElement>(
-                            '.editor-pane.is-active .page_container[data-page="1"] .page_canvas canvas',
+                            '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .page_canvas canvas',
                         );
                         if (!canvas?.isConnected || !canvas.width || !canvas.height) {
                             throw new Error('Current connected page canvas unavailable');

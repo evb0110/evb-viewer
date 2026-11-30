@@ -1025,10 +1025,8 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
                         if (checkSidebar) {
                             const wrapper = host.querySelector<HTMLElement>('.sidebar-wrapper');
                             const width = wrapper?.getBoundingClientRect().width ?? 0;
-                            if (width > 0) {
-                                state.minSidebarWidth = Math.min(state.minSidebarWidth, width);
-                                state.maxSidebarWidth = Math.max(state.maxSidebarWidth, width);
-                            }
+                            state.minSidebarWidth = Math.min(state.minSidebarWidth, width);
+                            state.maxSidebarWidth = Math.max(state.maxSidebarWidth, width);
                             const firstThumb = host.querySelector<HTMLElement>('.pdf-thumbnails [data-thumbnail-page="1"]');
                             if (firstThumb?.querySelector('.document-thumbnail-list__placeholder')) {
                                 state.thumbnailPlaceholderFrames += 1;
@@ -1107,6 +1105,10 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
         expect(
             Math.abs(tab0Probe.minSidebarWidth - tab0State.sidebarWidth),
             `Sidebar collapsed/grew on warm tab switch: expected ~${tab0State.sidebarWidth}, got ${JSON.stringify(tab0Probe)}`,
+        ).toBeLessThanOrEqual(1);
+        expect(
+            Math.abs(tab0Probe.maxSidebarWidth - tab0State.sidebarWidth),
+            `Sidebar grew on warm tab switch: expected ~${tab0State.sidebarWidth}, got ${JSON.stringify(tab0Probe)}`,
         ).toBeLessThanOrEqual(1);
         expect(tab0Probe.missingPageCanvasFrames, `Warm tab 0 lost its painted page canvas: ${JSON.stringify(tab0Probe)}`).toBe(0);
         expect(tab0Probe.missingThumbnailCanvasFrames, `Warm tab 0 lost its painted thumbnail canvas: ${JSON.stringify(tab0Probe)}`).toBe(
