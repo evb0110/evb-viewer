@@ -744,6 +744,15 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             createMenuEventItem('onMenuViewRotationCcw', t('menu.rotateViewCounterclockwise'), 'i-ph-arrow-counter-clockwise', {disabled}),
         );
     }
+    items.push(
+        {type: 'separator'},
+        createMenuEventItem('onMenuNavigateBack', t('menu.navigateBack'), getReaderCommandMenuIcon('navigate-back'), {
+            disabled: disabled || state?.canNavigateBack !== true,
+        }),
+        createMenuEventItem('onMenuNavigateForward', t('menu.navigateForward'), getReaderCommandMenuIcon('navigate-forward'), {
+            disabled: disabled || state?.canNavigateForward !== true,
+        }),
+    );
     const paneDisabled = state?.canCreatePane === false;
     items.push(
         {type: 'separator'},

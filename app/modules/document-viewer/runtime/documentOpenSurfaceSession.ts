@@ -375,7 +375,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                       ? {kind: 'document-ended'}
                       : {
                             kind: 'superseded',
-                            by: 'command',
+                            by: publishedTicket?.request.source === 'wheel' ? 'user-input' : 'command',
                         },
             );
         }

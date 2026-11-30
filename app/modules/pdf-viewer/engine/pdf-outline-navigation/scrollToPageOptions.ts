@@ -4,7 +4,7 @@ import type {IDocumentNavigationRequest, IDocumentTextAnchorNavigationOptions} f
 export interface IScrollToPageOptions {
     searchNavigationId?: number | undefined;
     navigationRequest?: IDocumentNavigationRequest | undefined;
-    navigationSource?: 'bookmark' | 'toolbar' | 'search' | 'annotation' | 'thumbnail' | 'activation' | 'restore' | 'wheel' | undefined;
+    navigationSource?: IDocumentNavigationRequest['source'] | undefined;
     preferExactDom?: boolean;
     /** Land on the page's end, as turning back in a continuous scroll would. */
     alignPageBottom?: boolean;

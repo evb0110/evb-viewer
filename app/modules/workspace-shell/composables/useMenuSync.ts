@@ -64,6 +64,8 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             canExportRaster: documentInteractive && !isAnySaving && !isHistoryBusy,
             canUndo: documentInteractive && toolbar?.canUndo === true && !isAnySaving && !isHistoryBusy,
             canRedo: documentInteractive && toolbar?.canRedo === true && !isAnySaving && !isHistoryBusy,
+            canNavigateBack: documentInteractive && toolbar?.canNavigateBack === true,
+            canNavigateForward: documentInteractive && toolbar?.canNavigateForward === true,
             supportsPdfMutation,
             canMutatePages,
             selectedPageCount: toolbar?.selectedPageCount ?? 0,

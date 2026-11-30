@@ -552,6 +552,53 @@ describe('menu per-window document state', () => {
         const viewItems = getViewMenuSubmenu(getLastMenuTemplate());
         expect(viewItems.find((item) => item.label === 'menu.zoomIn')?.enabled).toBe(false);
         expect(viewItems.find((item) => item.label === 'zoom.continuousScroll')?.enabled).toBe(false);
+        expect(viewItems.find((item) => item.id === 'navigate-back')?.enabled).toBe(false);
+        expect(viewItems.find((item) => item.id === 'navigate-forward')?.enabled).toBe(false);
+    });
+
+    it('syncs Back and Forward View menu items with active view history state and platform accelerators', () => {
+        const window = mocks.createWindow(1, 'Window');
+        mocks.windows.push(window);
+        mocks.focusWindow(window);
+        setupMenu();
+
+        setMenuDocumentState(1, {
+            hasDocument: true,
+            canSave: false,
+            interactive: true,
+            canNavigateBack: false,
+            canNavigateForward: false,
+        });
+        let viewItems = getViewMenuSubmenu(getLastMenuTemplate());
+        expect(viewItems.find((item) => item.id === 'navigate-back')).toMatchObject({
+            label: 'menu.navigateBack',
+            accelerator: 'Alt+Left',
+            enabled: false,
+        });
+        expect(viewItems.find((item) => item.id === 'navigate-forward')).toMatchObject({
+            label: 'menu.navigateForward',
+            accelerator: 'Alt+Right',
+            enabled: false,
+        });
+
+        setMenuDocumentState(1, {
+            hasDocument: true,
+            canSave: false,
+            interactive: true,
+            canNavigateBack: true,
+            canNavigateForward: true,
+        });
+        expect(activateApplicationMenuItem({id: 'navigate-back'})).toMatchObject({activated: true});
+        expect(activateApplicationMenuItem({id: 'navigate-forward'})).toMatchObject({activated: true});
+        expect(window.webContents.send).toHaveBeenCalledWith('menu:navigateBack');
+        expect(window.webContents.send).toHaveBeenCalledWith('menu:navigateForward');
+
+        mocks.config.isMac = true;
+        refreshMenu();
+        viewItems = getViewMenuSubmenu(getLastMenuTemplate());
+        expect(viewItems.find((item) => item.id === 'navigate-back')?.accelerator).toBe('Cmd+[');
+        expect(viewItems.find((item) => item.id === 'navigate-forward')?.accelerator).toBe('Cmd+]');
+        mocks.config.isMac = false;
     });
 
     it('routes undo to the focused text input instead of the document action', async () => {

@@ -115,6 +115,7 @@
                 <ToolbarOverflowMenu
                     v-model:open="shellToolbarOverflowMenuOpen"
                     :collapse-tier="shellToolbarCollapseTier"
+                    :navigation-history-collapsed="shellToolbarNavigationHistoryCollapsed"
                     :can-toggle-sidebar="shellToolbarSnapshot.canToggleSidebar"
                     :has-pdf="shellToolbarHasPdf"
                     :scan-cleanup-disabled="shellToolbarSnapshot.scanCleanupDisabled"
@@ -148,6 +149,8 @@
                     :can-save-as="shellToolbarSnapshot.viewerCapabilities.saveAs"
                     :can-undo="shellToolbarSnapshot.canUndo"
                     :can-redo="shellToolbarSnapshot.canRedo"
+                    :can-navigate-back="shellToolbarSnapshot.canNavigateBack === true"
+                    :can-navigate-forward="shellToolbarSnapshot.canNavigateForward === true"
                     can-print-current-page
                     :can-convert-to-pdf="shellToolbarSnapshot.viewerCapabilities.conversionDialog"
                     :is-preparing-print="shellToolbarSnapshot.isPreparingPrint"
@@ -712,6 +715,7 @@ onUnmounted(() => {
 const {
     shellToolbarAppMenuOpen,
     shellToolbarCollapseTier,
+    shellToolbarNavigationHistoryCollapsed,
     shellToolbarDocumentBusy,
     shellToolbarFitMode,
     shellToolbarHasPdf,

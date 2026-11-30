@@ -108,6 +108,38 @@
         </div>
 
         <div class="toolbar-section toolbar-center">
+            <div
+                v-if="showNavigationHistoryCluster"
+                class="toolbar-nav-history"
+            >
+                <div
+                    v-if="isCommandInline('navigate-back')"
+                    class="toolbar-nav-history-item"
+                >
+                    <ToolbarButton
+                        :icon="getReaderCommandToolbarIcon('navigate-back')"
+                        :tooltip="t('toolbar.navigateBack')"
+                        :disabled="isNavigateBackCommandDisabled"
+                        grouped
+                        variant="segmented"
+                        @click="handleToolbarCommand('navigate-back')"
+                    />
+                </div>
+                <div
+                    v-if="isCommandInline('navigate-forward')"
+                    class="toolbar-nav-history-item"
+                >
+                    <ToolbarButton
+                        :icon="getReaderCommandToolbarIcon('navigate-forward')"
+                        :tooltip="t('toolbar.navigateForward')"
+                        :disabled="isNavigateForwardCommandDisabled"
+                        grouped
+                        variant="segmented"
+                        @click="handleToolbarCommand('navigate-forward')"
+                    />
+                </div>
+            </div>
+
             <div class="toolbar-inline-group">
                 <slot
                     v-if="isCommandInline('page-navigation')"
@@ -333,6 +365,8 @@ const {
     canSaveAs = true,
     canUndo,
     canRedo,
+    canNavigateBack = false,
+    canNavigateForward = false,
     canExportDocx,
     canToggleContinuousScroll = true,
     isAnySaving,
@@ -352,6 +386,8 @@ const {
     canSave: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    canNavigateBack?: boolean;
+    canNavigateForward?: boolean;
     canExportDocx: boolean;
     isSaving: boolean;
     isSavingAs: boolean;
@@ -383,6 +419,8 @@ const emit = defineEmits<{
     'export-docx': [];
     undo: [];
     redo: [];
+    'navigate-back': [];
+    'navigate-forward': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
@@ -405,6 +443,8 @@ type TToolbarCommand =
     | 'export-docx'
     | 'undo'
     | 'redo'
+    | 'navigate-back'
+    | 'navigate-forward'
     | 'toggle-sidebar'
     | 'fit-width'
     | 'fit-height'
@@ -427,6 +467,8 @@ const isSaveCommandDisabled = computed(() => isPdfMutationDisabled.value || !can
 const isSaveAsCommandDisabled = computed(() => isPdfMutationDisabled.value || !canSaveAs);
 const isUndoCommandDisabled = computed(() => isPdfMutationDisabled.value || !canUndo);
 const isRedoCommandDisabled = computed(() => isPdfMutationDisabled.value || !canRedo);
+const isNavigateBackCommandDisabled = computed(() => !hasInteractiveDocument.value || !canNavigateBack);
+const isNavigateForwardCommandDisabled = computed(() => !hasInteractiveDocument.value || !canNavigateForward);
 const isExportDocxCommandDisabled = computed(() => !isExportingDocx && (isDocumentWorkDisabled.value || !canExportDocx));
 const isPrintCommandDisabled = computed(() =>
     isReaderPrintCommandDisabled({
@@ -439,6 +481,7 @@ const isPrintCommandDisabled = computed(() =>
 );
 const showFileActionsCluster = computed(() => isCommandInline('save') || isCommandInline('print') || isCommandInline('print-current-page'));
 const showHistoryCluster = computed(() => isCommandInline('undo') || isCommandInline('redo'));
+const showNavigationHistoryCluster = computed(() => isCommandInline('navigate-back') || isCommandInline('navigate-forward'));
 const showRegionToolsCluster = computed(() => isCommandInline('capture-region') || isCommandInline('crop'));
 const showDocumentToolsCluster = computed(
     () => isCommandInline('scan-cleanup') || isCommandInline('ocr') || isCommandInline('export-docx'),
@@ -465,6 +508,8 @@ const toolbarCommandHandlers = {
     'export-docx': () => emit('export-docx'),
     undo: () => emit('undo'),
     redo: () => emit('redo'),
+    'navigate-back': () => emit('navigate-back'),
+    'navigate-forward': () => emit('navigate-forward'),
     'toggle-sidebar': () => emit('toggle-sidebar'),
     'fit-width': () => emit('fit-width'),
     'fit-height': () => emit('fit-height'),
@@ -605,6 +650,23 @@ function handleToolbarCommand(command: TToolbarCommand) {
     min-width: max-content;
 }
 
+.toolbar-nav-history {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    padding: 0;
+    border: 1px solid var(--app-toolbar-group-border);
+    border-radius: var(--app-toolbar-segmented-radius);
+    background: var(--app-toolbar-group-bg);
+    overflow: hidden;
+    flex-shrink: 0;
+    min-width: max-content;
+}
+
+.toolbar-nav-history-item {
+    display: flex;
+}
+
 /*
  * Collapse tiers
  * ──────────────
@@ -628,6 +690,7 @@ function handleToolbarCommand(command: TToolbarCommand) {
     pointer-events: none;
 
     --toolbar-collapse-tier: 0;
+    --toolbar-nav-history-collapsed: 0;
 }
 
 /* Widest content of the tier below each threshold, plus headroom for longer
@@ -660,6 +723,26 @@ $toolbar-collapse-thresholds: (
         32.25rem,
     ),
 );
+
+/* Back/Forward adds ~5.125rem to the toolbar center and collapses into More
+   tools before tier 1 so Scan cleanup and OCR stay inline at 1280 px desktop. */
+$toolbar-nav-history-collapse-widths: (
+    'browser': 82.25rem,
+    'desktop': 81.375rem,
+    'desktop-assistant': 83.375rem,
+);
+
+@each $layout, $width in $toolbar-nav-history-collapse-widths {
+    @container (width <= #{$width}) {
+        .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-collapse-probe {
+            --toolbar-nav-history-collapsed: 1;
+        }
+
+        .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-nav-history {
+            display: none;
+        }
+    }
+}
 
 @each $layout, $widths in $toolbar-collapse-thresholds {
     @for $tier from 1 through 5 {

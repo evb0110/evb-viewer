@@ -293,6 +293,8 @@ const menuDocumentStateSchema = v.union([
         canExportRaster: v.exactOptional(v.boolean()),
         canUndo: v.exactOptional(v.boolean()),
         canRedo: v.exactOptional(v.boolean()),
+        canNavigateBack: v.exactOptional(v.boolean()),
+        canNavigateForward: v.exactOptional(v.boolean()),
         supportsPdfMutation: v.exactOptional(v.boolean()),
         canMutatePages: v.exactOptional(v.boolean()),
         selectedPageCount: v.exactOptional(nonNegativeSafeInteger),

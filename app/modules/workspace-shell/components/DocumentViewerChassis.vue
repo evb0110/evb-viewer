@@ -296,7 +296,7 @@ defineExpose(
         getPageSource: () => chassisAuthority.source.value,
         getPageCount: () => chassisAuthority.pageCount.value,
         getCurrentPage: () => chassisAuthority.currentPage.value,
-        getReaderInteractionEpoch: () => chassisAuthority.viewportWritePort.getInteractionEpoch(),
+        getReaderInteractionEpoch: () => chassisAuthority.viewportWritePort.interactionEpochSignal.value,
         observeReaderCommand: () =>
             chassisAuthority.viewportWritePort.observeUserInteraction(chassisAuthority.viewportElement.value ?? undefined),
         scrollToPage: (pageNumber: number, options?: IScrollToPageOptions) => {

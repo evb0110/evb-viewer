@@ -41,6 +41,8 @@ const EMPTY_MENU_DOCUMENT_STATE: TResolvedApplicationMenuDocumentState = {
     canExportRaster: false,
     canUndo: false,
     canRedo: false,
+    canNavigateBack: false,
+    canNavigateForward: false,
     supportsPdfMutation: false,
     canMutatePages: false,
     selectedPageCount: 0,
@@ -677,6 +679,21 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                       }),
                   ]
                 : []),
+            {type: 'separator'},
+            createWindowMenuAction({
+                label: te('menu.navigateBack'),
+                accelerator: config.isMac ? 'Cmd+[' : 'Alt+Left',
+                enabled: documentActionsEnabled && state.canNavigateBack,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuNavigateBack,
+                id: 'navigate-back',
+            }),
+            createWindowMenuAction({
+                label: te('menu.navigateForward'),
+                accelerator: config.isMac ? 'Cmd+]' : 'Alt+Right',
+                enabled: documentActionsEnabled && state.canNavigateForward,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuNavigateForward,
+                id: 'navigate-forward',
+            }),
             ...(state.canToggleAssistant
                 ? [
                       {type: 'separator' as const},
@@ -966,6 +983,8 @@ function normalizeMenuDocumentState(state: boolean | IApplicationMenuDocumentSta
         canExportRaster: value?.canExportRaster ?? hasDocument,
         canUndo: value?.canUndo ?? hasDocument,
         canRedo: value?.canRedo ?? hasDocument,
+        canNavigateBack: value?.canNavigateBack ?? false,
+        canNavigateForward: value?.canNavigateForward ?? false,
         supportsPdfMutation: value?.supportsPdfMutation ?? hasDocument,
         canMutatePages: value?.canMutatePages ?? hasDocument,
         selectedPageCount: value?.selectedPageCount ?? 0,
@@ -1008,6 +1027,8 @@ const ACCELERATOR_RELEVANT_MENU_STATE_KEYS: ReadonlyArray<keyof TResolvedApplica
     'canExportDocx',
     'canUndo',
     'canRedo',
+    'canNavigateBack',
+    'canNavigateForward',
     'supportsPdfMutation',
     'canMutatePages',
     'canToggleAssistant',

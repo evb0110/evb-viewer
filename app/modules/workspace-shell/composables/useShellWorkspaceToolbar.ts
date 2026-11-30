@@ -54,12 +54,15 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
     // so the prerendered page already has the final layout. More tools lists
     // what they hid; it reads the tier they set on the shown toolbar's probe.
     const shellToolbarCollapseTier = ref(0);
+    const shellToolbarNavigationHistoryCollapsed = ref(false);
     const shownToolbar = computed(() => (showShellToolbar.value ? options.fallbackToolbar.value : options.workspaceToolbar.value));
     function readCollapseTier() {
         const probe = shownToolbar.value?.querySelector('.toolbar-collapse-probe');
-        shellToolbarCollapseTier.value = probe
-            ? Number.parseInt(getComputedStyle(probe).getPropertyValue('--toolbar-collapse-tier'), 10) || 0
-            : 0;
+        const probeStyle = probe ? getComputedStyle(probe) : null;
+        shellToolbarCollapseTier.value = probeStyle ? Number.parseInt(probeStyle.getPropertyValue('--toolbar-collapse-tier'), 10) || 0 : 0;
+        shellToolbarNavigationHistoryCollapsed.value = probeStyle
+            ? Number.parseInt(probeStyle.getPropertyValue('--toolbar-nav-history-collapsed'), 10) === 1
+            : false;
     }
     // The tier changes with the toolbar's width (and its rem-based height when
     // the UI scale changes), when another toolbar is shown, or with the layout's
@@ -122,6 +125,7 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
             set: (open) => updateShellMenuOpen(shellToolbarAppMenuOpen, open),
         }),
         shellToolbarCollapseTier,
+        shellToolbarNavigationHistoryCollapsed,
         shellToolbarDocumentBusy,
         shellToolbarFitMode: createSnapshotFieldModel('fitMode'),
         shellToolbarHasPdf,
