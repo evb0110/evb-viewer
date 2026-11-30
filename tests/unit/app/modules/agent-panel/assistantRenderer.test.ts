@@ -1245,7 +1245,7 @@ describe('timeline viewport', () => {
                 return DOMRect.fromRect({y: 0, height: 720.602});
             }
             if (this === content) {
-                return DOMRect.fromRect({y: 0, height: 698.383});
+                return DOMRect.fromRect({y: 0, height: 697.883});
             }
             if (this.dataset.rowId === 'first-user') {
                 return DOMRect.fromRect({y: 16, height: 40});
@@ -1262,7 +1262,7 @@ describe('timeline viewport', () => {
 
             props.items.push(item('second-user', 'user', 'Follow up', {turnId: 'turn-2'}));
             await settle();
-            // floor(720.602 - (698.383 - 500) - 16) = floor(506.219) = 506px (never overshoots viewport)
+            // floor(720.602 - (697.883 - 500) - 16) = floor(506.719) = 506px (round would give 507px and overshoot viewport)
             expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('506px');
         } finally {
             rect.mockRestore();
