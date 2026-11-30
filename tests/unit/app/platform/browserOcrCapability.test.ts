@@ -8,6 +8,7 @@ import type {
     IScanCleanupPreviewRequest,
     TScanCleanupDetectionJobState,
     TScanCleanupJobState,
+    TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {
     IBrowserScanCleanupPreviewBase,
@@ -282,7 +283,12 @@ function rendering(pageNumber: number, base: IBrowserScanCleanupPreviewBase | nu
     };
 }
 
-const retainedBase = cast<IBrowserScanCleanupPreviewBase>({pageSize: {pageNumber: 1}});
+const retainedBase = cast<IBrowserScanCleanupPreviewBase>({pageSize: {pageNumber: 1}, outputMode: 'bw'});
+const halfViewport = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0 as const}};
+
+function basePreviewIdOf(result: TScanCleanupPreviewWireResult) {
+    return result.canceled === true ? undefined : result.basePreviewId;
+}
 
 async function settleTurns() {
     for (let turn = 0; turn < 10; turn += 1) {
@@ -395,41 +401,29 @@ describe('browser scan cleanup preview admission', () => {
         expect(renders.pending).toHaveLength(1);
     });
 
-    it('refines a base that is still rendering once it lands, without canceling the detail', async () => {
+    it('refines the retained base its id names, replaying the request that base was planned from', async () => {
         const capability = await loadCapability();
-        const base = request();
-        const basePreview = capability.preview(base);
+        const basePreview = capability.preview(request());
         await vi.waitFor(() => expect(renders.pending).toHaveLength(1));
-        const detail = capability.preview(
-            request({
-                visible: false,
-                detail: {
-                    viewports: {
-                        full: {
-                            xNormalized: 0,
-                            yNormalized: 0,
-                            widthNormalized: 0.5,
-                            heightNormalized: 0.5,
-                            rotationDegrees: 0,
-                        },
-                    },
-                    outputMode: 'bw',
-                },
-            }),
-        );
-        await settleTurns();
-        // The detail waits for its base instead of starting or retiring it.
-        expect(renders.pending).toHaveLength(1);
-
         renders.pending[0]!.resolve(rendering(1, retainedBase));
-        await expect(basePreview).resolves.toMatchObject({pageNumber: 1});
+        const basePreviewId = basePreviewIdOf(await basePreview);
+        expect(basePreviewId).toEqual(expect.any(String));
+
+        const viewport = {basePreviewId: basePreviewId!, viewports: halfViewport, outputMode: 'bw' as const};
+        const detailRequest = request({visible: false, options: {...scanCleanupPreviewOptions, thickness: 2}, detail: viewport});
+        const detail = capability.preview(detailRequest);
         await vi.waitFor(() => expect(renders.pending).toHaveLength(2));
         expect(renders.pending[1]!.input.base).toBe(retainedBase);
-        renders.pending[1]!.resolve(rendering(1));
-        await expect(detail).resolves.toMatchObject({
-            pageNumber: 1,
-            requestId: expect.stringContaining('preview-'),
+        // Options that changed since the base do not reach the detail.
+        expect(renders.pending[1]!.input.request).toEqual({
+            ...renders.pending[0]!.input.request,
+            requestId: detailRequest.requestId,
+            detail: viewport,
         });
+        renders.pending[1]!.resolve(rendering(1));
+        const detailResult = await detail;
+        expect(detailResult).toMatchObject({pageNumber: 1, requestId: detailRequest.requestId});
+        expect(basePreviewIdOf(detailResult)).toBeUndefined();
     });
 
     it('shares one render between two requests for the same picture', async () => {
@@ -499,27 +493,68 @@ describe('browser scan cleanup preview admission', () => {
         await expect(second).resolves.toMatchObject({pageNumber: 2});
     });
 
-    it('refuses a detail with no base of the same picture', async () => {
+    it('answers a detail whose base handle is unknown, replaced or of another mode as a stale base', async () => {
         const capability = await loadCapability();
+        const detailOf = (basePreviewId: string, outputMode: 'bw' | 'color' | 'mixed') =>
+            capability.preview(request({visible: false, detail: {basePreviewId, viewports: halfViewport, outputMode}}));
+        const staleBase = {canceled: true, staleBase: true};
+        await expect(detailOf('never-rendered', 'bw')).resolves.toEqual(staleBase);
+
+        const first = capability.preview(request());
+        await vi.waitFor(() => expect(renders.pending).toHaveLength(1));
+        renders.pending[0]!.resolve(rendering(1, retainedBase));
+        const firstId = basePreviewIdOf(await first)!;
+        await expect(detailOf(firstId, 'color')).resolves.toEqual(staleBase);
         await expect(
             capability.preview(
                 request({
+                    pageNumber: requirePageNumber(2),
                     visible: false,
-                    detail: {
-                        viewports: {
-                            full: {
-                                xNormalized: 0,
-                                yNormalized: 0,
-                                widthNormalized: 1,
-                                heightNormalized: 1,
-                                rotationDegrees: 0,
-                            },
-                        },
-                        outputMode: 'bw',
-                    },
+                    detail: {basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw'},
                 }),
             ),
-        ).rejects.toThrow('rebuild the base preview');
+        ).resolves.toEqual(staleBase);
+        await expect(
+            capability.preview(
+                request({
+                    ownerId: 'other-owner',
+                    visible: false,
+                    detail: {basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw'},
+                }),
+            ),
+        ).resolves.toEqual(staleBase);
+        await expect(
+            capability.preview(
+                request({
+                    sourcePdfPath: requireDocumentRef('/docs/other.pdf'),
+                    visible: false,
+                    detail: {basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw'},
+                }),
+            ),
+        ).resolves.toEqual(staleBase);
+        await expect(
+            capability.preview(
+                request({
+                    documentRevision: 'rev-other',
+                    visible: false,
+                    detail: {basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw'},
+                }),
+            ),
+        ).resolves.toEqual(staleBase);
+        expect(renders.pending).toHaveLength(1);
+
+        const rebuilt = capability.preview(request({options: {...scanCleanupPreviewOptions, thickness: 1}}));
+        await vi.waitFor(() => expect(renders.pending).toHaveLength(2));
+        renders.pending[1]!.resolve(rendering(1, retainedBase));
+        const rebuiltId = basePreviewIdOf(await rebuilt)!;
+        expect(rebuiltId).not.toBe(firstId);
+        await expect(detailOf(firstId, 'bw')).resolves.toEqual(staleBase);
+        expect(renders.pending).toHaveLength(2);
+        // A mixed detail refines whichever mode its base resolved to.
+        const mixed = detailOf(rebuiltId, 'mixed');
+        await vi.waitFor(() => expect(renders.pending).toHaveLength(3));
+        renders.pending[2]!.resolve(rendering(1));
+        await expect(mixed).resolves.toMatchObject({pageNumber: 1});
     });
 
     it("cancels its own owner's work and releases the source when the raw cache is invalidated", async () => {

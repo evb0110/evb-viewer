@@ -2083,3 +2083,60 @@ fn accepted_named_and_pending_targets_resolve_without_dropping_unknown_entries()
     crate::outline::names::resolve_bookmark_source_targets(&document, &mut unreadable).unwrap();
     assert_eq!(unreadable, unknown);
 }
+
+#[test]
+fn cloned_graph_moves_a_referenced_annotation_once_its_geometry_is_copied() {
+    let mut source = Document::with_version("1.7");
+    let rect = source.add_object(vec![10.into(), 20.into(), 30.into(), 40.into()]);
+    let quads = source.add_object(vec![
+        10.into(),
+        40.into(),
+        30.into(),
+        40.into(),
+        10.into(),
+        20.into(),
+        30.into(),
+        20.into(),
+    ]);
+    let annotation = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Highlight", "Rect" => rect, "QuadPoints" => quads,
+    });
+    let holder = Object::Dictionary(dictionary! {"Nested" => annotation});
+    let mut target = Document::with_version("1.7");
+    let mut copied = HashMap::new();
+    let cloned = crate::text_layer::clone_object_graph(
+        &source,
+        &mut target,
+        &holder,
+        &mut copied,
+        (&[], &|_| Ok(None)),
+        &|target: &mut Document, annotation: &mut Dictionary| {
+            crate::split_pages::transform_annotation_geometry(
+                target,
+                annotation,
+                [1.0, 0.0, 0.0, 1.0, 5.0, 7.0],
+                None,
+                0,
+            )
+        },
+    )
+    .unwrap();
+    let nested = cloned.as_dict().unwrap().get(b"Nested").unwrap();
+    let nested = target.dereference(nested).unwrap().1.as_dict().unwrap();
+    let numbers = |key: &[u8]| -> Vec<f64> {
+        target
+            .dereference(nested.get(key).unwrap())
+            .unwrap()
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| f64::from(value.as_float().unwrap()))
+            .collect()
+    };
+    assert_eq!(numbers(b"Rect"), [15.0, 27.0, 35.0, 47.0]);
+    assert_eq!(
+        numbers(b"QuadPoints"),
+        [15.0, 47.0, 35.0, 47.0, 15.0, 27.0, 35.0, 27.0]
+    );
+}

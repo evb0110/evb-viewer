@@ -262,8 +262,11 @@ interface IScanCleanupPreviewWire {
     rawHeightPx: number;
     outputs: IScanCleanupPreviewOutput[];
     pageMetadata: IScanCleanupPreviewPageMetadata;
+    /** Names this completed base, so a detail request refines exactly it. */
+    basePreviewId?: string;
 }
-export type TScanCleanupPreviewWireResult = {canceled: true} | IScanCleanupPreviewWire;
+/** `staleBase`: the host no longer holds the base a detail request named. */
+export type TScanCleanupPreviewWireResult = {canceled: true; staleBase?: true} | IScanCleanupPreviewWire;
 export type IScanCleanupPreviewResult = Omit<IScanCleanupPreviewWire, 'rawImageData'> & {rawImageData: Uint8Array};
 
 export type IScanCleanupDetectionRequest = v.InferOutput<typeof SCAN_CLEANUP_DETECTION_REQUEST_SCHEMA>;

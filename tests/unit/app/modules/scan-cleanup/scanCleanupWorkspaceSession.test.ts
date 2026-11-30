@@ -125,6 +125,7 @@ function previewResult(
             clusterAgreement: 0,
         },
         outputs: [],
+        basePreviewId: `base-${String(pageNumber)}`,
     };
 }
 
@@ -2023,43 +2024,133 @@ describe('scan cleanup workspace session detection guidance', () => {
         mounted.unmount();
     });
 
-    it('rebuilds the base preview after the wrapped IPC detail-geometry error', async () => {
+    it('rebuilds a base the host no longer holds once, then keeps it without a detail', async () => {
+        const harness = capabilityHarness();
+        let builtBases = 0;
+        vi.mocked(harness.value.preview).mockImplementation(async (request) => {
+            if (request.detail) {
+                return {canceled: true, staleBase: true};
+            }
+            builtBases += 1;
+            return {...previewResult(request.pageNumber, 'single-uncut-page'), basePreviewId: `base-build-${String(builtBases)}`};
+        });
+        capability.value = harness.value;
+        const mounted = mountSession(`detail-stale-base-${Date.now()}`);
+        try {
+            mounted.session.settings.editDocumentSettings([], () => {
+                mounted.session.settings.values.outputMode = 'bw';
+            });
+            await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
+            const baseCalls = () =>
+                vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
+            const detailCalls = () =>
+                vi.mocked(harness.value.preview).mock.calls.flatMap(([request]) => (request?.detail ? [request.detail] : []));
+            const baseCallsBefore = baseCalls();
+            const firstId = mounted.session.preview.result.value?.basePreviewId;
+            const viewport = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const}};
+
+            await mounted.session.preview.requestDetail(viewport);
+            await vi.waitFor(() => expect(baseCalls()).toBe(baseCallsBefore + 1));
+            await vi.waitFor(() => expect(mounted.session.preview.result.value?.basePreviewId).not.toBe(firstId));
+            await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
+            const rebuiltId = mounted.session.preview.result.value?.basePreviewId;
+
+            vi.useFakeTimers();
+            await mounted.session.preview.requestDetail(viewport);
+            await vi.advanceTimersByTimeAsync(2_000);
+
+            expect(detailCalls().map((detail) => detail.basePreviewId)).toEqual([firstId, rebuiltId]);
+            expect(baseCalls()).toBe(baseCallsBefore + 1);
+            expect(mounted.session.preview.result.value?.basePreviewId).toBe(rebuiltId);
+            expect(mounted.session.preview.detailResult.value).toBeNull();
+            expect(mounted.session.preview.detailError.value).toBeNull();
+            expect(mounted.session.preview.error.value).toBe('');
+            expect(mounted.session.preview.detailLoading.value).toBe(false);
+        } finally {
+            vi.useRealTimers();
+            mounted.unmount();
+        }
+    });
+
+    it('restores stale-base recovery when returning to a cached page after leaving it', async () => {
+        const harness = capabilityHarness();
+        let nextId = 0;
+        vi.mocked(harness.value.preview).mockImplementation(async (request) => {
+            if (request.detail) {
+                return {canceled: true, staleBase: true};
+            }
+            return {
+                ...previewResult(request.pageNumber, 'single-uncut-page'),
+                basePreviewId: `base-${String(++nextId)}`,
+            };
+        });
+        capability.value = harness.value;
+        const mounted = mountSession(`stale-base-return-${Date.now()}`);
+        mounted.session.settings.editDocumentSettings([], () => {
+            mounted.session.settings.values.outputMode = 'bw';
+        });
+        await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
+        const page1BaseCalls = () =>
+            vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
+        const viewport = {
+            full: {xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const},
+        };
+        const initialCalls = page1BaseCalls();
+
+        try {
+            await mounted.session.preview.requestDetail(viewport);
+            await vi.waitFor(() => expect(page1BaseCalls()).toBe(initialCalls + 1));
+            await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
+
+            mounted.session.preview.navigate(1);
+            await vi.waitFor(() => expect(mounted.session.preview.result.value?.pageNumber).toBe(2));
+
+            mounted.session.preview.navigate(-1);
+            await vi.waitFor(() => expect(mounted.session.preview.result.value?.pageNumber).toBe(1));
+            const callsBeforeReturnDetail = page1BaseCalls();
+
+            await mounted.session.preview.requestDetail(viewport);
+            await vi.waitFor(() => expect(page1BaseCalls()).toBe(callsBeforeReturnDetail + 1));
+        } finally {
+            mounted.unmount();
+        }
+    });
+
+    it('shows an ordinary detail failure envelope without rebuilding the base', async () => {
         const harness = capabilityHarness();
         vi.mocked(harness.value.preview).mockImplementation(async (request) => {
             if (request.detail) {
                 throw new Error(
-                    "Error invoking remote method 'x': Error: " + 'Scan cleanup detail geometry is unavailable; rebuild the base preview',
+                    "Error invoking remote method 'x': Error: " +
+                        encodeSerializableErrorEnvelope({code: 'internal', message: 'Scan cleanup detail sidecar failed'}),
                 );
             }
             return previewResult(request.pageNumber, 'single-uncut-page');
         });
         capability.value = harness.value;
-        const mounted = mountSession(`detail-stale-base-${Date.now()}`);
+        const mounted = mountSession(`detail-envelope-failure-${Date.now()}`);
         mounted.session.settings.editDocumentSettings([], () => {
             mounted.session.settings.values.outputMode = 'bw';
         });
         await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
-        const baseCallsBefore = vi
-            .mocked(harness.value.preview)
-            .mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
+        const baseCalls = () =>
+            vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
+        const baseCallsBefore = baseCalls();
+        vi.useFakeTimers();
+        try {
+            await mounted.session.preview.requestDetail({
+                full: {xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0},
+            });
+            await vi.advanceTimersByTimeAsync(2_000);
 
-        await mounted.session.preview.requestDetail({
-            full: {
-                xNormalized: 0,
-                yNormalized: 0,
-                widthNormalized: 1,
-                heightNormalized: 1,
-                rotationDegrees: 0,
-            },
-        });
-
-        await vi.waitFor(() =>
-            expect(
-                vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail),
-            ).toHaveLength(baseCallsBefore + 1),
-        );
-        expect(vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.detail)).toHaveLength(1);
-        mounted.unmount();
+            expect(mounted.session.preview.detailError.value).toMatchObject({code: 'internal'});
+            expect(mounted.session.preview.detailError.value?.message).toContain('Scan cleanup detail sidecar failed');
+            expect(baseCalls()).toBe(baseCallsBefore);
+            expect(mounted.session.preview.resultCurrent.value).toBe(true);
+        } finally {
+            vi.useRealTimers();
+            mounted.unmount();
+        }
     });
 
     it('clears the detail failure when the preview source disappears', async () => {

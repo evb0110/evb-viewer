@@ -620,6 +620,7 @@ const previewRequestSchema = v.pipe(
         detail: v.exactOptional(
             v.pipe(
                 v.object({
+                    basePreviewId: ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'base preview id'),
                     viewports: v.strictObject({
                         full: v.optional(normalizedRectSchema),
                         left: v.optional(normalizedRectSchema),

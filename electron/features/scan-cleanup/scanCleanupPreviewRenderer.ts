@@ -1,8 +1,8 @@
+import {randomUUID} from 'crypto';
 import {isAbsolute, join} from 'path';
 import type {IPdfMrcLayers, IDetectedPageRaster, IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
 import type {
     IScanCleanupPreviewMetadata,
-    IScanCleanupDocumentCanvasPlan,
     IScanCleanupRawPreviewEvent,
     IScanCleanupPreviewRequest,
     IScanCleanupPreviewResult,
@@ -52,51 +52,40 @@ import type {
     IScanCleanupRenderingDependencies,
     IScanCleanupRenderingRetention,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
-import {
-    previewIdentityKey,
-    hasBoundedMatchedRasterResample,
-    isScanCleanupSignalAborted,
-} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
+import {hasBoundedMatchedRasterResample, isScanCleanupSignalAborted} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
 import {readBoundedPreviewGeometry} from '@electron/features/scan-cleanup/scanCleanupRasterMeasurement';
 import {
     persistBaseAnalysisArtifacts,
     pruneBaseAnalysisCache,
-    removeBaseAnalysisArtifacts,
     runDetailPreview,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewRenderingPipeline';
 import {logScanCleanupMessage, readPreviewBytes} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
 const logger = createLogger('scan-cleanup-preview-renderer');
 
-function baseAnalysisKey(request: Omit<IScanCleanupPreviewRequest, 'detail'>, documentCanvas: IScanCleanupDocumentCanvasPlan | null) {
-    const {
-        outputModeRecommendation: _outputModeRecommendation,
-        softAlphaForegroundRecommendation: _softAlphaForegroundRecommendation,
-        ...geometryRequest
-    } = request;
-    return JSON.stringify({
-        identity: previewIdentityKey(geometryRequest),
-        documentCanvas,
-    });
-}
+const STALE_BASE = {canceled: true, staleBase: true} as const;
+
+/**
+ * A base request renders and retains its analysis under a new id. A detail
+ * request names that id and replays the base's frozen request and canvas, so
+ * detection progress since the base cannot change what it refines.
+ */
 export async function scanCleanupPreviewRenderer(
-    request: IScanCleanupPreviewRequest,
+    incoming: IScanCleanupPreviewRequest,
     signal: AbortSignal,
     retention: IScanCleanupRenderingRetention,
     baseAnalysisCache: Map<string, IBasePreviewAnalysis>,
     dependencies: IScanCleanupRenderingDependencies,
     emitRawRaster: (raw: IScanCleanupRawPreviewEvent) => void,
-    managedScratchPath?: string,
-    baseAnalysisPins: Map<string, number> = new Map(),
-    scheduleBaseAnalysisRemoval?: (analysis: IBasePreviewAnalysis, analysisKey?: string) => Promise<void>,
+    managedScratchPath: string | undefined,
+    scheduleBaseAnalysisRemoval: (analysis: IBasePreviewAnalysis) => void,
     claimId?: string,
-    releaseBaseAnalysisPin?: (analysisKey: string) => void,
     rasterMaxPixels?: number,
 ): Promise<TScanCleanupPreviewWireResult> {
     const fileSystem = dependencies.fileSystem;
     if (!fileSystem) {
         throw new Error('Scan cleanup preview requires injected filesystem capabilities');
     }
-    if (!isAbsolute(request.sourcePdfPath)) {
+    if (!isAbsolute(incoming.sourcePdfPath)) {
         throw new Error('Scan cleanup preview requires an absolute source path');
     }
     if (signal.aborted) {
@@ -104,6 +93,23 @@ export async function scanCleanupPreviewRenderer(
     }
     if (!dependencies.readFile) {
         throw new Error('Scan cleanup preview rendering requires an injected readFile capability');
+    }
+    let base: IBasePreviewAnalysis | undefined;
+    let request = incoming;
+    if (incoming.detail !== undefined) {
+        base = baseAnalysisCache.get(incoming.detail.basePreviewId);
+        if (
+            base === undefined ||
+            base.request.sourcePdfPath !== incoming.sourcePdfPath ||
+            base.request.documentRevision !== incoming.documentRevision ||
+            base.request.pageNumber !== incoming.pageNumber ||
+            (incoming.detail.outputMode !== 'mixed' && base.outputMode !== incoming.detail.outputMode)
+        ) {
+            return STALE_BASE;
+        }
+        baseAnalysisCache.delete(base.id);
+        baseAnalysisCache.set(base.id, base);
+        request = {...base.request, requestId: incoming.requestId, detail: incoming.detail};
     }
     attachScanCleanupPageOverrideDefaults(request.options.pageOverrides, request.options.pageOverrideDefaults, request.options.marginsMm);
     const document = await retention.openDocument(request, claimId);
@@ -113,7 +119,7 @@ export async function scanCleanupPreviewRenderer(
             await retention.release(document, claimId);
             throw error;
         }));
-    let detailAnalysisKey: string | null = null;
+    let pinned: IBasePreviewAnalysis | null = null;
     let unprovenTermination = false;
     const claimedRasterPages = new Map<string, [number, number]>();
     // Every raster this preview renders shares its page view, so the view is
@@ -125,6 +131,14 @@ export async function scanCleanupPreviewRenderer(
         }
     };
     try {
+        if (base !== undefined) {
+            // Evicted while the document opened: its artifacts are already gone.
+            if (baseAnalysisCache.get(base.id) !== base || base.sourceStatIdentity !== document.sourceStatIdentity) {
+                return STALE_BASE;
+            }
+            base.pins += 1;
+            pinned = base;
+        }
         const previewWarningEvents: TScanCleanupWarningEvent[] = [];
         const totalPages = await retention.pageCount(document, signal);
         let pageSizeStore: IPdfPageSizeStore | null = null;
@@ -217,17 +231,17 @@ export async function scanCleanupPreviewRenderer(
                 };
             }
         }
-        const documentCanvas = request.options.matchPageSize
-            ? boundedGeometry === null
-                ? null
-                : resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-                      boundedGeometry.accumulator,
-                      previewRasterPlan.dpi,
-                      request.options,
-                      request.layoutDetectionComplete === true,
-                      rasterMaxPixels,
-                  )
-            : null;
+        const documentCanvas = base
+            ? base.documentCanvas
+            : request.options.matchPageSize && boundedGeometry !== null
+              ? resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
+                    boundedGeometry.accumulator,
+                    previewRasterPlan.dpi,
+                    request.options,
+                    request.layoutDetectionComplete === true,
+                    rasterMaxPixels,
+                )
+              : null;
         const matchingCanvas =
             request.options.preserveOriginalQuality === true && request.options.matchPageSize && boundedGeometry !== null
                 ? (documentCanvas ??
@@ -338,48 +352,29 @@ export async function scanCleanupPreviewRenderer(
             }
         }
         let fallbackDetail = false;
-        if (request.detail) {
-            const {detail: _detail, ...baseRequest} = request;
-            const analysisKey = baseAnalysisKey(baseRequest, documentCanvas);
-            const analysis = baseAnalysisCache.get(analysisKey);
-            if (analysis) {
-                baseAnalysisCache.delete(analysisKey);
-                baseAnalysisCache.set(analysisKey, analysis);
-            }
-            if (
-                !analysis ||
-                analysis.sourceStatIdentity !== baseRaw.document.sourceStatIdentity ||
-                (request.detail.outputMode !== 'mixed' && analysis.outputMode !== request.detail.outputMode)
-            ) {
-                throw new Error(
-                    'Scan cleanup detail geometry is unavailable; rebuild the base preview' +
-                        ` (base mode ${analysis?.outputMode ?? 'unknown'}, detail ${JSON.stringify(request.detail)})`,
-                );
-            }
-            baseAnalysisPins.set(analysisKey, (baseAnalysisPins.get(analysisKey) ?? 0) + 1);
-            detailAnalysisKey = analysisKey;
-            if (analysis.baseRenderDpi !== baseRaw.dpi) {
-                ({path: inputPath} = await retention.materializeRawRasterPath(
-                    document,
-                    request.pageNumber,
-                    signal,
-                    dependencies,
-                    baseRaw.totalPages,
-                    analysis.baseRenderDpi,
-                    pageSize,
-                    claimId,
-                ));
-                rememberRasterClaim(request.pageNumber, analysis.baseRenderDpi);
-            }
+        if (request.detail && base) {
             const detailRequest = request as IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
             const hasManualZones = (pageOverride.manualZones?.picture.length ?? 0) > 0 || (pageOverride.manualZones?.fill.length ?? 0) > 0;
             if (request.detail.outputMode !== 'mixed' && !hasManualZones) {
+                if (base.baseRenderDpi !== baseRaw.dpi) {
+                    ({path: inputPath} = await retention.materializeRawRasterPath(
+                        document,
+                        request.pageNumber,
+                        signal,
+                        dependencies,
+                        baseRaw.totalPages,
+                        base.baseRenderDpi,
+                        pageSize,
+                        claimId,
+                    ));
+                    rememberRasterClaim(request.pageNumber, base.baseRenderDpi);
+                }
                 return await runDetailPreview(
                     detailRequest,
                     signal,
                     baseRaw,
                     inputPath,
-                    analysis,
+                    base,
                     sourceDpiCandidate,
                     sourceRasterDetected,
                     scratch,
@@ -395,13 +390,25 @@ export async function scanCleanupPreviewRenderer(
                 sourceDpiCandidate > 0
                     ? sourceDpiCandidate
                     : DEFAULT_SOURCE_DPI;
-            ({renderDpi, requestedRenderDpi} = resolveFallbackDetailDpi(
+            const fallbackDpi = resolveFallbackDetailDpi(
                 detailRequest,
                 baseRaw,
                 sourceDpi,
                 sourceRasterDetected,
                 documentCanvas,
-            ));
+                base.baseRenderDpi,
+            );
+            if (fallbackDpi === null) {
+                return {
+                    pageNumber: request.pageNumber,
+                    totalPages: baseRaw.totalPages,
+                    rawWidthPx: baseRaw.width,
+                    rawHeightPx: baseRaw.height,
+                    pageMetadata: base.pageMetadata,
+                    outputs: [],
+                };
+            }
+            ({renderDpi, requestedRenderDpi} = fallbackDpi);
             if (renderDpi !== baseRaw.dpi) {
                 ({path: inputPath} = await retention.materializeRawRasterPath(
                     document,
@@ -622,47 +629,38 @@ export async function scanCleanupPreviewRenderer(
             pageMetadata: projectScanCleanupPreviewPageMetadata(pageMetadata, cleaned, request.options.autoDewarp === true),
             outputs: cleaned,
         };
-        if (!fallbackDetail) {
-            signal.throwIfAborted();
-            const analysisKey = baseAnalysisKey(request, documentCanvas);
-            const artifacts = await persistBaseAnalysisArtifacts(nativeOutputs, canonicalRasters, signal, dependencies);
-            const previous = baseAnalysisCache.get(analysisKey);
-            if (previous) {
-                baseAnalysisCache.delete(analysisKey);
-                const removePrevious =
-                    scheduleBaseAnalysisRemoval ??
-                    ((analysis: IBasePreviewAnalysis) => removeBaseAnalysisArtifacts(analysis, dependencies));
-                void removePrevious(previous, analysisKey);
-            }
-            baseAnalysisCache.set(analysisKey, {
-                sourcePdfPath: request.sourcePdfPath,
-                documentRevision: request.documentRevision,
-                sourceStatIdentity: baseRaw.document.sourceStatIdentity,
-                ...(result.outputs[0]?.metadata.outputMode === undefined ? {} : {outputMode: result.outputs[0].metadata.outputMode}),
-                pageMetadata: result.pageMetadata,
-                outputs: nativeOutputs,
-                ...artifacts,
-                // The retained mask and metadata payload is what the byte budget counts.
-                retainedBytes: canonicalRasterBytes + Buffer.byteLength(JSON.stringify(nativeOutputs)),
-                baseRenderDpi: renderDpi,
-            });
-            await pruneBaseAnalysisCache(baseAnalysisCache, new Set(baseAnalysisPins.keys()), dependencies);
+        if (fallbackDetail) {
+            return result;
         }
-        return result;
+        signal.throwIfAborted();
+        const artifacts = await persistBaseAnalysisArtifacts(nativeOutputs, canonicalRasters, signal, dependencies);
+        const id = randomUUID();
+        baseAnalysisCache.set(id, {
+            id,
+            request,
+            documentCanvas,
+            pins: 0,
+            sourceStatIdentity: baseRaw.document.sourceStatIdentity,
+            ...(result.outputs[0]?.metadata.outputMode === undefined ? {} : {outputMode: result.outputs[0].metadata.outputMode}),
+            pageMetadata: result.pageMetadata,
+            outputs: nativeOutputs,
+            ...artifacts,
+            // The retained mask, metadata and frozen request are what the byte budget counts.
+            retainedBytes:
+                canonicalRasterBytes + Buffer.byteLength(JSON.stringify(nativeOutputs)) + Buffer.byteLength(JSON.stringify(request)),
+            baseRenderDpi: renderDpi,
+        });
+        pruneBaseAnalysisCache(baseAnalysisCache, scheduleBaseAnalysisRemoval);
+        return {...result, basePreviewId: id};
     } catch (error) {
         unprovenTermination = getUnprovenNativeTerminationDetail(error) !== undefined;
         throw error;
     } finally {
-        if (detailAnalysisKey !== null && !unprovenTermination) {
-            if (releaseBaseAnalysisPin) {
-                releaseBaseAnalysisPin(detailAnalysisKey);
-            } else {
-                const pins = baseAnalysisPins.get(detailAnalysisKey) ?? 0;
-                if (pins <= 1) {
-                    baseAnalysisPins.delete(detailAnalysisKey);
-                } else {
-                    baseAnalysisPins.set(detailAnalysisKey, pins - 1);
-                }
+        // An analysis evicted while this detail read it is removed by its last reader.
+        if (pinned !== null && !unprovenTermination) {
+            pinned.pins -= 1;
+            if (pinned.pins === 0 && baseAnalysisCache.get(pinned.id) !== pinned) {
+                scheduleBaseAnalysisRemoval(pinned);
             }
         }
         // A native reader whose stop is unproven may still hold these inputs.

@@ -253,6 +253,21 @@ describe('scan-cleanup IPC request codecs', () => {
         ).toThrow('preview request');
     });
 
+    it('requires a detail preview to name the base it refines', () => {
+        const preview = {...request, requestId: 'preview-12', pageNumber: 12};
+        const viewports = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0}};
+        const parse = (detail: Record<string, unknown>) =>
+            v.parse(SCAN_CLEANUP_PREVIEW_ARGS_SCHEMA, [{...preview, detail}], {abortEarly: true})[0];
+        expect(parse({basePreviewId: 'base-1', viewports, outputMode: 'bw'}).detail).toEqual({
+            basePreviewId: 'base-1',
+            viewports,
+            outputMode: 'bw',
+        });
+        expect(() => parse({viewports, outputMode: 'bw'})).toThrow();
+        expect(() => parse({basePreviewId: '', viewports, outputMode: 'bw'})).toThrow();
+        expect(() => parse({basePreviewId: 'x'.repeat(SCAN_CLEANUP_INPUT_MAX_ID_BYTES + 1), viewports, outputMode: 'bw'})).toThrow();
+    });
+
     it('decodes typed automatic page-plan evidence', () => {
         expect(v.parse(SCAN_CLEANUP_START_ARGS_SCHEMA, [request], {abortEarly: true})[0].pagePlanEvidenceByPage).toEqual(
             request.pagePlanEvidenceByPage,

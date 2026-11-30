@@ -6024,3 +6024,95 @@ fn overlay_rejects_form_text_without_publishing() {
         remove_file(file).unwrap();
     }
 }
+
+#[test]
+fn overlay_moves_an_annotation_whose_rect_and_appearance_are_indirect() {
+    let source = path("indirect-appearance-source", "pdf");
+    let input = path("indirect-appearance-input", "pdf");
+    let output = path("indirect-appearance-output", "pdf");
+    let expected = path("indirect-appearance-expected", "pdf");
+    let instructions = path("indirect-appearance-instructions", "json");
+    let triangle = b"1 0 0 rg 0 0 m 50 0 l 0 50 l h f";
+    let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
+    let page = document.get_pages()[&1];
+    let stream = document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+            "Resources" => Dictionary::new(),
+        },
+        triangle.to_vec(),
+    ));
+    let appearance = document.add_object(dictionary! {"N" => stream});
+    let rect = document.add_object(vec![40.into(), 30.into(), 90.into(), 80.into()]);
+    let annotation = document.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Stamp", "P" => page, "F" => 4,
+        "Rect" => rect, "AP" => appearance,
+    });
+    document
+        .get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(annotation)]);
+    document.save(&source).unwrap();
+    save_empty_pages(&input, 1);
+    write(
+        &instructions,
+        r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,30,-20]}]}"#,
+    )
+    .unwrap();
+    let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let saved = Document::load(&output).unwrap();
+    let annotation = saved
+        .dereference(
+            &saved
+                .get_dictionary(saved.get_pages()[&1])
+                .unwrap()
+                .get(b"Annots")
+                .unwrap()
+                .as_array()
+                .unwrap()[0],
+        )
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    let rect = saved
+        .dereference(annotation.get(b"Rect").unwrap())
+        .unwrap()
+        .1;
+    assert_eq!(real_numbers(rect), [70.0, 10.0, 120.0, 60.0]);
+    // The appearance moves with its rectangle: the triangle renders where the
+    // same translation of a page-content triangle does.
+    save_single_page(
+        &expected,
+        [
+            b"q 1 0 0 1 70 10 cm ".as_slice(),
+            triangle.as_slice(),
+            b" Q",
+        ]
+        .concat(),
+        Dictionary::new(),
+    );
+    let actual = red_pixels(&output);
+    let control = red_pixels(&expected);
+    assert!(!control.is_empty() && !actual.is_empty());
+    let centroid = |pixels: &[(f64, f64)]| {
+        let sum = pixels
+            .iter()
+            .fold((0.0, 0.0), |sum, point| (sum.0 + point.0, sum.1 + point.1));
+        (sum.0 / pixels.len() as f64, sum.1 / pixels.len() as f64)
+    };
+    let (a, c) = (centroid(&actual), centroid(&control));
+    assert!(
+        (a.0 - c.0).abs() < 0.5 && (a.1 - c.1).abs() < 0.5,
+        "{a:?} {c:?}"
+    );
+    for file in [source, input, output, expected, instructions] {
+        remove_file(file).unwrap();
+    }
+}

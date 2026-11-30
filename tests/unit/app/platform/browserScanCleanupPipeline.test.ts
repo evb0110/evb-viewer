@@ -878,6 +878,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 pageNumber: requirePageNumber(1),
                 options: baseOptions,
                 detail: {
+                    basePreviewId: 'base-1',
                     outputMode: 'mixed',
                     viewports: {
                         full: {
@@ -901,6 +902,85 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         const detailRaster = [...renderedByDpi.entries()].find(([dpi]) => dpi > 150)?.[1];
         expect(detailRaster).toBeDefined();
         expect(transferredInputs).toContain(detailRaster);
+    });
+
+    it('answers an A4 mixed fallback detail from a 300-DPI base without rendering below it', async () => {
+        const {renderBrowserScanCleanupWorkspacePreview} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        type TJob = typeof import('@app/platform/browser-api/browserScanCleanupJob');
+        const a4 = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 595.28,
+            heightPoints: 841.89,
+            rotation: 0,
+            renderBox: 'cropbox',
+        } as const;
+        // The mixed base was cleaned at min(source, 2 x 150) = 300 DPI; the
+        // whole-page fallback budget on A4 is about 193 DPI.
+        const base = cast<NonNullable<Parameters<TJob['renderBrowserScanCleanupWorkspacePreview']>[0]['base']>>({
+            pageSize: a4,
+            raw: {width: 1240, height: 1754, dpi: 150},
+            source: {ppm: new Uint8Array(1), width: 2480, height: 3508, dpi: 300},
+            sourceDpiCandidate: undefined,
+            sourceRasterDetected: false,
+            outputMode: 'mixed',
+            outputs: {},
+            metadataJsonByHalf: {},
+            cleanedByHalf: {},
+            pageMetadata: {layoutClassification: 'single-uncut-page'},
+            totalPages: 1,
+        });
+        const rendering = await renderBrowserScanCleanupWorkspacePreview({
+            request: {
+                ownerId: 'owner-1',
+                sourcePdfPath: 'browser://documents/a4.pdf',
+                documentRevision: 'drt1:browser:a4:1',
+                requestId: createRequestId('req-a4-detail'),
+                pageNumber: requirePageNumber(1),
+                options: {
+                    preserveOriginalQuality: false,
+                    layoutMode: 'auto',
+                    outputMode: 'mixed',
+                    readingOrder: 'ltr',
+                    thickness: 0,
+                    crop: true,
+                    matchPageSize: false,
+                    pageAlignment: 'top-center',
+                    marginsMm: {leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5},
+                    despeckle: true,
+                    skipBlankPages: false,
+                    pageOverrides: {},
+                },
+                detail: {
+                    basePreviewId: 'base-a4',
+                    outputMode: 'mixed',
+                    viewports: {
+                        full: {xNormalized: 0.25, yNormalized: 0.25, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0},
+                    },
+                },
+            },
+            source: cast<import('@app/platform/browser-api/browserScanCleanupJob').IBrowserScanCleanupSource>({
+                ref: 'browser://documents/a4.pdf',
+                revision: 'drt1:browser:a4:1',
+                pageSizes: [a4],
+                rasterRows: [],
+                incompleteRasterPages: new Set(),
+                pageOpsEngineSha256: null,
+                rasterFacts: reduceScanCleanupRasterRows([]),
+                annotatedPages: new Set(),
+                pdf: {},
+            }),
+            signal: new AbortController().signal,
+            base,
+            emitRaw: () => undefined,
+        });
+        expect(rendering).toEqual({
+            result: {pageNumber: 1, totalPages: 1, rawWidthPx: 1240, rawHeightPx: 1754, pageMetadata: base.pageMetadata, outputs: []},
+            base: null,
+        });
+        expect(mocks.runBrowserPageOpsWorkerRequest).not.toHaveBeenCalled();
+        expect(mocks.runBrowserScanCleanupWorkerRequest).not.toHaveBeenCalled();
     });
 
     it('accepts worker P6 PPM rasters zero-copy on the main thread and rejects mismatched payloads', async () => {

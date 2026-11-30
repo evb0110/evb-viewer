@@ -264,6 +264,7 @@ export async function scenarioValidatesHighDetailViewportRequests(): Promise<voi
     const detailRequest: IScanCleanupPreviewRequest = {
         ...request,
         detail: {
+            basePreviewId: 'base-1',
             viewports: {
                 left: {
                     xNormalized: 0.125,
