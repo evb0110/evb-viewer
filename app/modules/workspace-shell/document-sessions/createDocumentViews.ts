@@ -16,6 +16,7 @@ import {
 import {whenDocumentOpeningPlaced, type IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
 import type {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import type {useWorkspaceSearchSidebar} from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
+import {remapViewNavigationHistoryState} from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceOpenRequest,
@@ -221,6 +222,7 @@ export const createDocumentViews = (controller: IWorkspaceDocumentController) =>
         const map = (page: number) =>
             mapPageNumberThroughPageIdentityDelta(delta, requirePageNumber(page)) ?? Math.max(1, Math.min(page, nextCount ?? page));
         for (const record of controller.views.value.values()) {
+            record.navigationHistory.value = remapViewNavigationHistoryState(record.navigationHistory.value, delta);
             if (viewPorts.value.has(record.tabId)) {
                 // Its mounted viewer carries its own semantic anchor through
                 // the swap and reports the page it lands on.

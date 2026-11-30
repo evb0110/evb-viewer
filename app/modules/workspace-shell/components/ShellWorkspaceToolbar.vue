@@ -28,6 +28,8 @@
         @ocr-export-docx="emit('export-docx')"
         @undo="emit('undo')"
         @redo="emit('redo')"
+        @navigate-back="emit('navigate-back')"
+        @navigate-forward="emit('navigate-forward')"
         @toggle-sidebar="emit('toggle-sidebar')"
         @fit-width="emit('fit-width')"
         @fit-height="emit('fit-height')"
@@ -87,6 +89,8 @@ const emit = defineEmits<{
     'export-docx': [];
     undo: [];
     redo: [];
+    'navigate-back': [];
+    'navigate-forward': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];

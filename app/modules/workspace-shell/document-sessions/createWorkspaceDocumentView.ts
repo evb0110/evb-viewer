@@ -4,6 +4,10 @@ import {isEqual} from 'es-toolkit/predicate';
 import {createDefaultWorkspaceToolbarSnapshot, type IWorkspaceExpose, type IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import {
+    createEmptyViewNavigationHistoryState,
+    type IViewNavigationHistoryState,
+} from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
 
 /**
  * One tab's view of a document: what its workspace shows (toolbar projection,
@@ -16,6 +20,7 @@ export interface IWorkspaceDocumentView {
     readonly toolbarSnapshot: Readonly<Ref<IWorkspaceToolbarSnapshot>>;
     readonly viewState: Readonly<ShallowRef<ITabViewSessionState>>;
     readonly readingAnchor: Readonly<ShallowRef<IPdfSemanticAnchor | null>>;
+    readonly navigationHistory: ShallowRef<IViewNavigationHistoryState>;
     readonly mountedWorkspace: Readonly<ShallowRef<IWorkspaceExpose | null>>;
     /** Sets the toolbar an unmounted view shows: a checkpoint's or a remapped page's. */
     publishToolbarSnapshot(snapshot: IWorkspaceToolbarSnapshot): void;
@@ -66,6 +71,7 @@ export function createWorkspaceDocumentView(
     });
     const viewState = shallowRef(options.seed?.viewState ?? createTabViewSessionState(toolbarSnapshot.value));
     const readingAnchor = shallowRef<IPdfSemanticAnchor | null>(options.seed?.readingAnchor ?? null);
+    const navigationHistory = shallowRef<IViewNavigationHistoryState>(createEmptyViewNavigationHistoryState());
     const mountWaiters = new Set<(workspace: IWorkspaceExpose | null) => void>();
     let retired = false;
     let restored = false;
@@ -102,6 +108,7 @@ export function createWorkspaceDocumentView(
         toolbarSnapshot,
         viewState,
         readingAnchor,
+        navigationHistory,
         captureReadingAnchor,
         mountedWorkspace,
         publishToolbarSnapshot,
@@ -146,6 +153,7 @@ export function createWorkspaceDocumentView(
         retire() {
             retired = true;
             readingAnchor.value = null;
+            navigationHistory.value = createEmptyViewNavigationHistoryState();
             mountedWorkspace.value = null;
             settleMountWaiters(null);
         },

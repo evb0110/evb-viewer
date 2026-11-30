@@ -41,6 +41,8 @@ export interface IWorkspaceToolbarSnapshot {
     canOptimizePdf: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    canNavigateBack?: boolean;
+    canNavigateForward?: boolean;
     canExportDocx: boolean;
     isSaving: boolean;
     isSavingAs: boolean;
@@ -129,6 +131,8 @@ export function createDefaultWorkspaceToolbarSnapshot(): IWorkspaceToolbarSnapsh
         canOptimizePdf: false,
         canUndo: false,
         canRedo: false,
+        canNavigateBack: false,
+        canNavigateForward: false,
         canExportDocx: false,
         isSaving: false,
         isSavingAs: false,
@@ -268,6 +272,8 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleActualSize: () => void;
     setCustomZoomFromDisplay: (displayZoom: number) => void;
     handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
+    handleNavigateBack: () => boolean;
+    handleNavigateForward: () => boolean;
     handleToggleSidebar: () => void;
     /** Opens the sidebar's search panel and focuses its field. */
     handleOpenSearch: () => void;

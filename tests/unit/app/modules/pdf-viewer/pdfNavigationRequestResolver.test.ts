@@ -61,7 +61,7 @@ describe('PDF navigation request resolver', () => {
         ['bookmark', 'named-dest'],
         ['annotation', 'rect'],
         ['thumbnail', 'page'],
-        ['activation', 'page'],
+        ['history', 'page'],
         ['restore', 'page'],
     ] as const)('preserves the %s source while resolving a %s target', async (source, kind) => {
         const targets = {

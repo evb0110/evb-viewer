@@ -118,6 +118,8 @@ export function createWorkspaceExpose(
             canOptimizePdf: owners.canOptimizePdf.value,
             canUndo: !document.isMoving.value && history.canUndo.value,
             canRedo: !document.isMoving.value && history.canRedo.value,
+            canNavigateBack: !document.isMoving.value && viewContext.navigationHistory.canNavigateBack.value,
+            canNavigateForward: !document.isMoving.value && viewContext.navigationHistory.canNavigateForward.value,
             canExportDocx: owners.canExportDocx.value,
             isSaving: save.isSaving.value,
             isSavingAs: save.isSavingAs.value,
@@ -312,6 +314,8 @@ export function createWorkspaceExpose(
             navigation.handleFitMode('height');
         },
         handleActualSize: viewerDefaults.handleActualSize,
+        handleNavigateBack: () => !document.isMoving.value && viewContext.navigationHistory.goBack(),
+        handleNavigateForward: () => !document.isMoving.value && viewContext.navigationHistory.goForward(),
         setCustomZoomFromDisplay: viewerDefaults.setCustomZoomFromDisplay,
         handleCaptureRegion: whenCapable('regionCapture', viewContext.handleCaptureRegion),
         handleCrop: whenCapable('crop', owners.handleCrop),

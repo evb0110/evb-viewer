@@ -84,7 +84,9 @@
         :is-resizing="isSourceResizing"
         :search-session="context.sourceSearch"
         :search-focus-request="search.searchFocusRequest.value"
-        @go-to-page="navigation.handleGoToPage($event)"
+        @go-to-page="
+            navigation.handleGoToPage($event, {navigationSource: sidebarTabs.effectiveTab.value === 'bookmarks' ? 'bookmark' : 'thumbnail'})
+        "
         @update:active-tab="sidebarTabs.select"
     />
 </template>

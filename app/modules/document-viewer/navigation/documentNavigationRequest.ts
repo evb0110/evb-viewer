@@ -41,7 +41,7 @@ export interface IDocumentNavigationRequest {
     target: TDocumentNavigationTarget;
     alignment: 'page-top' | 'page-bottom' | 'rect-center' | 'keep-visible';
     readiness: 'metrics' | 'page-canvas' | 'text-layer' | 'annotation-editor';
-    source: 'toolbar' | 'wheel' | 'search' | 'bookmark' | 'annotation' | 'thumbnail' | 'activation' | 'restore';
+    source: 'toolbar' | 'wheel' | 'search' | 'bookmark' | 'annotation' | 'thumbnail' | 'history' | 'restore';
     supersession: 'latest-wins';
 }
 
