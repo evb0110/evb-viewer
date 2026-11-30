@@ -956,19 +956,27 @@ describe('Electron E2E - dialog layout stability', () => {
                     expected,
                     raw,
                 );
-                const text = await page.evaluate(
-                    (query: string) =>
-                        Array.from(document.querySelectorAll<HTMLElement>(query))
+                const containerSelector = phase === 'error' ? '.app-toast-failure' : '[role="dialog"]';
+                const {text, presentationText} = await page.evaluate(
+                    (query: string, containerQuery: string) => ({
+                        text:
+                            Array.from(document.querySelectorAll<HTMLElement>(query))
+                                .filter((element) => element.getClientRects().length > 0)
+                                .at(-1)
+                                ?.innerText.trim() ?? '',
+                        presentationText: Array.from(document.querySelectorAll<HTMLElement>(containerQuery))
                             .filter((element) => element.getClientRects().length > 0)
-                            .at(-1)
-                            ?.innerText.trim() ?? '',
+                            .map((element) => element.innerText.trim())
+                            .join('\n'),
+                    }),
                     selector,
+                    containerSelector,
                 );
                 observations.push({locale, reason, text});
                 writeFileSync(join(evidenceDirectory, 'observations.json'), JSON.stringify(observations, null, 2));
                 await page.screenshot({path: join(evidenceDirectory, `${locale}-${reason}.png`)});
                 expect(text).toBe(expected);
-                expect(text).not.toContain(raw);
+                expect(presentationText).not.toContain(raw);
                 if (phase === 'unsupported') {
                     await clickFoundAsUser(
                         page,
@@ -1013,8 +1021,13 @@ describe('Electron E2E - dialog layout stability', () => {
                 await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
             }
         } catch (error) {
-            await page.screenshot({path: join(evidenceDirectory, 'failure.png')});
-            writeFileSync(join(evidenceDirectory, 'failure.html'), await page.content());
+            await page.screenshot({path: join(evidenceDirectory, 'failure.png')}).catch(() => undefined);
+            const html = await page.content().catch(() => null);
+            if (html !== null) {
+                try {
+                    writeFileSync(join(evidenceDirectory, 'failure.html'), html);
+                } catch {}
+            }
             throw error;
         }
     });
