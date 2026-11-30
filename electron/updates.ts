@@ -1035,12 +1035,15 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                 return false;
             }
             if (lastCheckCompletedAt > 0 && Date.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS) {
+                const previousFeedBaseUrl = resolvedReleaseFeedBaseUrl;
                 const decision = await resolveUpdaterCheckDecision();
                 if (isShuttingDown || downloadCancelled) {
                     return false;
                 }
                 if (!decision.shouldCheck) {
-                    lastCheckCompletedAt = 0;
+                    if (!pendingVersion) {
+                        lastCheckCompletedAt = 0;
+                    }
                     if (decision.errorMessage) {
                         updateStatus(
                             {
@@ -1067,7 +1070,10 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                     );
                     return false;
                 }
-                if (decision.targetVersion && decision.targetVersion !== candidateVersion) {
+                if (
+                    decision.targetVersion &&
+                    (decision.targetVersion !== candidateVersion || resolvedReleaseFeedBaseUrl !== previousFeedBaseUrl)
+                ) {
                     candidateVersion = decision.targetVersion;
                     pendingVersion = candidateVersion;
                     configureUpdaterFeed(autoUpdater, candidateVersion);

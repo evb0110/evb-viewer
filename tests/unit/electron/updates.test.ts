@@ -1791,7 +1791,7 @@ describe('updates robustness', () => {
         });
 
         offeredVersion = '1.2.0';
-        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        vi.setSystemTime(Date.now() + 5 * 60_000);
         expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
         await vi.advanceTimersByTimeAsync(0);
 
@@ -1806,6 +1806,68 @@ describe('updates robustness', () => {
             origin: 'auto',
             version: '1.2.0',
             percent: 100,
+        });
+    });
+
+    it('keeps a stale offer stale after a transient refresh failure and reconfigures feed when refresh falls back to mirror', async () => {
+        let failMetadata = false;
+        let blockGithubHead = false;
+        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+            if (url === 'https://updates.example.test/latest') {
+                if (failMetadata) {
+                    throw new Error('temporary network outage');
+                }
+                return createMetadataResponse('1.1.0');
+            }
+            if (init?.method === 'HEAD') {
+                if (blockGithubHead && url.startsWith('https://github.com/')) {
+                    return createEmptyResponse(404);
+                }
+                return createEmptyResponse(200);
+            }
+            throw new Error(`Unexpected request: ${url}`);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+        });
+        mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            return [];
+        });
+
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => {});
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        // Advance past staleness window; first download attempt hits transient metadata error.
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        failMetadata = true;
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(updates.getUpdateStatus(requester)).toMatchObject({
+            phase: 'error',
+            reason: 'check-failed',
+        });
+        expect(mocks.autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+
+        // Retry still re-verifies because the candidate remained stale; GitHub HEAD 404s so mirror wins.
+        failMetadata = false;
+        blockGithubHead = true;
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+            provider: 'generic',
+            url: 'https://mirror.example.test/releases/v1.1.0',
+            useMultipleRangeRequest: false,
+        });
+        expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+        expect(updates.getUpdateStatus(requester)).toMatchObject({
+            phase: 'downloaded',
+            origin: 'auto',
+            version: '1.1.0',
         });
     });
     function fanout(updates: Awaited<ReturnType<typeof loadUpdatesModule>>) {
