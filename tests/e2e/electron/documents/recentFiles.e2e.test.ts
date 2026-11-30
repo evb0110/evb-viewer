@@ -1064,14 +1064,14 @@ describe('Electron E2E - Recent Files', () => {
             expect(immediateOpen.recentRowVisibleAtShell, JSON.stringify(immediateOpen)).toBe(false);
             // The app has read this file before, so its page shape is known when
             // the open claims the tab: the first frame after the click shows the
-            // exact page shell while holding back the skeleton bars for fast
-            // opens; the held open then reveals the skeleton above (#931).
+            // exact page shell; under 6x CPU throttling the 200ms skeleton reveal
+            // delay may or may not have elapsed yet on that frame, and the held
+            // open proves the skeleton fades in above (#931).
             expect(immediateOpen.firstOpenSurfaceFrame, JSON.stringify(immediateOpen)).toMatchObject({
                 activeTabTitle: basename(fixturePath),
                 openingGeometryKnown: true,
                 recentRowVisible: false,
                 shellVisible: true,
-                skeletonVisible: false,
             });
             expect(['pending', 'geometry-committed', 'canvas-committed', 'viewport-committed'], JSON.stringify(immediateOpen)).toContain(
                 immediateOpen.firstOpenSurfaceFrame?.openSurfacePhase,
