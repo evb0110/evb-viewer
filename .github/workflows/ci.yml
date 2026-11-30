@@ -620,6 +620,9 @@ jobs:
             e2e-annotations)
               scripts/ci/apt-install.sh imagemagick poppler-utils qpdf
               ;;
+            e2e-drawing|e2e-save)
+              scripts/ci/apt-install.sh ffmpeg poppler-utils qpdf
+              ;;
             e2e-recovery)
               scripts/ci/apt-install.sh poppler-utils qpdf xdotool
               ;;
