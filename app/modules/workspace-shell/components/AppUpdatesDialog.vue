@@ -17,8 +17,8 @@
                     {{ description }}
                 </p>
                 <AppProgressBar
-                    v-if="(phase === 'checking' || phase === 'downloading') && !ready"
-                    :value="progressPercent ?? null"
+                    v-if="phase === 'checking' && !ready"
+                    :value="null"
                 />
             </div>
         </template>
@@ -64,7 +64,6 @@ defineProps<{
     phase: TAppUpdatePhase;
     title: string;
     description: string;
-    progressPercent?: number | null;
     available: boolean;
     ready: boolean;
 }>();

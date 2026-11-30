@@ -99,7 +99,11 @@
         >
             <SettingsUpdatesPanel
                 :is-check-in-progress="isCheckInProgress"
+                :status="updatesStatus"
                 @check="handleCheckForUpdates"
+                @download="handleDownloadUpdate"
+                @install="handleInstallUpdate"
+                @skip="handleSkipUpdate"
             />
         </section>
 
@@ -244,7 +248,16 @@ const toast = useToast();
 const {presentFailureToast} = useFailureToast();
 const {settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure, save, updateSetting} = useSettings();
 const {discardPendingDiagnostics, resendPendingDiagnosticOnce} = useRuntimeErrorReports();
-const {checkForUpdates, ensureInitialized: ensureUpdatesInitialized, isCheckInProgress, isUpdateSupported} = useAppUpdates();
+const {
+    checkForUpdates,
+    downloadUpdate,
+    ensureInitialized: ensureUpdatesInitialized,
+    installUpdateNow,
+    isCheckInProgress,
+    isUpdateSupported,
+    skipUpdateVersion,
+    status: updatesStatus,
+} = useAppUpdates();
 
 const selectedFlagIcon = computed(() => LOCALE_FLAGS[settings.value.locale]);
 const annotationColorSwatches = ANNOTATION_COLOR_SWATCHES;
@@ -487,6 +500,18 @@ async function applyLocale(locale: string | {value: string}) {
 
 function handleCheckForUpdates() {
     void checkForUpdates();
+}
+
+function handleDownloadUpdate() {
+    void downloadUpdate();
+}
+
+function handleInstallUpdate() {
+    void installUpdateNow();
+}
+
+function handleSkipUpdate() {
+    void skipUpdateVersion();
 }
 
 async function updateAssistantPanelEnabled(enabled: boolean) {

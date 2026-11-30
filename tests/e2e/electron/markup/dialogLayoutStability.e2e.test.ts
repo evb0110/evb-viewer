@@ -621,24 +621,21 @@ describe('Electron E2E - dialog layout stability', () => {
     );
 
     it(
-        'keeps a progress dialog the person closed closed until the download finishes',
+        'downloads updates in the background without blocking the interface and offers install once ready',
         async () => {
             const {page} = sessionFixture.getSession();
             const messages = LOCALE_MESSAGES.en;
             const evidenceDirectory = mkdtempSync(join(tmpdir(), 'evb-update-progress-'));
             console.log(`Update progress artifacts: ${evidenceDirectory}`);
             type TUpdateFaultWindow = IE2EWindow & {__emitUpdateStatusForAutomation?: (status: unknown) => void};
-            // This build has no updater behind the download, so the existing status
-            // fixture replays the owner's pushes to the window that asked.
-            const emitAskedResult = (status: Record<string, unknown>) =>
+            const emitUpdateStatus = (status: Record<string, unknown>) =>
                 page.evaluate(
                     (payload: Record<string, unknown>) => (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation?.(payload),
                     {
-                        origin: 'manual',
+                        origin: 'auto',
                         version: '9.9.9',
                         percent: null,
                         message: null,
-                        requestedHere: true,
                         ...status,
                     },
                 );
@@ -646,65 +643,101 @@ describe('Electron E2E - dialog layout stability', () => {
                 await page.evaluate(() => (window as IE2EWindow).electronAPI?.updates.getState());
                 return page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
             };
-            const observations: Record<string, boolean> = {};
+            const observations: Record<string, unknown> = {};
             try {
                 await page.waitForSelector('button[aria-label="Settings"]', {visible: true});
-                await emitAskedResult({phase: 'available'});
-                await page.waitForFunction(
-                    (text: string) =>
-                        Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] p')).some(
-                            (element) => element.innerText.trim() === text,
-                        ),
-                    {timeout: DIALOG_TIMEOUT_MS},
-                    messages.updates.availableDescription.replace('{version}', '9.9.9'),
-                );
+                await emitUpdateStatus({phase: 'available'});
+                await page.waitForSelector('button[data-update-phase="available"]', {
+                    timeout: DIALOG_TIMEOUT_MS,
+                    visible: true,
+                });
+                observations.modalOnAvailable = await isDialogOpen();
+                await page.screenshot({path: join(evidenceDirectory, 'available-toast-and-toolbar.png')});
+
+                // Clicking Download in the toast triggers download without opening any blocking modal.
                 await clickFoundAsUser(
                     page,
                     (label: string) =>
-                        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                            (button) => button.textContent?.trim() === label,
+                        Array.from(document.querySelectorAll<HTMLButtonElement>('.app-toast button')).find(
+                            (button) => button.innerText.trim() === label && button.getBoundingClientRect().width > 0,
                         ),
                     messages.updates.downloadAction,
-                    {description: 'Download and Install button'},
+                    {description: 'Download update toast button'},
                 );
-                await emitAskedResult({
+                await emitUpdateStatus({
+                    origin: 'manual',
                     phase: 'downloading',
                     percent: 10,
+                    requestedHere: true,
+                });
+                await page.waitForSelector('button[data-update-phase="downloading"]', {
+                    timeout: DIALOG_TIMEOUT_MS,
+                    visible: true,
+                });
+                observations.modalAt10 = await isDialogOpen();
+                observations.labelAt10 = await page.evaluate(
+                    () =>
+                        document.querySelector<HTMLButtonElement>('button[data-update-phase="downloading"]')?.getAttribute('aria-label') ??
+                        '',
+                );
+                await page.screenshot({path: join(evidenceDirectory, 'downloading-nonblocking.png')});
+
+                // The app stays interactive during download: Settings opens and shows inline progress.
+                await clickFoundAsUser(page, () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]'), undefined, {
+                    description: 'Settings button during download',
                 });
                 await page.waitForFunction(
                     (text: string) =>
-                        Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] p')).some(
+                        Array.from(document.querySelectorAll<HTMLElement>('.settings-updates-status')).some(
                             (element) => element.innerText.trim() === text,
                         ),
                     {timeout: DIALOG_TIMEOUT_MS},
                     messages.updates.downloadingDescription.replace('{version}', '9.9.9').replace('{percent}', '10'),
                 );
-                await clickFoundAsUser(
-                    page,
-                    (label: string) =>
-                        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                            (button) => button.textContent?.trim() === label,
-                        ),
-                    messages.settings.close,
-                    {description: 'Close progress dialog'},
+
+                await emitUpdateStatus({
+                    origin: 'manual',
+                    phase: 'downloading',
+                    percent: 65,
+                    requestedHere: true,
+                });
+                await page.waitForFunction(
+                    (expectedLabel: string) =>
+                        document.querySelector<HTMLButtonElement>('button[data-update-phase="downloading"]')?.getAttribute('aria-label') ===
+                        expectedLabel,
+                    {timeout: DIALOG_TIMEOUT_MS},
+                    messages.updates.downloadingDescription.replace('{version}', '9.9.9').replace('{percent}', '65'),
                 );
-                await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
-                // Progress keeps arriving for the download the person closed.
-                await emitAskedResult({
-                    phase: 'downloading',
-                    percent: 40,
-                });
-                observations.reopenedAt40 = await isDialogOpen();
-                await emitAskedResult({
-                    phase: 'downloading',
-                    percent: 80,
-                });
-                observations.reopenedAt80 = await isDialogOpen();
-                // The finished download still presents its ready dialog.
-                await emitAskedResult({
+                observations.modalAt65 = await isDialogOpen();
+
+                // Finishing the download stays non-blocking and exposes Install and Restart in toast, toolbar, and Settings.
+                await emitUpdateStatus({
+                    origin: 'auto',
                     phase: 'downloaded',
                     percent: 100,
                 });
+                await page.waitForSelector('button[data-update-phase="downloaded"]', {
+                    timeout: DIALOG_TIMEOUT_MS,
+                    visible: true,
+                });
+                await page.waitForFunction(
+                    (label: string) =>
+                        Array.from(document.querySelectorAll<HTMLButtonElement>('.app-toast button')).some(
+                            (button) => button.innerText.trim() === label && button.getBoundingClientRect().width > 0,
+                        ),
+                    {timeout: DIALOG_TIMEOUT_MS},
+                    messages.updates.installAction,
+                );
+                observations.modalOnDownloaded = await isDialogOpen();
+                await page.screenshot({path: join(evidenceDirectory, 'downloaded-ready.png')});
+
+                // Clicking the ready toolbar button opens the ready confirmation dialog on demand.
+                await clickFoundAsUser(
+                    page,
+                    () => document.querySelector<HTMLButtonElement>('button[data-update-phase="downloaded"]'),
+                    undefined,
+                    {description: 'Ready update toolbar button'},
+                );
                 await page.waitForFunction(
                     (text: string) =>
                         Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] p')).some(
@@ -713,12 +746,15 @@ describe('Electron E2E - dialog layout stability', () => {
                     {timeout: DIALOG_TIMEOUT_MS},
                     messages.updates.readyDescription.replace('{version}', '9.9.9'),
                 );
-                observations.readyShown = true;
+                observations.readyDialogOpenedOnDemand = true;
                 writeFileSync(join(evidenceDirectory, 'observations.json'), JSON.stringify(observations, null, 2));
                 expect(observations).toEqual({
-                    reopenedAt40: false,
-                    reopenedAt80: false,
-                    readyShown: true,
+                    modalOnAvailable: false,
+                    modalAt10: false,
+                    labelAt10: messages.updates.downloadingDescription.replace('{version}', '9.9.9').replace('{percent}', '10'),
+                    modalAt65: false,
+                    modalOnDownloaded: false,
+                    readyDialogOpenedOnDemand: true,
                 });
                 await page.keyboard.press('Escape');
                 await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});

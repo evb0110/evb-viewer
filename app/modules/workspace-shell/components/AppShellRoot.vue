@@ -107,6 +107,11 @@
                 v-show="showShellMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--end"
             >
+                <AppUpdateToolbarButton
+                    :status="updatesStatus"
+                    @download="updatesDialogBindings.handleDownloadUpdate"
+                    @open-ready="showUpdateDialog"
+                />
                 <ToolbarOverflowMenu
                     v-model:open="shellToolbarOverflowMenuOpen"
                     :collapse-tier="shellToolbarCollapseTier"
@@ -250,7 +255,6 @@
             :phase="updatesDialog.phase"
             :title="updatesDialogBindings.updatesDialogTitle"
             :description="updatesDialogBindings.updatesDialogDescription"
-            :progress-percent="updatesDialog.phase === 'downloading' ? updatesDialog.percent : null"
             :available="updatesDialog.kind === 'available'"
             :ready="updatesDialog.kind === 'ready'"
             @update:open="handleUpdatesDialogOpenUpdate"
@@ -271,6 +275,7 @@ import {resolveAppWindowTitle} from '@app/utils/appWindowTitle';
 import {traceRendererStartup} from '@app/utils/traceRendererStartup';
 import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
 import {setBrowserExtensionAutoHandBackGuard} from '@app/platform/browserExtensionLaunch';
+import AppUpdateToolbarButton from '@app/modules/workspace-shell/components/AppUpdateToolbarButton.vue';
 import AppUpdatesDialog from '@app/modules/workspace-shell/components/AppUpdatesDialog.vue';
 import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTabCloseDialog.vue';
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
@@ -482,6 +487,7 @@ const {
     downloadUpdate,
     ensureInitialized: ensureUpdatesInitialized,
     installUpdateNow,
+    showUpdateDialog,
     skipUpdateVersion,
     status: updatesStatus,
 } = provideAppUpdates();

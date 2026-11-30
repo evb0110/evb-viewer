@@ -191,17 +191,21 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             activeUpdateFailure.value = null;
         }
 
-        // A manual result opens the dialog here unless the caller says otherwise. The
-        // shell presents an automatic offer as a notice, and an automatic failure is only logged.
-        if (nextStatus.phase === 'error' && !opensDialog) {
+        // Background downloads never block the window with a modal. A manual
+        // check result opens the dialog here unless the caller says otherwise;
+        // automatic offers and ready-to-install updates stay non-blocking.
+        if (nextStatus.phase === 'downloading') {
             closeDialog();
-        } else if (opensDialog && (nextStatus.phase !== 'downloading' || dialogOpen.value)) {
+        } else if (nextStatus.phase === 'error' && !opensDialog) {
+            closeDialog();
+        } else if (opensDialog) {
             showUpdateDialog();
         }
     }
 
     async function downloadUpdate() {
         const generation = ownerGeneration;
+        closeDialog();
         try {
             await getUpdatesCapability()?.download();
         } catch (error) {
@@ -440,7 +444,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     const isCheckInProgress = computed(() => {
-        return status.value.phase === 'checking' || status.value.phase === 'downloading';
+        return status.value.phase === 'checking';
     });
 
     const isUpdateSupported = computed(() => isUpdatesCapabilitySupported(status.value));

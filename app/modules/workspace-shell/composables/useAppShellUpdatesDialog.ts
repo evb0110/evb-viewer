@@ -21,11 +21,10 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
     const toast = useToast();
     const {presentFailureToast, presentNoticeToast} = useFailureToast();
 
-    // An offer found by the scheduled check must not take the window from the
-    // reader, so it waits in a notice that opens the dialog on request.
-    // The notice can wait for hours, so opening it checks again and the dialog
-    // offers the latest release rather than the one the notice names.
-    // Dismissing the notice neither skips the version nor approves the update.
+    // Offers and finished background downloads must not block the reader with
+    // a modal, so they appear as non-blocking corner toasts alongside the
+    // toolbar indicator. Dismissing a toast keeps the toolbar button available
+    // without skipping the version or triggering an install.
     // Each notice keeps the id the toaster generated: a removed id is filtered
     // out of the toaster later, which would also drop a new notice reusing it.
     let offerToastId: string | number | null = null;
@@ -36,10 +35,15 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
         }
     };
     watch(
-        [() => options.updatesStatus.value.phase, () => options.updatesStatus.value.origin, () => options.updatesStatus.value.version],
-        ([phase, origin, version]) => {
+        [
+            () => options.updatesStatus.value.phase,
+            () => options.updatesStatus.value.origin,
+            () => options.updatesStatus.value.version,
+            () => options.updatesDialog.value.open,
+        ],
+        ([phase, origin, version, dialogOpen]) => {
             removeOfferToast();
-            if (origin !== 'auto' || (phase !== 'available' && phase !== 'downloaded')) {
+            if (dialogOpen || origin !== 'auto' || (phase !== 'available' && phase !== 'downloaded')) {
                 return;
             }
             const ready = phase === 'downloaded';
@@ -53,10 +57,15 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 progress: false,
                 actions: [
                     {
-                        label: t('updates.viewAction'),
-                        color: 'neutral',
-                        variant: 'outline',
-                        onClick: () => void options.checkForUpdates(),
+                        label: t(ready ? 'updates.installAction' : 'updates.downloadAction'),
+                        color: 'primary',
+                        onClick: () => {
+                            if (ready) {
+                                void options.installUpdateNow();
+                            } else {
+                                void options.downloadUpdate();
+                            }
+                        },
                     },
                 ],
             }).id;
@@ -120,12 +129,13 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
         }
     });
 
-    // A check the user asked for that fails ends the dialog and is told the
-    // way every failure is.
+    // A check or download the user asked for that fails ends the dialog and is
+    // told the way every failure is.
     whenever(
         () => options.updatesDialog.value.open && options.updatesDialog.value.phase === 'error',
         () => {
             const failure = options.updatesDialog.value.failure;
+            const retryDownload = options.updatesDialog.value.reason === 'download-failed';
             const report = {
                 title: updatesDialogTitle.value,
                 description: updatesDialogDescription.value,
@@ -135,6 +145,18 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 presentFailureToast({
                     ...failure,
                     ...report,
+                    ...(retryDownload
+                        ? {
+                              actions: [
+                                  {
+                                      label: t('common.retry'),
+                                      color: 'neutral',
+                                      variant: 'outline',
+                                      onClick: () => void options.downloadUpdate(),
+                                  },
+                              ],
+                          }
+                        : {}),
                 });
             } else {
                 presentNoticeToast({
