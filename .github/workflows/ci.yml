@@ -245,7 +245,7 @@ jobs:
 
       # The interop fixture validates and renders real PDFs with these tools.
       - name: Install PDF test tools
-        run: scripts/ci/apt-install.sh imagemagick poppler-utils qpdf xdotool
+        run: scripts/ci/apt-install.sh imagemagick poppler-utils qpdf
 
       - name: Install unit-test image dependency
         id: setup
@@ -449,6 +449,13 @@ jobs:
       - name: Build Windows Job Object launcher
         run: node scripts/build-native-tool.mjs windows-job-launcher
 
+      - name: Restore Rust dependency cache
+        if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Test Windows PDF append sharing
         if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') }}
         shell: bash
@@ -580,6 +587,16 @@ jobs:
 
       - name: Landing build
         run: pnpm --dir landing run build
+
+      - name: Install Playwright Chromium
+        run: |
+          scripts/ci/apt-install.sh --configure-only
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Landing browser entry test
+        env:
+          EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
+        run: pnpm exec vitest run --project browser-integration tests/integration/browser/landingBrowserEntry.test.ts
 
   electron_e2e:
     name: Electron E2E (${{ matrix.lane }})

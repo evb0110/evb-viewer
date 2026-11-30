@@ -1,8 +1,8 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
 import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
+import {formatTranslationLeaf, getNestedTranslationLeaf, LOCALE_CODES} from '@i18n-core';
+import type {IAppUpdateStatus, TAppUpdateReason} from '@contracts/updatesPlatformFeature';
 import type {IPlatformApi} from '@contracts/platformApi';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
@@ -392,33 +392,37 @@ describe('useAppUpdates', () => {
             'check-failed': 'checkFailed',
             'install-failed': 'installFailed',
             'install-permission-denied': 'installPermissionDenied',
-        } as const;
+        } as const satisfies Record<TAppUpdateReason, keyof (typeof LOCALE_MESSAGES)['en']['updates']>;
+        const raw = 'Raw English technical fault';
+        const version = '9.9.9';
         for (const [reason, key] of Object.entries(reasons)) {
-            const raw = 'Raw English technical fault';
+            const phase =
+                reason === 'store-updates' || reason === 'signed-build-required' || reason === 'runtime-unsupported'
+                    ? 'unsupported'
+                    : 'error';
             requireStatusListener(listener)({
-                phase:
-                    reason.includes('updates') || reason.includes('required') || reason.includes('unsupported') ? 'unsupported' : 'error',
+                phase,
                 origin: 'manual',
-                version: '9.9.9',
+                version,
                 percent: null,
                 message: raw,
-                reason: reason as NonNullable<IAppUpdateStatus['reason']>,
+                reason: reason as TAppUpdateReason,
                 requestedHere: true,
             });
-            for (const language of Object.keys(LOCALE_MESSAGES)) {
-                locale.value = language as TLocale;
-                expect(updates.dialog.value.message).toBe(
-                    formatTranslationLeaf(
-                        getNestedTranslationLeaf(LOCALE_MESSAGES[locale.value], `updates.${key}`) ?? '',
-                        {version: '9.9.9'},
-                        locale.value,
-                    ),
-                );
+            for (const language of LOCALE_CODES) {
+                locale.value = language;
+                const expected = formatTranslationLeaf(LOCALE_MESSAGES[language].updates[key], {version}, language);
+                expect(expected.trim(), `${language}: updates.${key}`).not.toBe('');
+                expect(updates.dialog.value, `${language}: ${reason}`).toMatchObject({
+                    phase,
+                    open: true,
+                    message: expected,
+                });
                 expect(updates.dialog.value.message).not.toContain(raw);
                 expect(updates.status.value.message).toBe(raw);
-                if (reason === 'install-permission-denied') {
+                if (phase === 'unsupported' || reason === 'install-permission-denied') {
                     expect(updates.dialog.value.failure).toBeNull();
-                } else if (updates.status.value.phase === 'error') {
+                } else {
                     expect(updates.dialog.value.failure?.technicalDetails).toBe(raw);
                 }
             }

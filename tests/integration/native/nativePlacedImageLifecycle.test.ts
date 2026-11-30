@@ -27,7 +27,7 @@ import {
 } from 'vitest';
 import type {TPdfNativeMutationSetNativeToolPayload} from '@contracts/nativePdfMutations';
 import {requirePageIndex} from '@contracts/pageNumbers';
-import {formatPdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
+import {formatPdfJsAnnotationRef} from '@contracts/pdfAnnotationRefs';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';

@@ -208,12 +208,13 @@ export async function cleanedInkTop(page: Page) {
         });
 }
 
+export async function cleanedPreviewBytes(page: Page) {
+    const images = await page.locator(cleanedImage).all();
+    return Promise.all(images.map(async (image) => Buffer.from(await pixels(image), 'base64')));
+}
+
 export async function cleanedPixels(page: Page) {
-    return JSON.stringify(
-        await Promise.all(
-            (await page.locator(cleanedImage).all()).map(async (image) => sha256(Buffer.from(await pixels(image), 'base64'))),
-        ),
-    );
+    return JSON.stringify((await cleanedPreviewBytes(page)).map(sha256));
 }
 
 export async function assertBrowserScope(page: Page) {

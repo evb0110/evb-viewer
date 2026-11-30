@@ -8,6 +8,7 @@ import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {LOCALE_MESSAGES} from '@i18n-app';
 import {decodeLogRecord} from '@contracts/logRecord';
 import type {TAppLocale} from '@contracts/shared';
+import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
 import {clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {moveTabToNewWindow} from '@tests/e2e/electron/helpers/moveTabToNewWindow';
@@ -767,302 +768,269 @@ describe('Electron E2E - dialog layout stability', () => {
         DIALOG_TIMEOUT_MS * 4,
     );
 
-    it(
-        'localizes updater failure reasons after a trusted check in all nine locales',
-        async () => {
-            const {page} = sessionFixture.getSession();
-            const evidenceDirectory = mkdtempSync(join(tmpdir(), 'evb-update-reasons-'));
-            const observations: Array<{
-                locale: string;
-                reason: string;
-                text: string;
+    it('localizes updater failures after trusted checks and keeps dismissed dialogs closed during live language changes', async () => {
+        const {page} = sessionFixture.getSession();
+        const evidenceDirectory = mkdtempSync(join(tmpdir(), 'evb-update-reasons-'));
+        const observations: Array<{
+            locale: string;
+            reason: string;
+            text: string;
+        }> = [];
+        type TUpdateFaultWindow = IE2EWindow & {__emitUpdateStatusForAutomation?: (status: IAppUpdateStatus) => void};
+        const languages = {en: 'English', ru: 'Русский'} as const;
+
+        async function emitStatus(status: IAppUpdateStatus) {
+            await page.evaluate((status) => {
+                const emit = (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation;
+                if (!emit) {
+                    throw new Error('Existing updater status fixture is unavailable');
+                }
+                emit(status);
+            }, status);
+        }
+
+        async function switchLanguage(previous: keyof typeof languages, next: keyof typeof languages) {
+            await clickFoundAsUser(
+                page,
+                (label: string) =>
+                    Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-grid button[aria-haspopup="listbox"]')).find(
+                        (button) => button.textContent?.trim() === label,
+                    ),
+                languages[previous],
+                {description: 'Interface language selector'},
+            );
+            await clickFoundAsUser(
+                page,
+                (label: string) =>
+                    Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+                        (option) => option.textContent?.trim() === label,
+                    ),
+                languages[next],
+                {description: `${languages[next]} interface language`},
+            );
+            await page.waitForSelector(`button[aria-label="${LOCALE_MESSAGES[next].toolbar.settings}"]`, {visible: true});
+        }
+
+        async function requestUpdateCheck(locale: keyof typeof languages) {
+            // The unpackaged updater reports unsupported. Enable Check via the
+            // existing status fixture, then wait for the result of the real IPC.
+            await emitStatus({
+                phase: 'idle',
+                origin: 'auto',
+                version: null,
+                percent: null,
+                message: null,
+            });
+            const {settings, updates} = LOCALE_MESSAGES[locale];
+            await clickFoundAsUser(
+                page,
+                (label: string) =>
+                    Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-section button')).find(
+                        (button) => button.textContent?.trim() === label,
+                    ),
+                settings.checkForUpdates,
+                {description: 'Check for updates button'},
+            );
+            await page.waitForFunction(
+                (description: string) =>
+                    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] p')).some(
+                        (element) => element.getClientRects().length > 0 && element.innerText.trim() === description,
+                    ),
+                {timeout: DIALOG_TIMEOUT_MS},
+                updates.unsupportedDescription,
+            );
+        }
+
+        console.log(`Updater reason artifacts: ${evidenceDirectory}`);
+        try {
+            await readUpdateDialogAfterStart(page, LOCALE_MESSAGES.en.updates.unsupportedDescription);
+            await clickFoundAsUser(page, () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]'), undefined, {
+                description: 'Settings button',
+            });
+            await requestUpdateCheck('en');
+            const closedDialogs: Array<{
+                action: string;
+                reopened: boolean;
             }> = [];
-            type TUpdateFaultWindow = IE2EWindow & {__emitUpdateStatusForAutomation?: (status: unknown) => void};
-            const cases = [
-                ['check-timed-out', 'checkTimedOut', 'error'],
-                ['network-unavailable', 'networkUnavailable', 'error'],
-                ['feed-unavailable', 'feedUnavailable', 'error'],
-                ['download-failed', 'downloadFailed', 'error'],
-                ['install-preparation-failed', 'installPreparationFailed', 'error'],
-                ['runtime-unsupported', 'unsupportedDescription', 'unsupported'],
-                ['store-updates', 'storeUpdates', 'unsupported'],
-                ['signed-build-required', 'signedBuildRequired', 'unsupported'],
-            ] as const;
-            console.log(`Updater reason artifacts: ${evidenceDirectory}`);
-            try {
-                // Closing writes through to the shared owner, for both the footer
-                // action and Escape. Fixture statuses still enter the real subscription.
-                await setSavedLocale(page, 'en');
-                await page.waitForSelector('button[aria-label="Settings"]', {visible: true});
-                await page.evaluate(() =>
-                    (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation?.({
-                        phase: 'idle',
-                        origin: 'auto',
+            for (const action of ['Close', 'Escape'] as const) {
+                if (action === 'Escape') {
+                    await emitStatus({
+                        phase: 'unsupported',
+                        origin: 'manual',
                         version: null,
                         percent: null,
                         message: null,
-                    }),
-                );
-                await clickFoundAsUser(page, () => document.querySelector<HTMLButtonElement>('button[aria-label="Settings"]'), undefined, {
-                    description: 'Settings button',
+                        requestedHere: true,
+                    });
+                    await page.waitForSelector('[role="dialog"]', {visible: true});
+                }
+                if (action === 'Close') {
+                    await clickFoundAsUser(
+                        page,
+                        () =>
+                            Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+                                (button) => button.textContent?.trim() === 'Close',
+                            ),
+                        undefined,
+                        {description: 'Close update dialog'},
+                    );
+                } else {
+                    await page.keyboard.press('Escape');
+                }
+                await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
+                await (action === 'Close' ? switchLanguage('en', 'ru') : switchLanguage('ru', 'en'));
+                const reopened = await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
+                closedDialogs.push({
+                    action,
+                    reopened,
                 });
-                await clickFoundAsUser(
-                    page,
-                    (label: string) =>
-                        Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-section button')).find(
-                            (button) => button.textContent?.trim() === label,
-                        ),
-                    LOCALE_MESSAGES.en.settings.checkForUpdates,
-                    {description: 'Check for updates button'},
-                );
+                writeFileSync(join(evidenceDirectory, 'closed-dialogs.json'), JSON.stringify(closedDialogs, null, 2));
+                await page.screenshot({path: join(evidenceDirectory, `closed-${action}-after-language.png`)});
+                // Dismiss a reopened baseline modal so both independent actions
+                // can be observed; the final assertion still rejects that outcome.
+                if (reopened) {
+                    await page.keyboard.press('Escape');
+                    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
+                }
+            }
+            expect(closedDialogs).toEqual([
+                {
+                    action: 'Close',
+                    reopened: false,
+                },
+                {
+                    action: 'Escape',
+                    reopened: false,
+                },
+            ]);
+            for (const phase of ['checking', 'available', 'unsupported'] as const) {
+                await emitStatus({
+                    phase,
+                    origin: 'manual',
+                    version: '9.9.9',
+                    percent: null,
+                    message: null,
+                    requestedHere: true,
+                });
                 await page.waitForSelector('[role="dialog"]', {visible: true});
-                const closedDialogs: Array<{
-                    action: string;
-                    reopened: boolean;
-                }> = [];
-                for (const action of ['Close', 'Escape'] as const) {
-                    if (action === 'Escape') {
-                        await page.evaluate(() =>
-                            (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation?.({
-                                phase: 'unsupported',
-                                origin: 'manual',
-                                version: null,
-                                percent: null,
-                                message: null,
-                                requestedHere: true,
-                            }),
+                await page.keyboard.press('Escape');
+                await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
+                console.log(`Update dialog Escape removed the ${phase} modal`);
+            }
+
+            // useAppUpdates.test.ts exercises every reason in every shipped bundle.
+            // Here trusted checks exercise both presentation paths in one renderer.
+            const cases = [
+                ['en', 'check-timed-out', 'checkTimedOut', 'error'],
+                ['ru', 'check-timed-out', 'checkTimedOut', 'error'],
+                ['ru', 'signed-build-required', 'signedBuildRequired', 'unsupported'],
+            ] as const;
+            for (const [locale, reason, key, phase] of cases) {
+                if (locale === 'ru' && phase === 'error') {
+                    await switchLanguage('en', 'ru');
+                }
+                const messages = LOCALE_MESSAGES[locale];
+                await requestUpdateCheck(locale);
+                const raw = `Timed out while checking for updates. [${reason}]`;
+                await emitStatus({
+                    phase,
+                    reason,
+                    message: raw,
+                    origin: 'manual',
+                    version: '9.9.9',
+                    percent: null,
+                    requestedHere: true,
+                });
+                const localized = messages.updates[key];
+                const expected = phase === 'error' ? messages.updates.errorDescription.replace('{message}', localized) : localized;
+                const selector = phase === 'error' ? '.app-toast-failure-reason' : '[role="dialog"] p';
+                await page.waitForFunction(
+                    (query: string, localized: string, raw: string) =>
+                        Array.from(document.querySelectorAll<HTMLElement>(query)).some(
+                            (element) =>
+                                element.getClientRects().length > 0 &&
+                                (element.innerText.trim() === localized || element.innerText.includes(raw)),
+                        ),
+                    {timeout: DIALOG_TIMEOUT_MS},
+                    selector,
+                    expected,
+                    raw,
+                );
+                const containerSelector = phase === 'error' ? '.app-toast-failure' : '[role="dialog"]';
+                const {text, presentationText} = await page.evaluate(
+                    (query: string, containerQuery: string) => ({
+                        text:
+                            Array.from(document.querySelectorAll<HTMLElement>(query))
+                                .filter((element) => element.getClientRects().length > 0)
+                                .at(-1)
+                                ?.innerText.trim() ?? '',
+                        presentationText: Array.from(document.querySelectorAll<HTMLElement>(containerQuery))
+                            .filter((element) => element.getClientRects().length > 0)
+                            .map((element) => element.innerText.trim())
+                            .join('\n'),
+                    }),
+                    selector,
+                    containerSelector,
+                );
+                observations.push({locale, reason, text});
+                writeFileSync(join(evidenceDirectory, 'observations.json'), JSON.stringify(observations, null, 2));
+                await page.screenshot({path: join(evidenceDirectory, `${locale}-${reason}.png`)});
+                expect(text).toBe(expected);
+                expect(presentationText).not.toContain(raw);
+                if (phase === 'unsupported') {
+                    await clickFoundAsUser(
+                        page,
+                        (label: string) =>
+                            Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+                                (button) => button.textContent?.trim() === label,
+                            ),
+                        messages.settings.close,
+                        {description: 'Close update status'},
+                    );
+                } else {
+                    if (locale === 'en') {
+                        await clickToastButton(page, messages.errors.runtime.copy);
+                        await page.waitForFunction(
+                            (label: string) =>
+                                Array.from(document.querySelectorAll<HTMLButtonElement>('.app-toast-failure button')).some(
+                                    (button) => button.innerText.trim() === label,
+                                ),
+                            {timeout: DIALOG_TIMEOUT_MS},
+                            messages.errors.runtime.copied,
                         );
-                        await page.waitForSelector('[role="dialog"]', {visible: true});
-                    }
-                    if (action === 'Close') {
+                        expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(raw);
+                    } else {
                         await clickFoundAsUser(
                             page,
                             () =>
-                                Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                                    (button) => button.textContent?.trim() === 'Close',
+                                Array.from(document.querySelectorAll<HTMLButtonElement>('.app-toast-failure button[aria-label]')).find(
+                                    (button) => button.getClientRects().length > 0,
                                 ),
                             undefined,
-                            {description: 'Close update dialog'},
+                            {description: 'Dismiss update failure'},
                         );
-                    } else {
-                        await page.keyboard.press('Escape');
                     }
-                    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
-                    const previousLanguage = action === 'Close' ? 'English' : 'Русский';
-                    const nextLanguage = action === 'Close' ? 'Русский' : 'English';
-                    await clickFoundAsUser(
-                        page,
-                        (label: string) =>
-                            Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-grid button[aria-haspopup="listbox"]')).find(
-                                (button) => button.textContent?.trim() === label,
+                    await page.waitForFunction(
+                        () =>
+                            !Array.from(document.querySelectorAll<HTMLElement>('.app-toast-failure')).some(
+                                (element) => element.getClientRects().length > 0,
                             ),
-                        previousLanguage,
-                        {description: 'Interface language selector'},
+                        {timeout: DIALOG_TIMEOUT_MS},
                     );
-                    await clickFoundAsUser(
-                        page,
-                        (label: string) =>
-                            Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
-                                (option) => option.textContent?.trim() === label,
-                            ),
-                        nextLanguage,
-                        {description: `${nextLanguage} interface language`},
-                    );
-                    const settingsLabel = action === 'Close' ? LOCALE_MESSAGES.ru.toolbar.settings : LOCALE_MESSAGES.en.toolbar.settings;
-                    await page.waitForSelector(`button[aria-label="${settingsLabel}"]`, {visible: true});
-                    const reopened = await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
-                    closedDialogs.push({
-                        action,
-                        reopened,
-                    });
-                    writeFileSync(join(evidenceDirectory, 'closed-dialogs.json'), JSON.stringify(closedDialogs, null, 2));
-                    await page.screenshot({path: join(evidenceDirectory, `closed-${action}-after-language.png`)});
-                    // Dismiss a reopened baseline modal so both independent actions
-                    // can be observed; the final assertion still rejects that outcome.
-                    if (reopened) {
-                        await page.keyboard.press('Escape');
-                        await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
-                    }
                 }
-                expect(closedDialogs).toEqual([
-                    {
-                        action: 'Close',
-                        reopened: false,
-                    },
-                    {
-                        action: 'Escape',
-                        reopened: false,
-                    },
-                ]);
-                for (const phase of ['checking', 'available', 'unsupported'] as const) {
-                    await page.evaluate(
-                        (phase: string) =>
-                            (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation?.({
-                                phase,
-                                origin: 'manual',
-                                version: '9.9.9',
-                                percent: null,
-                                message: null,
-                                requestedHere: true,
-                            }),
-                        phase,
-                    );
-                    await page.waitForSelector('[role="dialog"]', {visible: true});
-                    await page.keyboard.press('Escape');
-                    await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
-                    console.log(`Update dialog Escape removed the ${phase} modal`);
-                }
-                // Saved preferences and the existing preload status hook are fixtures.
-                // Linux dev cannot run the signed standalone updater. Each check still
-                // uses trusted input and real IPC before the controlled result arrives.
-                for (const locale of ['ru', 'en', 'fr', 'de', 'es', 'it', 'pt', 'pt-BR', 'nl'] as const) {
-                    const messages = LOCALE_MESSAGES[locale];
-                    for (const [reason, key, phase] of locale === 'ru' ? cases : cases.slice(0, 1)) {
-                        // Each controlled native result starts with a fresh renderer;
-                        // an unsupported runtime cannot become supported in place.
-                        await setSavedLocale(page, locale);
-                        // Settle hydration before the fixture enables this unsupported runtime's Check button.
-                        await readUpdateDialogAfterStart(page, messages.updates.unsupportedDescription);
-                        await page.waitForSelector(`button[aria-label="${messages.toolbar.settings}"]`, {visible: true});
-                        await page.evaluate(() =>
-                            (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation?.({
-                                phase: 'idle',
-                                origin: 'auto',
-                                version: null,
-                                percent: null,
-                                message: null,
-                            }),
-                        );
-                        await clickFoundAsUser(
-                            page,
-                            (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
-                            messages.toolbar.settings,
-                            {description: 'Settings button'},
-                        );
-                        await clickFoundAsUser(
-                            page,
-                            (label: string) =>
-                                Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-section button')).find(
-                                    (button) => button.textContent?.trim() === label,
-                                ),
-                            messages.settings.checkForUpdates,
-                            {description: 'Check for updates button'},
-                        );
-                        await page.waitForFunction(
-                            (description: string) =>
-                                Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] p')).some(
-                                    (element) => element.getClientRects().length > 0 && element.innerText.trim() === description,
-                                ),
-                            {timeout: DIALOG_TIMEOUT_MS},
-                            messages.updates.unsupportedDescription,
-                        );
-                        const raw = `Timed out while checking for updates. [${reason}]`;
-                        await page.evaluate(
-                            (payload: {phase: string; reason: string; message: string}) => {
-                                const emit = (window as TUpdateFaultWindow).__emitUpdateStatusForAutomation;
-                                if (!emit) {
-                                    throw new Error('Existing updater status fixture is unavailable');
-                                }
-                                emit({
-                                    ...payload,
-                                    origin: 'manual',
-                                    version: '9.9.9',
-                                    percent: null,
-                                    requestedHere: true,
-                                });
-                            },
-                            {
-                                phase,
-                                reason,
-                                message: raw,
-                            },
-                        );
-                        const localized = messages.updates[key].replace('{version}', '9.9.9');
-                        const expected = phase === 'error' ? messages.updates.errorDescription.replace('{message}', localized) : localized;
-                        const selector = phase === 'error' ? '.app-toast-failure-reason' : '[role="dialog"] p';
-                        await page.waitForFunction(
-                            (query: string, localized: string, raw: string) =>
-                                Array.from(document.querySelectorAll<HTMLElement>(query)).some(
-                                    (element) =>
-                                        element.getClientRects().length > 0 &&
-                                        (element.innerText.trim() === localized || element.innerText.includes(raw)),
-                                ),
-                            {timeout: DIALOG_TIMEOUT_MS},
-                            selector,
-                            expected,
-                            raw,
-                        );
-                        const text = await page.evaluate(
-                            (query: string) =>
-                                Array.from(document.querySelectorAll<HTMLElement>(query))
-                                    .filter((element) => element.getClientRects().length > 0)
-                                    .at(-1)
-                                    ?.innerText.trim() ?? '',
-                            selector,
-                        );
-                        observations.push({
-                            locale,
-                            reason,
-                            text,
-                        });
-                        writeFileSync(join(evidenceDirectory, 'observations.json'), JSON.stringify(observations, null, 2));
-                        await page.screenshot({path: join(evidenceDirectory, `${locale}-${reason}.png`)});
-                        expect(text).toBe(expected);
-                        expect(text).not.toContain(raw);
-                        if (phase === 'error') {
-                            if (reason === 'check-timed-out') {
-                                await clickToastButton(page, messages.errors.runtime.copy);
-                                await page.waitForFunction(
-                                    (label: string) =>
-                                        Array.from(document.querySelectorAll<HTMLButtonElement>('.app-toast-failure button')).some(
-                                            (button) => button.innerText.trim() === label,
-                                        ),
-                                    {timeout: DIALOG_TIMEOUT_MS},
-                                    messages.errors.runtime.copied,
-                                );
-                                expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(raw);
-                            } else {
-                                await clickFoundAsUser(
-                                    page,
-                                    () =>
-                                        Array.from(
-                                            document.querySelectorAll<HTMLButtonElement>('.app-toast-failure button[aria-label]'),
-                                        ).find((button) => button.getClientRects().length > 0),
-                                    undefined,
-                                    {description: 'Dismiss update failure'},
-                                );
-                            }
-                            await page.waitForFunction(
-                                () =>
-                                    !Array.from(document.querySelectorAll<HTMLElement>('.app-toast-failure')).some(
-                                        (element) => element.getClientRects().length > 0,
-                                    ),
-                                {timeout: DIALOG_TIMEOUT_MS},
-                            );
-                        } else {
-                            await clickFoundAsUser(
-                                page,
-                                (label: string) =>
-                                    Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
-                                        (button) => button.textContent?.trim() === label,
-                                    ),
-                                messages.settings.close,
-                                {description: 'Close update status'},
-                            );
-                        }
-                        await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
-                    }
-                }
-            } catch (error) {
-                await page.screenshot({path: join(evidenceDirectory, 'failure.png')});
-                writeFileSync(join(evidenceDirectory, 'failure.html'), await page.content());
-                throw error;
-            } finally {
-                await setSavedLocale(page, 'en');
+                await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: DIALOG_TIMEOUT_MS});
             }
-        },
-        DIALOG_TIMEOUT_MS * 6,
-    );
+        } catch (error) {
+            await page.screenshot({path: join(evidenceDirectory, 'failure.png')}).catch(() => undefined);
+            const html = await page.content().catch(() => null);
+            if (html !== null) {
+                try {
+                    writeFileSync(join(evidenceDirectory, 'failure.html'), html);
+                } catch {}
+            }
+            throw error;
+        }
+    });
 
     it(
         'labels a failure toast in the saved interface language',

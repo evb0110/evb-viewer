@@ -28,6 +28,7 @@ import {
     waitForPixels,
     pixels,
     cleanedPixels,
+    cleanedPreviewBytes,
     assertBrowserScope,
     select,
     drag,
@@ -46,27 +47,29 @@ async function createFixture(pageScale = 1) {
         const width = 1800 * pageScale;
         const height = 1200 * pageScale;
         const data = new Uint8Array(width * height * 3);
+        const paperRow = new Uint8Array(width * 3);
+        const inkRow = new Uint8Array(width * 3);
+        const markerRow = new Uint8Array(width * 3);
         // Distinct scans, with two text columns and a colored page marker.
         // Integer raster coordinates keep the fixture independent of fonts.
-        for (let y = 0; y < height; y += 1) {
-            for (let x = 0; x < width; x += 1) {
-                const sourceX = x / pageScale;
-                const sourceY = y / pageScale;
-                const columnX = sourceX % 900;
-                const ink =
-                    sourceY > 150 &&
-                    sourceY < 1000 &&
-                    sourceY % 54 < 12 &&
-                    columnX > 100 &&
-                    columnX < 760 - pageIndex * 70 &&
-                    columnX % 43 < 28;
-                const marker = sourceY > 50 && sourceY < 120 && sourceX > 100 + pageIndex * 100 && sourceX < 340 + pageIndex * 100;
-                const paper = 230 + Math.floor((20 * x) / width);
-                const offset = (y * width + x) * 3;
-                for (let channel = 0; channel < 3; channel += 1) {
-                    data[offset + channel] = ink ? 28 + pageIndex * 12 : marker ? (channel === pageIndex ? 180 : 40) : paper;
-                }
+        for (let x = 0; x < width; x += 1) {
+            const sourceX = x / pageScale;
+            const columnX = sourceX % 900;
+            const ink = columnX > 100 && columnX < 760 - pageIndex * 70 && columnX % 43 < 28;
+            const marker = sourceX > 100 + pageIndex * 100 && sourceX < 340 + pageIndex * 100;
+            const paper = 230 + Math.floor((20 * x) / width);
+            for (let channel = 0; channel < 3; channel += 1) {
+                const offset = x * 3 + channel;
+                paperRow[offset] = paper;
+                inkRow[offset] = ink ? 28 + pageIndex * 12 : paper;
+                markerRow[offset] = marker ? (channel === pageIndex ? 180 : 40) : paper;
             }
+        }
+        for (let y = 0; y < height; y += 1) {
+            const sourceY = y / pageScale;
+            const ink = sourceY > 150 && sourceY < 1000 && sourceY % 54 < 12;
+            const marker = sourceY > 50 && sourceY < 120;
+            data.set(ink ? inkRow : marker ? markerRow : paperRow, y * width * 3);
         }
         const image = await pdf.embedPng(
             encode({
@@ -111,6 +114,14 @@ async function createFixture(pageScale = 1) {
 // Reuse the full-size fixture across the pixel and geometry checks.
 let fixtureOnce: ReturnType<typeof createFixture> | undefined;
 const fixture = () => (fixtureOnce ??= createFixture());
+
+const conversionSourcePath = resolve('tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf');
+let conversionSourceOnce: Promise<{bytes: Buffer; inspection: Awaited<ReturnType<typeof inspectConversionPdf>>}> | undefined;
+const conversionSource = () =>
+    (conversionSourceOnce ??= readFile(conversionSourcePath).then(async (bytes) => ({
+        bytes,
+        inspection: await inspectConversionPdf(bytes),
+    })));
 
 const documentRef = (page: Page) =>
     page.evaluate(
@@ -159,11 +170,9 @@ describe('browser Scan Cleanup workspace', () => {
                     page = await context.newPage();
                     problems = collectConsoleProblems(page);
                     await installProbe(page);
-                    const sourcePath = resolve('tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf');
-                    sourceBytes = await readFile(sourcePath);
-                    source = await inspectConversionPdf(sourceBytes);
+                    ({bytes: sourceBytes, inspection: source} = await conversionSource());
                     expect(source.pages).toHaveLength(4);
-                    await openWorkspace(page, sourcePath);
+                    await openWorkspace(page, conversionSourcePath);
                     // Set geometry before waiting for detection, rather than waiting
                     // for default geometry and immediately invalidating its analysis.
                     await prepareConversionSource(page);
@@ -376,7 +385,8 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.locator('[data-settings-tab="document"]').click();
                 const documentGrayscale = await page.locator('[data-document-output]').innerText();
                 await page.locator('[data-settings-tab="pages"]').click();
-                const previewSha256 = await cleanedPixels(page);
+                const previews = await cleanedPreviewBytes(page);
+                const previewSha256 = JSON.stringify(previews.map(sha256));
                 observations.push({
                     stage,
                     pageNumber,
@@ -385,12 +395,11 @@ describe('browser Scan Cleanup workspace', () => {
                     previewSha256,
                 });
                 await page.screenshot({path: join(evidenceRoot, `${stage}-page-${String(pageNumber)}.png`)});
-                for (const [index, image] of (await page.locator(cleanedImage).all()).entries()) {
-                    await writeFile(
-                        join(evidenceRoot, `${stage}-page-${String(pageNumber)}-preview-${String(index)}.png`),
-                        Buffer.from(await pixels(image), 'base64'),
-                    );
-                }
+                await Promise.all(
+                    previews.map((bytes, index) =>
+                        writeFile(join(evidenceRoot, `${stage}-page-${String(pageNumber)}-preview-${String(index)}.png`), bytes),
+                    ),
+                );
                 expect(outputMode, `${stage}: Page ${String(pageNumber)} output mode`).toBe(expectedMode);
                 expect(documentGrayscale, `${stage}: document output remains Grayscale`).toBe('Grayscale');
                 return previewSha256;
@@ -733,8 +742,8 @@ describe('browser Scan Cleanup workspace', () => {
                         exact: true,
                     })
                     .click();
+                await expect.poll(() => page.locator(previewImage).first().getAttribute('alt')).toBe('Original scan preview for page 1');
                 await page.locator(previewImage).first().waitFor({state: 'visible'});
-                expect(await page.locator(previewImage).first().getAttribute('alt')).toBe('Original scan preview for page 1');
                 await page.screenshot({path: join(evidenceRoot, 'original.png')});
                 await page
                     .getByRole('radio', {
@@ -1111,12 +1120,10 @@ describe('browser Scan Cleanup workspace', () => {
     it(
         'cleans the same pages on the threaded engine when isolated and on the single-threaded engine otherwise',
         async (testContext) => {
-            const sourcePath = resolve('tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf');
-            const sourceBytes = await readFile(sourcePath);
-            const source = await inspectConversionPdf(sourceBytes);
+            const {bytes: sourceBytes, inspection: source} = await conversionSource();
             const gray = conversionModes.find((mode) => mode.name === 'Gray')!;
-            const runs: Array<{engineSha256: string | undefined; images: string[][]}> = [];
-            for (const isolated of [true, false]) {
+            const threadedPagesRetired = Promise.withResolvers<void>();
+            const run = async (isolated: boolean) => {
                 const context = await lifecycle.browser.newContext({
                     viewport: {
                         width: 1440,
@@ -1195,7 +1202,7 @@ describe('browser Scan Cleanup workspace', () => {
                             return Reflect.apply(add, this, [type, filtered, options]);
                         };
                     });
-                    await openWorkspace(page, sourcePath);
+                    await openWorkspace(page, conversionSourcePath);
                     expect(await page.evaluate(() => crossOriginIsolated)).toBe(isolated);
                     if (isolated) {
                         // The performance profile keeps a small device on today's engine.
@@ -1228,10 +1235,6 @@ describe('browser Scan Cleanup workspace', () => {
                     const savedBytes = await readDownloadBytes(await downloading);
                     const output = await inspectConversionPdf(savedBytes);
                     const stamp = assertConversionPdf(source, output, sourceBytes, gray);
-                    runs.push({
-                        engineSha256: stamp.buildIds.nativeBinarySha256s.scanCleanup,
-                        images: output.pages.map((outputPage) => outputPage.images.map((image) => image.streamSha256)),
-                    });
                     expect(
                         [...engineWorkers].some((url) => url.includes('nativeWasmThread.worker')),
                         'engine threads ran',
@@ -1261,6 +1264,7 @@ describe('browser Scan Cleanup workspace', () => {
                                 timeout: 15_000,
                             })
                             .toBe(true);
+                        threadedPagesRetired.resolve();
                         await expect
                             .poll(() => ({...live}), {timeout: 45_000})
                             .toEqual({
@@ -1272,10 +1276,29 @@ describe('browser Scan Cleanup workspace', () => {
                     // refuses its connection to the loopback dev server's HMR socket.
                     const viteSocket = /WebSocket connection to 'ws:|\[vite\] failed to connect|Failed to send error to Vite server/u;
                     expect(isolated ? problems : problems.filter((problem) => !viteSocket.test(problem))).toEqual([]);
+                    return {
+                        engineSha256: stamp.buildIds.nativeBinarySha256s.scanCleanup,
+                        images: output.pages.map((outputPage) => outputPage.images.map((image) => image.streamSha256)),
+                    };
                 } finally {
                     await context.close();
                 }
-            }
+            };
+            // Separate contexts let the single-threaded conversion finish while
+            // the threaded case waits for its remaining idle workers to exit.
+            const outcomes = await Promise.allSettled([
+                run(true).catch((error: unknown) => {
+                    threadedPagesRetired.reject(error);
+                    throw error;
+                }),
+                threadedPagesRetired.promise.then(() => run(false)),
+            ]);
+            const runs = outcomes.map((outcome) => {
+                if (outcome.status === 'rejected') {
+                    throw outcome.reason;
+                }
+                return outcome.value;
+            });
             const moduleSha256 = async (name: string) => sha256(await readFile(resolve('public/wasm', name)));
             expect(runs.map((run) => run.engineSha256)).toEqual([
                 await moduleSha256('evb-scan-cleanup-threads.wasm'),
