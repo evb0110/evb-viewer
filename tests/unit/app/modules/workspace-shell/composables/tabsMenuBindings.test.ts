@@ -57,6 +57,8 @@ const MENU_COMMANDS = [
     ['documentMenu', 'onMenuUndo', 'handleUndo'],
     ['documentMenu', 'onMenuZoomIn', 'handleZoomIn'],
     ['documentMenu', 'onMenuViewModeFacing', 'handleViewModeFacing'],
+    ['documentMenu', 'onMenuNavigateBack', 'handleNavigateBack'],
+    ['documentMenu', 'onMenuNavigateForward', 'handleNavigateForward'],
     ['documentMenu', 'onMenuRotateCw', 'handleRotateCw'],
     ['djvu', 'onMenuConvertToPdf', 'handleConvertToPdf'],
 ] as const;

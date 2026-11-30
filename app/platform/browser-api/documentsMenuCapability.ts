@@ -62,6 +62,8 @@ export const browserDocumentsMenuCapability = {
     onMenuViewModeFacingFirstSingle: subscribeBrowserMenuEvent('onMenuViewModeFacingFirstSingle'),
     onMenuViewRotationCw: subscribeBrowserMenuEvent('onMenuViewRotationCw'),
     onMenuViewRotationCcw: subscribeBrowserMenuEvent('onMenuViewRotationCcw'),
+    onMenuNavigateBack: subscribeBrowserMenuEvent('onMenuNavigateBack'),
+    onMenuNavigateForward: subscribeBrowserMenuEvent('onMenuNavigateForward'),
     onMenuToggleAssistant: subscribeBrowserMenuEvent('onMenuToggleAssistant'),
     onMenuFind: subscribeBrowserMenuEvent('onMenuFind'),
     onMenuUndo: subscribeBrowserMenuEvent('onMenuUndo'),

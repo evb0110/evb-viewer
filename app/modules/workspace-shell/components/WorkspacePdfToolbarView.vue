@@ -7,6 +7,8 @@
         :can-toggle-continuous-scroll="snapshot.viewerCapabilities.continuousScroll"
         :can-undo="snapshot.canUndo"
         :can-redo="snapshot.canRedo"
+        :can-navigate-back="snapshot.canNavigateBack === true"
+        :can-navigate-forward="snapshot.canNavigateForward === true"
         :can-export-docx="snapshot.canExportDocx"
         :is-saving="snapshot.isSaving"
         :is-saving-as="snapshot.isSavingAs"
@@ -39,6 +41,8 @@
         @export-docx="handleExportDocx"
         @undo="handleUndo"
         @redo="handleRedo"
+        @navigate-back="handleNavigateBack"
+        @navigate-forward="handleNavigateForward"
         @toggle-sidebar="handleToggleSidebar"
         @fit-width="handleFitWidth"
         @fit-height="handleFitHeight"
@@ -230,6 +234,8 @@ const emit = defineEmits<{
     'ocr-cancel-docx-export': [];
     undo: [];
     redo: [];
+    'navigate-back': [];
+    'navigate-forward': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
@@ -348,6 +354,14 @@ function handleUndo() {
 
 function handleRedo() {
     emit('redo');
+}
+
+function handleNavigateBack() {
+    emit('navigate-back');
+}
+
+function handleNavigateForward() {
+    emit('navigate-forward');
 }
 
 function handleToggleSidebar() {

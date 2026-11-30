@@ -183,6 +183,8 @@ describe('createDefaultWorkspaceToolbarSnapshot', () => {
             canOptimizePdf: false,
             canUndo: false,
             canRedo: false,
+            canNavigateBack: false,
+            canNavigateForward: false,
             canExportDocx: false,
             isSaving: false,
             isSavingAs: false,

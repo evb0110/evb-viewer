@@ -46,6 +46,8 @@
                     @ocr-cancel-docx-export="cancelDocxExportDirect"
                     @undo="runToolbarAction(history.handleUndo)"
                     @redo="runToolbarAction(history.handleRedo)"
+                    @navigate-back="runToolbarAction(workspaceExpose.handleNavigateBack)"
+                    @navigate-forward="runToolbarAction(workspaceExpose.handleNavigateForward)"
                     @toggle-sidebar="runToolbarAction(workspaceExpose.handleToggleSidebar)"
                     @fit-width="runToolbarAction(workspaceExpose.handleFitWidth)"
                     @fit-height="runToolbarAction(workspaceExpose.handleFitHeight)"
@@ -89,6 +91,7 @@
                     ref="viewerHost"
                     class="workspace-viewer-host"
                     :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
+                    @mousedown.capture="handleViewerMouseSideButton"
                 >
                     <WorkspaceDocumentAlerts
                         :visible="surfaceMode === 'reader'"
@@ -174,6 +177,7 @@ import WorkspaceScanCleanupSurface from '@app/modules/workspace-shell/components
 import WorkspaceToolbarHost from '@app/modules/workspace-shell/components/layout/WorkspaceToolbarHost.vue';
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
 import {runDetached} from '@app/utils/asyncGuard';
+import {isBrowserPlatformActive} from '@app/utils/platform';
 import {useDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
 import {createDocumentViewContext, documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -243,6 +247,7 @@ const {
     search,
     statusBar,
     navigation,
+    navigationHistory,
     handleCaptureRegion,
     fileOps,
     print,
@@ -352,6 +357,21 @@ function handleZoomUpdate(scale: number) {
 function handleViewModeUpdate(nextViewMode: TPdfViewMode) {
     observeReaderCommand();
     viewMode.value = nextViewMode;
+}
+function handleViewerMouseSideButton(event: MouseEvent) {
+    if (isBrowserPlatformActive() || (event.button !== 3 && event.button !== 4)) {
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (documentContext.isMoving.value || !presentation.toolbarHasPdf.value || presentation.toolbarDocumentBusyForDisplay.value) {
+        return;
+    }
+    if (event.button === 3) {
+        navigationHistory.goBack();
+    } else {
+        navigationHistory.goForward();
+    }
 }
 const viewerCapabilities = computed(() => documentContext.viewerCapabilities.value ?? createDefaultWorkspaceViewerCapabilities());
 const {runAgentAction, readAgentResource} = useDocumentWorkspaceAgent(documentContext, context, presentation.waitForDocumentOpenSettled);

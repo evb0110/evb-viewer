@@ -17,6 +17,7 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
 import {useWorkspaceViewState} from '@app/modules/workspace-shell/composables/useWorkspaceViewState';
+import {useViewNavigationHistory} from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceOpenRequest,
@@ -284,6 +285,18 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     });
 
     const viewerCapabilities = document.viewerCapabilities;
+    const effectiveViewMode = computed(() => resolveWorkspaceViewerViewMode(viewerCapabilities.value, view.viewMode.value));
+    const navigationHistory = useViewNavigationHistory({
+        state: documentView.navigationHistory,
+        documentSessionKey: computed(() => controller.snapshot.value.identity.documentSessionKey),
+        isShown: deps.isShown,
+        openSurface,
+        currentPage,
+        navigationPage,
+        totalPages,
+        viewMode: effectiveViewMode,
+        documentViewerRef,
+    });
     const viewerDefaults = useWorkspaceViewerDefaults({
         appSettings,
         annotationSettings: annotations.annotationSettings,
@@ -356,7 +369,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         handleFitMode: navigation.handleFitMode,
         navigationPage,
         totalPages,
-        viewMode: computed(() => resolveWorkspaceViewerViewMode(viewerCapabilities.value, view.viewMode.value)),
+        viewMode: effectiveViewMode,
         handleGoToPage: navigation.handleGoToPage,
         handleSave: () => {
             void runDetached(save.handleSave, {
@@ -576,6 +589,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         search,
         sourceSearch,
         navigation,
+        navigationHistory,
         pageContextMenu,
         pageOps,
         print: viewPrint,

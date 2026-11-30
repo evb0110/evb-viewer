@@ -13,6 +13,8 @@ export const READER_COMMANDS = [
     'fit-height',
     'fit-width',
     'fullscreen',
+    'navigate-back',
+    'navigate-forward',
     'ocr',
     'open-file',
     'optimize-pdf-for-interaction',
@@ -108,6 +110,18 @@ export const READER_COMMAND_DESCRIPTORS = Object.freeze({
         category: 'shell',
         labelKey: 'toolbar.fullscreen',
         icon: 'ph:corners-out',
+    },
+    'navigate-back': {
+        id: 'navigate-back',
+        category: 'navigation',
+        labelKey: 'toolbar.navigateBack',
+        icon: 'ph:arrow-left',
+    },
+    'navigate-forward': {
+        id: 'navigate-forward',
+        category: 'navigation',
+        labelKey: 'toolbar.navigateForward',
+        icon: 'ph:arrow-right',
     },
     ocr: {
         id: 'ocr',

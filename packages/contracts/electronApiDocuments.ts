@@ -492,6 +492,8 @@ export interface IDocumentsMenuCapability {
     onMenuViewModeFacingFirstSingle: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuViewRotationCw: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuViewRotationCcw: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuNavigateBack: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuNavigateForward: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuToggleAssistant: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuFind: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuUndo: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;

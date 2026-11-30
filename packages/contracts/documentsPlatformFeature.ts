@@ -754,6 +754,8 @@ export const DOCUMENT_MENU_PLATFORM_FEATURE = definePlatformFeature({
         onMenuViewModeFacingFirstSingle: defineEvent('onMenuViewModeFacingFirstSingle', 'menu:viewModeFacingFirstSingle', noPayload),
         onMenuViewRotationCw: defineEvent('onMenuViewRotationCw', 'menu:viewRotationCw', noPayload),
         onMenuViewRotationCcw: defineEvent('onMenuViewRotationCcw', 'menu:viewRotationCcw', noPayload),
+        onMenuNavigateBack: defineEvent('onMenuNavigateBack', 'menu:navigateBack', noPayload),
+        onMenuNavigateForward: defineEvent('onMenuNavigateForward', 'menu:navigateForward', noPayload),
         onMenuToggleAssistant: defineEvent('onMenuToggleAssistant', 'menu:toggleAssistant', noPayload),
         onMenuFind: defineEvent('onMenuFind', 'menu:find', noPayload),
         onMenuUndo: defineEvent('onMenuUndo', 'menu:undo', noPayload),

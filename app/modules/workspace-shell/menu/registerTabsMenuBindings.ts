@@ -42,6 +42,8 @@ const WORKSPACE_MENU_COMMANDS: ReadonlyArray<readonly [string, keyof IWorkspaceE
     ['onMenuViewModeFacingFirstSingle', 'handleViewModeFacingFirstSingle', 'view-mode-facing-first-single'],
     ['onMenuViewRotationCw', 'handleViewRotationCw', 'view-rotation-cw'],
     ['onMenuViewRotationCcw', 'handleViewRotationCcw', 'view-rotation-ccw'],
+    ['onMenuNavigateBack', 'handleNavigateBack', 'navigate-back'],
+    ['onMenuNavigateForward', 'handleNavigateForward', 'navigate-forward'],
     ['onMenuDeletePages', 'handleDeletePages', 'delete-pages'],
     ['onMenuExtractPages', 'handleExtractPages', 'extract-pages'],
     ['onMenuRotateCw', 'handleRotateCw', 'rotate-cw'],

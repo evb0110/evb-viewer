@@ -96,6 +96,8 @@ type TToolbarOverflowMenuCommand =
     | 'print'
     | 'undo'
     | 'redo'
+    | 'navigate-back'
+    | 'navigate-forward'
     | 'open-ocr'
     | 'open-scan-cleanup'
     | 'export-docx'
@@ -135,6 +137,7 @@ interface IToolbarOverflowMenuCommandItem {
 interface IProps {
     open: boolean;
     collapseTier: number;
+    navigationHistoryCollapsed?: boolean;
     hasPdf: boolean;
     canToggleSidebar?: boolean;
     scanCleanupDisabled?: boolean;
@@ -169,6 +172,8 @@ interface IProps {
     canSaveAs?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
+    canNavigateBack?: boolean;
+    canNavigateForward?: boolean;
     canPrintCurrentPage?: boolean;
     canConvertToPdf?: boolean;
     canToggleContinuousScroll?: boolean;
@@ -189,6 +194,8 @@ const {
     canSaveAs = false,
     canUndo = false,
     canRedo = false,
+    canNavigateBack = false,
+    canNavigateForward = false,
     canPrintCurrentPage,
     canToggleSidebar,
     canToggleContinuousScroll = true,
@@ -204,6 +211,7 @@ const {
     assistantOpen = false,
     assistantLabel = '',
     collapseTier,
+    navigationHistoryCollapsed = false,
     continuousScroll,
     documentBusy,
     dragMode,
@@ -237,6 +245,8 @@ const emit = defineEmits<{
     print: [];
     undo: [];
     redo: [];
+    'navigate-back': [];
+    'navigate-forward': [];
     'open-ocr': [];
     'open-scan-cleanup': [];
     'export-docx': [];
@@ -265,6 +275,8 @@ const emitMenuCommand = {
     print: () => emit('print'),
     undo: () => emit('undo'),
     redo: () => emit('redo'),
+    'navigate-back': () => emit('navigate-back'),
+    'navigate-forward': () => emit('navigate-forward'),
     'open-ocr': () => emit('open-ocr'),
     'open-scan-cleanup': () => emit('open-scan-cleanup'),
     'export-docx': () => emit('export-docx'),
@@ -350,6 +362,8 @@ const hasToolItems = computed(
 
 const hasViewItems = computed(
     () =>
+        shouldShowNavigationHistoryCommand('navigate-back') ||
+        shouldShowNavigationHistoryCommand('navigate-forward') ||
         shouldShowMenuCommand('toggle-sidebar', 5) ||
         shouldShowMenuCommand('view-mode', 2) ||
         shouldShowMenuCommand('fit-width', 2) ||
@@ -532,6 +546,22 @@ function buildViewItems() {
 
     if (!hasViewItems.value) {
         return items;
+    }
+
+    if (shouldShowNavigationHistoryCommand('navigate-back')) {
+        items.push(
+            createReaderCommandItem('navigate-back', 'navigate-back', t('toolbar.navigateBack'), {
+                disabled: !hasInteractiveDocument.value || !canNavigateBack,
+            }),
+        );
+    }
+
+    if (shouldShowNavigationHistoryCommand('navigate-forward')) {
+        items.push(
+            createReaderCommandItem('navigate-forward', 'navigate-forward', t('toolbar.navigateForward'), {
+                disabled: !hasInteractiveDocument.value || !canNavigateForward,
+            }),
+        );
     }
 
     if (shouldShowMenuCommand('toggle-sidebar', 5)) {
@@ -742,6 +772,18 @@ function shouldShowMenuCommand(command: TReaderCommandId, requiredCollapseTier =
     }
 
     return collapseTier >= requiredCollapseTier;
+}
+
+function shouldShowNavigationHistoryCommand(command: 'navigate-back' | 'navigate-forward') {
+    if (!isReaderCommandInMenu(surface, command)) {
+        return false;
+    }
+
+    if (!isReaderCommandInline(surface, command)) {
+        return true;
+    }
+
+    return navigationHistoryCollapsed || collapseTier >= 1;
 }
 
 function shouldShowRelocatedCommand(command: TReaderCommandId) {

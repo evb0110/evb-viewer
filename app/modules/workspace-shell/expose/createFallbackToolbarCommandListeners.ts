@@ -11,6 +11,8 @@ const TOOLBAR_COMMANDS = {
     'print-current-page': 'handlePrintCurrentPage',
     undo: 'handleUndo',
     redo: 'handleRedo',
+    'navigate-back': 'handleNavigateBack',
+    'navigate-forward': 'handleNavigateForward',
     'export-docx': 'handleExportDocx',
     'fit-width': 'handleFitWidth',
     'fit-height': 'handleFitHeight',
