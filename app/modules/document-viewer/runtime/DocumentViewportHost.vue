@@ -110,8 +110,8 @@ function handleWheel(event: WheelEvent) {
  * Zooming re-renders the page under the fingers, and touch events stay with
  * the element each finger first touched: once that element is replaced they
  * reach neither the viewport nor the window, only the element itself. The
- * pinch therefore listens on the fingers' own targets while it lasts, so
- * ordinary scrolling keeps passive listeners.
+ * pinch therefore listens on the fingers' own targets while it lasts. Only
+ * touchstart blocks the browser, so ordinary scrolling keeps passive moves.
  */
 interface ITouchPinch {
     span: number;
@@ -121,6 +121,15 @@ interface ITouchPinch {
 
 let pinch: ITouchPinch | null = null;
 let stopFollowingPinch: (() => void) | null = null;
+
+/*
+ * A browser the page cannot refuse (Android's "Force enable zoom") may still
+ * magnify the page itself, and only its own pinch brings that back. While the
+ * page is magnified at all, however slightly, the pinch is the browser's.
+ */
+function isPageMagnified() {
+    return (window.visualViewport?.scale ?? 1) !== 1;
+}
 
 function readTouchPinch(event: TouchEvent): ITouchPinch | null {
     const first = event.touches.item(0);
@@ -144,7 +153,7 @@ function endTouchPinch() {
 function moveTouchPinch(event: TouchEvent) {
     const viewport = viewportElement.value;
     const next = readTouchPinch(event);
-    if (!viewport || !next || !pinch) {
+    if (!viewport || !next || !pinch || isPageMagnified()) {
         endTouchPinch();
         return;
     }
@@ -172,15 +181,22 @@ function moveTouchPinch(event: TouchEvent) {
             deltaX: 0,
             deltaY: deltaPx,
             timeStamp: event.timeStamp,
-            preventDefault: () => event.preventDefault(),
+            // The move was already canceled above wherever the browser allows it.
+            preventDefault: () => {},
         },
     });
 }
 
 function startTouchPinch(event: TouchEvent) {
     const start = readTouchPinch(event);
-    if (!start) {
+    if (!start || isPageMagnified()) {
         return;
+    }
+    // Once the first finger has drifted into a scroll the browser no longer
+    // lets a move be canceled, but it still lets the second finger's
+    // touchstart be: canceling it is what stops the browser's own pinch.
+    if (event.cancelable) {
+        event.preventDefault();
     }
     endTouchPinch();
     pinch = start;
@@ -196,7 +212,7 @@ function startTouchPinch(event: TouchEvent) {
     stopFollowingPinch = () => stops.forEach((stop) => stop());
 }
 
-useEventListener(viewportElement, 'touchstart', startTouchPinch, {passive: true});
+useEventListener(viewportElement, 'touchstart', startTouchPinch, {passive: false});
 onBeforeUnmount(endTouchPinch);
 </script>
 

@@ -128,6 +128,7 @@
 
 <script setup lang="ts">
 import type {ComponentPublicInstance} from 'vue';
+import {useEventListener} from '@vueuse/core';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {
@@ -214,6 +215,8 @@ interface IPdfTextBoxAnnotationExpose {
 const textBoxRefs = shallowReactive(new Map<AnnotationId, IPdfTextBoxAnnotationExpose>());
 let suppressNextClick = false;
 let capturedPointerId: number | null = null;
+// The text the current selection drag selected, which canceling it takes back.
+let hasGestureSelectedText = false;
 let capturedClickAnnotationId: AnnotationId | null = null;
 let unregisterPageInteraction: (() => void) | null = null;
 
@@ -260,6 +263,24 @@ const pointerGesture = useAnnotationPointerGesture({
 const isCreating = computed(() => pointerGesture.isActive.value && pointerGesture.mode.value === 'create');
 const draggedAnnotationId = computed(() => pointerGesture.entity?.identity.id ?? null);
 watch(viewRotation, cancelPointerGesture);
+
+function isSecondTouch(event: PointerEvent) {
+    return event.pointerType === 'touch' && !event.isPrimary;
+}
+
+// A second finger makes the touch a pinch, which belongs to the document
+// wherever that finger lands, so the edit the first finger began is dropped.
+useEventListener(
+    window,
+    'pointerdown',
+    (event: PointerEvent) => {
+        if (isSecondTouch(event) && (pointerGesture.isActive.value || pointerGesture.isTextSelecting.value)) {
+            cancelPointerGesture();
+        }
+    },
+    {capture: true},
+);
+
 const creationTools = useAnnotationCreationTools({surface});
 const keyboardCommands = useAnnotationKeyboardCommands({
     surface,
@@ -542,17 +563,19 @@ function selectTextFromPointer(
         clientY: number;
     },
     event: PointerEvent,
-) {
+): boolean {
     const doc = layerRef.value?.ownerDocument;
     const selection = doc?.getSelection();
     if (!doc || !selection) {
-        return;
+        return false;
     }
     const anchor = caretPositionAtPoint(doc, start.clientX, start.clientY);
     const focus = caretPositionAtPoint(doc, event.clientX, event.clientY);
-    if (anchor && focus) {
-        selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    if (!anchor || !focus) {
+        return false;
     }
+    selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    return true;
 }
 
 function focusLayer() {
@@ -733,7 +756,7 @@ function commitActiveTextBoxDraftForSave() {
 
 function handleEntityPointerDown(entity: ITextBoxEntity | INoteEntity, event: PointerEvent, allowEditing = false) {
     clearClickSuppression();
-    if (event.button !== 0 || (editingId.value === entity.identity.id && !allowEditing)) {
+    if (event.button !== 0 || isSecondTouch(event) || (editingId.value === entity.identity.id && !allowEditing)) {
         return;
     }
     if (!allowEditing && createsOverEntity(surface.activeTool.value, entity)) {
@@ -791,7 +814,7 @@ function handleSelectionMoveStart(event: PointerEvent) {
 
 function handleResizeStart(handle: TAnnotationResizeHandle, event: PointerEvent) {
     clearClickSuppression();
-    if (event.button !== 0) {
+    if (event.button !== 0 || isSecondTouch(event)) {
         return;
     }
     const entity = selectedEntity.value;
@@ -825,7 +848,7 @@ function createsOverEntity(tool: TAnnotationTool, entity: AnnotationEntity | und
 
 function handleSurfacePointerDown(event: PointerEvent) {
     clearClickSuppression();
-    if (event.button !== 0 || (event.pointerType === 'touch' && !event.isPrimary)) {
+    if (event.button !== 0 || isSecondTouch(event)) {
         return;
     }
     const wasEditingText = editingId.value !== null;
@@ -889,7 +912,9 @@ function handlePointerMove(event: PointerEvent) {
     const textSelection = pointerGesture.updateTextSelection(event);
     if (textSelection) {
         if (textSelection.hasMoved) {
-            selectTextFromPointer(textSelection.start, event);
+            if (selectTextFromPointer(textSelection.start, event)) {
+                hasGestureSelectedText = true;
+            }
             event.preventDefault();
         }
         return;
@@ -927,6 +952,7 @@ async function handlePointerUp(event: PointerEvent) {
         if (textSelection.hasMoved) {
             selectTextFromPointer(textSelection.start, event);
         }
+        hasGestureSelectedText = false;
         releasePointer(event);
         return;
     }
@@ -1065,6 +1091,7 @@ function handleLostPointerCapture(event: PointerEvent) {
 
 function handlePointerCancel(event: PointerEvent) {
     if (pointerGesture.finishTextSelection(event)) {
+        hasGestureSelectedText = false;
         releasePointer(event);
         return;
     }
@@ -1079,6 +1106,10 @@ function cancelPointerGesture() {
         layerRef.value.releasePointerCapture(capturedPointerId);
     }
     capturedPointerId = null;
+    if (hasGestureSelectedText) {
+        layerRef.value?.ownerDocument.getSelection()?.removeAllRanges();
+        hasGestureSelectedText = false;
+    }
     pointerGesture.cancel();
     surface.endPointerInteraction(pageIndex);
     creatingTool.value = null;
