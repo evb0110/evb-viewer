@@ -84,7 +84,8 @@ records the durability decision.
 `app/modules/workspace-shell/documentContext.ts` owns annotations, metadata,
 history, Save, page operations, print and export once per document, outside a
 view's mount. Linked views attach ports and keep their own page, selection,
-tool and zoom. An action that needs view state takes it from its initiating view.
+tool, zoom and Back/Forward history (`useViewNavigationHistory.ts`, held on the
+view record). An action that needs view state takes it from its initiating view.
 
 ## Viewer resources
 

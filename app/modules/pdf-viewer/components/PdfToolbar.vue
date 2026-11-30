@@ -119,6 +119,7 @@
                     <ToolbarButton
                         :icon="getReaderCommandToolbarIcon('navigate-back')"
                         :tooltip="t('toolbar.navigateBack')"
+                        :shortcut="shortcutLabels.navigateBack"
                         :disabled="isNavigateBackCommandDisabled"
                         grouped
                         variant="segmented"
@@ -132,6 +133,7 @@
                     <ToolbarButton
                         :icon="getReaderCommandToolbarIcon('navigate-forward')"
                         :tooltip="t('toolbar.navigateForward')"
+                        :shortcut="shortcutLabels.navigateForward"
                         :disabled="isNavigateForwardCommandDisabled"
                         grouped
                         variant="segmented"

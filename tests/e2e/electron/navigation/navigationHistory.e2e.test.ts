@@ -7,6 +7,7 @@ import {
     clickVisibleToolbarButton,
     openDocumentSidebarTab,
     openPdfInApp,
+    saveViaVisibleToolbar,
     waitForPdfLoaded,
     waitForToolbarCurrentPage,
 } from '@tests/e2e/electron/helpers/viewerCore';
@@ -145,6 +146,31 @@ describe('Electron E2E - navigation history', () => {
         );
         await waitForToolbarCurrentPage(page, 4);
 
+        // Hovering Back on desktop reveals its platform shortcut in the tooltip.
+        const backCenter = await page.evaluate(() => {
+            const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Back"]'));
+            const visible = buttons.find((button) => {
+                const rect = button.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0 && getComputedStyle(button).display !== 'none';
+            });
+            if (!visible) {
+                return null;
+            }
+            const rect = visible.getBoundingClientRect();
+            return {x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2)};
+        });
+        expect(backCenter, 'inline Back button must have a visible hover target').not.toBeNull();
+        const expectedBackShortcut = process.platform === 'darwin' ? '\u2318[' : 'Alt+\u2190';
+        await page.mouse.move(backCenter!.x, backCenter!.y);
+        await page.waitForFunction(
+            (expected: string) =>
+                Array.from(document.querySelectorAll<HTMLElement>('.toolbar-tooltip-shortcut')).some(
+                    (el) => el.textContent?.trim() === expected,
+                ),
+            {timeout: 10_000},
+            expectedBackShortcut,
+        );
+
         // Toolbar Back returns to page 2, then native View menu Back returns to page 1.
         await clickVisibleToolbarButton(page, 'Back');
         await waitForToolbarCurrentPage(page, 2);
@@ -232,12 +258,14 @@ describe('Electron E2E - navigation history', () => {
         await waitForToolbarCurrentPage(page, 3);
         await waitForToolbarButtonEnabled(page, 'Back', true);
 
-        // Delete page 2: entry for page 2 is dropped, leaving page 1 on the Back stack.
+        // Delete page 2: entry for page 2 is dropped, leaving page 1 on the Back stack, and Save keeps it.
         await requireWorkspaceCommand(page, 'handlePageDelete', [[2]]);
         await page.waitForFunction(
             () => document.querySelector('#editor-global-toolbar-host .page-controls-total')?.textContent?.trim() === '15',
             {timeout: 15_000},
         );
+        await saveViaVisibleToolbar(page);
+        await waitForToolbarButtonEnabled(page, 'Back', true);
         await clickVisibleToolbarButton(page, 'Back');
         await waitForToolbarCurrentPage(page, 1);
 

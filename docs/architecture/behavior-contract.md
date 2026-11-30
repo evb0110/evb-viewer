@@ -81,6 +81,37 @@ the reader scrolls a 21,601-page document end to end at any zoom, and R1 holds
 once each gesture settles. Frame-time bounds are stated per fixture and
 environment. Added 2026-10-21 on the owner's request.
 
+**R6. Back and Forward retrace the reader's jumps.** Applies to each view of an
+open PDF or DjVu document. A tab and each side of a split (T4) keep separate
+histories, and a new split view starts with none. A row is one page in
+single-page layout and one spread in a facing layout. An explicit jump (an
+internal link, an outline or bookmark row, a thumbnail, a search result, a jump
+to an annotation) remembers the place it left whenever it lands on another row;
+search results stepped through in under 1 s each remember only where the
+stepping began. Any other movement (wheel, scrollbar, keys, the toolbar page
+controls) remembers the place it left once the view rests for 1 s at least
+three rows from where it last rested; Back can already return to that resting
+place before the 1 s wait finishes. Shorter moves only advance that resting
+place, so reading straight through remembers nothing. Back returns to the most
+recent remembered place on another row, at the same point of the page in the
+same part of the viewport where the current geometry permits, and Forward
+returns to where Back was pressed. Both
+are deliberate navigations (R2), and each is enabled exactly when it has
+somewhere to go (I1). Going Back or Forward remembers nothing new, a newly
+remembered place clears Forward, and a step the reader's own scrolling
+interrupts before it lands leaves the history as it was. Zoom, rotation and
+layout are not part of a place. Each direction holds 50 places and drops the
+oldest first. After pages are inserted, deleted or moved, remembered places
+follow their pages, and places on deleted pages are dropped. Opening another
+document in the view empties its history; Save, Save As, undo and redo keep it.
+History is never stored: closing the view, moving its tab to another window,
+and relaunching or restoring the workspace start empty, whatever the R4
+setting. Both commands are on the toolbar, or in More tools when the toolbar is
+narrow (L4), and in the View menu. Desktop adds Cmd+[ and Cmd+] on macOS,
+Alt+Left and Alt+Right elsewhere, and a mouse's back and forward buttons over
+the document. In the browser workspace those keys and buttons stay with the
+browser. Added 2026-11-30 on the owner's request (#1914).
+
 ## Layout
 
 **L1. Fit modes.** Settled. Fit-width in continuous scroll: one scale for the
