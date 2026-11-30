@@ -808,6 +808,40 @@ describe('usePdfViewerVirtualization', () => {
 
         expect(virtualization.pagesToRender.value).toContain(totalPages);
         expect(virtualization.pagesToRender.value.length).toBeLessThan(100);
+
+        // Once active, deactivating retains only the already-visible page(s)
+        // and drops offscreen buffer pages so warm tab switches stay instant.
+        isActive.value = false;
+        expect(virtualization.pagesToRender.value).toEqual([totalPages]);
+    });
+
+    it('retains only the visible spread and drops offscreen buffer rows when deactivating in paged facing mode', () => {
+        const isActive = ref(true);
+        const virtualization = usePdfViewerVirtualization({
+            physicalScrollOrigin: ref(0),
+            performancePolicy: normalPerformancePolicy,
+            isActive,
+            bufferPages: computed(() => 2),
+            viewMode: computed(() => 'facing'),
+            numPages: ref(20),
+            currentPage: ref(9),
+            continuousScroll: computed(() => false),
+            basePageWidth: ref(600),
+            basePageHeight: ref(800),
+            pageMetrics: ref([]),
+            pageMetricsVersion: ref(0),
+            effectiveScale: ref(1),
+            scaledMargin: ref(20),
+            visibleRange: ref({
+                start: 9,
+                end: 10,
+            }),
+            navigationAnchorPage: ref(null),
+        });
+
+        expect(virtualization.pagesToRender.value.length).toBeGreaterThan(2);
+        isActive.value = false;
+        expect(virtualization.pagesToRender.value).toEqual([9, 10]);
     });
 
     it('keeps the committed window mounted beside a far offscreen navigation target', () => {

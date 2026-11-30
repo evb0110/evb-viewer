@@ -126,7 +126,7 @@ export interface IPdfPageRasterScheduler {
         target: IPdfRasterRenderTarget<TPrepared>;
     }): Promise<TPdfRasterOutcome>;
     invalidate(scope: IPdfRasterInvalidation): void;
-    cancelSource(sourceId: string): Promise<void>;
+    cancelSource(sourceId: string, options?: {demoteResidents?: boolean}): Promise<void>;
     releaseSource(sourceId: string): Promise<void>;
     snapshot(): IPdfRasterSchedulerSnapshot;
     dispose(): Promise<void>;
@@ -767,8 +767,10 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
     }
 
     // Cancels the source's pending work only. Its committed rasters stay on
-    // screen until the next demand replaces or releases them.
-    async function cancelSource(sourceId: string) {
+    // screen until the next demand replaces or releases them. Callers pass
+    // `demoteResidents: true` only when the source is becoming inactive so an
+    // active view's visible pages stay protected across interrupted work.
+    async function cancelSource(sourceId: string, cancelOptions?: {demoteResidents?: boolean}) {
         const cancelled = [...new Set([...queued.values(), ...inFlight.values()])].filter((work) => work.sourceId === sourceId);
         const workSettlements = cancelled
             .map((work) => work.execution)
@@ -780,6 +782,42 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         for (const key of [...(keys ?? [])]) {
             if (!residents.has(key)) {
                 keys?.delete(key);
+            }
+        }
+        if (cancelOptions?.demoteResidents === true) {
+            // Demote retained residents from an inactive consumer so the shared
+            // surface budget can evict them before active views' pages.
+            for (const resident of residents.values()) {
+                if (resident.sourceId === sourceId) {
+                    resident.demand = {
+                        ...resident.demand,
+                        lane: 'prefetch',
+                    };
+                    resident.reservation.setPriority?.(LANE_ORDER.prefetch);
+                }
+            }
+        } else {
+            // Carry visible demand onto a still-displayed resident before
+            // clearing currentDemandByIdentity, so interrupting a replacement
+            // render after returning to a warm tab keeps its canvas protected.
+            for (const resident of residents.values()) {
+                if (resident.sourceId !== sourceId) {
+                    continue;
+                }
+                const activeDemand = currentDemandByIdentity.get(
+                    createDemandIdentity(resident.sourceId, resident.target.id, resident.demand.pageNumber),
+                );
+                if (
+                    activeDemand &&
+                    (activeDemand.lane === 'navigation-target' || activeDemand.lane === 'viewport-visible') &&
+                    resident.demand.lane !== activeDemand.lane
+                ) {
+                    resident.demand = {
+                        ...resident.demand,
+                        lane: activeDemand.lane,
+                    };
+                    resident.reservation.setPriority?.(LANE_ORDER[activeDemand.lane]);
+                }
             }
         }
         for (const identity of [...currentDemandByIdentity.keys()]) {

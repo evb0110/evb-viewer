@@ -17,6 +17,7 @@
             :class="{
                 'is-closed': !showSidebar,
                 'is-resizing': isResizingSidebar,
+                'is-sliding': isSliding,
             }"
             :style="sidebarPresentationStyle"
             :aria-hidden="showSidebar ? undefined : 'true'"
@@ -157,15 +158,22 @@ function handleWrapperTransitionEnd(event: TransitionEvent) {
 }
 
 // Runs before this component re-renders, so the viewer learns it is resizing
-// before the first animated frame reaches its ResizeObserver. The wrapper's
-// transition does not depend on the open state, so the current computed style
-// already describes the slide that is about to start.
+// before the first animated frame reaches its ResizeObserver. Applying
+// `is-sliding` before reading computed style ensures only open/close toggles
+// animate width while respecting reduced motion and pointer drags.
 watch(
     () => showSidebar,
     () => {
         const wrapper = sidebarWrapperRef.value;
+        const hadSlidingClass = wrapper?.classList.contains('is-sliding') ?? false;
+        if (wrapper && !hadSlidingClass) {
+            wrapper.classList.add('is-sliding');
+        }
         const slideMs = wrapper ? resolveWidthTransitionMs(window.getComputedStyle(wrapper)) : 0;
         if (slideMs <= 0) {
+            if (wrapper && !hadSlidingClass) {
+                wrapper.classList.remove('is-sliding');
+            }
             finishSlide();
             return;
         }
@@ -182,7 +190,7 @@ onBeforeUnmount(finishSlide);
 
 useResizeObserver(workspaceMainRef, (entries) => {
     const width = entries[0]?.contentRect.width;
-    if (width !== undefined) {
+    if (width !== undefined && width > 0) {
         emit('container-resize', width);
     }
 });
@@ -259,6 +267,9 @@ watch(
     flex-shrink: 0;
     overflow: hidden;
     background: var(--app-sidebar-bg);
+}
+
+.sidebar-wrapper.is-sliding {
     transition: width var(--app-transition-reorder);
 }
 
@@ -277,6 +288,9 @@ watch(
 
 .sidebar-wrapper.is-closed .sidebar-wrapper__content {
     width: 0;
+}
+
+.sidebar-wrapper.is-closed.is-sliding .sidebar-wrapper__content {
     transition: width 0s var(--app-transition-reorder-duration);
 }
 
@@ -342,8 +356,8 @@ watch(
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .sidebar-wrapper,
-    .sidebar-wrapper.is-closed .sidebar-wrapper__content {
+    .sidebar-wrapper.is-sliding,
+    .sidebar-wrapper.is-closed.is-sliding .sidebar-wrapper__content {
         transition: none;
     }
 }

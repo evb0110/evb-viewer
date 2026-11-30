@@ -1779,4 +1779,141 @@ describe('PdfPageRasterScheduler', () => {
             await harness.scheduler.dispose();
         }
     });
+
+    it('demotes cancelled sources so a shared surface budget evicts warm visible canvases under pressure', async () => {
+        const budget = createWorkspaceSurfaceBudgetController(400);
+        const makeScheduler = (targetId: string) => {
+            const released: Array<{pageNumber: number; reason: string}> = [];
+            const committedKeys: string[] = [];
+            const scheduler = createPdfPageRasterScheduler({
+                documentFence,
+                maxConcurrency: 1,
+                surfaceBudget: budget,
+                leasePage: async (pageNumber) => ({
+                    page: cast<IPdfPage>({pageNumber}),
+                    release() {},
+                }),
+            });
+            const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+                id: targetId,
+                prepare: async (demand) => ({pageNumber: demand.pageNumber}),
+                start: () => ({
+                    cancel() {},
+                    promise: Promise.resolve(),
+                }),
+                commit: (_prepared, demand, commitRaster) => {
+                    const committed = commitRaster();
+                    if (committed) {
+                        committedKeys.push(demand.renderKey);
+                    }
+                    return committed;
+                },
+                discard() {},
+                release(pageNumber, reason) {
+                    released.push({pageNumber, reason});
+                },
+            };
+            return {scheduler, target, released, committedKeys};
+        };
+
+        const warm = makeScheduler('warm-view');
+        const active = makeScheduler('active-view');
+        try {
+            const initialDemand = createDemand(1, 'viewport-visible');
+            warm.scheduler.setDemand({
+                sourceId: 'warm-source',
+                input: [initialDemand],
+                policy: {
+                    expand: (input) => input,
+                    compareWithinLane: () => 0,
+                },
+                target: warm.target,
+            });
+            await vi.waitFor(() => expect(warm.scheduler.snapshot().residentPages).toHaveLength(1));
+            expect(budget.getSnapshot().reservedBytes).toBe(400);
+
+            // Cancelling active work without demotion keeps visible residents protected.
+            await warm.scheduler.cancelSource('warm-source');
+            expect(warm.scheduler.snapshot().residentPages).toEqual([
+                expect.objectContaining({
+                    lane: 'viewport-visible',
+                    pageNumber: 1,
+                }),
+            ]);
+            expect(
+                budget.tryReserve({
+                    scopeId: 'pressure',
+                    category: 'pdf-page-canvas',
+                    bytes: 400,
+                }),
+            ).toBeNull();
+
+            // Explicit demotion on deactivation lets an active view evict the warm resident.
+            await warm.scheduler.cancelSource('warm-source', {demoteResidents: true});
+            expect(warm.scheduler.snapshot().residentPages).toEqual([
+                expect.objectContaining({
+                    lane: 'prefetch',
+                    pageNumber: 1,
+                }),
+            ]);
+
+            // Returning to the warm tab with a replacement render key protects the
+            // still-displayed canvas even if that replacement is actively cancelled.
+            const replacementDemand = {
+                ...createDemand(1, 'viewport-visible'),
+                renderKey: 'replacement-scale',
+            };
+            warm.scheduler.setDemand({
+                sourceId: 'warm-source',
+                input: [replacementDemand],
+                policy: {
+                    expand: (input) => input,
+                    compareWithinLane: () => 0,
+                },
+                target: warm.target,
+            });
+            await warm.scheduler.cancelSource('warm-source');
+            expect(warm.committedKeys).toEqual([initialDemand.renderKey]);
+            expect(warm.released).toEqual([]);
+            expect(warm.scheduler.snapshot().residentPages).toEqual([
+                expect.objectContaining({
+                    lane: 'viewport-visible',
+                    pageNumber: 1,
+                }),
+            ]);
+            expect(
+                budget.tryReserve({
+                    scopeId: 'pressure',
+                    category: 'pdf-page-canvas',
+                    bytes: 400,
+                }),
+            ).toBeNull();
+
+            // Demoting again when deactivated lets another active view evict it.
+            await warm.scheduler.cancelSource('warm-source', {demoteResidents: true});
+            expect(warm.scheduler.snapshot().residentPages).toEqual([
+                expect.objectContaining({
+                    lane: 'prefetch',
+                    pageNumber: 1,
+                }),
+            ]);
+
+            active.scheduler.setDemand({
+                sourceId: 'active-source',
+                input: [createDemand(1, 'viewport-visible')],
+                policy: {
+                    expand: (input) => input,
+                    compareWithinLane: () => 0,
+                },
+                target: active.target,
+            });
+            await vi.waitFor(() => expect(active.scheduler.snapshot().residentPages).toHaveLength(1));
+
+            expect(warm.scheduler.snapshot().residentPages).toEqual([]);
+            expect(warm.released).toEqual([{pageNumber: 1, reason: 'surface-budget-eviction'}]);
+            expect(budget.getSnapshot().reservedBytes).toBe(400);
+        } finally {
+            await Promise.all([warm.scheduler.dispose(), active.scheduler.dispose()]);
+        }
+    });
 });

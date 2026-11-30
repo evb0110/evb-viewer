@@ -707,7 +707,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 pageRenderOptions.annotationCommit?.signature ?? pageRenderer.annotationPaintIdentity(pageNumber),
             ].join(':');
             // An in-flight raster is already scale-current within tolerance.
-            // Keep its key so float drift in a recomputed fit cannot orphan it.
+            // Keep its key so float drift in a recomputed fit cannot orphan it,
+            // and keep a retained shown raster's key after deactivation so
+            // returning to a warm tab promotes its existing resident instead of
+            // scheduling a duplicate render.
+            const shown = pageResources.get(pageNumber).shown;
             const retainedJob =
                 wantedJob &&
                 (rasterState === 'in-flight'
@@ -715,7 +719,15 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     : rasterState === 'current' && renderOptions.contentIntent !== 'canvas-only-refine')
                     ? wantedJob
                     : undefined;
-            const requestId = retainedJob?.requestId ?? ++visibleRenderRequestId;
+            const retainedShown =
+                !retainedJob &&
+                shown &&
+                rasterState === 'current' &&
+                renderOptions.contentIntent !== 'canvas-only-refine' &&
+                isSameSchedulerDocumentFence(shown.demand.documentFence, scheduler.documentFence)
+                    ? shown
+                    : null;
+            const requestId = retainedJob?.requestId ?? retainedShown?.requestId ?? ++visibleRenderRequestId;
             const demand: IPdfRasterDemand = {
                 consumerGeneration: renderVersion,
                 documentFence: scheduler.documentFence,
@@ -723,7 +735,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 lane,
                 ordinal: visible ? pageNumber - range.start : distance,
                 pageNumber,
-                renderKey: retainedJob?.demand.renderKey ?? `${rasterIdentity}:${String(scale)}:${requestId}`,
+                renderKey:
+                    retainedJob?.demand.renderKey ?? retainedShown?.demand.renderKey ?? `${rasterIdentity}:${String(scale)}:${requestId}`,
                 retention: 'render-cache',
             };
             const existing =
@@ -931,12 +944,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 ? (documentSession.activeLoadPlan.pagesToInvalidate ?? [])
                 : []),
     ) {
+        const previousVersion = renderVersion;
         renderVersion += 1;
         pageResources.reauthorize(
             renderVersion,
             getRenderDocumentToken(),
             new Set(excludedPages.map((page) => requirePageNumber(page))),
             reauthorizeCommittedCanvases,
+            previousVersion,
         );
         markPageStateChanged();
     }
@@ -947,12 +962,12 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             }
         }
     }
-    async function cancelRasterDemand() {
+    async function cancelRasterDemand(cancelOptions?: {demoteResidents?: boolean}) {
         dropJobs();
-        await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId), detailRaster.cancel()]);
+        await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId, cancelOptions), detailRaster.cancel()]);
     }
-    async function cancelInFlightRenders() {
-        const cancellation = cancelRasterDemand();
+    async function cancelInFlightRenders(cancelOptions?: {demoteResidents?: boolean}) {
+        const cancellation = cancelRasterDemand(cancelOptions);
         bumpRenderVersion();
         await cancellation;
     }
@@ -1542,7 +1557,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             if (demand.mandatoryRaster) {
                 viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
             }
-            void cancelRasterDemand();
+            void cancelRasterDemand({demoteResidents: !options.isActive.value});
             return;
         }
         const mandatory = demand.mandatoryRaster;
@@ -1659,6 +1674,22 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pendingRasterCancellation = pendingRasterCancellation.then(() => cancelInFlightRenders());
         }
     }
+    const stopActiveContextCheckWatch = watch(options.isActive, (active, wasActive) => {
+        if (!active || wasActive) {
+            return;
+        }
+        let cleared = false;
+        for (const [pageNumber, resource] of [...pageResources.resources]) {
+            if (resource.shown && isRenderContextLost(resource.shown.render)) {
+                markPageStateChanged(pageNumber);
+                clearAuthoritativePage(pageNumber);
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            queueFrame();
+        }
+    });
     const chassisOpenSurface = options.chassisAuthority?.openSurface;
     const stopOpenSurfaceResidentAdoptionWatch = chassisOpenSurface
         ? watch(
@@ -1796,10 +1827,12 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             initialVisual.setPendingReadyToken(null);
             pageRenderer.cancelPendingSearchScroll();
             // Renders requested from here start once this cancellation settles.
-            const cancellation = cancelInFlightRenders();
+            const cancellation = cancelInFlightRenders({
+                demoteResidents: transition.reason === 'deactivated' || !options.isActive.value,
+            });
             pendingRasterCancellation = pendingRasterCancellation.then(() => cancellation);
             await cancellation;
-            if (!transition.isSameDocumentRewrite) {
+            if (!transition.isSameDocumentRewrite && transition.reason !== 'deactivated') {
                 await cleanupRenderedPages();
             }
         } else if (transition.phase === 'settled') {
@@ -1827,6 +1860,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         unsubscribeDocumentTransitions();
         stopDemandWatch();
         stopScrollClipWatch();
+        stopActiveContextCheckWatch();
         stopOpenSurfaceResidentAdoptionWatch();
         stopRevisionReauthorizationWatch();
         stopAnnotationPaintWatch();

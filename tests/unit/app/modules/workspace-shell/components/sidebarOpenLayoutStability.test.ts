@@ -208,4 +208,21 @@ describe('sidebar open layout stability', () => {
 
         expect(view.slideEvents).toEqual([]);
     });
+
+    it('applies the sliding class only while an open or close transition is running', async () => {
+        const view = mountHost();
+        onTestFinished(view.dispose);
+        await nextTick();
+        onTestFinished(stubWrapperWidthSlide(view.wrapper(), 200));
+
+        expect(view.wrapper()?.classList.contains('is-sliding')).toBe(false);
+
+        view.showSidebar.value = true;
+        await nextTick();
+        expect(view.wrapper()?.classList.contains('is-sliding')).toBe(true);
+
+        dispatchTransitionEnd(view.wrapper() as HTMLElement, 'width');
+        await nextTick();
+        expect(view.wrapper()?.classList.contains('is-sliding')).toBe(false);
+    });
 });

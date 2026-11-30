@@ -489,7 +489,8 @@ async function clickRecentFile(session: IElectronE2ESession, sourcePath: string)
 }
 
 // The open is held before its working copy exists, so a skeleton now was sized
-// from the source file, not from the copy.
+// from the source file, not from the copy. Wait for the deferred skeleton to
+// reveal once the open stays held past the fast-open grace delay.
 async function waitForOpeningSkeletonWhileOpenHeld(session: IElectronE2ESession) {
     await waitForFunctionInPage(
         session.page,
@@ -500,7 +501,14 @@ async function waitForOpeningSkeletonWhileOpenHeld(session: IElectronE2ESession)
                 ),
             ).some((skeleton) => {
                 const rect = skeleton.getBoundingClientRect();
-                return rect.width > 0 && rect.height > 0 && window.getComputedStyle(skeleton).visibility !== 'hidden';
+                return (
+                    rect.width > 0 &&
+                    rect.height > 0 &&
+                    skeleton.checkVisibility({
+                        opacityProperty: true,
+                        visibilityProperty: true,
+                    })
+                );
             }),
         {timeout: RECENT_OPEN_TIMEOUT_MS},
     );
@@ -1056,13 +1064,14 @@ describe('Electron E2E - Recent Files', () => {
             expect(immediateOpen.recentRowVisibleAtShell, JSON.stringify(immediateOpen)).toBe(false);
             // The app has read this file before, so its page shape is known when
             // the open claims the tab: the first frame after the click shows the
-            // page skeleton, never the bare viewer (#931).
+            // exact page shell while holding back the skeleton bars for fast
+            // opens; the held open then reveals the skeleton above (#931).
             expect(immediateOpen.firstOpenSurfaceFrame, JSON.stringify(immediateOpen)).toMatchObject({
                 activeTabTitle: basename(fixturePath),
                 openingGeometryKnown: true,
                 recentRowVisible: false,
                 shellVisible: true,
-                skeletonVisible: true,
+                skeletonVisible: false,
             });
             expect(['pending', 'geometry-committed', 'canvas-committed', 'viewport-committed'], JSON.stringify(immediateOpen)).toContain(
                 immediateOpen.firstOpenSurfaceFrame?.openSurfacePhase,
@@ -1415,11 +1424,16 @@ describe('Electron E2E - Recent Files', () => {
         const opening = frames.slice(firstShellIndex);
         const firstCanvasIndex = opening.findIndex((frame) => frame.kind === 'committed-canvas');
         expect(firstCanvasIndex, details).toBeGreaterThan(0);
-        // A shell frame is the page frame holding exactly its one skeleton.
+        // A shell frame is the exact page frame; its deferred skeleton stays
+        // hidden during a fast open and shares the shell once revealed.
         expect(
             opening
                 .slice(0, firstCanvasIndex)
-                .every((frame) => frame.kind === 'page-shell' && frame.skeletonCount === 1 && frame.skeletonSharesShell),
+                .every(
+                    (frame) =>
+                        frame.kind === 'page-shell' &&
+                        (frame.skeletonCount === 0 || (frame.skeletonCount === 1 && frame.skeletonSharesShell)),
+                ),
             details,
         ).toBe(true);
         expect(

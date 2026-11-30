@@ -35,9 +35,28 @@ beforeEach(() => {
 afterEach(restoreDocumentThumbnailListEnvironment);
 
 describe('document thumbnail retained surfaces', () => {
-    it('releases thumbnail surfaces and stops rendering while the workspace is inactive', async () => {
+    it('retains committed PDF thumbnail surfaces and stops rendering while the workspace is inactive', async () => {
         const harness = createDocumentThumbnailSourceHarness();
         const {setActive} = mountDocumentThumbnailList(harness.source);
+        await settleDocumentThumbnailList();
+        const callsBeforeDeactivation = harness.renderCalls.length;
+
+        setActive(false);
+        await settleDocumentThumbnailList();
+
+        expect(harness.renderCalls.length).toBe(callsBeforeDeactivation);
+        setActive(true);
+        await settleDocumentThumbnailList();
+        expect(harness.renderCalls.length).toBe(callsBeforeDeactivation);
+    });
+
+    it('releases DjVu thumbnail surfaces and stops rendering while the workspace is inactive', async () => {
+        const harness = createDocumentThumbnailSourceHarness(12, '/book.djvu');
+        const djvuSource = {
+            ...harness.source,
+            kind: 'djvu' as const,
+        };
+        const {setActive} = mountDocumentThumbnailList(djvuSource);
         await settleDocumentThumbnailList();
         const callsBeforeDeactivation = harness.renderCalls.length;
 

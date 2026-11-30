@@ -126,9 +126,10 @@ describe('usePdfViewportViewModel', () => {
         ResizeObserverDouble.instances[0]?.trigger();
 
         expect(viewModel.viewerClass.value['pdfViewer--active-spread-fits-width']).toBe(true);
+        expect(viewModel.pagesToRender.value).toEqual([1]);
 
         isActive.value = false;
-        expect(viewModel.pagesToRender.value).toEqual([]);
+        expect(viewModel.pagesToRender.value).toEqual([1]);
 
         scope.stop();
     });

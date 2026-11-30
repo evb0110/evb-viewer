@@ -512,6 +512,12 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     function measureViewport() {
         const root = options.scrollRoot.value;
         const nextVisible = Boolean(root && root.clientWidth > 0 && root.clientHeight > 0);
+        // A hidden inactive PDF tab reports zero box size under `display: none`.
+        // Keep its mounted rows and measured width so switching back paints the
+        // retained thumbnail canvases on the first frame without a placeholder flash.
+        if (!nextVisible && !options.isActive.value && options.source.value?.kind !== 'djvu') {
+            return;
+        }
         isVisible.value = nextVisible;
         outputScale.value = resolveThumbnailOutputScale(window.devicePixelRatio);
         const measuredWidth = measureCssWidth();
@@ -893,7 +899,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     });
     watch(options.isActive, async (active) => {
         if (!active) {
-            scheduler.reset();
+            if (options.source.value?.kind === 'djvu') {
+                scheduler.reset();
+            } else {
+                scheduler.reconcile([]);
+            }
             return;
         }
         await nextTick();

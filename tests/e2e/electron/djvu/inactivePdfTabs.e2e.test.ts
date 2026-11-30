@@ -12,6 +12,7 @@ import {assertInactiveDocumentPressureReleased} from '@tests/e2e/electron/helper
 import {waitForWorkspaceToolbarSnapshot} from '@tests/e2e/electron/helpers/workspaceExpose';
 import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
 import {observeRendererErrors, readRuntimeErrorReportDetails} from '@tests/e2e/electron/helpers/rendererErrorObservation';
+import {requireDocumentRef} from '@contracts/documentRef';
 import {
     clickVisibleToolbarButton,
     goToPageViaToolbar,
@@ -19,6 +20,7 @@ import {
     openDjvuInApp,
     openDocumentSidebarTab,
     openPdfInApp,
+    setRememberPlaceAsUser,
     setupScrollToPage,
     setTabMemoryPolicyForE2E,
     waitForPdfLoaded,
@@ -940,5 +942,360 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
         expect(await readSettledReadingPoint(session)).toEqual(point);
         expect(await readFile(secondFixturePath)).toEqual(originalBytes);
         await session.command('screenshot', ['a40-passive-tabs']);
+    });
+
+    it('keeps sidebar width, rendered page canvas, and thumbnails intact across warm PDF tab switches', async () => {
+        const session = sessionFixture.getSession();
+        await setTabMemoryPolicyForE2E(session.page, 'conservative');
+        const firstPath = await createMultiPageTextFixturePdf(`warm-sidebar-first-${Date.now()}.pdf`, 3);
+        const secondPath = await createMultiPageTextFixturePdf(`warm-sidebar-second-${Date.now()}.pdf`, 3);
+        await openPdfInApp(session.page, firstPath);
+        await waitForPdfLoaded(session.page);
+        await openDocumentSidebarTab(session.page, 'Pages');
+        await session.page.waitForFunction(
+            () => {
+                const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
+                const thumbCanvas = host?.querySelector<HTMLCanvasElement>('.pdf-thumbnails [data-thumbnail-page="1"] canvas');
+                const wrapper = host?.querySelector<HTMLElement>('.sidebar-wrapper:not(.is-closed)');
+                return Boolean(thumbCanvas && thumbCanvas.width > 0 && wrapper && wrapper.getBoundingClientRect().width >= 270);
+            },
+            {timeout: 30_000},
+        );
+        await waitForViewportQuiet(session.page);
+
+        const tab0State = await session.page.evaluate(() => {
+            const tabId = document.querySelector<HTMLElement>('.tab-list .tab.is-active[data-tab-id]')?.dataset.tabId ?? null;
+            const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
+            const sidebarWidth = host?.querySelector<HTMLElement>('.sidebar-wrapper')?.getBoundingClientRect().width ?? 0;
+            return {
+                sidebarWidth,
+                tabId,
+            };
+        });
+        expect(tab0State.tabId).toBeTruthy();
+        expect(tab0State.sidebarWidth).toBeGreaterThanOrEqual(270);
+
+        await createNewTab(session);
+        await openPdfInApp(session.page, secondPath);
+        await waitForPdfLoaded(session.page);
+        await waitForViewportQuiet(session.page);
+        const tab1Id = await session.page.$eval(
+            '.tab-list .tab.is-active[data-tab-id]',
+            (element) => (element as HTMLElement).dataset.tabId ?? '',
+        );
+        expect(tab1Id).toBeTruthy();
+
+        const startSwitchProbe = async (targetTabId: string, expectSidebar: boolean) => {
+            await session.page.evaluate(
+                (tabId: string, checkSidebar: boolean) => {
+                    const state = {
+                        minSidebarWidth: Number.POSITIVE_INFINITY,
+                        maxSidebarWidth: 0,
+                        missingPageCanvasFrames: 0,
+                        missingThumbnailCanvasFrames: 0,
+                        sampledActiveFrames: 0,
+                        skeletonFlashFrames: 0,
+                        thumbnailPlaceholderFrames: 0,
+                        stopped: false,
+                    };
+                    const isPainted = (element: HTMLElement | null) => {
+                        if (!element?.isConnected) {
+                            return false;
+                        }
+                        const rect = element.getBoundingClientRect();
+                        return (
+                            rect.width > 0 &&
+                            rect.height > 0 &&
+                            element.checkVisibility({
+                                opacityProperty: true,
+                                visibilityProperty: true,
+                            })
+                        );
+                    };
+                    const sample = () => {
+                        const host = document.querySelector<HTMLElement>(`.workspace-host[data-workspace-tab-id="${tabId}"]`);
+                        if (!host || window.getComputedStyle(host).display === 'none') {
+                            return;
+                        }
+                        state.sampledActiveFrames += 1;
+                        const pageCanvas = host.querySelector<HTMLCanvasElement>('.page_container--rendered[data-page="1"] canvas');
+                        if (!pageCanvas || pageCanvas.width <= 0 || !isPainted(pageCanvas)) {
+                            state.missingPageCanvasFrames += 1;
+                        }
+                        if (checkSidebar) {
+                            const wrapper = host.querySelector<HTMLElement>('.sidebar-wrapper');
+                            const width = wrapper?.getBoundingClientRect().width ?? 0;
+                            if (width > 0) {
+                                state.minSidebarWidth = Math.min(state.minSidebarWidth, width);
+                                state.maxSidebarWidth = Math.max(state.maxSidebarWidth, width);
+                            }
+                            const firstThumb = host.querySelector<HTMLElement>('.pdf-thumbnails [data-thumbnail-page="1"]');
+                            if (firstThumb?.querySelector('.document-thumbnail-list__placeholder')) {
+                                state.thumbnailPlaceholderFrames += 1;
+                            }
+                            const thumbCanvas = firstThumb?.querySelector<HTMLCanvasElement>('canvas') ?? null;
+                            if (!thumbCanvas || thumbCanvas.width <= 0 || !isPainted(thumbCanvas)) {
+                                state.missingThumbnailCanvasFrames += 1;
+                            }
+                        }
+                        const hasPaintedSkeleton = Array.from(host.querySelectorAll<HTMLElement>('.document-page-skeleton')).some((el) =>
+                            isPainted(el),
+                        );
+                        if (hasPaintedSkeleton) {
+                            state.skeletonFlashFrames += 1;
+                        }
+                    };
+                    const observer = new MutationObserver(sample);
+                    observer.observe(document.body, {
+                        attributes: true,
+                        childList: true,
+                        subtree: true,
+                    });
+                    const tick = () => {
+                        sample();
+                        if (!state.stopped) {
+                            requestAnimationFrame(tick);
+                        }
+                    };
+                    requestAnimationFrame(tick);
+                    Object.assign(window, {
+                        __warmTabSwitchProbe: {
+                            finish: () => {
+                                state.stopped = true;
+                                observer.disconnect();
+                                sample();
+                                return state;
+                            },
+                        },
+                    });
+                },
+                targetTabId,
+                expectSidebar,
+            );
+        };
+        const finishSwitchProbe = () =>
+            session.page.evaluate(() => {
+                const probeWindow = window as Window & {
+                    __warmTabSwitchProbe?: {
+                        finish: () => {
+                            minSidebarWidth: number;
+                            maxSidebarWidth: number;
+                            missingPageCanvasFrames: number;
+                            missingThumbnailCanvasFrames: number;
+                            sampledActiveFrames: number;
+                            skeletonFlashFrames: number;
+                            thumbnailPlaceholderFrames: number;
+                        };
+                    };
+                };
+                return probeWindow.__warmTabSwitchProbe!.finish();
+            });
+
+        await startSwitchProbe(tab0State.tabId!, true);
+        await clickAsUser(session.page, `.tab-list .tab[data-tab-id="${tab0State.tabId!}"]`);
+        await session.page.waitForFunction(
+            (tabId: string) =>
+                document.querySelector<HTMLElement>(`.workspace-host[data-workspace-tab-id="${tabId}"][data-workspace-active="true"]`) !==
+                null,
+            {timeout: 15_000},
+            tab0State.tabId!,
+        );
+        await waitForViewportQuiet(session.page);
+        const tab0Probe = await finishSwitchProbe();
+
+        expect(tab0Probe.sampledActiveFrames, JSON.stringify(tab0Probe)).toBeGreaterThan(0);
+        expect(
+            Math.abs(tab0Probe.minSidebarWidth - tab0State.sidebarWidth),
+            `Sidebar collapsed/grew on warm tab switch: expected ~${tab0State.sidebarWidth}, got ${JSON.stringify(tab0Probe)}`,
+        ).toBeLessThanOrEqual(1);
+        expect(tab0Probe.missingPageCanvasFrames, `Warm tab 0 lost its painted page canvas: ${JSON.stringify(tab0Probe)}`).toBe(0);
+        expect(tab0Probe.missingThumbnailCanvasFrames, `Warm tab 0 lost its painted thumbnail canvas: ${JSON.stringify(tab0Probe)}`).toBe(
+            0,
+        );
+        expect(tab0Probe.skeletonFlashFrames, `Warm tab 0 flashed a skeleton: ${JSON.stringify(tab0Probe)}`).toBe(0);
+        expect(tab0Probe.thumbnailPlaceholderFrames, `Warm tab 0 thumbnails reset to placeholders: ${JSON.stringify(tab0Probe)}`).toBe(0);
+
+        await startSwitchProbe(tab1Id, false);
+        await clickAsUser(session.page, `.tab-list .tab[data-tab-id="${tab1Id}"]`);
+        await session.page.waitForFunction(
+            (tabId: string) =>
+                document.querySelector<HTMLElement>(`.workspace-host[data-workspace-tab-id="${tabId}"][data-workspace-active="true"]`) !==
+                null,
+            {timeout: 15_000},
+            tab1Id,
+        );
+        await waitForViewportQuiet(session.page);
+        const tab1Probe = await finishSwitchProbe();
+
+        expect(tab1Probe.sampledActiveFrames, JSON.stringify(tab1Probe)).toBeGreaterThan(0);
+        expect(tab1Probe.missingPageCanvasFrames, `Warm tab 1 lost its painted page canvas: ${JSON.stringify(tab1Probe)}`).toBe(0);
+        expect(tab1Probe.skeletonFlashFrames, `Warm tab 1 flashed a skeleton: ${JSON.stringify(tab1Probe)}`).toBe(0);
+    });
+
+    it('holds the opening skeleton during a fast PDF open and fades it in when an open is delayed', async () => {
+        const session = sessionFixture.getSession();
+        const fastPath = await createMultiPageTextFixturePdf(`fast-open-skeleton-${Date.now()}.pdf`, 1);
+        const slowPath = await createMultiPageTextFixturePdf(`slow-open-skeleton-${Date.now()}.pdf`, 1);
+
+        // Prime page-shape cache once so the fast reopen has immediate opening geometry.
+        await openPdfInApp(session.page, fastPath);
+        await waitForPdfLoaded(session.page);
+        await createNewTab(session);
+
+        await session.page.evaluate(() => {
+            const style = getComputedStyle(document.documentElement);
+            const rawDelay = style.getPropertyValue('--app-document-page-skeleton-reveal-delay').trim();
+            const delayMs = Number.parseFloat(rawDelay) * (rawDelay.endsWith('ms') ? 1 : 1000);
+            const state = {
+                delayMs,
+                firstSkeletonAtMs: null as number | null,
+                firstPaintedSkeletonElapsedMs: null as number | null,
+                paintedSkeletonBeforeDelay: 0,
+                stopped: false,
+            };
+            const sample = () => {
+                const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
+                if (!host) {
+                    return;
+                }
+                for (const skeleton of host.querySelectorAll<HTMLElement>('.document-page-skeleton')) {
+                    if (skeleton.closest('.document-viewer-fling-backdrop')) {
+                        continue;
+                    }
+                    const rect = skeleton.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) {
+                        continue;
+                    }
+                    const now = performance.now();
+                    if (state.firstSkeletonAtMs === null) {
+                        state.firstSkeletonAtMs = now;
+                    }
+                    const elapsed = now - state.firstSkeletonAtMs;
+                    const painted = skeleton.checkVisibility({
+                        opacityProperty: true,
+                        visibilityProperty: true,
+                    });
+                    if (painted) {
+                        if (state.firstPaintedSkeletonElapsedMs === null) {
+                            state.firstPaintedSkeletonElapsedMs = elapsed;
+                        }
+                        if (elapsed < state.delayMs) {
+                            state.paintedSkeletonBeforeDelay += 1;
+                        }
+                    }
+                }
+            };
+            const observer = new MutationObserver(sample);
+            observer.observe(document.body, {
+                attributes: true,
+                childList: true,
+                subtree: true,
+            });
+            const tick = () => {
+                sample();
+                if (!state.stopped) {
+                    requestAnimationFrame(tick);
+                }
+            };
+            requestAnimationFrame(tick);
+            Object.assign(window, {
+                __fastOpenSkeletonProbe: {
+                    finish: () => {
+                        state.stopped = true;
+                        observer.disconnect();
+                        sample();
+                        return state;
+                    },
+                },
+            });
+        });
+
+        await openPdfInApp(session.page, fastPath);
+        await waitForPdfLoaded(session.page);
+        const fastProbe = await session.page.evaluate(() => {
+            const probeWindow = window as Window & {
+                __fastOpenSkeletonProbe?: {
+                    finish: () => {
+                        delayMs: number;
+                        firstSkeletonAtMs: number | null;
+                        firstPaintedSkeletonElapsedMs: number | null;
+                        paintedSkeletonBeforeDelay: number;
+                    };
+                };
+            };
+            return probeWindow.__fastOpenSkeletonProbe!.finish();
+        });
+        expect(fastProbe.delayMs).toBeGreaterThan(0);
+        expect(
+            fastProbe.paintedSkeletonBeforeDelay,
+            `Fast PDF open flashed a painted skeleton before the reveal delay: ${JSON.stringify(fastProbe)}`,
+        ).toBe(0);
+
+        // A delayed open with remembered opening geometry still reveals the
+        // skeleton once it outlasts the reveal delay.
+        await setRememberPlaceAsUser(session, true);
+        let releaseSlowOpen = false;
+        const slowRef = requireDocumentRef(slowPath);
+        try {
+            await openPdfInApp(session.page, slowPath);
+            await waitForPdfLoaded(session.page);
+            const tabCountBeforeClose = await session.page.evaluate(() => document.querySelectorAll('.tab-list .tab[data-tab-id]').length);
+            await clickAsUser(session.page, '.tab-list .tab.is-active .tab-close');
+            await session.page.waitForFunction(
+                (previousCount: number) => document.querySelectorAll('.tab-list .tab[data-tab-id]').length < previousCount,
+                {timeout: 15_000},
+                tabCountBeforeClose,
+            );
+            await createNewTab(session);
+            await session.page.waitForSelector('.workspace-host[data-workspace-active="true"] .workspace-host__start .recent-row--data', {
+                timeout: 15_000,
+                visible: true,
+            });
+            expect(await session.page.evaluate((ref) => window.__deferDocumentOpenForAutomation?.(ref) ?? false, slowRef)).toBe(true);
+            releaseSlowOpen = true;
+            await clickFoundAsUser(
+                session.page,
+                (targetSourcePath: string) =>
+                    Array.from(
+                        document.querySelectorAll<HTMLElement>(
+                            '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .recent-row--data:not(.recent-row--skeleton)',
+                        ),
+                    )
+                        .find((candidate) => candidate.dataset.recentSource === targetSourcePath)
+                        ?.querySelector<HTMLButtonElement>('button.recent-open'),
+                slowPath,
+                {description: `recent open button for ${slowPath}`},
+            );
+            await session.page.waitForFunction(
+                () => {
+                    const host = document.querySelector<HTMLElement>(
+                        '.editor-pane.is-active .workspace-host[data-workspace-active="true"]',
+                    );
+                    return Array.from(host?.querySelectorAll<HTMLElement>('.document-page-skeleton') ?? []).some((el) => {
+                        if (el.closest('.document-viewer-fling-backdrop')) {
+                            return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return (
+                            rect.width > 0 &&
+                            rect.height > 0 &&
+                            el.checkVisibility({
+                                opacityProperty: true,
+                                visibilityProperty: true,
+                            })
+                        );
+                    });
+                },
+                {timeout: 5_000},
+            );
+            await session.page.evaluate((ref) => window.__releaseDocumentOpenForAutomation?.(ref) ?? false, slowRef);
+            releaseSlowOpen = false;
+            await waitForPdfLoaded(session.page);
+        } finally {
+            if (releaseSlowOpen) {
+                await session.page.evaluate((ref) => window.__releaseDocumentOpenForAutomation?.(ref) ?? false, slowRef);
+            }
+            await setRememberPlaceAsUser(session, false);
+        }
     });
 });
