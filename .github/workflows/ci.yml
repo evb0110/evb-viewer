@@ -616,11 +616,17 @@ jobs:
 
       - name: Install PDF test tools
         run: |
-          if [ "${{ matrix.lane }}" = "e2e-recovery" ]; then
-            scripts/ci/apt-install.sh poppler-utils qpdf xdotool
-          else
-            scripts/ci/apt-install.sh poppler-utils qpdf
-          fi
+          case "${{ matrix.lane }}" in
+            e2e-annotations)
+              scripts/ci/apt-install.sh imagemagick poppler-utils qpdf
+              ;;
+            e2e-recovery)
+              scripts/ci/apt-install.sh poppler-utils qpdf xdotool
+              ;;
+            *)
+              scripts/ci/apt-install.sh poppler-utils qpdf
+              ;;
+          esac
 
       - name: Install Playwright Chromium
         # annotationStrokeParity compares Electron with standalone Chromium.
