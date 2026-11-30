@@ -370,7 +370,6 @@ fn restore_source_catalog<S: ByteSource>(
         &mut identities,
         (&identity_pages, &remap),
         &|_, _| Ok(()),
-        0,
     )?;
     for (_, mapped) in mapped_annotations.values().flatten() {
         let mut annotation = navigation.get_dictionary(*mapped)?.clone();
@@ -635,6 +634,102 @@ fn split_destination_names(
     Ok(())
 }
 
+fn remap_navigation_action(
+    source: &Document,
+    object: &Object,
+    remap: &impl Fn(&Object) -> Result<Option<Object>>,
+    active: &mut HashSet<ObjectId>,
+    visited: &mut usize,
+    depth: usize,
+) -> Result<Option<Object>> {
+    if depth >= 256 || *visited >= crate::catalog::CATALOG_WALK_NODE_LIMIT {
+        return Err(
+            "Split action chain contains a cycle or exceeds catalog traversal limits".into(),
+        );
+    }
+    *visited += 1;
+    let reference = object.as_reference().ok();
+    if let Some(id) = reference {
+        if !active.insert(id) {
+            return Err(
+                "Split action chain contains a cycle or exceeds catalog traversal limits".into(),
+            );
+        }
+    }
+    let result = (|| {
+        let mut action = source.resolved(object)?.as_dict()?.clone();
+        let mut next_actions = Vec::new();
+        if let Some(next) = action.remove(b"Next") {
+            match source.resolved(&next)? {
+                Object::Array(items) => {
+                    for item in items {
+                        if let Some(remapped) = remap_navigation_action(
+                            source,
+                            item,
+                            remap,
+                            active,
+                            visited,
+                            depth + 1,
+                        )? {
+                            next_actions.push(remapped);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(remapped) =
+                        remap_navigation_action(source, &next, remap, active, visited, depth + 1)?
+                    {
+                        next_actions.push(remapped);
+                    }
+                }
+            }
+        }
+        let keep = if goto_destination(source, &action).is_some() {
+            // A structure destination names an element whose /Pg reaches a
+            // source page the output may not hold; /D alone keeps the target.
+            action.remove(b"SD");
+            match remap(action.get(b"D")?)? {
+                Some(destination) => {
+                    action.set("D", destination);
+                    true
+                }
+                None => false,
+            }
+        } else {
+            true
+        };
+        if !keep {
+            let mut iter = next_actions.into_iter();
+            let Some(first) = iter.next() else {
+                return Ok(None);
+            };
+            let rest: Vec<Object> = iter.collect();
+            if rest.is_empty() {
+                return Ok(Some(first));
+            }
+            let mut promoted = first.as_dict()?.clone();
+            let mut merged = match promoted.remove(b"Next") {
+                Some(Object::Array(existing)) => existing,
+                Some(existing) => vec![existing],
+                None => Vec::new(),
+            };
+            merged.extend(rest);
+            promoted.set("Next", Object::Array(merged));
+            return Ok(Some(Object::Dictionary(promoted)));
+        }
+        match next_actions.len() {
+            0 => {}
+            1 => action.set("Next", next_actions.pop().unwrap()),
+            _ => action.set("Next", Object::Array(next_actions)),
+        }
+        Ok(Some(Object::Dictionary(action)))
+    })();
+    if let Some(id) = reference {
+        active.remove(&id);
+    }
+    result
+}
+
 pub(crate) fn remap_split_navigation(
     source: &Document,
     node: &mut Dictionary,
@@ -646,23 +741,27 @@ pub(crate) fn remap_split_navigation(
             node.set(key, destination);
         }
     }
-    if let Ok(action) = node.get(b"A") {
-        let mut action = source.resolved(action)?.as_dict()?.clone();
-        if goto_destination(source, &action).is_some() {
-            match remap(action.get(b"D")?)? {
-                Some(destination) => {
-                    action.set("D", destination);
-                    node.set("A", action);
-                }
-                None => {
-                    node.remove(b"A");
-                }
+    if let Ok(action) = node.get(b"A").cloned() {
+        let mut active = HashSet::new();
+        let mut visited = 0;
+        match remap_navigation_action(source, &action, remap, &mut active, &mut visited, 0)? {
+            Some(remapped) => node.set("A", remapped),
+            None => {
+                node.remove(b"A");
             }
         }
     }
     Ok(())
 }
 
+// An outline node keeps the keys the spec defines, except /SE: it names a
+// structure element whose /Pg reaches source pages the output does not hold.
+const OUTLINE_VALUES: [&[u8]; 7] = [b"Type", b"Title", b"Count", b"C", b"F", b"Dest", b"A"];
+const OUTLINE_LINKS: [&[u8]; 5] = [b"Parent", b"Prev", b"Next", b"First", b"Last"];
+
+/// Rebuilds the outline the root reaches through /First and /Next. Nothing
+/// outside that walk reaches the output through the outline: a link to an
+/// unwalked node is dropped, and unknown keys are not copied.
 fn split_outlines(
     source: &Document,
     target: &mut Document,
@@ -671,19 +770,37 @@ fn split_outlines(
 ) -> Result<()> {
     let mut stack = vec![root.clone()];
     let mut state = CatalogWalkState::new();
+    let mut nodes = Vec::new();
     while let Some(object) = stack.pop() {
         if !state.enter(&object) {
             return Err("Split outlines contain a cycle or exceed catalog traversal limits".into());
         }
         let id = object.as_reference()?;
-        let mut node = source.get_dictionary(id)?.clone();
+        let node = source.get_dictionary(id)?;
         for key in [b"First".as_slice(), b"Next"] {
             if let Ok(child) = node.get(key) {
                 stack.push(child.clone());
             }
         }
-        remap_split_navigation(source, &mut node, b"Dest", remap)?;
-        target.set_object(id, node);
+        nodes.push((id, node));
+    }
+    let reached = nodes.iter().map(|(id, _)| *id).collect::<HashSet<_>>();
+    for (id, node) in nodes {
+        let mut rebuilt = Dictionary::new();
+        for key in OUTLINE_VALUES {
+            if let Ok(value) = node.get(key) {
+                rebuilt.set(key, value.clone());
+            }
+        }
+        for key in OUTLINE_LINKS {
+            if let Ok(Object::Reference(link)) = node.get(key) {
+                if reached.contains(link) {
+                    rebuilt.set(key, Object::Reference(*link));
+                }
+            }
+        }
+        remap_split_navigation(source, &mut rebuilt, b"Dest", remap)?;
+        target.set_object(id, rebuilt);
     }
     Ok(())
 }

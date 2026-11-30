@@ -630,7 +630,6 @@ fn replace_page_images(
         &mut replacement.copied,
         (&[], &|_| Ok(None)),
         &|_, _| Ok(()),
-        0,
     )?;
     form.dict.set("Type", "XObject");
     form.dict.set("Subtype", "Form");

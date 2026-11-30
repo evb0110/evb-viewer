@@ -1184,6 +1184,10 @@ fn greek_mu_for_micro_sign(object: &mut Object) {
     }
 }
 
+/// Copies `object` and every object it references from `source` into `target`.
+/// A reference takes its target id at once and its object later, from a
+/// worklist, so a long chain such as an outline's /Next links cannot exhaust
+/// the depth limit, which bounds only direct nesting.
 pub(crate) fn clone_object_graph<F: Fn(&Object) -> Result<Option<Object>>>(
     source: &Document,
     target: &mut Document,
@@ -1191,6 +1195,44 @@ pub(crate) fn clone_object_graph<F: Fn(&Object) -> Result<Option<Object>>>(
     copied: &mut HashMap<ObjectId, ObjectId>,
     nav: (&[OverlayPage<'_>], &F),
     transform: &impl Fn(&mut Document, &mut Dictionary) -> Result<()>,
+) -> Result<Object> {
+    let mut pending = Vec::new();
+    let root = clone_direct(source, target, object, copied, nav, &mut pending, 0)?;
+    let mut imported = Vec::new();
+    while let Some((source_id, target_id)) = pending.pop() {
+        let object = source
+            .objects
+            .get(&source_id)
+            .ok_or_else(|| format!("overlay-text source object {source_id:?} is missing"))?;
+        let cloned = clone_direct(source, target, object, copied, nav, &mut pending, 0)?;
+        target.objects.insert(target_id, cloned);
+        imported.push(target_id);
+    }
+    // A transform reads the /Rect, point arrays and /AP its annotation
+    // references, so it runs once every object is in `target`, children first.
+    for target_id in imported.into_iter().rev() {
+        let Some(Object::Dictionary(annotation)) = target.objects.get(&target_id) else {
+            continue;
+        };
+        if !(annotation.has(b"Subtype") && annotation_has_geometry(annotation)) {
+            continue;
+        }
+        let mut annotation = annotation.clone();
+        transform(target, &mut annotation)?;
+        target.objects.insert(target_id, annotation.into());
+    }
+    Ok(root)
+}
+
+/// Clones one object's direct value. Each reference it holds is mapped to a
+/// target id and queued in `pending`; its object is cloned by the caller.
+fn clone_direct<F: Fn(&Object) -> Result<Option<Object>>>(
+    source: &Document,
+    target: &mut Document,
+    object: &Object,
+    copied: &mut HashMap<ObjectId, ObjectId>,
+    nav: (&[OverlayPage<'_>], &F),
+    pending: &mut Vec<(ObjectId, ObjectId)>,
     depth: usize,
 ) -> Result<Object> {
     if depth > MAX_OBJECT_GRAPH_DEPTH {
@@ -1207,33 +1249,17 @@ pub(crate) fn clone_object_graph<F: Fn(&Object) -> Result<Option<Object>>>(
             }) {
                 return Ok(Object::Reference(target_id));
             }
+            // Mapped before it is queued, so a /Parent or /Prev back edge
+            // resolves to this id instead of queueing the object again.
             let target_id = target.new_object_id();
             copied.insert(*source_id, target_id);
-            let mut cloned = clone_object_graph(
-                source,
-                target,
-                source.objects.get(source_id).ok_or_else(|| {
-                    format!("overlay-text source object {source_id:?} is missing")
-                })?,
-                copied,
-                nav,
-                transform,
-                depth + 1,
-            )?;
-            if let Ok(annotation) = cloned.as_dict_mut() {
-                if annotation.has(b"Subtype") && annotation_has_geometry(annotation) {
-                    transform(target, annotation)?;
-                }
-            }
-            target.objects.insert(target_id, cloned);
+            pending.push((*source_id, target_id));
             Ok(Object::Reference(target_id))
         }
         Object::Array(items) => Ok(Object::Array(
             items
                 .iter()
-                .map(|item| {
-                    clone_object_graph(source, target, item, copied, nav, transform, depth + 1)
-                })
+                .map(|item| clone_direct(source, target, item, copied, nav, pending, depth + 1))
                 .collect::<Result<Vec<_>>>()?,
         )),
         Object::Dictionary(_) | Object::Stream(_) => {
@@ -1261,8 +1287,7 @@ pub(crate) fn clone_object_graph<F: Fn(&Object) -> Result<Option<Object>>>(
             };
             let destination = dictionary.remove(key);
             for (_, value) in dictionary.iter_mut() {
-                *value =
-                    clone_object_graph(source, target, value, copied, nav, transform, depth + 1)?;
+                *value = clone_direct(source, target, value, copied, nav, pending, depth + 1)?;
             }
             // A destination no output shows is dropped; the annotation stays.
             if let Some(destination) = destination {
@@ -1821,7 +1846,6 @@ pub(crate) fn append_text_layer_with_font_cache(
                 &mut staged_copied,
                 (&[], &|_| Ok(None)),
                 &|_, _| Ok(()),
-                0,
             ) {
                 Ok(cloned) => cloned,
                 Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
@@ -1978,7 +2002,6 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
             &mut copied,
             nav,
             &transform,
-            0,
         )?;
         transform(target, annotation.as_dict_mut()?)?;
         output.push(target.add_object(annotation).into());

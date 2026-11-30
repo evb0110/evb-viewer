@@ -4113,3 +4113,324 @@ fn subset_keeps_an_annotation_struct_parent_only_for_the_annotation_its_element_
         let _ = remove_file(file);
     }
 }
+
+/// Two 200x120 pages, a structure tree whose element marks page 2, and an
+/// outline of `titles`, each item naming its page by /Dest and the element by
+/// /SE, as Acrobat writes a tagged document's bookmarks. Returns the source,
+/// its pages, the outline items in order and the structure element.
+fn tagged_outline_source(
+    titles: &[&str],
+) -> (
+    Document,
+    [lopdf::ObjectId; 2],
+    Vec<lopdf::ObjectId>,
+    lopdf::ObjectId,
+) {
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let pages = [0, 1].map(|_| {
+        let content = document.add_object(Stream::new(dictionary! {}, Vec::new()));
+        document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "StructParents" => 0,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
+            "Resources" => Dictionary::new(), "Contents" => content,
+        })
+    });
+    document.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages", "Count" => 2,
+            "Kids" => pages.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
+        }
+        .into(),
+    );
+    let tree_id = document.new_object_id();
+    let element = document.add_object(dictionary! {
+        "Type" => "StructElem", "S" => "P", "P" => tree_id, "Pg" => pages[1],
+    });
+    document.objects.insert(
+        tree_id,
+        dictionary! {"Type" => "StructTreeRoot", "K" => vec![Object::Reference(element)]}.into(),
+    );
+    let outlines_id = document.new_object_id();
+    let items = titles
+        .iter()
+        .map(|_| document.new_object_id())
+        .collect::<Vec<_>>();
+    for (index, (title, id)) in titles.iter().zip(&items).enumerate() {
+        let mut item = dictionary! {
+            "Title" => Object::string_literal(*title), "Parent" => outlines_id,
+            "Dest" => vec![Object::Reference(pages[index % 2]), "Fit".into()],
+            "SE" => element,
+        };
+        if index > 0 {
+            item.set("Prev", items[index - 1]);
+        }
+        if let Some(next) = items.get(index + 1) {
+            item.set("Next", *next);
+        }
+        document.objects.insert(*id, item.into());
+    }
+    document.objects.insert(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines", "Count" => titles.len() as i64,
+            "First" => items[0], "Last" => *items.last().unwrap(),
+        }
+        .into(),
+    );
+    let catalog = document.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages_id, "Outlines" => outlines_id,
+        "StructTreeRoot" => tree_id, "MarkInfo" => dictionary! {"Marked" => true},
+    });
+    document.trailer.set("Root", catalog);
+    (document, pages, items, element)
+}
+
+/// Every dictionary the document writes, streams' included.
+fn written_dictionaries(document: &Document) -> Vec<&Dictionary> {
+    document
+        .objects
+        .values()
+        .filter_map(|object| match object {
+            Object::Dictionary(dictionary) => Some(dictionary),
+            Object::Stream(stream) => Some(&stream.dict),
+            _ => None,
+        })
+        .collect()
+}
+
+fn count_typed(document: &Document, kind: &[u8]) -> usize {
+    written_dictionaries(document)
+        .into_iter()
+        .filter(|dictionary| dictionary.get(b"Type").and_then(Object::as_name).ok() == Some(kind))
+        .count()
+}
+
+fn count_key(document: &Document, key: &[u8]) -> usize {
+    written_dictionaries(document)
+        .into_iter()
+        .filter(|dictionary| dictionary.has(key))
+        .count()
+}
+
+/// The outline items, in order, as each title and the output page number its
+/// destination or GoTo action names.
+fn outline_items(document: &Document) -> Vec<(String, Option<u32>, Dictionary)> {
+    let pages = document
+        .get_pages()
+        .into_iter()
+        .map(|(number, id)| (id, number))
+        .collect::<std::collections::HashMap<_, _>>();
+    let outlines = document
+        .dereference(document.catalog().unwrap().get(b"Outlines").unwrap())
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    let mut items = Vec::new();
+    let mut next = outlines.get(b"First").ok().cloned();
+    while let Some(reference) = next {
+        let item = document
+            .dereference(&reference)
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let destination = item.get(b"Dest").ok().or_else(|| {
+            let action = document.dereference(item.get(b"A").ok()?).ok()?.1;
+            action.as_dict().ok()?.get(b"D").ok()
+        });
+        let page = destination
+            .and_then(|destination| document.dereference(destination).ok())
+            .and_then(|(_, destination)| destination.as_array().ok()?.first()?.as_reference().ok())
+            .and_then(|page| pages.get(&page).copied());
+        let title = item.get(b"Title").unwrap().as_str().unwrap();
+        items.push((
+            String::from_utf8(title.to_vec()).unwrap(),
+            page,
+            item.clone(),
+        ));
+        next = item.get(b"Next").ok().cloned();
+    }
+    items
+}
+
+#[test]
+fn outline_structure_elements_never_carry_dropped_pages_into_a_split_or_assembly() {
+    let titles = ["one", "two", "three"];
+    let (mut source, _, _, _) = tagged_outline_source(&titles);
+
+    // Acrobat's /SE reaches page 2 through the element's /Pg. A one-page split
+    // writes neither, and the outline still holds every heading.
+    let split = review_split(&mut source, &[0], false, false);
+    assert_eq!(count_key(&split, b"SE"), 0);
+    assert_eq!(count_typed(&split, b"Page"), 1);
+    assert_eq!(count_typed(&split, b"StructElem"), 0);
+    let items = outline_items(&split);
+    assert_eq!(
+        items
+            .iter()
+            .map(|(title, page, _)| (title.as_str(), *page))
+            .collect::<Vec<_>>(),
+        [("one", Some(1)), ("two", None), ("three", Some(1))]
+    );
+
+    // Clean Up's final pass restores the outline over a preserved and a
+    // rasterized page, in reverse order.
+    let assembled = r9_compact(&mut source, &[(1, true, 0, 200), (0, false, 0, 200)]);
+    assert_eq!(count_key(&assembled, b"SE"), 0);
+    assert_eq!(
+        outline_items(&assembled)
+            .iter()
+            .map(|(title, page, _)| (title.as_str(), *page))
+            .collect::<Vec<_>>(),
+        [("one", Some(2)), ("two", Some(1)), ("three", Some(2))]
+    );
+}
+
+#[test]
+fn outline_goto_actions_drop_their_structure_destination() {
+    let (mut source, pages, items, element) = tagged_outline_source(&["one", "two"]);
+    let item = source.get_dictionary_mut(items[0]).unwrap();
+    item.remove(b"Dest");
+    item.set(
+        "A",
+        dictionary! {
+            "S" => "GoTo",
+            "D" => vec![Object::Reference(pages[0]), "Fit".into()],
+            "SD" => vec![Object::Reference(element), "Fit".into()],
+        },
+    );
+
+    let split = review_split(&mut source, &[0], false, false);
+    let assembled = r9_compact(&mut source, &[(1, true, 0, 200), (0, false, 0, 200)]);
+    for (output, page) in [(&split, 1), (&assembled, 2)] {
+        let (title, destination, item) = &outline_items(output)[0];
+        assert_eq!((title.as_str(), *destination), ("one", Some(page)));
+        let action = output.dereference(item.get(b"A").unwrap()).unwrap().1;
+        assert!(!action.as_dict().unwrap().has(b"SD"));
+        assert_eq!(count_typed(output, b"StructElem"), 0);
+    }
+}
+
+#[test]
+fn outline_chained_next_goto_actions_drop_structure_destinations() {
+    let (mut source, pages, items, element) = tagged_outline_source(&["one", "two"]);
+    let chained = source.add_object(dictionary! {
+        "S" => "GoTo",
+        "D" => vec![Object::Reference(pages[1]), "Fit".into()],
+        "SD" => vec![Object::Reference(element), "Fit".into()],
+    });
+    let item0 = source.get_dictionary_mut(items[0]).unwrap();
+    item0.remove(b"Dest");
+    item0.set(
+        "A",
+        dictionary! {
+            "S" => "GoTo",
+            "D" => vec![Object::Reference(pages[0]), "Fit".into()],
+            "Next" => Object::Reference(chained),
+        },
+    );
+    let item1 = source.get_dictionary_mut(items[1]).unwrap();
+    item1.remove(b"Dest");
+    // Two /Next branches sharing the same indirect action object form a DAG,
+    // not a cycle, and must both remap cleanly.
+    item1.set(
+        "A",
+        dictionary! {
+            "S" => "URI",
+            "URI" => Object::string_literal("https://example.invalid"),
+            "Next" => vec![Object::Reference(chained), Object::Reference(chained)],
+        },
+    );
+
+    let split = review_split(&mut source, &[0], false, false);
+    assert_eq!(count_typed(&split, b"Page"), 1);
+    assert_eq!(count_key(&split, b"SD"), 0);
+    assert_eq!(count_typed(&split, b"StructElem"), 0);
+    let (_, _, split_first) = &outline_items(&split)[0];
+    assert!(!split_first
+        .get(b"A")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .has(b"Next"));
+
+    let assembled = r9_compact(&mut source, &[(1, true, 0, 200), (0, false, 0, 200)]);
+    assert_eq!(count_key(&assembled, b"SD"), 0);
+    assert_eq!(count_typed(&assembled, b"StructElem"), 0);
+    let assembled_items = outline_items(&assembled);
+    assert_eq!(assembled_items[0].1, Some(2));
+    let next_action = assembled
+        .dereference(
+            assembled_items[0]
+                .2
+                .get(b"A")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"Next")
+                .unwrap(),
+        )
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    assert!(!next_action.has(b"SD"));
+    assert_eq!(
+        next_action.get(b"D").unwrap().as_array().unwrap()[0]
+            .as_reference()
+            .unwrap(),
+        assembled.get_pages()[&1]
+    );
+}
+
+#[test]
+fn outline_links_to_nodes_outside_the_walked_outline_are_dropped() {
+    let (mut source, pages, items, _) = tagged_outline_source(&["one", "two"]);
+    let stray = source.add_object(dictionary! {
+        "Title" => Object::string_literal("stray"), "Dest" => vec![Object::Reference(pages[1]), "Fit".into()],
+    });
+    source
+        .get_dictionary_mut(items[0])
+        .unwrap()
+        .set("Last", stray);
+    source
+        .get_dictionary_mut(items[0])
+        .unwrap()
+        .set("Prev", stray);
+
+    let split = review_split(&mut source, &[0, 1], false, false);
+    let (_, _, first) = &outline_items(&split)[0];
+    assert!(!first.has(b"Last") && !first.has(b"Prev"));
+    assert!(written_dictionaries(&split)
+        .iter()
+        .all(
+            |dictionary| dictionary.get(b"Title").and_then(Object::as_str).ok() != Some(b"stray")
+        ));
+    let (_, _, second) = &outline_items(&split)[1];
+    assert!(second.has(b"Prev") && second.has(b"Parent"));
+}
+
+#[test]
+fn assembly_keeps_a_hundred_sibling_bookmarks() {
+    let titles = (0..100)
+        .map(|index| format!("item {index}"))
+        .collect::<Vec<_>>();
+    let (mut source, _, _, _) =
+        tagged_outline_source(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+    let assembled = r9_compact(&mut source, &[(0, true, 0, 200), (1, false, 0, 200)]);
+    let items = outline_items(&assembled);
+    assert_eq!(
+        items
+            .iter()
+            .map(|(title, _, _)| title.clone())
+            .collect::<Vec<_>>(),
+        titles
+    );
+    assert!(items
+        .iter()
+        .enumerate()
+        .all(|(index, (_, page, _))| *page == Some(index as u32 % 2 + 1)));
+}

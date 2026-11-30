@@ -61,7 +61,6 @@ pub(super) fn split_tags(
                 &mut identities,
                 (&[], &|_| Ok(None)),
                 &|_, _| Ok(()),
-                0,
             )?;
             catalog.set("StructTreeRoot", root);
         }
