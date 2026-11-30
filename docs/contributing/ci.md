@@ -31,7 +31,7 @@ parallel and the verdict lands in about fifteen minutes; see
 | `browser_integration`, Browser Integration | Browser integration suite in Chromium (depends on `build_wasm`, not `unit`) | When `browser_integration` is in `selected` |
 | `scan_cleanup_oracles`, Scan Cleanup Export Oracles | Preview, export and word-loss oracles against `strict_build`'s bundle | When `scan_cleanup_oracles` is in `selected` |
 | `landing`, Landing | Landing typecheck and build (root lint already lints it) | When `landing` is in `selected` |
-| `electron_e2e`, Electron E2E (lane) | One Electron E2E lane per selected matrix entry on Linux; only smoke for an already proven tree | When `electron_e2e` is in `selected` |
+| `electron_e2e`, Electron E2E (lane) | One Electron E2E lane per selected matrix entry on Linux | When `electron_e2e` is in `selected` |
 | `gates_ok` | Every job succeeded, or was skipped because its ID is absent from `selected` | Always |
 
 A dispatched run has no pushed range, so `publication_policy` is omitted from
