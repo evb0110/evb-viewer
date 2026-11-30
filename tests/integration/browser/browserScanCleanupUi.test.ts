@@ -742,8 +742,8 @@ describe('browser Scan Cleanup workspace', () => {
                         exact: true,
                     })
                     .click();
+                await expect.poll(() => page.locator(previewImage).first().getAttribute('alt')).toBe('Original scan preview for page 1');
                 await page.locator(previewImage).first().waitFor({state: 'visible'});
-                expect(await page.locator(previewImage).first().getAttribute('alt')).toBe('Original scan preview for page 1');
                 await page.screenshot({path: join(evidenceRoot, 'original.png')});
                 await page
                     .getByRole('radio', {
