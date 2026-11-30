@@ -228,11 +228,16 @@ const groupedVirtualPageItems = computed(() =>
     }),
 );
 
-// The navigation ticket owns the reveal for every destination-visible page,
-// including neighbours still painting after the target canvas commits.
+// Defer the skeleton on a settled viewport (such as returning to an evicted
+// warm tab) and on a first navigation leaving a painted page; show it at once
+// when a navigation lands mid-transition so rapid Next clicks keep feedback.
 const deferPageSkeleton = computed(() => {
+    const ticket = chassisAuthority?.navigationTicket.value ?? null;
+    if (ticket === null) {
+        return true;
+    }
     const visual = chassisAuthority?.openSurface.viewportSession.value.visual;
-    return chassisAuthority?.navigationTicket.value !== null && visual?.kind === 'page' && visual.deferSkeleton === true;
+    return visual?.kind === 'page' && visual.deferSkeleton === true;
 });
 
 const pagePaintMode = computed<'normal' | 'hidden' | 'shell-owned'>(() => {

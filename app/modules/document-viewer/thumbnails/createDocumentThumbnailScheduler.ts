@@ -339,6 +339,12 @@ export function createDocumentThumbnailScheduler(options: IDocumentThumbnailSche
         pumpQueue();
     }
 
+    function releasePages(pageNumbers: Iterable<number>) {
+        for (const pageNumber of pageNumbers) {
+            releaseCommitted(pageNumber);
+        }
+    }
+
     function reset() {
         desired.clear();
         queued.clear();
@@ -366,6 +372,7 @@ export function createDocumentThumbnailScheduler(options: IDocumentThumbnailSche
             queuedPages: [...queued.keys()],
         }),
         reconcile,
+        releasePages,
         reset,
         whenIdle() {
             if (activeCount === 0 && queued.size === 0) {

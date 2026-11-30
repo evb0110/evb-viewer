@@ -3315,7 +3315,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             (expectedText: string) =>
                 Array.from(
                     document.querySelectorAll<HTMLElement>(
-                        '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
+                        '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).filter((entity) => entity.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim() === expectedText).length === 1,
             {timeout: 30_000},

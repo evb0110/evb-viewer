@@ -193,7 +193,9 @@ async function expectQuarterTurnedFitWidthReopenOnDrawnRect(
                 .slice(shellIndex, canvasIndex)
                 .every(
                     (frame) =>
-                        frame.kind === 'page-shell' && frame.pageNumber === 3 && frame.skeletonCount === 1 && frame.skeletonSharesShell,
+                        frame.kind === 'page-shell' &&
+                        frame.pageNumber === 3 &&
+                        (frame.skeletonCount === 0 || (frame.skeletonCount === 1 && frame.skeletonSharesShell)),
                 ),
             JSON.stringify(frames),
         ).toBe(true);

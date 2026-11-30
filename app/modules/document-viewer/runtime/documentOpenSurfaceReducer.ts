@@ -383,6 +383,7 @@ function openRequested(state: IDocumentViewportSessionState, event: Extract<TDoc
             pageNumber: requestedPage,
             presentation: 'skeleton',
             error: null,
+            deferSkeleton: true,
         },
         viewportIntent: {
             generation,

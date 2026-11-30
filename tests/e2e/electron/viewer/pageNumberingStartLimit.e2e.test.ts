@@ -70,7 +70,7 @@ describe('Electron E2E - page numbering start limit', () => {
             await waitForPdfLoaded(page);
             await openDocumentSidebarTab(page, 'Pages');
             const renderedLabels = () =>
-                page.$$eval('.editor-pane.is-active [data-document-thumbnail-label]', (nodes) =>
+                page.$$eval(`.editor-pane.is-active ${PAGES_PANEL} [data-document-thumbnail-label]`, (nodes) =>
                     nodes.map((node) => node.textContent?.trim() ?? ''),
                 );
             // The native read finishes before page operations can proceed. The
@@ -78,7 +78,7 @@ describe('Electron E2E - page numbering start limit', () => {
             await goToPageViaToolbar(page, 3);
             await waitForToolbarCurrentPage(page, 3);
             const labelsBefore = await renderedLabels();
-            await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="2"]', {button: 'right'});
+            await clickAsUser(page, `.editor-pane.is-active ${PAGES_PANEL} [data-thumbnail-page="2"]`, {button: 'right'});
             await clickFoundAsUser(
                 page,
                 () =>

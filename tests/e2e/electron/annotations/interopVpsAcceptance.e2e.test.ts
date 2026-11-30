@@ -516,7 +516,8 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
                 x: 0.4,
                 y: 0.3,
             });
-            const selector = `.editor-pane.is-active .pdf-annotation-editor-text-box[data-annotation-id="${id}"]`;
+            const activeHost = '.editor-pane.is-active .workspace-host[data-workspace-active="true"]';
+            const selector = `${activeHost} .pdf-annotation-editor-text-box[data-annotation-id="${id}"]`;
             async function readTextLine() {
                 return page.$eval(selector, (entity) => {
                     const content = entity.querySelector('[contenteditable="true"]') ?? entity;
@@ -544,7 +545,7 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
             async function rotatePage(direction: 'clockwise' | 'counterclockwise') {
                 const previous = await page.$eval(selector, (entity) => (entity as HTMLElement).style.transform);
                 await openDocumentSidebarTab(page, 'Pages');
-                await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="1"]', {button: 'right'});
+                await clickAsUser(page, `${activeHost} [data-thumbnail-page="1"]`, {button: 'right'});
                 await clickFoundAsUser(
                     page,
                     (target) =>

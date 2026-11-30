@@ -160,6 +160,11 @@ export const useSidebarResize = (deps: {showSidebar: Ref<boolean>; initialWidth?
     }
 
     function setSidebarContainerWidth(width: number) {
+        // Hidden tabs (`display: none`) report zero width; keep the last real
+        // pane width so returning to the tab does not clamp and grow back.
+        if (!Number.isFinite(width) || width <= 0) {
+            return;
+        }
         containerWidth.value = width;
     }
 

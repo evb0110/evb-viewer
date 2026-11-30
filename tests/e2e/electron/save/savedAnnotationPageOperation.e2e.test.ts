@@ -91,7 +91,9 @@ it.each(['delete', 'extract', 'insert-tagged-destination', 'insert-tagged-source
                     await client.detach();
                 }
             } else {
-                await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="1"]', {button: 'right'});
+                await clickAsUser(page, '.editor-pane.is-active .workspace-host[data-workspace-active="true"] [data-thumbnail-page="1"]', {
+                    button: 'right',
+                });
                 const label = operation === 'delete' ? 'Delete Pages' : 'Extract to New PDF';
                 await clickFoundAsUser(
                     page,
@@ -112,7 +114,10 @@ it.each(['delete', 'extract', 'insert-tagged-destination', 'insert-tagged-source
                 '',
             );
             await waitForViewerInteractive(page);
-            await page.waitForSelector('.editor-pane.is-active .page_container--rendered canvas', {visible: true});
+            await page.waitForSelector(
+                '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container--rendered canvas',
+                {visible: true},
+            );
             await page.screenshot({path: join(evidence, 'result.png')});
             const saved = await PDFDocument.load(operation === 'extract' ? await readFile(extractedPath) : await readDocumentBytes(page));
             expect(saved.getPageCount()).toBe(

@@ -429,7 +429,8 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         if (!layout) {
             return null;
         }
-        const virtualWindowEndPageNumber = requirePageNumber(virtualWindowEndPage.value, numPages.value);
+        const lastRenderedPage = virtualPageSegments.value.at(-1)?.end ?? virtualWindowEndPage.value;
+        const virtualWindowEndPageNumber = requirePageNumber(lastRenderedPage, numPages.value);
         let spacerHeight = getTrailingSpacerHeightForPage(layout, virtualWindowEndPageNumber);
         const segment = physicalScrollSegment.value;
         if (segment) {
@@ -444,9 +445,41 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         return createVirtualSpacerStyle(spacerHeight);
     });
 
-    const pagesToRender = computed(() => {
-        if (options.isActive?.value === false || numPages.value <= 0) {
+    const pagesToRender = computed<number[]>((previous) => {
+        if (numPages.value <= 0) {
             return [];
+        }
+        if (options.isActive?.value === false) {
+            // Keep only the already-mounted visible page(s) while a warm tab is
+            // hidden, so returning to the tab paints immediately without
+            // materializing a stale range or retaining offscreen buffer pages.
+            if (!previous?.length) {
+                return [];
+            }
+            if (!continuousScroll.value) {
+                const bounds = pagedPresentationWindowBounds.value;
+                return previous.filter((page) => page >= bounds.start && page <= bounds.end && page <= numPages.value);
+            }
+            const layout = pageLayout.value;
+            const rangeStart = Math.max(1, Math.min(numPages.value, visibleRange.value.start));
+            const rangeEnd = Math.max(rangeStart, Math.min(numPages.value, visibleRange.value.end));
+            const startBounds = layout
+                ? getPageRowBounds(layout, requirePageNumber(rangeStart, numPages.value))
+                : getPageRowBoundsForViewMode({
+                      pageNumber: requirePageNumber(rangeStart, numPages.value),
+                      viewMode: viewMode.value,
+                      totalPages: numPages.value,
+                  });
+            const endBounds = layout
+                ? getPageRowBounds(layout, requirePageNumber(rangeEnd, numPages.value))
+                : getPageRowBoundsForViewMode({
+                      pageNumber: requirePageNumber(rangeEnd, numPages.value),
+                      viewMode: viewMode.value,
+                      totalPages: numPages.value,
+                  });
+            const minPage = startBounds?.start ?? rangeStart;
+            const maxPage = endBounds?.end ?? rangeEnd;
+            return previous.filter((page) => page >= minPage && page <= maxPage && page <= numPages.value);
         }
 
         const layout = pageLayout.value;
@@ -537,7 +570,20 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             start: number;
             end: number;
         }>;
-        if (navigationAnchorWindow.value) {
+        if (options.isActive?.value === false) {
+            requestedWindows = [];
+            for (const page of pages) {
+                const last = requestedWindows.at(-1);
+                if (last && page === last.end + 1) {
+                    last.end = page;
+                } else {
+                    requestedWindows.push({
+                        start: page,
+                        end: page,
+                    });
+                }
+            }
+        } else if (navigationAnchorWindow.value) {
             // Keep the physically visible committed row mounted while the
             // requested row paints in a disjoint offscreen segment. Once the
             // viewport write lands, visibleRange moves to the target and the

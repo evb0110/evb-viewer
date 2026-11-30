@@ -1445,6 +1445,185 @@ describe('PdfViewportSession behavior', () => {
         }
     });
 
+    it('keeps a warm tab page canvas across deactivation and promotes its resident on return without rerendering', async () => {
+        let renderCalls = 0;
+        const page = cast<IPdfPage>({
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({scale}: {scale: number}) => ({
+                width: 600 * scale,
+                height: 900 * scale,
+                userUnit: 1,
+                rawDims: {
+                    pageWidth: 600,
+                    pageHeight: 900,
+                },
+            }),
+            render: () => {
+                renderCalls += 1;
+                return {
+                    promise: Promise.resolve(),
+                    cancel() {},
+                };
+            },
+        });
+        const budget = createWorkspaceSurfaceBudgetController(100_000_000);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {
+                loadToken: 1,
+                documentVersion: 1,
+                documentRevision: 'revision-1',
+            },
+            leasePage: async () => ({
+                page,
+                release() {},
+            }),
+            surfaceBudget: budget,
+        });
+        const animation = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(Object.create(null));
+        const isActive = ref(true);
+        const rasterDemand = shallowRef<IPdfViewportDemand>({
+            revision: 1,
+            visibleRange: {
+                start: 1,
+                end: 1,
+            },
+            requiredPages: [1],
+            nearbyPages: [],
+            residentPages: [1],
+            mountedPages: [1],
+            currentPage: 1,
+            destinationPage: null,
+            operational: true,
+            mandatoryRaster: null,
+        });
+        const fixture = createViewportFixture({
+            isActive,
+            rasterDemand,
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+        });
+        document.body.append(fixture.container);
+        appendRasterTarget(fixture.container, 1);
+        fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+        const rendering = fixture.rendering!;
+        try {
+            fixture.viewport.scale.computeFitWidthScale(fixture.container);
+            await rendering.renderVisiblePages({
+                start: 1,
+                end: 1,
+            });
+            const canvas = fixture.container.querySelector('[data-page="1"] canvas');
+            expect(canvas).not.toBeNull();
+            expect(renderCalls).toBe(1);
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+            const chargedBeforeDeactivation = budget.getSnapshot().reservedBytes;
+            expect(chargedBeforeDeactivation).toBeGreaterThan(0);
+
+            isActive.value = false;
+            rasterDemand.value = {
+                ...rasterDemand.value,
+                revision: 2,
+                operational: false,
+                requiredPages: [],
+                residentPages: [],
+                mountedPages: [],
+            };
+            await fixture.documentSession.emit({
+                phase: 'invalidated',
+                reason: 'deactivated',
+                fence: fixture.documentSession.captureFence(),
+                plan: {
+                    isReload: false,
+                    isSelectiveReload: false,
+                    pagesToInvalidate: null,
+                    preserveVisibleContent: false,
+                    preservePageStructure: false,
+                },
+                isSameDocumentRewrite: false,
+                isCurrent: () => true,
+            });
+
+            expect(fixture.container.querySelector('[data-page="1"] canvas')).toBe(canvas);
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+
+            isActive.value = true;
+            rasterDemand.value = {
+                ...rasterDemand.value,
+                revision: 3,
+                operational: true,
+                requiredPages: [1],
+                residentPages: [1],
+                mountedPages: [1],
+            };
+            await rendering.renderVisiblePages({
+                start: 1,
+                end: 1,
+            });
+
+            expect(fixture.container.querySelector('[data-page="1"] canvas')).toBe(canvas);
+            expect(renderCalls).toBe(1);
+            expect(budget.getSnapshot().reservedBytes).toBe(chargedBeforeDeactivation);
+
+            // A pending resume revalidation marks the shown raster stale; switching
+            // tabs before its replacement commits must not re-authorize it.
+            document.dispatchEvent(new Event('resume'));
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(false);
+
+            isActive.value = false;
+            rasterDemand.value = {
+                ...rasterDemand.value,
+                revision: 4,
+                operational: false,
+                requiredPages: [],
+                residentPages: [],
+                mountedPages: [],
+            };
+            await fixture.documentSession.emit({
+                phase: 'invalidated',
+                reason: 'deactivated',
+                fence: fixture.documentSession.captureFence(),
+                plan: {
+                    isReload: false,
+                    isSelectiveReload: false,
+                    pagesToInvalidate: null,
+                    preserveVisibleContent: false,
+                    preservePageStructure: false,
+                },
+                isSameDocumentRewrite: false,
+                isCurrent: () => true,
+            });
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(false);
+
+            isActive.value = true;
+            rasterDemand.value = {
+                ...rasterDemand.value,
+                revision: 5,
+                operational: true,
+                requiredPages: [1],
+                residentPages: [1],
+                mountedPages: [1],
+            };
+            await rendering.renderVisiblePages({
+                start: 1,
+                end: 1,
+            });
+
+            expect(renderCalls).toBe(2);
+            expect(fixture.container.querySelector('[data-page="1"] canvas')).not.toBe(canvas);
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+        } finally {
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            animation.mockRestore();
+        }
+    });
+
     it('publishes visible raster demand synchronously for effective zoom and DPR changes', () => {
         const fixture = createViewportFixture({
             bufferPages: 0,

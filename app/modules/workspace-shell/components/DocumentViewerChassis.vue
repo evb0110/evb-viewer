@@ -38,6 +38,7 @@
         <DocumentViewportHost
             :viewport-id="viewportId"
             :set-viewport="chassisAuthority.bindViewportElement"
+            :defer-opening-skeleton="deferOpeningSkeleton"
             :opening-page-shell="openingPageFrameAuthority.shell.value"
             :opening-page-visual="chassisAuthority.openingPageVisual.value"
             :set-opening-page="chassisAuthority.bindOpeningPageElement"
@@ -130,6 +131,10 @@ if (!documentOpenSurface) {
     throw new Error('DocumentViewerChassis requires the host-owned document open surface session');
 }
 const chassisAuthority = createDocumentViewerRuntime(sourceKindRef, documentOpenSurface);
+const deferOpeningSkeleton = computed(() => {
+    const visual = chassisAuthority.openSurface.viewportSession.value.visual;
+    return visual.kind !== 'page' || visual.deferSkeleton === true;
+});
 function handleViewportWheel(interaction: IDocumentWheelInteraction) {
     // Physical scrolling must fence pending authored restores before the
     // browser mutates scrollTop. The inertial tail of a gesture that a newer

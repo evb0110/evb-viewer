@@ -9,7 +9,10 @@
             :class="{'pdf-initial-surface-placeholder__page-shell--measured': pageStyle != null}"
             :style="pageStyle ?? undefined"
         >
-            <DocumentPageSkeleton :content-height="skeletonContentHeight" />
+            <DocumentPageSkeleton
+                :content-height="skeletonContentHeight"
+                deferred
+            />
         </div>
     </div>
 </template>

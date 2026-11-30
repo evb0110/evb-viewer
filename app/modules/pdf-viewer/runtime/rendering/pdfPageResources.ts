@@ -256,11 +256,20 @@ export function createPdfPageResources() {
                 update(pageNumber, {textFirst: requested});
             }
         },
-        /** A new render version: no job survives, and only `restamp` keeps shown pixels authorized. */
-        reauthorize(version: number, documentToken: string, excludedPages: ReadonlySet<TPageNumber>, restamp: boolean) {
+        /** A new render version: no job survives, and only `restamp` keeps already-authorized pixels current. */
+        reauthorize(
+            version: number,
+            documentToken: string,
+            excludedPages: ReadonlySet<TPageNumber>,
+            restamp: boolean,
+            previousVersion?: number,
+        ) {
             for (const [pageNumber, resource] of [...resources]) {
                 const shown =
-                    restamp && resource.shown && !excludedPages.has(pageNumber)
+                    restamp &&
+                    resource.shown &&
+                    !excludedPages.has(pageNumber) &&
+                    (previousVersion === undefined || resource.shown.version === previousVersion)
                         ? Object.freeze({...resource.shown, version, documentToken})
                         : resource.shown;
                 update(pageNumber, {...dropHydration(resource), job: null, shown});

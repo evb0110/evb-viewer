@@ -138,7 +138,7 @@ describe('useSidebarResize', () => {
         expect(resize.sidebarWidth.value).toBe(396);
     });
 
-    it('keeps the requested width when a hidden tab reports zero width, then restores it', async () => {
+    it('keeps both the requested and presented width when a hidden tab reports zero width', async () => {
         const showSidebar = ref(true);
         const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
         const resize = useSidebarResize({
@@ -149,7 +149,8 @@ describe('useSidebarResize', () => {
 
         resize.setSidebarContainerWidth(0);
         expect(resize.sidebarWidth.value).toBe(372);
-        expect(resize.sidebarContentWidth.value).toBe(SIDEBAR.MIN_WIDTH);
+        expect(resize.sidebarContentWidth.value).toBe(372);
+        expect(resize.sidebarWrapperStyle.value.width).toBe(`${372 + SIDEBAR.RESIZER_WIDTH}px`);
 
         resize.setSidebarContainerWidth(900);
         expect(resize.sidebarWidth.value).toBe(372);
