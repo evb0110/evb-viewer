@@ -184,6 +184,52 @@ if (process.argv.includes('--version')) {
                         }, `${turnId}-save`);
                         finishTurn(emit, turnId, `apply:${apply} delete:${del} save:${save}`);
                     })().catch(error => finishTurn(emit, turnId, `fixture:${error.message}`));
+                } else if (prompt.includes('1909 timeline wrap stability')) {
+                    emit('item/completed', {
+                        item: {
+                            type: 'agentMessage',
+                            id: `${turnId}-m1`,
+                            text: "I'll inspect the current bookmark tree and compare it with the document's structure.",
+                        },
+                    });
+                    emit('item/completed', {
+                        item: {
+                            type: 'mcpToolCall',
+                            id: `${turnId}-t1`,
+                            server: 'evb_viewer_embedded_v4',
+                            tool: 'evb_workspace_snapshot',
+                            status: 'completed',
+                            arguments: {},
+                        },
+                    });
+                    emit('item/completed', {
+                        item: {
+                            type: 'agentMessage',
+                            id: `${turnId}-m2`,
+                            text: 'I found stray "to" prefixes on the section titles. The preface bookmark points to the cover, and the bibliography bookmark points to a figure in chapter 8. The printed contents gives their correct destinations on pages 6 and 198.',
+                        },
+                    });
+                    emit('item/completed', {
+                        item: {
+                            type: 'mcpToolCall',
+                            id: `${turnId}-t2`,
+                            server: 'evb_viewer_embedded_v4',
+                            tool: 'evb_run_action',
+                            status: 'completed',
+                            arguments: {id: 'bookmarks.apply_plan'},
+                        },
+                    });
+                    finishTurn(
+                        emit,
+                        turnId,
+                        [
+                            'I updated, verified, and saved all 71 bookmarks in **lectures.pdf**.',
+                            '',
+                            '- Cleaned up 60 section titles, removing stray `to` prefixes and standardizing spacing.',
+                            '- Added **Contents** on page 3 and corrected **Preface** to page 6.',
+                            '- Moved **Bibliography** out of chapter 8 and corrected its destination to page 198.',
+                        ].join('\n'),
+                    );
                 } else if (prompt.includes('AP-B02 tool activity')) {
                     const transcript = JSON.parse(readFileSync(new URL('./assistant-tool-transcript.json', import.meta.url), 'utf8'));
                     for (const event of transcript) {
