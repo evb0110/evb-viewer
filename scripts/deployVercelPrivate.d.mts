@@ -5,8 +5,6 @@ export interface IProductionDeployLock {
 
 export function acquireProductionDeployLock(options: {env: NodeJS.ProcessEnv; projectId: string}): Promise<IProductionDeployLock>;
 
-export function resolveViewerAppVersion(projectRoot: string): string;
-
 export function shouldCopyPrivateDeployPath(
     sourcePath: string,
     projectRoot: string,

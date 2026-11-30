@@ -15,6 +15,13 @@ This writes `dist-chrome-extension/unpacked/` and a zip of it for the Chrome Web
 Store. `--skip-app-build` repackages the last workspace build when only files in
 this package changed.
 
+The build names its version from the newest release tag on origin, as
+`pnpm run deploy:web` does (`scripts/lib/release-version.mjs`); `package.json`
+holds the real version only inside release builds. A build past the tag adds
+the commits since it as Chrome's fourth number (`0.1.530.26`, shown as
+`0.1.530+<commit>`), so each later upload outranks the last in the Chrome Web
+Store. `EVB_APP_VERSION` overrides it.
+
 To try it, open `chrome://extensions`, turn on Developer mode, choose **Load
 unpacked** and select `dist-chrome-extension/unpacked`. To open local files,
 turn on **Allow access to file URLs** in the extension's details; to use it in
