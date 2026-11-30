@@ -874,7 +874,7 @@ export async function scenarioRunsDetailTilesInASeparateLaneThatNeverCancelsTheV
     const service = scanCleanupPreviewLifecycle(deps);
     const previewSender = sender();
 
-    await previewOf(service, previewSender, request);
+    const {basePreviewId} = await previewOf(service, previewSender, request);
     const pendingBase = previewOf(service, previewSender, {
         ...request,
         options: {
@@ -886,6 +886,7 @@ export async function scenarioRunsDetailTilesInASeparateLaneThatNeverCancelsTheV
     const detail = previewOf(service, previewSender, {
         ...request,
         detail: {
+            basePreviewId: basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.25,
@@ -948,10 +949,12 @@ export async function scenarioDoesNotRepublishInvalidatedBaseGeometryAfterItsSid
     expect(service.cancel(previewSender, request)).toBe(true);
     releaseSidecar.resolve(undefined);
     await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+    // The canceled base never named itself, so no detail can refine it.
     await expect(
-        previewOf(service, previewSender, {
+        service.preview(previewSender, {
             ...request,
             detail: {
+                basePreviewId: 'never-published',
                 viewports: {
                     full: {
                         xNormalized: 0,
@@ -964,7 +967,7 @@ export async function scenarioDoesNotRepublishInvalidatedBaseGeometryAfterItsSid
                 outputMode: 'bw',
             },
         }),
-    ).rejects.toThrow('detail geometry is unavailable');
+    ).resolves.toEqual({canceled: true, staleBase: true});
 }
 
 export async function scenarioAbortsACleanedRequestWhenTheSameOwnerMovesToAnotherSourcePath(): Promise<void> {
@@ -1699,11 +1702,12 @@ export async function scenarioPreservesComposedResourcesAcrossTwoOwnersAndDispos
         layoutByPage: SETTLED_SINGLE_LAYOUT_BY_PAGE,
         layoutDetectionComplete: true,
     };
-    await previewOf(service, owner2, composedRequest);
+    const {basePreviewId} = await previewOf(service, owner2, composedRequest);
     const detail = previewOf(service, owner2, {
         ...composedRequest,
         requestId: requireRequestId('preview-detail-request'),
         detail: {
+            basePreviewId: basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.25,

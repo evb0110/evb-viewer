@@ -1,7 +1,6 @@
 import {isAbortError} from '@contracts/isAbortError';
 import {narrowScanCleanupPreviewRequestToPage} from '@contracts/scan-cleanup/narrowScanCleanupPreviewRequestToPage';
 import {getErrorMessage} from '@app/utils/error';
-import {stripIpcInvocationPrefix} from '@app/utils/stripIpcInvocationPrefix';
 import {
     SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA,
     resolveScanCleanupEffectiveOutputMode,
@@ -294,7 +293,7 @@ export interface IScanCleanupPreviewFrame {
     readonly result: IScanCleanupPreviewResult;
 }
 
-function isCanceledPreview(value: TScanCleanupPreviewWireResult): value is {canceled: true} {
+function isCanceledPreview(value: TScanCleanupPreviewWireResult): value is Extract<TScanCleanupPreviewWireResult, {canceled: true}> {
     return value.canceled === true;
 }
 
@@ -345,6 +344,10 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     const metadataByPage = reactive(new Map<number, IScanCleanupPreviewResult['pageMetadata']>());
     let sequence = 0;
     let detailSequence = 0;
+    // The base key a `staleBase` answer already rebuilt once. It outlives the
+    // rebuild on purpose: a second stale answer for the same key keeps the base
+    // without a detail instead of rebuilding forever.
+    let staleBaseRebuiltFor: string | null = null;
     // The base preview admission: each schedule passes its request and delay.
     let previewRequestDelayMs = 0;
     const previewRequest = useTimeoutFn(
@@ -804,6 +807,9 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const requestOptions = resolvedOptions.value;
         const requestSourcePath = options.sourcePath.value;
         const key = cacheKey(requestPage, requestOptions, requestSourcePath);
+        if (staleBaseRebuiltFor !== key) {
+            staleBaseRebuiltFor = null;
+        }
         const requestId = nextRequestId();
         activeVisibleRequestId = requestId;
         const retainedRaw = retainedRawForPage(requestPage);
@@ -818,7 +824,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         scheduledPage = requestPage;
         scheduledKey = key;
         const activeDetailOutputMode = resolveDetailOutputMode(requestPage);
-        if (activeDetailOutputMode === undefined || detail.value?.sourceKey !== detailSourceKey(key, activeDetailOutputMode)) {
+        const activeBasePreviewId = cache.get(key)?.basePreviewId;
+        if (
+            activeDetailOutputMode === undefined ||
+            activeBasePreviewId === undefined ||
+            detail.value?.sourceKey !== detailSourceKey(activeBasePreviewId, activeDetailOutputMode)
+        ) {
             detail.value = null;
         }
         // Look the page up before cancelling anything: a navigation that the
@@ -980,9 +991,10 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         });
     }
 
-    function detailSourceKey(baseKey: string, outputMode: ReturnType<typeof resolveDetailOutputMode>) {
+    // A rebuilt base has a new id, so a tile of the base it replaced cannot match.
+    function detailSourceKey(basePreviewId: string, outputMode: ReturnType<typeof resolveDetailOutputMode>) {
         return JSON.stringify({
-            baseKey,
+            basePreviewId,
             outputMode,
         });
     }
@@ -1022,12 +1034,14 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const requestOptions = resolvedOptions.value;
         const requestSourcePath = options.sourcePath.value;
         const outputMode = resolveDetailOutputMode(requestPage);
-        if (outputMode === undefined) {
+        // A detail names the displayed base; a base the host keeps no analysis for has none.
+        const basePreviewId = result.value?.basePreviewId;
+        if (outputMode === undefined || basePreviewId === undefined) {
             detailLoading.value = false;
             return;
         }
         const baseKey = cacheKey(requestPage, requestOptions, requestSourcePath);
-        const sourceKey = detailSourceKey(baseKey, outputMode);
+        const sourceKey = detailSourceKey(basePreviewId, outputMode);
         const tileKey = createScanCleanupDetailTileCacheKey(sourceKey, viewports);
         const requestSequence = ++detailSequence;
         const cached = detailSourceCache.get(tileKey);
@@ -1042,28 +1056,38 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             return;
         }
         try {
-            // The same page inputs its base was rendered with, so the detail
-            // refines that base rather than missing it.
             const requestId = nextRequestId();
             const wireResult = await capability.preview(
                 toBridgeSafeScanCleanupPayload(
                     narrowScanCleanupPreviewRequestToPage({
                         ...pageRequest(requestId, requestPage, requestOptions, requestSourcePath, placementAnchorsFor(requestPage)),
                         detail: {
+                            basePreviewId,
                             viewports,
                             outputMode,
                         },
                     }),
                 ),
             );
-            const next = withStreamedRaw(wireResult, requestId);
-            if (requestSequence !== detailSequence || baseKey !== cacheKey()) {
+            if (requestSequence !== detailSequence || baseKey !== cacheKey() || result.value?.basePreviewId !== basePreviewId) {
                 return;
             }
-            // A canceled tile was retired by the owner for newer work, which
-            // asks for its own tile.
+            if (isCanceledPreview(wireResult)) {
+                // The host no longer holds the named base: rebuild it once per
+                // base key. Any other canceled tile was retired for newer work,
+                // which asks for its own tile.
+                if (wireResult.staleBase === true && staleBaseRebuiltFor !== baseKey) {
+                    staleBaseRebuiltFor = baseKey;
+                    retry();
+                }
+                return;
+            }
+            const next = withStreamedRaw(wireResult, requestId);
             if (next === null) {
                 return;
+            }
+            if (staleBaseRebuiltFor === baseKey) {
+                staleBaseRebuiltFor = null;
             }
             detailSourceCache.set(tileKey, next);
             detail.value = {
@@ -1071,12 +1095,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 sourceKey,
             };
         } catch (caught) {
-            const normalizedMessage = caught instanceof Error ? stripIpcInvocationPrefix(getErrorMessage(caught)) : '';
-            if (normalizedMessage.startsWith('Scan cleanup detail geometry is unavailable')) {
-                cache.delete(baseKey);
-                schedule();
-                return;
-            }
             // A real failure leaves the loaded base usable; the workspace tells
             // it once, and its Retry asks for the viewport again.
             if (requestSequence === detailSequence && baseKey === cacheKey() && !isAbortError(caught)) {
@@ -1153,6 +1171,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         frame.value = null;
         rawResult.value = null;
         detail.value = null;
+        staleBaseRebuiltFor = null;
     });
     watch(
         () => {

@@ -82,20 +82,21 @@ export function removeBaseAnalysisArtifacts(analysis: IBasePreviewAnalysis, depe
             logger.warn(`Failed to drop scan cleanup base analysis artifacts: ${getErrorMessage(error)}`);
         });
 }
-export async function pruneBaseAnalysisCache(
-    cache: Map<string, IBasePreviewAnalysis>,
-    pinnedKeys: ReadonlySet<string> = new Set(),
-    dependencies: IScanCleanupRenderingDependencies,
-) {
+/**
+ * Evicts the oldest analyses no detail run pins until the cache is within its
+ * limits. Choosing and evicting happen in one synchronous pass over live pins.
+ */
+export function pruneBaseAnalysisCache(cache: Map<string, IBasePreviewAnalysis>, remove: (analysis: IBasePreviewAnalysis) => void) {
     let retainedBytes = [...cache.values()].reduce((total, analysis) => total + analysis.retainedBytes, 0);
-    while (cache.size > BASE_ANALYSIS_CACHE_PAGE_LIMIT || retainedBytes > BASE_ANALYSIS_CACHE_BYTE_LIMIT) {
-        const oldest = [...cache.entries()].find(([key]) => !pinnedKeys.has(key));
-        if (!oldest) {
+    for (const analysis of cache.values()) {
+        if (cache.size <= BASE_ANALYSIS_CACHE_PAGE_LIMIT && retainedBytes <= BASE_ANALYSIS_CACHE_BYTE_LIMIT) {
             return;
         }
-        cache.delete(oldest[0]);
-        await removeBaseAnalysisArtifacts(oldest[1], dependencies);
-        retainedBytes -= oldest[1].retainedBytes;
+        if (analysis.pins === 0) {
+            cache.delete(analysis.id);
+            remove(analysis);
+            retainedBytes -= analysis.retainedBytes;
+        }
     }
 }
 export async function runDetailPreview(

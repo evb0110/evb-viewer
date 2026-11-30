@@ -99,12 +99,17 @@ export type TScanCleanupPreviewBaseOutputs = Partial<
     Record<IScanCleanupPreviewMetadata['half'], TNativeScanCleanupPreviewOutputArtifactMetadataV3>
 >;
 
+/**
+ * A whole-page detail's resolution, or `null` when it would not exceed the
+ * base's: the base already shows the page that sharply, as on the tile path.
+ */
 export function resolveFallbackDetailDpi(
     request: IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>},
     raw: IScanCleanupPreviewRasterSize,
     sourceDpi: number,
     sourceRasterDetected: boolean,
     documentCanvas: IScanCleanupDocumentCanvasPlan | null,
+    baseRenderDpi: number,
 ) {
     const pageOverride = getScanCleanupPageOverride(
         request.options.pageOverrides,
@@ -128,10 +133,8 @@ export function resolveFallbackDetailDpi(
         outputCarriesBinaryLayer: request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed',
         sourceRasterDetected,
     });
-    return {
-        renderDpi: Math.max(1, Math.floor(Math.min(requestedRenderDpi, budgetDpi))),
-        requestedRenderDpi,
-    };
+    const renderDpi = Math.max(1, Math.floor(Math.min(requestedRenderDpi, budgetDpi)));
+    return renderDpi <= baseRenderDpi ? null : {renderDpi, requestedRenderDpi};
 }
 function applyPreviewAffine(affine: NonNullable<IScanCleanupPreviewMetadata['forwardTransform']>, point: IScanCleanupPixelPoint) {
     return {

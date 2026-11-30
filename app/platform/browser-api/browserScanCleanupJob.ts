@@ -671,43 +671,11 @@ async function renderDetail(
     sourceDpiCandidate: number | undefined,
     facingPair: boolean,
 ): Promise<IBrowserScanCleanupPreviewRendering> {
-    const {request, base, signal} = input;
-    const detail = request.detail!;
-    if (base === null || (detail.outputMode !== 'mixed' && base.outputMode !== detail.outputMode)) {
-        throw new Error(
-            'Scan cleanup detail geometry is unavailable; rebuild the base preview' +
-                ` (base mode ${base?.outputMode ?? 'unknown'}, detail ${JSON.stringify(detail)})`,
-        );
-    }
-    const detailRequest = request as IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
+    const {signal} = input;
+    const base = input.base!;
+    const request = input.request as IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
     const pageOverride = getScanCleanupPageOverride(request.options.pageOverrides, request.pageNumber);
     const hasManualZones = (pageOverride.manualZones?.picture.length ?? 0) > 0 || (pageOverride.manualZones?.fill.length ?? 0) > 0;
-    if (detail.outputMode === 'mixed' || hasManualZones) {
-        // Like desktop, a mixed page or one with manual zones refines by
-        // cleaning the whole page again at the detail resolution.
-        const sourceDpi = sourceDpiCandidate ?? DEFAULT_SOURCE_DPI;
-        const {renderDpi} = resolveFallbackDetailDpi(detailRequest, base.raw, sourceDpi, sourceDpiCandidate !== undefined, documentCanvas);
-        return renderBase(input, pageSize, {
-            raw: base.raw,
-            rendered: [base.source],
-            renderDpi,
-            sourceDpi,
-            sourceDpiCandidate,
-            documentCanvas,
-            lossless: false,
-            facingPair,
-            resolvedOutputMode: detail.outputMode,
-            retainBase: false,
-        });
-    }
-    const plan = planScanCleanupDetailPreview({
-        request: detailRequest,
-        baseRaw: base.raw,
-        baseOutputs: base.outputs,
-        baseRenderDpi: base.source.dpi,
-        sourceDpiCandidate,
-        sourceRasterDetected: base.sourceRasterDetected,
-    });
     const emptyResult = {
         pageNumber: request.pageNumber,
         totalPages: base.totalPages,
@@ -716,11 +684,37 @@ async function renderDetail(
         pageMetadata: base.pageMetadata,
         outputs: [],
     } satisfies TScanCleanupPreviewWireResult;
+    if (request.detail.outputMode === 'mixed' || hasManualZones) {
+        // Like desktop, a mixed page or one with manual zones refines by
+        // cleaning the whole page again at the detail resolution.
+        const sourceDpi = sourceDpiCandidate ?? DEFAULT_SOURCE_DPI;
+        const fallback = resolveFallbackDetailDpi(request, base.raw, sourceDpi, base.sourceRasterDetected, documentCanvas, base.source.dpi);
+        if (fallback === null) {
+            return {result: emptyResult, base: null};
+        }
+        return renderBase(input, pageSize, {
+            raw: base.raw,
+            rendered: [base.source],
+            renderDpi: fallback.renderDpi,
+            sourceDpi,
+            sourceDpiCandidate,
+            documentCanvas,
+            lossless: false,
+            facingPair,
+            resolvedOutputMode: request.detail.outputMode,
+            retainBase: false,
+        });
+    }
+    const plan = planScanCleanupDetailPreview({
+        request,
+        baseRaw: base.raw,
+        baseOutputs: base.outputs,
+        baseRenderDpi: base.source.dpi,
+        sourceDpiCandidate,
+        sourceRasterDetected: base.sourceRasterDetected,
+    });
     if (plan.kind === 'base-suffices') {
-        return {
-            result: emptyResult,
-            base: null,
-        };
+        return {result: emptyResult, base: null};
     }
     const effectiveOptions = request.options.matchPageSize
         ? {
@@ -737,7 +731,7 @@ async function renderDetail(
             dpi: plan.renderDpi,
             sourceDpi: plan.sourceDpi,
             requestedRenderDpi: plan.requestedRenderDpi,
-            resolvedOutputMode: detail.outputMode,
+            resolvedOutputMode: request.detail.outputMode,
         },
     });
     const outputs: Extract<TScanCleanupPreviewWireResult, {pageMetadata: unknown}>['outputs'] = [];

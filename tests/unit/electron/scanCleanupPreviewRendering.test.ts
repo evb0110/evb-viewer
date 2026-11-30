@@ -537,10 +537,11 @@ export async function scenarioRendersOnlyTheRequestedZoomRegionAtTrueOutputDPIWi
         ...request,
         layoutByPage: SETTLED_SINGLE_LAYOUT_BY_PAGE,
     };
-    await previewOf(service, previewSender, matchedRequest);
+    const {basePreviewId} = await previewOf(service, previewSender, matchedRequest);
     const result = await previewOf(service, previewSender, {
         ...matchedRequest,
         detail: {
+            basePreviewId: basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.25,
@@ -607,6 +608,7 @@ export async function scenarioRendersOnlyTheRequestedZoomRegionAtTrueOutputDPIWi
     const budgetedResult = await previewOf(service, previewSender, {
         ...matchedRequest,
         detail: {
+            basePreviewId: basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0,
@@ -647,6 +649,7 @@ export async function scenarioRendersOnlyTheRequestedZoomRegionAtTrueOutputDPIWi
     const mixedFallback = await previewOf(service, previewSender, {
         ...matchedRequest,
         detail: {
+            basePreviewId: basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.25,
@@ -706,7 +709,7 @@ export async function scenarioRendersOnlyTheRequestedZoomRegionAtTrueOutputDPIWi
             },
         },
     };
-    await previewOf(service, previewSender, {
+    const manualZoneBase = await previewOf(service, previewSender, {
         ...matchedRequest,
         options: manualZoneOptions,
     });
@@ -714,6 +717,7 @@ export async function scenarioRendersOnlyTheRequestedZoomRegionAtTrueOutputDPIWi
         ...matchedRequest,
         options: manualZoneOptions,
         detail: {
+            basePreviewId: manualZoneBase.basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.25,
@@ -824,6 +828,7 @@ export async function scenarioHandsTheDetailTileToTheSidecarThroughTheSharedRast
     const result = await previewOf(service, previewSender, {
         ...request,
         detail: {
+            basePreviewId: baseResult.basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.25,
@@ -870,6 +875,7 @@ export async function scenarioHandsTheDetailTileToTheSidecarThroughTheSharedRast
         ...request,
         requestId: requireRequestId('detail-second-tile'),
         detail: {
+            basePreviewId: baseResult.basePreviewId!,
             viewports: {
                 full: {
                     xNormalized: 0.5,
@@ -917,11 +923,13 @@ export async function scenarioKeepsARecentlyReadBaseAnalysisWhilePruningAStaleEn
             matchPageSize: false,
         },
     };
+    const basePreviewIds = new Map<number, string>();
     const detailRequest = (pageNumber: number, requestId: string): IScanCleanupPreviewRequest => ({
         ...baseRequest,
         pageNumber: requirePageNumber(pageNumber),
         requestId: requireRequestId(requestId),
         detail: {
+            basePreviewId: basePreviewIds.get(pageNumber)!,
             viewports: {
                 full: {
                     xNormalized: 0,
@@ -936,11 +944,12 @@ export async function scenarioKeepsARecentlyReadBaseAnalysisWhilePruningAStaleEn
     });
 
     for (let pageNumber = 1; pageNumber <= 32; pageNumber += 1) {
-        await previewOf(service, previewSender, {
+        const base = await previewOf(service, previewSender, {
             ...baseRequest,
             pageNumber: requirePageNumber(pageNumber),
             requestId: requireRequestId(`base-${String(pageNumber)}`),
         });
+        basePreviewIds.set(pageNumber, base.basePreviewId!);
     }
     await expect(previewOf(service, previewSender, detailRequest(1, 'touch-page-1'))).resolves.toMatchObject({pageNumber: 1});
     await previewOf(service, previewSender, {
@@ -950,7 +959,8 @@ export async function scenarioKeepsARecentlyReadBaseAnalysisWhilePruningAStaleEn
     });
 
     await expect(previewOf(service, previewSender, detailRequest(1, 'verify-page-1'))).resolves.toMatchObject({pageNumber: 1});
-    await expect(previewOf(service, previewSender, detailRequest(2, 'verify-page-2'))).rejects.toThrow('detail geometry is unavailable');
+    // The evicted base is a typed outcome the renderer rebuilds from, not an error.
+    await expect(service.preview(previewSender, detailRequest(2, 'verify-page-2'))).resolves.toEqual({canceled: true, staleBase: true});
     await service.dispose();
 }
 
@@ -1139,7 +1149,7 @@ export async function scenarioReusesBaseGeometryForDetailAfterDetectionResolvesA
         },
         outputModeRecommendation: 'color' as const,
     };
-    await previewOf(service, previewSender, automaticRequest);
+    const {basePreviewId} = await previewOf(service, previewSender, automaticRequest);
     const {outputModeRecommendation: _outputModeRecommendation, ...detailBase} = automaticRequest;
 
     await expect(
@@ -1147,6 +1157,7 @@ export async function scenarioReusesBaseGeometryForDetailAfterDetectionResolvesA
             ...detailBase,
             requestId: requireRequestId('recommended-detail'),
             detail: {
+                basePreviewId: basePreviewId!,
                 viewports: {
                     full: {
                         xNormalized: 0,
@@ -1924,7 +1935,7 @@ describe('scan cleanup preview identity', () => {
 });
 
 describe('base analysis cache budget', () => {
-    it('evicts by retained mask and metadata payload, not only raster bytes', async () => {
+    it('evicts by retained mask and metadata payload, not only raster bytes', () => {
         const cache = new Map<string, IBasePreviewAnalysis>();
         const canonicalRasterBytes = 2 * 1024 * 1024 - 10 * 1024;
         const outputs = {full: {maskPng: 'x'.repeat(90 * 1024)}};
@@ -1932,15 +1943,183 @@ describe('base analysis cache budget', () => {
             cache.set(
                 String(index),
                 cast<IBasePreviewAnalysis>({
+                    id: String(index),
+                    pins: 0,
                     retainedBytes: canonicalRasterBytes + Buffer.byteLength(JSON.stringify(outputs)),
                     outputs,
                     analysisDirectory: `unused-${String(index)}`,
                 }),
             );
         }
-        await pruneBaseAnalysisCache(cache, new Set(), cast({fileSystem: {rm: async () => undefined}}));
+        pruneBaseAnalysisCache(cache, () => undefined);
         const retainedBytes = [...cache.values()].reduce((total, analysis) => total + analysis.retainedBytes, 0);
         expect(retainedBytes).toBeLessThanOrEqual(BASE_ANALYSIS_CACHE_BYTE_LIMIT);
         expect(cache.size).toBeLessThan(32);
+    });
+
+    it('never evicts an analysis a running detail pins, and removes each evicted one once', () => {
+        const cache = new Map<string, IBasePreviewAnalysis>();
+        for (let index = 0; index < 34; index++) {
+            cache.set(String(index), cast<IBasePreviewAnalysis>({id: String(index), pins: index === 0 ? 1 : 0, retainedBytes: 1}));
+        }
+        const removed: string[] = [];
+        pruneBaseAnalysisCache(cache, (analysis) => removed.push(analysis.id));
+        expect(removed).toEqual(['1', '2']);
+        expect(cache.has('0')).toBe(true);
+        expect(cache.size).toBe(32);
+    });
+});
+
+/** Base outputs measure 1000x1500 px, so a zoomed viewport plans a real detail tile. */
+function useDetailTileSidecar(
+    deps: IScanCleanupPreviewDependencies,
+    onDetail: (plan: NonNullable<TDetailPreviewManifest['pages'][number]['detailRenderPlan']>) => Promise<void> = async () => undefined,
+) {
+    deps.detectSourceDpi = vi.fn(async () => 300);
+    deps.renderPage = vi.fn(async (_paths, _log, _page, _source, outputPath, dpi, _environment, _signal, crop) => {
+        await writeFile(
+            outputPath,
+            pngWithDimensions(crop?.width ?? Math.round((1_000 * dpi) / 150), crop?.height ?? Math.round((1_500 * dpi) / 150)),
+        );
+    });
+    const originalSidecar = deps.runSidecar;
+    deps.runSidecar = vi.fn(async (binary, manifestPath, signal, log, onProgress, options) => {
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as TDetailPreviewManifest;
+        const page = manifest.pages[0]!;
+        if (page.detailRenderPlan !== undefined) {
+            await onDetail(page.detailRenderPlan);
+        }
+        await originalSidecar(binary, manifestPath, signal, log, onProgress, options);
+        const output = page.outputs[0]!;
+        const metadata = JSON.parse(await readFile(output.metadataPath, 'utf8')) as Record<string, unknown>;
+        const region = page.detailRenderPlan?.renderRegion;
+        const full = {xPx: 0, yPx: 0, widthPx: 1_000, heightPx: 1_500};
+        await writeFile(output.outputPath, pngWithDimensions(region?.widthPx ?? 1_000, region?.heightPx ?? 1_500));
+        await writeFile(
+            output.metadataPath,
+            JSON.stringify({
+                ...metadata,
+                ...(region === undefined
+                    ? {sourceRegion: full, contentBox: full, inputWidthPx: 1_000, inputHeightPx: 1_500}
+                    : {sourceDpi: 300, renderDpi: 300, requestedRenderDpi: 300, renderRegion: region}),
+                outputWidthPx: region === undefined ? 1_000 : 4_000,
+                outputHeightPx: region === undefined ? 1_500 : 6_000,
+                canvasWidthPx: region === undefined ? 1_000 : 4_000,
+                canvasHeightPx: region === undefined ? 1_500 : 6_000,
+            }),
+        );
+    });
+}
+
+const zoomedViewports = {
+    full: {xNormalized: 0.25, yNormalized: 0.2, widthNormalized: 0.5, heightNormalized: 0.45, rotationDegrees: 0 as const},
+};
+
+describe('detail preview base handle', () => {
+    it('refines its base after the detection store changed the page plan', async () => {
+        const {deps} = await previewDependencies();
+        useDetailTileSidecar(deps);
+        let detectionProgressed = false;
+        // The detection store moves on between the base and its detail: a
+        // detail rebuilt from it would name a picture nobody rendered.
+        const resolvePreviewRequest = vi.fn(async (_sender: unknown, preview: IScanCleanupPreviewRequest) =>
+            detectionProgressed ? {...preview, documentPrior, layoutDetectionComplete: true} : preview,
+        );
+        const retention = scanCleanupRasterRetention(deps);
+        const service = scanCleanupPreviewRenderingOwner(deps, retention, resolvePreviewRequest);
+        const previewSender = sender();
+        try {
+            const base = await previewOf(service, previewSender, request);
+            detectionProgressed = true;
+            const detail = await previewOf(service, previewSender, {
+                ...request,
+                requestId: requireRequestId('detail-after-detection'),
+                detail: {basePreviewId: base.basePreviewId!, viewports: zoomedViewports, outputMode: 'bw'},
+            });
+            expect(detail.outputs).toHaveLength(1);
+            expect(detail.outputs[0]?.metadata.renderRegion).toBeDefined();
+            expect(detail).not.toHaveProperty('basePreviewId');
+            expect(resolvePreviewRequest).toHaveBeenCalledOnce();
+        } finally {
+            await service.dispose();
+            await retention.dispose();
+        }
+    });
+
+    it('keeps the base a running detail reads while newer bases overflow the cache, then evicts it', async () => {
+        const {deps} = await previewDependencies();
+        deps.getPageCount = vi.fn(async () => 40);
+        const detailEntered = Promise.withResolvers<undefined>();
+        const releaseDetail = Promise.withResolvers<undefined>();
+        let baseCleanedRasterPath: string | undefined;
+        useDetailTileSidecar(deps, async (plan) => {
+            baseCleanedRasterPath = plan.baseCleanedRasterPath;
+            detailEntered.resolve(undefined);
+            await releaseDetail.promise;
+        });
+        const service = createRenderingScenarioOwner(deps);
+        const previewSender = sender();
+        const pageRequest = (pageNumber: number) => ({
+            ...request,
+            options: {...request.options, matchPageSize: false},
+            pageNumber: requirePageNumber(pageNumber),
+            requestId: requireRequestId(`base-${String(pageNumber)}`),
+        });
+        const detailOf = (basePreviewId: string, requestId: string): IScanCleanupPreviewRequest => ({
+            ...pageRequest(1),
+            requestId: requireRequestId(requestId),
+            detail: {basePreviewId, viewports: zoomedViewports, outputMode: 'bw'},
+        });
+        try {
+            const {basePreviewId} = await previewOf(service, previewSender, pageRequest(1));
+            const detail = previewOf(service, previewSender, detailOf(basePreviewId!, 'pinned-detail'));
+            await detailEntered.promise;
+            for (let pageNumber = 2; pageNumber <= 34; pageNumber += 1) {
+                await previewOf(service, previewSender, pageRequest(pageNumber));
+            }
+            await expect(stat(baseCleanedRasterPath!)).resolves.toBeDefined();
+            releaseDetail.resolve(undefined);
+            await expect(detail).resolves.toMatchObject({pageNumber: 1});
+            // Unpinned, it is the oldest analysis the next base evicts.
+            await previewOf(service, previewSender, pageRequest(35));
+            await vi.waitFor(() => expect(stat(baseCleanedRasterPath!)).rejects.toMatchObject({code: 'ENOENT'}));
+            await expect(service.preview(previewSender, detailOf(basePreviewId!, 'evicted-detail'))).resolves.toEqual({
+                canceled: true,
+                staleBase: true,
+            });
+        } finally {
+            releaseDetail.resolve(undefined);
+            await service.dispose();
+        }
+    });
+
+    it('answers an A4 300-DPI mixed fallback detail from its base without a sidecar run', async () => {
+        const {deps} = await previewDependencies();
+        deps.detectSourceDpi = vi.fn(async () => 300);
+        // A4 at 150 DPI is 1240x1754 px; the mixed base cleans it at 300 DPI.
+        const a4At = (dpi: number) => [Math.round((1_240 * dpi) / 150), Math.round((1_754 * dpi) / 150)] as const;
+        deps.renderPage = vi.fn(async (_paths, _log, _page, _source, outputPath, dpi) => {
+            await writeFile(outputPath, pngWithDimensions(...a4At(dpi)));
+        });
+        deps.renderPagePpm = vi.fn(async (_paths, _log, _page, _source, outputPath, dpi) => {
+            await writeFile(outputPath, ppmWithDimensions(...a4At(dpi)));
+        });
+        const service = createRenderingScenarioOwner(deps);
+        const previewSender = sender();
+        const mixedRequest = {...request, options: {...request.options, outputMode: 'mixed' as const, matchPageSize: false}};
+        try {
+            const base = await previewOf(service, previewSender, mixedRequest);
+            const sidecarRuns = vi.mocked(deps.runSidecar).mock.calls.length;
+            const detail = await previewOf(service, previewSender, {
+                ...mixedRequest,
+                requestId: requireRequestId('mixed-fallback-detail'),
+                detail: {basePreviewId: base.basePreviewId!, viewports: zoomedViewports, outputMode: 'mixed'},
+            });
+            expect(detail.outputs).toEqual([]);
+            expect(detail.pageMetadata).toEqual(base.pageMetadata);
+            expect(deps.runSidecar).toHaveBeenCalledTimes(sidecarRuns);
+        } finally {
+            await service.dispose();
+        }
     });
 });

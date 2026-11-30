@@ -3,6 +3,7 @@ import {narrowScanCleanupPreviewRequestToPage} from '@contracts/scan-cleanup/nar
 import type {copyFile, mkdir, mkdtemp, open, rename, rm, stat, writeFile} from 'fs/promises';
 
 import type {
+    IScanCleanupDocumentCanvasPlan,
     IScanCleanupPreviewMetadata,
     IScanCleanupDetectionRequest,
     IScanCleanupPreviewRequest,
@@ -243,8 +244,14 @@ export interface IRawPreview extends IRetainedRawRaster {
 export type INativePreviewOutputMetadata = TNativeScanCleanupPreviewOutputArtifactMetadataV3;
 
 export interface IBasePreviewAnalysis {
-    sourcePdfPath: string;
-    documentRevision: string;
+    /** The `basePreviewId` a detail request names this analysis by. */
+    id: string;
+    /** The enriched, materialized base request a detail refines, frozen when the base completed. */
+    request: IScanCleanupPreviewRequest;
+    /** Frozen with the request: it also depends on the live raster budget and a fallible geometry read. */
+    documentCanvas: IScanCleanupDocumentCanvasPlan | null;
+    /** Detail runs reading the artifacts; an evicted analysis is removed when this returns to zero. */
+    pins: number;
     sourceStatIdentity: string;
     outputMode?: TScanCleanupOutputMode;
     pageMetadata: IScanCleanupPreviewResult['pageMetadata'];

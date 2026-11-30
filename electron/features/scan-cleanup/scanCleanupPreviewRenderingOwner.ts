@@ -67,39 +67,16 @@ export function scanCleanupPreviewRenderingOwner(
 ): IScanCleanupPreviewRenderingOwner {
     const active = new Map<string, IPreviewEntry>();
     const baseAnalysisCache = new Map<string, IBasePreviewAnalysis>();
-    const baseAnalysisPins = new Map<string, number>();
-    const pendingBaseAnalysisRemovals = new Map<string, IBasePreviewAnalysis[]>();
     const deferredBaseAnalysisInvalidations = new Set<string>();
     const baseAnalysisCleanupPromises = new Set<Promise<void>>();
-    const scheduleBaseAnalysisRemoval = (analysis: IBasePreviewAnalysis, analysisKey?: string) => {
-        if (isWorkingCopyQuarantined(analysis.sourcePdfPath)) {
-            return Promise.resolve();
-        }
-        if (analysisKey !== undefined && (baseAnalysisPins.get(analysisKey) ?? 0) > 0) {
-            const pending = pendingBaseAnalysisRemovals.get(analysisKey) ?? [];
-            pending.push(analysis);
-            pendingBaseAnalysisRemovals.set(analysisKey, pending);
-            return Promise.resolve();
+    // A pinned analysis is removed by the detail run that releases its last pin.
+    const scheduleBaseAnalysisRemoval = (analysis: IBasePreviewAnalysis) => {
+        if (isWorkingCopyQuarantined(analysis.request.sourcePdfPath) || analysis.pins > 0) {
+            return;
         }
         const cleanup = removeBaseAnalysisArtifacts(analysis, dependencies);
         baseAnalysisCleanupPromises.add(cleanup);
         void cleanup.finally(() => baseAnalysisCleanupPromises.delete(cleanup)).catch(() => undefined);
-        return cleanup;
-    };
-    const releaseBaseAnalysisPin = (analysisKey: string) => {
-        const pins = baseAnalysisPins.get(analysisKey) ?? 0;
-        if (pins <= 1) {
-            baseAnalysisPins.delete(analysisKey);
-            const pending = pendingBaseAnalysisRemovals.get(analysisKey);
-            if (pending) {
-                pendingBaseAnalysisRemovals.delete(analysisKey);
-                pending.forEach((analysis) => {
-                    void scheduleBaseAnalysisRemoval(analysis);
-                });
-            }
-        } else {
-            baseAnalysisPins.set(analysisKey, pins - 1);
-        }
     };
     const previewJobs = createMainJobRegistry<
         IScanCleanupPreviewProgress,
@@ -127,28 +104,12 @@ export function scanCleanupPreviewRenderingOwner(
             failed: (latest) => latest,
         },
     });
-    const disposeBaseAnalysisCache = async () => {
-        const analyses = [...baseAnalysisCache.values()];
-        baseAnalysisCache.clear();
-        analyses.forEach((analysis) => scheduleBaseAnalysisRemoval(analysis));
-        pendingBaseAnalysisRemovals.forEach((analyses) => {
-            analyses.forEach((analysis) => scheduleBaseAnalysisRemoval(analysis));
-        });
-        pendingBaseAnalysisRemovals.clear();
-        await Promise.all([...baseAnalysisCleanupPromises]);
-    };
     const baseAnalysisDocumentKey = (sourcePdfPath: string, documentRevision: string) => `${documentRevision}\u0000${sourcePdfPath}`;
     const removeBaseAnalysisForDocument = (sourcePdfPath: string, documentRevision: string) => {
-        for (const [key, analysis] of baseAnalysisCache) {
-            if (analysis.sourcePdfPath === sourcePdfPath && analysis.documentRevision === documentRevision) {
-                baseAnalysisCache.delete(key);
-                if ((baseAnalysisPins.get(key) ?? 0) > 0) {
-                    const pending = pendingBaseAnalysisRemovals.get(key) ?? [];
-                    pending.push(analysis);
-                    pendingBaseAnalysisRemovals.set(key, pending);
-                } else {
-                    void scheduleBaseAnalysisRemoval(analysis);
-                }
+        for (const [id, analysis] of baseAnalysisCache) {
+            if (analysis.request.sourcePdfPath === sourcePdfPath && analysis.request.documentRevision === documentRevision) {
+                baseAnalysisCache.delete(id);
+                scheduleBaseAnalysisRemoval(analysis);
             }
         }
     };
@@ -320,8 +281,13 @@ export function scanCleanupPreviewRenderingOwner(
             active.clear();
             visiblePages.clear();
             deferredBaseAnalysisInvalidations.clear();
-            baseAnalysisPins.clear();
-            await disposeBaseAnalysisCache();
+            const analyses = [...baseAnalysisCache.values()];
+            baseAnalysisCache.clear();
+            for (const analysis of analyses) {
+                analysis.pins = 0;
+                scheduleBaseAnalysisRemoval(analysis);
+            }
+            await Promise.all([...baseAnalysisCleanupPromises]);
         },
         preview(sender, request) {
             if (sender.isDestroyed()) {
@@ -439,8 +405,11 @@ export function scanCleanupPreviewRenderingOwner(
                             context.scratch.using<TScanCleanupPreviewWireResult>('scan-cleanup-preview-', async (scratchPath) => {
                                 let materialized;
                                 try {
+                                    // A detail replays its base's frozen request, so only a base reads live detection.
                                     materialized = await dependencies.materializeRequest(
-                                        (await resolvePreviewRequest?.(sender, request)) ?? request,
+                                        request.detail === undefined
+                                            ? ((await resolvePreviewRequest?.(sender, request)) ?? request)
+                                            : request,
                                         sender.id,
                                         context.signal,
                                         dependencies,
@@ -485,10 +454,8 @@ export function scanCleanupPreviewRenderingOwner(
                                             bindScanCleanupTerminationProof(dependencies, brokerRun),
                                             (raw) => sender.send(SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onPreviewRaw, raw),
                                             scratchPath,
-                                            baseAnalysisPins,
                                             scheduleBaseAnalysisRemoval,
                                             claimId,
-                                            releaseBaseAnalysisPin,
                                             rasterPolicy.rasterMaxPixels,
                                         );
                                         if (context.signal.aborted) {

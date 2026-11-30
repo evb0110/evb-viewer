@@ -57,6 +57,8 @@ type TPreviewResult = Extract<TScanCleanupPreviewWireResult, {pageMetadata: unkn
 
 /** One piece of preview work this capability owns, and how to retire it. */
 interface IPreviewWork {
+    /** The `basePreviewId` a base this work renders is named by. */
+    id: string;
     identity: string;
     ownerId: string;
     ref: string;
@@ -67,7 +69,9 @@ interface IPreviewWork {
 }
 
 interface IRetainedBase {
-    identity: string;
+    id: string;
+    /** The planned base request a detail replays with its own viewport. */
+    request: IScanCleanupPreviewRequest;
     ownerId: string;
     ref: string;
     revision: string;
@@ -149,6 +153,7 @@ function startWork(
 ): IPreviewWork {
     const controller = new AbortController();
     return {
+        id: crypto.randomUUID(),
         identity,
         ownerId: request.ownerId,
         ref: request.sourcePdfPath,
@@ -195,6 +200,7 @@ function settled(work: IPreviewWork, requestId: TRequestId): Promise<TScanCleanu
         (rendering) => ({
             ...(rendering.result as TPreviewResult),
             requestId,
+            ...(rendering.base === null ? {} : {basePreviewId: work.id}),
         }),
         (error: unknown) => {
             if (work.controller.signal.aborted || isAbortError(error)) {
@@ -228,7 +234,8 @@ async function previewBase(request: IScanCleanupPreviewRequest, identity: string
                     return;
                 }
                 retainedBase = {
-                    identity,
+                    id: work.id,
+                    request,
                     ownerId: request.ownerId,
                     ref: request.sourcePdfPath,
                     revision: request.documentRevision,
@@ -246,26 +253,27 @@ async function previewBase(request: IScanCleanupPreviewRequest, identity: string
     return settled(work, request.requestId);
 }
 
-async function previewDetail(request: IScanCleanupPreviewRequest, identity: string): Promise<TScanCleanupPreviewWireResult> {
-    // The base this detail refines may still be rendering under this owner.
-    const running = base?.identity === identity ? base : null;
+/** A detail refines the retained base it names, replaying that base's planned request. */
+function previewDetail(
+    request: IScanCleanupPreviewRequest,
+    viewport: NonNullable<IScanCleanupPreviewRequest['detail']>,
+): Promise<TScanCleanupPreviewWireResult> {
+    const retained = retainedBase;
+    if (
+        retained?.id !== viewport.basePreviewId ||
+        retained.ownerId !== request.ownerId ||
+        retained.ref !== request.sourcePdfPath ||
+        retained.revision !== request.documentRevision ||
+        retained.pageNumber !== request.pageNumber ||
+        (viewport.outputMode !== 'mixed' && retained.value.outputMode !== viewport.outputMode)
+    ) {
+        return Promise.resolve({canceled: true, staleBase: true});
+    }
     const previousDetail = detail;
-    const work = startWork(request, identity, async (signal) => {
-        if (
-            running &&
-            !(await running.promise.then(
-                () => true,
-                () => false,
-            ))
-        ) {
-            throw new DOMException('The base preview did not finish', 'AbortError');
-        }
+    const work = startWork(request, retained.id, async (signal) => {
         await retire(previousDetail);
         signal.throwIfAborted();
-        if (retainedBase?.identity !== identity) {
-            throw new Error('Scan cleanup detail geometry is unavailable; rebuild the base preview');
-        }
-        return renderPreview(request, signal, retainedBase.value);
+        return renderPreview({...retained.request, requestId: request.requestId, detail: viewport}, signal, retained.value);
     });
     detail = work;
     void work.promise
@@ -308,9 +316,11 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
             return Promise.resolve({canceled: true});
         }
         return admitPreview(async () => {
+            if (request.detail !== undefined) {
+                return {settled: previewDetail(request, request.detail)};
+            }
             const planned = await detection.resolvePreviewPagePlan(request);
-            const identity = baseIdentity(planned);
-            return {settled: planned.detail === undefined ? previewBase(planned, identity) : previewDetail(planned, identity)};
+            return {settled: previewBase(planned, baseIdentity(planned))};
         }).then(({settled}) => settled);
     },
     resolvePlacementAnchorCalibration: (request) => detection.resolvePlacementAnchorCalibration(request),
