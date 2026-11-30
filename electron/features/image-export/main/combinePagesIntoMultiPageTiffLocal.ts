@@ -1,5 +1,6 @@
 import {createWriteStream, type WriteStream} from 'fs';
 import {readFile, rm} from 'fs/promises';
+import {once} from 'node:events';
 import {finished} from 'node:stream/promises';
 import UTIF, {type IUtifFrame} from 'utif';
 import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
@@ -333,6 +334,8 @@ export async function combinePagesIntoMultiPageTiffLocal(
     const stream = createWriteStream(tempOutputPath, {flags: 'w'});
     const streamCompletion = finished(stream);
     void streamCompletion.catch(() => undefined);
+    const streamOpened = once(stream, 'open');
+    void streamOpened.catch(() => undefined);
     const abortStream = signal ? () => stream.destroy(abortErrorFromSignal(signal)) : null;
     if (abortStream) {
         signal?.addEventListener('abort', abortStream, {once: true});
@@ -340,6 +343,7 @@ export async function combinePagesIntoMultiPageTiffLocal(
     let replacedOutput = false;
 
     try {
+        await Promise.race([streamOpened, streamCompletion]);
         throwIfAborted(signal);
         await writeChunkToStream(stream, header, streamCompletion);
 

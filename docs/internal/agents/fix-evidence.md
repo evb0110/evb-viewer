@@ -121,9 +121,9 @@ reproduction but not edit it.
 ## Red `main`
 
 Wait for the required verdict: `ci-wait -w CI <sha>`. The required workflow's
-`gates_ok` job aggregates the selected checks. When a merge has the same tree
-as an already-passing pull request head and its base has a successful push run,
-CI reuses that proof and runs the smoke lane. Otherwise changed-area detection
+`gates_ok` job aggregates the selected checks. When a merge has the same tree as an already-passing pull request head and its
+base has a successful push run, CI reuses that proof and runs only policy and
+`build_wasm` (keeping `browser-wasm` available for web deploys and caches). Otherwise changed-area detection
 selects checks against the last successful push. A dispatched run selects every
 job. The nightly workflow reports separately; macOS runs smoke nightly and all
 lanes on Sunday or dispatch. Heavy, large-PDF and visible-window nightly jobs
@@ -137,9 +137,8 @@ recent runs.
 Before rerunning a failed hosted job, read the failing assertion and the value
 it received in the job log. A rerun is for a failure whose cause is known to lie
 outside the change: the same test fails with the same received value on a branch
-that does not contain the change. `main` is not that comparison for a lane it
-did not run, and a merge whose tree matches a passing pull request head runs
-only the smoke lane. A job that fails before any test starts (checkout, install,
+that does not contain the change. `main` is not that comparison for a lane it did not run, and a merge whose tree
+matches a passing pull request head runs only policy and `build_wasm`. A job that fails before any test starts (checkout, install,
 a runner or network outage) has no assertion to read: its log is the evidence,
 and it is rerun.
 

@@ -10,10 +10,11 @@ interface IPnpmInvocation {
 interface IBuildStrictModule {
     getPnpmInvocation: (args: string[], platform?: NodeJS.Platform) => IPnpmInvocation;
     getStrictBuildEnv: (env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+    parseStrictBuildScripts: (argv?: string[]) => string[];
     shouldWriteErrorOutputToBuildLog: (error: unknown) => boolean;
 }
 
-const {getPnpmInvocation, getStrictBuildEnv, shouldWriteErrorOutputToBuildLog} = (await import(
+const {getPnpmInvocation, getStrictBuildEnv, parseStrictBuildScripts, shouldWriteErrorOutputToBuildLog} = (await import(
     pathToFileURL(path.join(process.cwd(), 'scripts/run-build-strict.mjs')).href
 )) as IBuildStrictModule;
 
@@ -72,5 +73,13 @@ describe('run-build-strict', () => {
                 preserveExistingBuildLog: true,
             }),
         ).toBe(false);
+    });
+
+    it('defaults to build:desktop and accepts explicit --steps script lists', () => {
+        expect(parseStrictBuildScripts([])).toEqual(['build:desktop']);
+        expect(parseStrictBuildScripts(['--steps', 'build', 'build:electron'])).toEqual(['build', 'build:electron']);
+        expect(parseStrictBuildScripts(['--steps', 'build:native'])).toEqual(['build:native']);
+        expect(() => parseStrictBuildScripts(['--steps'])).toThrow('Usage:');
+        expect(() => parseStrictBuildScripts(['--unknown'])).toThrow('Unsupported');
     });
 });

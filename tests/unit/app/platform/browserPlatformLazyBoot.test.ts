@@ -219,6 +219,9 @@ describe('browserPlatformApi lazy capability loading', () => {
         vi.doMock('@app/platform/browser-api/createBrowserPageOpsCapability', () => ({
             createBrowserPageOpsCapability: vi.fn(() => ({})),
         }));
+        vi.doMock('@app/platform/browser-api/browserWorkingCopyService', () => ({
+            repairBrowserWorkingCopy: vi.fn(),
+        }));
         vi.stubGlobal('location', new URL('https://viewer.example/'));
         vi.stubGlobal('window', {showDirectoryPicker: showDirectoryPickerMock});
         vi.stubGlobal('CropTarget', {fromElement: vi.fn()});
@@ -316,6 +319,7 @@ describe('browserPlatformApi lazy capability loading', () => {
 
     it('cancels queued delete, cold insert, and cold extract before page-ops chunk finishes loading without dispatching', async () => {
         const pageOpsImportGate = Promise.withResolvers<void>();
+        const pageOpsLoaded = Promise.withResolvers<void>();
         const pickerFilesGate = Promise.withResolvers<Array<{file: File; handle: null}>>();
         const saveTargetGate = Promise.withResolvers<{canceled: boolean; fileName: string; handle: null}>();
         const realDelete = vi.fn().mockResolvedValue({success: true, pageCount: 1});
@@ -337,15 +341,21 @@ describe('browserPlatformApi lazy capability loading', () => {
             createBrowserCombinedPdfFromPaths: vi.fn(),
             createBrowserDocumentsFileCapability: vi.fn(() => ({})),
         }));
+        vi.doMock('@app/platform/browser-api/browserWorkingCopyService', () => ({
+            repairBrowserWorkingCopy: vi.fn(),
+        }));
         vi.doMock('@app/platform/browser-api/createBrowserPageOpsCapability', async () => {
             await pageOpsImportGate.promise;
             return {
-                createBrowserPageOpsCapability: () => ({
-                    delete: realDelete,
-                    insertFile: realInsertFile,
-                    extract: realExtract,
-                    cancelActive: realCancelActive,
-                }),
+                createBrowserPageOpsCapability: () => {
+                    pageOpsLoaded.resolve();
+                    return {
+                        delete: realDelete,
+                        insertFile: realInsertFile,
+                        extract: realExtract,
+                        cancelActive: realCancelActive,
+                    };
+                },
             };
         });
 
@@ -370,10 +380,9 @@ describe('browserPlatformApi lazy capability loading', () => {
         pickerFilesGate.resolve([{file: new File([new Uint8Array([37, 80, 68, 70])], 'extra.pdf'), handle: null}]);
         saveTargetGate.resolve({canceled: false, fileName: 'book-extract.pdf', handle: null});
         pageOpsImportGate.resolve();
-        await vi.waitFor(async () => {
-            await expect(browserPlatformApi.pageOps.cancelActive(docRef)).resolves.toEqual({canceled: 0, committing: 0});
-            expect(realCancelActive).toHaveBeenCalledWith(docRef);
-        });
+        await pageOpsLoaded.promise;
+        await expect(browserPlatformApi.pageOps.cancelActive(docRef)).resolves.toEqual({canceled: 0, committing: 0});
+        expect(realCancelActive).toHaveBeenCalledWith(docRef);
         expect(realDelete).not.toHaveBeenCalled();
         expect(realInsertFile).not.toHaveBeenCalled();
         expect(realExtract).not.toHaveBeenCalled();

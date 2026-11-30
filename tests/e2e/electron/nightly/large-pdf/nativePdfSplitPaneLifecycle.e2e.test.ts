@@ -203,7 +203,7 @@ lifecycleDescribe('Electron E2E - Large PDF split-pane lifecycle', () => {
 
             // An edit in the linked view saves into the one oversized working copy.
             // Shared rendering, undo, the single save and closing one view are
-            // covered on a small fixture by annotations/sharedPdfSplit.e2e.test.ts.
+            // covered on a small fixture by drawing/sharedPdfSplit.e2e.test.ts.
             const text = `LINKED-SPLIT-${Date.now()}`;
             await createCanonicalTextBoxWithPointer(
                 page,

@@ -31,7 +31,7 @@ on:
 # build_wasm produces browser-wasm once upstream, strict_build produces the
 # one Linux desktop/native bundle consumed by Electron E2E lanes, native PDF
 # integration, and scan-cleanup oracles. A push that merges a pull request
-# whose tree already passed runs only the smoke lane (see
+# whose tree already passed runs only policy and build_wasm (see
 # scripts/ci/push-diff-base.sh). Slow, heavy or large-fixture checks, timing
 # budgets and the macOS E2E run live in ci-nightly.yml, which reports and never
 # gates. A dispatched run selects every gated job.
@@ -79,7 +79,7 @@ jobs:
           fi
 
   changed_areas:
-    name: Changed Area Detection
+    name: ${{ github.event_name == 'pull_request' && format('Changed Area Detection (base:{0})', github.base_ref) || 'Changed Area Detection' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -449,6 +449,13 @@ jobs:
       - name: Build Windows Job Object launcher
         run: node scripts/build-native-tool.mjs windows-job-launcher
 
+      - name: Test Windows PDF append sharing
+        if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') }}
+        shell: bash
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --package evb-pdf-page-ops
+          --locked windows_in_place_append_succeeds_when_delete_sharing_is_denied
+
       - name: Run document publication and save witness unit tests
         run: >-
           pnpm exec vitest run --project unit-electron --project unit-core
@@ -608,7 +615,21 @@ jobs:
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
 
       - name: Install PDF test tools
-        run: scripts/ci/apt-install.sh ffmpeg imagemagick poppler-utils qpdf xdotool
+        run: |
+          case "${{ matrix.lane }}" in
+            e2e-annotations)
+              scripts/ci/apt-install.sh imagemagick poppler-utils qpdf
+              ;;
+            e2e-drawing|e2e-save)
+              scripts/ci/apt-install.sh ffmpeg poppler-utils qpdf
+              ;;
+            e2e-recovery)
+              scripts/ci/apt-install.sh poppler-utils qpdf xdotool
+              ;;
+            *)
+              scripts/ci/apt-install.sh poppler-utils qpdf
+              ;;
+          esac
 
       - name: Install Playwright Chromium
         # annotationStrokeParity compares Electron with standalone Chromium.

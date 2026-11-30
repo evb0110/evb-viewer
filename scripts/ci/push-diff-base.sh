@@ -14,10 +14,19 @@
 #
 # A merged pull request proves itself. When the head is a merge of the proved
 # `before` commit and a pull request head that contains it, with the same tree
-# as that head, and a run of the workflow passed on that head, the run already
-# covered everything that changed since the proved base. The script then prints
-# the head itself so the classifier selects only the smoke check. An in-flight
+# as that head, and that pull request merged into the current branch with a
+# passing run of the workflow on that head, the run already covered everything
+# that changed since the proved base. The script then prints the head itself so
+# the classifier selects only policy and `build_wasm` (keeping `browser-wasm`
+# and the `main` WASM cache available to web deploys and PRs). An in-flight
 # `before` run is never accepted as proved.
+#
+# GitHub clears `.pull_requests` to `[]` on `pull_request` workflow runs after
+# a pull request merges and its branch is deleted, so the target branch binding
+# is verified through `commits/<sha>/pulls` instead of `.pull_requests[]`, and
+# a `pull_request` run must also show a successful `Changed Area Detection
+# (base:<branch>)` job so a PR retargeted from another branch after CI ran
+# cannot qualify.
 #
 # Usage: push-diff-base.sh <before-sha> <head-sha> [workflow-file]
 set -euo pipefail
@@ -69,17 +78,46 @@ if [ -z "$base_sha" ]; then
 fi
 
 merged_tree_passed() {
-    local pr_head_sha passing_runs
+    local pr_head_sha matched_pr passing_runs run_event run_id expected_job matched_jobs
     [ "$(git rev-parse --verify --quiet "${head_sha}^1" 2>/dev/null || true)" = "$before_sha" ] || return 1
     pr_head_sha="$(git rev-parse --verify --quiet "${head_sha}^2" 2>/dev/null)" || return 1
     [ "$(git rev-parse "${head_sha}^{tree}" 2>/dev/null)" = "$(git rev-parse "${pr_head_sha}^{tree}" 2>/dev/null)" ] || return 1
     git merge-base --is-ancestor "$before_sha" "$pr_head_sha" 2>/dev/null || return 1
+
+    matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
+        "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
+        -f per_page=20 \
+        --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
+    if [ "${matched_pr:-0}" -eq 0 ]; then
+        matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/commits/${pr_head_sha}/pulls" \
+            -f per_page=20 \
+            --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
+    fi
+    [ "${matched_pr:-0}" -gt 0 ] || return 1
+
     passing_runs="$(gh api --method GET \
         "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
         -f head_sha="$pr_head_sha" \
         -f per_page=20 \
-        --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and (.event == "push" or (.event == "pull_request" and any(.pull_requests[]?; .base.ref == env.GITHUB_REF_NAME))))] | length' 2>/dev/null)" || return 1
-    [ "${passing_runs:-0}" -gt 0 ]
+        --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and (.event == "pull_request" or .event == "push")) | "\(.event) \(.id)"' 2>/dev/null)" || return 1
+    expected_job="Changed Area Detection (base:${GITHUB_REF_NAME})"
+    while IFS=' ' read -r run_event run_id; do
+        [ -n "$run_event" ] || continue
+        if [ "$run_event" = "push" ]; then
+            return 0
+        fi
+        if [ "$run_event" = "pull_request" ] && [ -n "$run_id" ]; then
+            matched_jobs="$(EXPECTED_JOB="$expected_job" gh api --method GET \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+                -f per_page=100 \
+                --jq '[.jobs[] | select(.name == env.EXPECTED_JOB and .conclusion == "success")] | length' 2>/dev/null)" || continue
+            if [ "${matched_jobs:-0}" -gt 0 ]; then
+                return 0
+            fi
+        fi
+    done <<< "$passing_runs"
+    return 1
 }
 
 if [ "$base_sha" = "$before_sha" ] && merged_tree_passed; then

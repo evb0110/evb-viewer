@@ -42,6 +42,22 @@ export function getStrictBuildEnv(env = process.env) {
 }
 
 export const STRICT_BUILD_SCRIPT_NAME = 'build:desktop';
+
+/** @param {string[]} [argv] @returns {string[]} */
+export function parseStrictBuildScripts(argv = process.argv.slice(2)) {
+    const stepsIndex = argv.indexOf('--steps');
+    if (stepsIndex === -1) {
+        if (argv.length > 0) {
+            throw new Error(`Unsupported run-build-strict arguments: ${argv.join(' ')}`);
+        }
+        return [STRICT_BUILD_SCRIPT_NAME];
+    }
+    const scripts = argv.slice(stepsIndex + 1).filter(Boolean);
+    if (stepsIndex !== 0 || scripts.length === 0 || scripts.some((script) => script.startsWith('-'))) {
+        throw new Error('Usage: node scripts/run-build-strict.mjs [--steps <script>...]');
+    }
+    return scripts;
+}
 const COLLAPSED_WARNING_PATTERNS = [
     /\b(?:WARN|\[warn\])\s+\[plugin @tailwindcss\/vite:generate:build\] Sourcemap is likely to be incorrect: a plugin \(@tailwindcss\/vite:generate:build\) was used to transform files, but didn't generate a sourcemap for the transformation\. Consult the plugin documentation for help(?: \(x\d+\))?$/u,
 ];
@@ -176,12 +192,24 @@ export function shouldWriteErrorOutputToBuildLog(error) {
     return isBuildError(error) && error.output.length > 0 && !error.preserveExistingBuildLog;
 }
 
-/** @returns {Promise<void>} */
-async function main() {
+/** @param {string[]} [argv] @returns {Promise<void>} */
+async function main(argv = process.argv.slice(2)) {
     mkdirSync(path.dirname(buildLogPath), {recursive: true});
-    const buildInvocation = getPnpmInvocation(['run', STRICT_BUILD_SCRIPT_NAME]);
-    const output = await run(buildInvocation.command, buildInvocation.args, {env: getStrictBuildEnv()});
-    writeFileSync(buildLogPath, output);
+    const scripts = parseStrictBuildScripts(argv);
+    const strictEnv = getStrictBuildEnv();
+    let combinedOutput = '';
+    try {
+        for (const scriptName of scripts) {
+            const buildInvocation = getPnpmInvocation(['run', scriptName]);
+            combinedOutput += await run(buildInvocation.command, buildInvocation.args, {env: strictEnv});
+        }
+    } catch (error) {
+        if (isBuildError(error) && !error.preserveExistingBuildLog && combinedOutput.length > 0) {
+            error.output = `${combinedOutput}${error.output}`;
+        }
+        throw error;
+    }
+    writeFileSync(buildLogPath, combinedOutput);
     await run('node', ['scripts/check-build-warnings.mjs', '.tmp/build.log'], {preserveExistingBuildLog: true});
 }
 
