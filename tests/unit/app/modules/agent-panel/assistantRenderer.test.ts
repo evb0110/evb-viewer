@@ -1225,6 +1225,50 @@ describe('timeline viewport', () => {
         }
     });
 
+    it('adds no anchor spacer when the first turn is already at the top and floors subpixel anchor math', async () => {
+        const props = timelineProps([]);
+        const host = mount(AssistantTimeline, props);
+        await settle();
+        const viewport = host.querySelector<HTMLElement>('.assistant-timeline');
+        const content = host.querySelector<HTMLElement>('.timeline-content');
+        if (!viewport || !content) {
+            throw new Error('Missing timeline');
+        }
+        geometry(viewport, 721, 721);
+        Object.defineProperty(content, 'offsetHeight', {
+            configurable: true,
+            value: 698,
+        });
+        content.style.paddingTop = '16px';
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this === viewport) {
+                return DOMRect.fromRect({y: 0, height: 720.602});
+            }
+            if (this === content) {
+                return DOMRect.fromRect({y: 0, height: 698.383});
+            }
+            if (this.dataset.rowId === 'first-user') {
+                return DOMRect.fromRect({y: 16, height: 40});
+            }
+            if (this.dataset.rowId === 'second-user') {
+                return DOMRect.fromRect({y: 500, height: 40});
+            }
+            return DOMRect.fromRect({y: 0, height: 0});
+        });
+        try {
+            props.items.push(item('first-user', 'user', 'Improve bookmarks', {turnId: 'turn-1'}));
+            await settle();
+            expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('0px');
+
+            props.items.push(item('second-user', 'user', 'Follow up', {turnId: 'turn-2'}));
+            await settle();
+            // floor(720.602 - (698.383 - 500) - 16) = floor(506.219) = 506px (never overshoots viewport)
+            expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('506px');
+        } finally {
+            rect.mockRestore();
+        }
+    });
+
     it('only intercepts plain Cmd/Ctrl+C for selected assistant text, ignoring Shift+Cmd+C and Ctrl+Cmd+C', async () => {
         current = createAssistantState({chat: chat([item('answer', 'assistant', 'Selectable assistant text')])});
         const write = vi.fn(async () => {});

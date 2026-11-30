@@ -256,9 +256,15 @@ function measureAnchorSpace() {
     if (!element || !body || !anchor) {
         return 0;
     }
-    const top = anchor.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    const viewportHeight = element.getBoundingClientRect().height || element.clientHeight;
+    const bodyRect = body.getBoundingClientRect();
+    const bodyHeight = bodyRect.height || body.offsetHeight;
+    const top = anchor.getBoundingClientRect().top - bodyRect.top;
     const gap = Number.parseFloat(getComputedStyle(body).paddingTop) || 0;
-    return Math.max(0, Math.round(element.clientHeight - (body.offsetHeight - top) - gap));
+    if (top <= gap + 1) {
+        return 0;
+    }
+    return Math.max(0, Math.floor(viewportHeight - (bodyHeight - top) - gap));
 }
 async function layout() {
     anchorSpace.value = measureAnchorSpace();
@@ -306,6 +312,7 @@ onMounted(scrollToEnd);
     height: 100%;
     overflow: hidden auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable;
 }
 
 .timeline-content {
