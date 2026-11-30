@@ -657,7 +657,11 @@ fn remap_navigation_action(
         }
     }
     let result = (|| {
-        let mut action = source.resolved(object)?.as_dict()?.clone();
+        let resolved = source.resolved(object)?;
+        if matches!(resolved, Object::Null) {
+            return Ok(None);
+        }
+        let mut action = resolved.as_dict()?.clone();
         let mut next_actions = Vec::new();
         if let Some(next) = action.remove(b"Next") {
             match source.resolved(&next)? {

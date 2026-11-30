@@ -724,6 +724,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         prefetcher.supersede();
         previewRequest.stop();
         invalidateDetailRequest();
+        staleBaseRebuiltFor = null;
         // Cancellation retires work, not pixels. A completed frame remains the
         // displayed stale value until its replacement lands; lifecycle changes
         // clear it explicitly in their watcher below.

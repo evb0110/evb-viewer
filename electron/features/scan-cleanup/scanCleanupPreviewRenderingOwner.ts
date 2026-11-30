@@ -284,7 +284,6 @@ export function scanCleanupPreviewRenderingOwner(
             const analyses = [...baseAnalysisCache.values()];
             baseAnalysisCache.clear();
             for (const analysis of analyses) {
-                analysis.pins = 0;
                 scheduleBaseAnalysisRemoval(analysis);
             }
             await Promise.all([...baseAnalysisCleanupPromises]);

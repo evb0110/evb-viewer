@@ -4341,7 +4341,7 @@ fn outline_chained_next_goto_actions_drop_structure_destinations() {
         dictionary! {
             "S" => "URI",
             "URI" => Object::string_literal("https://example.invalid"),
-            "Next" => vec![Object::Reference(chained), Object::Reference(chained)],
+            "Next" => vec![Object::Reference(chained), Object::Null, Object::Reference(chained)],
         },
     );
 

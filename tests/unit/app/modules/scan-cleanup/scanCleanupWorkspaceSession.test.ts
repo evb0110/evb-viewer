@@ -2036,26 +2036,26 @@ describe('scan cleanup workspace session detection guidance', () => {
         });
         capability.value = harness.value;
         const mounted = mountSession(`detail-stale-base-${Date.now()}`);
-        mounted.session.settings.editDocumentSettings([], () => {
-            mounted.session.settings.values.outputMode = 'bw';
-        });
-        await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
-        const baseCalls = () =>
-            vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
-        const detailCalls = () =>
-            vi.mocked(harness.value.preview).mock.calls.flatMap(([request]) => (request?.detail ? [request.detail] : []));
-        const baseCallsBefore = baseCalls();
-        const firstId = mounted.session.preview.result.value?.basePreviewId;
-        const viewport = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const}};
-
-        await mounted.session.preview.requestDetail(viewport);
-        await vi.waitFor(() => expect(baseCalls()).toBe(baseCallsBefore + 1));
-        await vi.waitFor(() => expect(mounted.session.preview.result.value?.basePreviewId).not.toBe(firstId));
-        await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
-        const rebuiltId = mounted.session.preview.result.value?.basePreviewId;
-
-        vi.useFakeTimers();
         try {
+            mounted.session.settings.editDocumentSettings([], () => {
+                mounted.session.settings.values.outputMode = 'bw';
+            });
+            await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
+            const baseCalls = () =>
+                vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
+            const detailCalls = () =>
+                vi.mocked(harness.value.preview).mock.calls.flatMap(([request]) => (request?.detail ? [request.detail] : []));
+            const baseCallsBefore = baseCalls();
+            const firstId = mounted.session.preview.result.value?.basePreviewId;
+            const viewport = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const}};
+
+            await mounted.session.preview.requestDetail(viewport);
+            await vi.waitFor(() => expect(baseCalls()).toBe(baseCallsBefore + 1));
+            await vi.waitFor(() => expect(mounted.session.preview.result.value?.basePreviewId).not.toBe(firstId));
+            await vi.waitFor(() => expect(mounted.session.preview.resultCurrent.value).toBe(true));
+            const rebuiltId = mounted.session.preview.result.value?.basePreviewId;
+
+            vi.useFakeTimers();
             await mounted.session.preview.requestDetail(viewport);
             await vi.advanceTimersByTimeAsync(2_000);
 
