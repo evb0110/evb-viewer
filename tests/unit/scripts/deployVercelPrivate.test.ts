@@ -16,6 +16,7 @@ import {pathToFileURL} from 'node:url';
 import {getNativeExternalBuildInputs} from '../../../scripts/native-build-id.mjs';
 import {computeWasmBuildIdentity} from '../../../scripts/ensure-wasm-artifacts.mjs';
 import {WASM_ARTIFACTS} from '../../../scripts/wasm-artifacts.mjs';
+import {describeReleaseVersion, resolveViewerAppVersion} from '../../../scripts/lib/release-version.mjs';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
@@ -51,7 +52,6 @@ interface IPrivateDeployModule {
         projectRoot?: string;
     }) => IPreparedPrivateDeploySource;
     quoteWindowsShellArg: (arg: string) => string;
-    resolveViewerAppVersion: (projectRoot: string) => string;
     resolveProductionAcceptanceUrls: (options: {deployTarget: string; env: Record<string, string | undefined>}) => string[];
     runPrivateVercelDeploy: (options?: Record<string, unknown>) => Promise<number>;
 }
@@ -65,7 +65,6 @@ const {
     promoteLandingVercelOutput,
     preparePrivateDeploySource,
     quoteWindowsShellArg,
-    resolveViewerAppVersion,
     resolveProductionAcceptanceUrls,
     runPrivateVercelDeploy,
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/deployVercelPrivate.mjs')).href)) as IPrivateDeployModule;
@@ -916,6 +915,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
                 encoding: 'utf8',
             }).trim();
             expect(resolveViewerAppVersion(projectRoot)).toBe(`1.2.3+${commit}`);
+            expect(describeReleaseVersion(projectRoot)).toEqual({version: '1.2.3', commitsSinceTag: 1, commit});
 
             await expect(
                 runPrivateVercelDeploy({

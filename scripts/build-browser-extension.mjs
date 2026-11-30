@@ -13,6 +13,7 @@ import {createHash} from 'node:crypto';
 import {cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import esbuild from 'esbuild';
+import {describeReleaseVersion} from './lib/release-version.mjs';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const extensionSourceRoot = path.join(projectRoot, 'packages/chrome-extension');
@@ -74,13 +75,15 @@ function run(command, args, {cwd = projectRoot, env = process.env} = {}) {
     }
 }
 
-function buildWorkspace() {
+/** @param {string} appVersion */
+function buildWorkspace(appVersion) {
     run(process.execPath, ['scripts/ensure-wasm-artifacts.mjs']);
     run(process.execPath, ['--import', 'tsx', 'scripts/generateBuildArtifacts.ts']);
     try {
         run(process.execPath, [path.join(projectRoot, 'node_modules/nuxt/bin/nuxt.mjs'), 'generate'], {
             env: {
                 ...process.env,
+                EVB_APP_VERSION: appVersion,
                 EVB_BROWSER_EXTENSION_BUILD: '1',
                 EVB_NUXT_BUILD_DIR: path.join(cacheRoot, 'nuxt-build'),
                 EVB_NUXT_OUTPUT_DIR: nuxtOutputRoot,
@@ -163,22 +166,39 @@ async function readLocaleStrings() {
     return locales;
 }
 
-/** Chrome takes up to four dot-separated integers; a prerelease tag goes in version_name. */
-function createManifest() {
-    const manifest = JSON.parse(readFileSync(path.join(extensionSourceRoot, 'manifest.json'), 'utf8'));
-    const envVersion = process.env.EVB_APP_VERSION?.trim();
-    const versionSource = envVersion ? 'EVB_APP_VERSION' : 'package.json version';
-    const rawVersion = envVersion
-        ? envVersion.replace(/^v/u, '')
-        : String(JSON.parse(readFileSync(path.join(projectRoot, 'package.json'), 'utf8')).version).trim();
-    const release = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:$|[-+])/u.exec(rawVersion);
-    const parts = release?.slice(1).filter((part) => part !== undefined);
-    if (!parts || parts.some((part) => (part.length > 1 && part.startsWith('0')) || Number(part) > 65_535)) {
-        throw new Error(`${versionSource} ${rawVersion} cannot be a Chrome extension version`);
+/**
+ * Names the build. EVB_APP_VERSION, when set, names it as given. Otherwise the
+ * newest release tag does (scripts/lib/release-version.mjs), with the commits
+ * past it as Chrome's fourth number: package.json holds a version only in
+ * release builds, and the store accepts only an upload numbered above the last.
+ * @returns {{appVersion: string, chromeVersion: string}}
+ */
+function resolveExtensionVersion() {
+    const envVersion = process.env.EVB_APP_VERSION?.trim().replace(/^v/u, '');
+    if (!envVersion) {
+        const {version, commitsSinceTag, commit} = describeReleaseVersion(projectRoot);
+        return commitsSinceTag === 0
+            ? {appVersion: version, chromeVersion: version}
+            : {appVersion: `${version}+${commit}`, chromeVersion: `${version}.${commitsSinceTag}`};
     }
-    manifest.version = parts.join('.');
-    if (manifest.version !== rawVersion) {
-        manifest.version_name = rawVersion;
+    // Chrome takes up to four dot-separated integers; a prerelease tag goes in version_name.
+    const release = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:$|[-+])/u.exec(envVersion);
+    const parts = release?.slice(1).filter((part) => part !== undefined);
+    if (!parts) {
+        throw new Error(`EVB_APP_VERSION ${envVersion} cannot be a Chrome extension version`);
+    }
+    return {appVersion: envVersion, chromeVersion: parts.join('.')};
+}
+
+/** @param {{appVersion: string, chromeVersion: string}} version */
+function createManifest({appVersion, chromeVersion}) {
+    if (chromeVersion.split('.').some((part) => (part.length > 1 && part.startsWith('0')) || Number(part) > 65_535)) {
+        throw new Error(`${chromeVersion} cannot be a Chrome extension version`);
+    }
+    const manifest = JSON.parse(readFileSync(path.join(extensionSourceRoot, 'manifest.json'), 'utf8'));
+    manifest.version = chromeVersion;
+    if (chromeVersion !== appVersion) {
+        manifest.version_name = appVersion;
     }
     return manifest;
 }
@@ -221,8 +241,9 @@ function directorySize(root) {
 }
 
 async function main() {
+    const version = resolveExtensionVersion();
     if (!process.argv.includes('--skip-app-build')) {
-        buildWorkspace();
+        buildWorkspace(version.appVersion);
     }
     if (!existsSync(path.join(nuxtPublicRoot, 'index.html'))) {
         throw new Error(`No workspace build at ${path.relative(projectRoot, nuxtPublicRoot)}; run without --skip-app-build`);
@@ -253,7 +274,7 @@ async function main() {
             `${JSON.stringify(Object.fromEntries(Object.entries(strings).map(([key, message]) => [key, {message}])), null, 4)}\n`,
         );
     }
-    const manifest = createManifest();
+    const manifest = createManifest(version);
     writeFileSync(path.join(unpackedRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 4)}\n`);
     assertLoadableNames(unpackedRoot);
 

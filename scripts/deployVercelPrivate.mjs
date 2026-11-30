@@ -1,4 +1,5 @@
 import {getCliErrorMessage} from './lib/cli-error.mjs';
+import {resolveViewerAppVersion} from './lib/release-version.mjs';
 import {
     closeSync,
     constants,
@@ -17,7 +18,7 @@ import {
 } from 'node:fs';
 import {devNull, homedir, hostname, tmpdir} from 'node:os';
 import path from 'node:path';
-import {execFileSync, spawn, spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
@@ -311,51 +312,6 @@ export function buildPrivateDeployArgs(sourceRoot, rawArgs = [], {appVersion, pr
         ...(deployArgs.includes('--prod') && !deployArgs.includes('--skip-domain') ? ['--skip-domain'] : []),
         ...deployArgs,
     ];
-}
-
-// The viewer deploys from main between releases, and only release builds stamp
-// package.json, so the deployed commit names its own version: the newest
-// release tag, plus the commit when the deploy is past that tag. The About page
-// and the Sentry release read it (EVB_APP_VERSION in nuxt.config.ts).
-// release:cut pushes its tag without creating it in any checkout, so read the
-// release tags from origin first; otherwise a deploy of a just-cut release
-// silently names the previous version.
-export function resolveViewerAppVersion(projectRoot) {
-    const git = (args) =>
-        String(
-            execFileSync('git', args, {
-                cwd: projectRoot,
-                encoding: 'utf8',
-                stdio: ['ignore', 'pipe', 'pipe'],
-            }),
-        ).trim();
-    try {
-        git(['fetch', '--quiet', '--no-tags', 'origin', 'refs/tags/v*:refs/tags/v*']);
-    } catch (error) {
-        throw new Error('Cannot name the viewer version: fetching release tags from origin failed.', {cause: error});
-    }
-    let description;
-    try {
-        description = git([
-            'describe',
-            '--tags',
-            '--match',
-            'v[0-9]*',
-            // Releases are vMAJOR.MINOR.PATCH (release.yml); skip any other v* tag.
-            '--exclude',
-            'v*-*',
-            '--long',
-            '--abbrev=12',
-            'HEAD',
-        ]);
-    } catch (error) {
-        throw new Error('Cannot name the viewer version: no release tag reaches HEAD.', {cause: error});
-    }
-    const parts = description.match(/^v(?<version>\d+\.\d+\.\d+)-(?<commitsSinceTag>\d+)-g(?<commit>[0-9a-f]+)$/u)?.groups;
-    if (!parts) {
-        throw new Error(`Cannot name the viewer version from release tag description ${description}.`);
-    }
-    return parts.commitsSinceTag === '0' ? parts.version : `${parts.version}+${parts.commit}`;
 }
 
 function getViewerBuildEnvironment(env, isProduction, appVersion) {

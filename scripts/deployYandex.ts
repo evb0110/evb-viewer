@@ -9,7 +9,8 @@ import {chunk, pick} from 'es-toolkit';
 import * as v from 'valibot';
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {getWebDeployVendorDependencies} from './check-web-deploy-source.mjs';
-import {acquireProductionDeployLock, resolveViewerAppVersion, shouldCopyPrivateDeployPath} from './deployVercelPrivate.mjs';
+import {acquireProductionDeployLock, shouldCopyPrivateDeployPath} from './deployVercelPrivate.mjs';
+import {resolveViewerAppVersion} from './lib/release-version.mjs';
 
 interface IS3RequestOptions {
     body?: string | Buffer<ArrayBuffer>;
