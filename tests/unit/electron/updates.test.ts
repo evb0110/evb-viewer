@@ -1683,7 +1683,7 @@ describe('updates robustness', () => {
         );
     });
 
-    it('throttles download progress and installs after the approved download completes', async () => {
+    it('throttles download progress, settles as downloaded without auto-restarting, and installs on explicit request', async () => {
         mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(200);
@@ -1740,13 +1740,135 @@ describe('updates robustness', () => {
         downloaded.resolve([]);
         await vi.advanceTimersByTimeAsync(0);
 
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'downloaded',
+            origin: 'auto',
+            version: '1.1.0',
+            percent: 100,
+        });
+        expect(installAfterCleanup).toHaveLength(0);
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
+        expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
         expect(installAfterCleanup).toHaveLength(1);
+        expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
 
         await installAfterCleanup[0]?.();
         expect(mocks.markUpdateInstallPending).toHaveBeenCalledWith('1.1.0');
         expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+    });
+
+    it('refreshes a stale available offer before downloading so the newest release is fetched', async () => {
+        let offeredVersion = '1.1.0';
+        mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
+            if (init?.method === 'HEAD') {
+                return createEmptyResponse(200);
+            }
+            return createMetadataResponse(offeredVersion);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: offeredVersion});
+        });
+        mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
+            mocks.autoUpdater.emit('update-downloaded', {version: offeredVersion});
+            return [];
+        });
+
+        const updates = await loadUpdatesModule();
+        const statuses: Array<Record<string, unknown>> = [];
+        updates.initializeUpdates((statusFor) => {
+            statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)});
+        });
+
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'available',
+            version: '1.1.0',
+        });
+
+        offeredVersion = '1.2.0';
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+            provider: 'generic',
+            url: 'https://github.com/evb0110/evb-viewer/releases/download/v1.2.0',
+            useMultipleRangeRequest: false,
+        });
+        expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+        expect(statuses.at(-1)).toMatchObject({
+            phase: 'downloaded',
+            origin: 'auto',
+            version: '1.2.0',
+            percent: 100,
+        });
+    });
+
+    it('keeps a stale offer stale after a transient refresh failure and reconfigures feed when refresh falls back to mirror', async () => {
+        let failMetadata = false;
+        let blockGithubHead = false;
+        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+            if (url === 'https://updates.example.test/latest') {
+                if (failMetadata) {
+                    throw new Error('temporary network outage');
+                }
+                return createMetadataResponse('1.1.0');
+            }
+            if (init?.method === 'HEAD') {
+                if (blockGithubHead && url.startsWith('https://github.com/')) {
+                    return createEmptyResponse(404);
+                }
+                return createEmptyResponse(200);
+            }
+            throw new Error(`Unexpected request: ${url}`);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
+            mocks.autoUpdater.emit('checking-for-update');
+            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+        });
+        mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
+            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            return [];
+        });
+
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => {});
+        await updates.triggerManualUpdateCheck(requester);
+        await flushPromises();
+
+        // Advance past staleness window; first download attempt hits transient metadata error.
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        failMetadata = true;
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(updates.getUpdateStatus(requester)).toMatchObject({
+            phase: 'error',
+            reason: 'check-failed',
+        });
+        expect(mocks.autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+
+        // Retry still re-verifies because the candidate remained stale; GitHub HEAD 404s so mirror wins.
+        failMetadata = false;
+        blockGithubHead = true;
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
+            provider: 'generic',
+            url: 'https://mirror.example.test/releases/v1.1.0',
+            useMultipleRangeRequest: false,
+        });
+        expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
+        expect(updates.getUpdateStatus(requester)).toMatchObject({
+            phase: 'downloaded',
+            origin: 'auto',
+            version: '1.1.0',
+        });
     });
     function fanout(updates: Awaited<ReturnType<typeof loadUpdatesModule>>) {
         const events: IAppUpdateStatus[][] = [];
@@ -1971,7 +2093,7 @@ describe('updates robustness', () => {
         expect(ui.every((window) => window.status.value.requestedHere !== true)).toBe(true);
     });
 
-    it('hydrates an uninvolved window with the same available offer as download events', async () => {
+    it('hydrates an uninvolved window with live background download progress without opening its modal', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
@@ -1995,14 +2117,14 @@ describe('updates robustness', () => {
 
         expect(hydrated).toEqual(events.at(-1)![1]);
         expect(hydrated).toMatchObject({
-            phase: 'available',
-            percent: null,
+            phase: 'downloading',
+            percent: 37,
             requestedHere: false,
         });
         expect(dialog).toMatchObject({
             open: false,
-            phase: 'available',
-            percent: null,
+            phase: 'downloading',
+            percent: 37,
         });
         expect(inProgress).toBe(false);
         expect(requested).toMatchObject({
@@ -2028,7 +2150,7 @@ describe('updates robustness', () => {
         expect(reloaded!.dialog.value.open).toBe(false);
     });
 
-    it('keeps joined renderers on download progress and its failure', async () => {
+    it('keeps joined renderers non-blocking during download and surfaces its failure only to requesters', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
@@ -2051,7 +2173,7 @@ describe('updates robustness', () => {
         gate.resolve(undefined);
         await vi.advanceTimersByTimeAsync(0);
         expect(progress).toMatchObject({
-            open: true,
+            open: false,
             phase: 'downloading',
             kind: 'status',
         });
@@ -2237,6 +2359,8 @@ describe('updates robustness', () => {
         });
         owner.downloadAvailableUpdate({senderId: 1});
         await vi.advanceTimersByTimeAsync(0);
+        expect(install).toBeUndefined();
+        await owner.installDownloadedUpdate({senderId: 1});
         expect(install).toBeDefined();
         await install!();
         mocks.autoUpdater.emit('error', new Error('Squirrel rejected the downloaded ZIP'));
@@ -2257,6 +2381,7 @@ describe('updates robustness', () => {
         });
         owner.downloadAvailableUpdate({senderId: 1});
         await vi.advanceTimersByTimeAsync(0);
+        await owner.installDownloadedUpdate({senderId: 1});
         const error = new Error('native install failed');
         mocks.autoUpdater.emit('error', error);
         mocks.autoUpdater.emit('error', error);
@@ -2372,6 +2497,7 @@ describe('updates robustness', () => {
         await owner.triggerManualUpdateCheck({senderId: 1});
         owner.downloadAvailableUpdate({senderId: 1});
         await vi.advanceTimersByTimeAsync(0);
+        await owner.installDownloadedUpdate({senderId: 1});
         await owner.shutdownUpdates();
         await install!();
         mocks.autoUpdater.emit('error', new Error('native installer failed after cleanup'));

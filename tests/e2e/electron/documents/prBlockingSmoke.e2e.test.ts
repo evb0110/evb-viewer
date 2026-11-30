@@ -948,16 +948,19 @@ describe('Electron E2E - PR Blocking Smoke', () => {
         await waitForPdfLoaded(page, PR_BLOCKING_SMOKE_TIMEOUT_MS);
 
         type TUpdateOfferWindow = Window & {__emitUpdateStatusForAutomation?: (status: unknown) => void};
-        const emitUpdateStatus = (phase: 'available' | 'downloaded' | 'idle', origin: 'auto' | 'manual') =>
+        const emitUpdateStatus = (
+            phase: 'available' | 'downloading' | 'downloaded' | 'idle',
+            origin: 'auto' | 'manual',
+            percent: number | null = null,
+        ) =>
             evaluateInPage(
                 page,
-                (payload: {phase: string; origin: string}) => {
+                (payload: {phase: string; origin: string; percent: number | null}) => {
                     // Main projects every status to each window; with one window, every
                     // status is this window's own.
                     (window as TUpdateOfferWindow).__emitUpdateStatusForAutomation?.({
                         ...payload,
                         version: '9.9.9',
-                        percent: null,
                         message: null,
                         requestedHere: true,
                     });
@@ -965,6 +968,7 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                 {
                     phase,
                     origin,
+                    percent,
                 },
             );
         const waitForVisibleText = (text: string, selector = '*') =>
@@ -1019,14 +1023,14 @@ describe('Electron E2E - PR Blocking Smoke', () => {
             target!.pressed,
         );
 
-        // The notice slides in, so its action is clickable once it has settled
-        // and the hit test at its centre reaches it.
-        const viewUpdate = (await (
+        // The notice slides in, so its Download action is clickable once it has
+        // settled and the hit test at its centre reaches it.
+        const downloadUpdate = (await (
             await waitForFunctionInPage(
                 page,
                 () => {
-                    const button = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
-                        (candidate) => candidate.textContent?.trim() === 'View update',
+                    const button = Array.from(document.querySelectorAll<HTMLButtonElement>('.app-toast button')).find(
+                        (candidate) => candidate.textContent?.trim() === 'Download',
                     );
                     const rect = button?.getBoundingClientRect();
                     if (!button || !rect || (button.closest('li')?.getAnimations({subtree: true}).length ?? 0) > 0) {
@@ -1047,20 +1051,23 @@ describe('Electron E2E - PR Blocking Smoke', () => {
             x: number;
             y: number;
         };
-        // The notice's version may be hours old, so viewing it checks again and
-        // the dialog shows that check's verdict. An unpackaged build has none to
-        // offer, which tells the fresh answer apart from the stale 9.9.9 offer.
-        await page.mouse.click(viewUpdate.x, viewUpdate.y);
-        await waitForVisibleText('Updates unavailable', '[role="dialog"] *');
-        await page.keyboard.press('Escape');
-        await waitForFunctionInPage(page, () => !document.querySelector('[role="dialog"]'), {timeout: UPDATE_OFFER_UI_TIMEOUT_MS});
+        // Clicking Download starts a non-blocking background download instead of
+        // opening a modal overlay; reader controls remain reachable throughout.
+        await page.mouse.click(downloadUpdate.x, downloadUpdate.y);
+        await emitUpdateStatus('downloading', 'manual', 35);
+        await waitForFunctionInPage(page, () => Boolean(document.querySelector('button[data-update-phase="downloading"]')), {
+            timeout: UPDATE_OFFER_UI_TIMEOUT_MS,
+        });
+        expect(await evaluateInPage(page, () => Boolean(document.querySelector('[role="dialog"]')))).toBe(false);
+        expect((await readToggleSidebarTarget())?.hit).toBe(true);
 
-        await emitUpdateStatus('downloaded', 'auto');
+        await emitUpdateStatus('downloaded', 'auto', 100);
         await waitForVisibleText('Update ready to install');
+        await waitForVisibleText('Install and Restart', '.app-toast *');
         expect((await readToggleSidebarTarget())?.hit).toBe(true);
 
         await emitUpdateStatus('available', 'manual');
-        await waitForVisibleText('Download and Install', '[role="dialog"] *');
+        await waitForVisibleText('Download', '[role="dialog"] *');
         expect((await readToggleSidebarTarget())?.hit).toBe(false);
 
         // "Later" answers with a manual idle status, which must not reopen a dialog.

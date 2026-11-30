@@ -45,10 +45,12 @@ const MIN_POLL_INTERVAL_MS = 60_000;
 const MAX_JITTER_RATIO = 0.12;
 const UPDATE_PROGRESS_BROADCAST_THROTTLE_MS = 250;
 const UPDATER_SHUTDOWN_WAIT_TIMEOUT_MS = 3_000;
+const STALE_OFFER_REFRESH_MS = 5 * 60_000;
 const GITHUB_RELEASE_OWNER = 'evb0110';
 const GITHUB_RELEASE_REPOSITORY = 'evb-viewer';
 const GITHUB_RELEASE_DOWNLOAD_BASE_URL = `https://github.com/${GITHUB_RELEASE_OWNER}/${GITHUB_RELEASE_REPOSITORY}/releases/download`;
 let resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
+let configuredUpdaterFeedUrl: string | null = null;
 
 interface IUpdaterCheckDecision {
     shouldCheck: boolean;
@@ -85,7 +87,7 @@ let currentCheckOrigin: TAppUpdateCheckOrigin = 'auto';
 let isShuttingDown = false;
 let downloadedVersion: string | null = null;
 let pendingVersion: string | null = null;
-let approvedDownloadAndInstallVersion: string | null = null;
+let lastCheckCompletedAt = 0;
 let codeSignatureCheckPromise: Promise<boolean> | null = null;
 let codeSignatureValid: boolean | null = null;
 let listenersRegistered = false;
@@ -133,16 +135,9 @@ function getCurrentVersion() {
 }
 
 export function projectUpdateStatusForWindow(snapshot: IAppUpdateStatus, senderId: number): IAppUpdateStatus {
-    const requestedHere = statusRequesters?.has(senderId) === true;
     return {
         ...snapshot,
-        ...(snapshot.phase === 'downloading' && !requestedHere
-            ? {
-                  phase: 'available' as const,
-                  percent: null,
-              }
-            : {}),
-        requestedHere,
+        requestedHere: statusRequesters?.has(senderId) === true,
     };
 }
 
@@ -276,9 +271,11 @@ function getUpdaterReleaseFeedUrl(version: string, baseUrl = resolvedReleaseFeed
 }
 
 function configureUpdaterFeed(autoUpdater: TAutoUpdater, targetVersion: string) {
+    const url = getUpdaterReleaseFeedUrl(targetVersion);
+    configuredUpdaterFeedUrl = url;
     autoUpdater.setFeedURL({
         provider: 'generic',
-        url: getUpdaterReleaseFeedUrl(targetVersion),
+        url,
         ...(process.platform === 'win32' ? {channel: `latest-win-${process.arch}`} : {}),
         // GitHub release downloads redirect through S3, whose responses do
         // not support electron-updater's multi-range request format.
@@ -342,9 +339,7 @@ function clearDownloadedCandidate(version: string) {
     }
     if (pendingVersion === version) {
         pendingVersion = null;
-    }
-    if (approvedDownloadAndInstallVersion === version) {
-        approvedDownloadAndInstallVersion = null;
+        lastCheckCompletedAt = 0;
     }
 }
 
@@ -485,6 +480,9 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
     autoUpdater.autoInstallOnAppQuit = false;
 
     const onCheckingForUpdate = () => {
+        if (currentDownloadPromise) {
+            return;
+        }
         updateStatus({
             phase: 'checking',
             origin: currentCheckOrigin,
@@ -501,6 +499,9 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
     const onUpdateAvailable = (info: UpdateInfo) => {
         const version = normalizeVersion(info.version) || pendingVersion;
         pendingVersion = version;
+        if (currentDownloadPromise) {
+            return;
+        }
         updateStatus({
             phase: 'available',
             origin: currentCheckOrigin,
@@ -515,6 +516,9 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
     });
 
     const onDownloadProgress = (progress: ProgressInfo) => {
+        if (!currentDownloadPromise) {
+            return;
+        }
         updateStatus({
             phase: 'downloading',
             origin: currentCheckOrigin,
@@ -530,6 +534,7 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
 
     const onUpdateNotAvailable = (info: UpdateInfo) => {
         pendingVersion = null;
+        lastCheckCompletedAt = 0;
         if (currentCheckOrigin !== 'manual') {
             setIdleStatus('auto', normalizeVersion(info.version) || getCurrentVersion());
             return;
@@ -586,7 +591,7 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
     });
 }
 
-async function finishDownloadedUpdate(requesters: Set<number> | null) {
+async function finishDownloadedUpdate(requesters: Set<number> | null, completionOrigin: TAppUpdateCheckOrigin = currentCheckOrigin) {
     if (isShuttingDown) {
         return;
     }
@@ -628,15 +633,10 @@ async function finishDownloadedUpdate(requesters: Set<number> | null) {
             return;
         }
 
-        if (approvedDownloadAndInstallVersion) {
-            await installDownloadedUpdate(null, requesters);
-            return;
-        }
-
         updateStatus(
             {
                 phase: 'downloaded',
-                origin: currentCheckOrigin,
+                origin: completionOrigin,
                 version,
                 percent: 100,
                 message: null,
@@ -868,6 +868,7 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         if (isShuttingDown) {
             return;
         }
+        lastCheckCompletedAt = pendingVersion ? Date.now() : 0;
         await finishDownloadedUpdate(requesters);
     })()
         .catch((error) => {
@@ -960,23 +961,23 @@ export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
     if (isShuttingDown) {
         return {started: false};
     }
-    if (currentDownloadPromise && status.phase !== 'downloading') {
+    if (currentDownloadPromise) {
+        if (status.phase === 'downloading') {
+            operationRequesters?.add(requester.senderId);
+            emitStatus(status);
+            return {started: true};
+        }
         await currentDownloadPromise;
     }
     const requesters = operationRequesters ?? new Set<number>();
     operationRequesters = requesters;
     requesters.add(requester.senderId);
-    if (currentDownloadPromise) {
-        emitStatus(status);
-        await currentDownloadPromise;
-    } else {
-        try {
-            await checkForUpdates('manual');
-        } finally {
-            if (operationRequesters === requesters && !currentCheckPromise) {
-                requesters.clear();
-                operationRequesters = null;
-            }
+    try {
+        await checkForUpdates('manual');
+    } finally {
+        if (operationRequesters === requesters && !currentCheckPromise) {
+            requesters.clear();
+            operationRequesters = null;
         }
     }
     return {started: true};
@@ -1010,8 +1011,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
     }
     const requesters = new Set([requester.senderId]);
     operationRequesters = requesters;
-    const candidateVersion = pendingVersion;
-    approvedDownloadAndInstallVersion = candidateVersion;
+    let candidateVersion = pendingVersion;
     currentCheckOrigin = 'manual';
     updateStatus({
         phase: 'downloading',
@@ -1031,31 +1031,97 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
     currentDownloadPromise = Promise.resolve()
         .then(async () => {
             if (isShuttingDown || downloadCancelled) {
-                return;
+                return false;
             }
             const {autoUpdater, CancellationToken: CancellationTokenCtor} = await ensureAutoUpdaterReady();
             if (isShuttingDown || downloadCancelled) {
-                return;
+                return false;
+            }
+            if (lastCheckCompletedAt > 0 && Date.now() - lastCheckCompletedAt >= STALE_OFFER_REFRESH_MS) {
+                const decision = await resolveUpdaterCheckDecision();
+                if (isShuttingDown || downloadCancelled) {
+                    return false;
+                }
+                if (!decision.shouldCheck) {
+                    if (!pendingVersion) {
+                        lastCheckCompletedAt = 0;
+                    }
+                    if (decision.errorMessage) {
+                        updateStatus(
+                            {
+                                phase: 'error',
+                                reason: decision.errorReason ?? 'check-failed',
+                                origin: 'manual',
+                                version: decision.targetVersion ?? candidateVersion,
+                                percent: null,
+                                message: decision.errorMessage,
+                            },
+                            requesters,
+                        );
+                        return false;
+                    }
+                    updateStatus(
+                        {
+                            phase: 'no-update',
+                            origin: 'manual',
+                            version: getCurrentVersion(),
+                            percent: null,
+                            message: null,
+                        },
+                        requesters,
+                    );
+                    return false;
+                }
+                if (
+                    decision.targetVersion &&
+                    (decision.targetVersion !== candidateVersion ||
+                        getUpdaterReleaseFeedUrl(decision.targetVersion) !== configuredUpdaterFeedUrl)
+                ) {
+                    candidateVersion = decision.targetVersion;
+                    pendingVersion = candidateVersion;
+                    configureUpdaterFeed(autoUpdater, candidateVersion);
+                    await autoUpdater.checkForUpdates();
+                    if (isShuttingDown || downloadCancelled) {
+                        return false;
+                    }
+                    lastCheckCompletedAt = pendingVersion ? Date.now() : 0;
+                    if (downloadedVersion) {
+                        return true;
+                    }
+                    if (!pendingVersion) {
+                        return false;
+                    }
+                    candidateVersion = pendingVersion;
+                    updateStatus({
+                        phase: 'downloading',
+                        origin: 'manual',
+                        version: candidateVersion,
+                        percent: 0,
+                        message: null,
+                    });
+                } else {
+                    lastCheckCompletedAt = Date.now();
+                }
             }
             downloadCancellationToken ??= new CancellationTokenCtor();
             if (isShuttingDown || downloadCancelled) {
                 downloadCancellationToken.cancel();
-                return;
+                return false;
             }
-            return autoUpdater.downloadUpdate(downloadCancellationToken);
+            await autoUpdater.downloadUpdate(downloadCancellationToken);
+            return true;
         })
-        .then(() => {
-            if (isShuttingDown || downloadCancelled) {
+        .then((downloaded) => {
+            if (!downloaded || isShuttingDown || downloadCancelled) {
                 return;
             }
-            return finishDownloadedUpdate(requesters);
+            return finishDownloadedUpdate(requesters, 'auto');
         })
         .catch((error) => {
             if (isShuttingDown || downloadCancelled || downloadCancellationToken?.cancelled) {
                 return;
             }
             downloadedVersion = null;
-            approvedDownloadAndInstallVersion = null;
             const message = `Update download failed: ${getErrorMessage(error)}`;
             if (isExpectedUpdateNetworkError(error)) {
                 logger.warn(message);
@@ -1091,25 +1157,18 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
     return {started: true};
 }
 
-// A null requester is the approved download finishing: its window already asked.
-export async function installDownloadedUpdate(requester: IUpdateRequester | null, requesters = operationRequesters) {
+export async function installDownloadedUpdate(requester: IUpdateRequester) {
     if (!downloadedVersion) {
         return {started: false};
     }
 
-    if (requester) {
-        requesters = new Set([requester.senderId]);
-    }
-    const candidateVersion = approvedDownloadAndInstallVersion ?? downloadedVersion;
-    approvedDownloadAndInstallVersion = null;
+    const requesters = new Set([requester.senderId]);
+    const candidateVersion = downloadedVersion;
 
     // Installation is always user-initiated, so errors must surface to the UI
     currentCheckOrigin = 'manual';
 
     try {
-        if (downloadedVersion !== candidateVersion) {
-            throw new Error(`Downloaded update ${downloadedVersion} did not match approved version ${candidateVersion}`);
-        }
         validateDownloadedUpdateForInstall(candidateVersion);
         if (app.isPackaged && process.platform === 'darwin') {
             accessSync(resolve(process.execPath, '..', '..', '..'), constants.W_OK);
@@ -1180,8 +1239,6 @@ export function deferDownloadedUpdate() {
         return;
     }
 
-    approvedDownloadAndInstallVersion = null;
-
     updateStatus({
         phase: 'idle',
         origin: 'manual',
@@ -1198,9 +1255,9 @@ export async function skipUpdateVersion(version: string) {
     }
 
     await writeSkippedVersion(normalized);
-    approvedDownloadAndInstallVersion = null;
     downloadedVersion = null;
     pendingVersion = null;
+    lastCheckCompletedAt = 0;
     updateStatus({
         phase: 'idle',
         origin: 'manual',
@@ -1212,7 +1269,6 @@ export async function skipUpdateVersion(version: string) {
 
 export async function shutdownUpdates() {
     isShuttingDown = true;
-    approvedDownloadAndInstallVersion = null;
     if (pollTimer) {
         clearTimeout(pollTimer);
         pollTimer = null;

@@ -176,9 +176,19 @@ vi.mock('@app/composables/useRuntimeErrorReports', () => ({
 vi.mock('@app/composables/useAppUpdates', () => ({
     useAppUpdates: () => ({
         checkForUpdates: vi.fn(),
+        downloadUpdate: vi.fn(),
         ensureInitialized: async () => undefined,
+        installUpdateNow: vi.fn(),
         isCheckInProgress: ref(false),
         isUpdateSupported: ref(false),
+        skipUpdateVersion: vi.fn(),
+        status: ref({
+            phase: 'idle',
+            origin: 'auto',
+            version: null,
+            percent: null,
+            message: null,
+        }),
     }),
 }));
 vi.mock('@app/composables/useUiScale', () => ({

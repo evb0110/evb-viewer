@@ -58,6 +58,7 @@
 }
 
 .shell-toolbar-menu--end {
+    gap: var(--app-toolbar-group-gap);
     padding-inline-end: var(--app-space-7xl);
 }
 

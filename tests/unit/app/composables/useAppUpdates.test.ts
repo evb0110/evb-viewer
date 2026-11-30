@@ -161,7 +161,7 @@ describe('useAppUpdates', () => {
         });
     });
 
-    it('keeps a progress dialog the person closed closed until the download finishes', async () => {
+    it('keeps downloads non-blocking and closes any open dialog while downloading', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
         const updatesCapability = createElectronPlatformApiFixture({
             updates: {
@@ -188,21 +188,18 @@ describe('useAppUpdates', () => {
         };
 
         pushToAskingWindow({phase: 'available'});
+        expect(updates.dialog.value.open).toBe(true);
+
         pushToAskingWindow({
             phase: 'downloading',
             percent: 10,
         });
         expect(updates.dialog.value).toMatchObject({
-            open: true,
+            open: false,
             phase: 'downloading',
             percent: 10,
         });
 
-        updates.closeDialog();
-        pushToAskingWindow({
-            phase: 'downloading',
-            percent: 40,
-        });
         pushToAskingWindow({
             phase: 'downloading',
             percent: 80,
@@ -213,10 +210,23 @@ describe('useAppUpdates', () => {
             percent: 80,
         });
 
-        pushToAskingWindow({
+        // Finishing a background download stays non-blocking (origin: 'auto')
+        // until the user explicitly opens the ready dialog or clicks install.
+        requireStatusListener(statusListener)({
+            origin: 'auto',
+            version: '2.0.0',
             phase: 'downloaded',
             percent: 100,
+            message: null,
+            requestedHere: true,
         });
+        expect(updates.dialog.value).toMatchObject({
+            open: false,
+            kind: 'ready',
+            version: '2.0.0',
+        });
+
+        updates.showUpdateDialog();
         expect(updates.dialog.value).toMatchObject({
             open: true,
             kind: 'ready',
