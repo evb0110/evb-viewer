@@ -3,7 +3,7 @@ import {access, copyFile, link, mkdir, mkdtemp, readFile, readdir, rm, stat, uti
 import {existsSync, readdirSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {encode as encodePng} from 'fast-png';
-import {join} from 'node:path';
+import {join, relative, sep} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {IScanCleanupDetectionResult, IScanCleanupOptions, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
@@ -399,7 +399,7 @@ async function conversionRegressionFixture(
             };
         },
     };
-    const workerPaths = {
+    const workerPaths: IScanCleanupWorkerPaths = {
         ...paths(root),
         scratchDir: scratch,
         pdfimagesBinary: '/pdfimages',
@@ -427,6 +427,7 @@ async function conversionRegressionFixture(
         outputPdfPath,
         pageSizes,
         dependencies,
+        workerPaths,
         run,
     };
 }
@@ -2188,4 +2189,34 @@ describe('scan-cleanup-core conversion coverage', () => {
             expect(await readdir(root)).toEqual(['source.pdf']);
         },
     );
+
+    // Every supervised producer registers a termination proof when it closes,
+    // so only an unproven proof may report the scratch as retained.
+    it.each([true, false])('reports retained recovery scratch only when the producer proof is %s', async (proven) => {
+        const log = vi.fn<TScanCleanupLog>();
+        const fixture = await conversionRegressionFixture(1, log);
+        // Without a supplied scratch directory the run creates and owns one.
+        delete fixture.workerPaths.scratchDir;
+        const runSidecar = fixture.dependencies.runSidecar;
+        let runScratch: string | undefined;
+        fixture.dependencies.runSidecar = async (...args) => {
+            runScratch = join(fixture.root, relative(fixture.root, args[1]).split(sep)[0]!);
+            await args[5]?.onRecoveryPending?.(Promise.resolve(proven));
+            return runSidecar(...args);
+        };
+        const retentionWarnings = () =>
+            log.mock.calls.filter(([level, message]) => level === 'warn' && message.startsWith('Retaining scan cleanup recovery scratch'));
+
+        await fixture.run();
+
+        expect(runScratch).toBeDefined();
+        if (proven) {
+            await vi.waitFor(() => expect(existsSync(runScratch!)).toBe(false));
+            expect(retentionWarnings()).toEqual([]);
+        } else {
+            await vi.waitFor(() => expect(retentionWarnings()).toHaveLength(1));
+            expect(retentionWarnings()[0]![1]).toContain(runScratch!);
+            expect(existsSync(runScratch!)).toBe(true);
+        }
+    });
 });

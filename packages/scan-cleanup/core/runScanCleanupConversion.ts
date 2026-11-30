@@ -1132,14 +1132,16 @@ export async function runScanCleanupConversion(
             return Promise.resolve();
         }
         scratchCleanupPromise ??= (pendingSidecarRecovery ?? Promise.resolve(true))
-            .then((proven) =>
-                proven
-                    ? rm(scratch, {
-                          recursive: true,
-                          force: true,
-                      })
-                    : undefined,
-            )
+            .then(async (proven) => {
+                if (!proven) {
+                    log('warn', `Retaining scan cleanup recovery scratch until producer termination and recovery are proven: ${scratch}`);
+                    return;
+                }
+                await rm(scratch, {
+                    recursive: true,
+                    force: true,
+                });
+            })
             .catch((error) => {
                 log('warn', `Failed to cleanup scan cleanup recovery scratch: ${getErrorMessage(error)}`);
             });
@@ -1544,12 +1546,6 @@ export async function runScanCleanupConversion(
                 if (preserveScratchForDiagnostics) {
                     log('warn', `Preserving invalid staged scan cleanup PDF for diagnostics: ${stagedPdfPath}`);
                 } else {
-                    if (pendingSidecarRecovery !== null) {
-                        log(
-                            'warn',
-                            `Retaining scan cleanup recovery scratch until producer termination and recovery are proven: ${scratch}`,
-                        );
-                    }
                     await cleanupScratch();
                 }
             },
