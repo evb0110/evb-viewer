@@ -35,7 +35,9 @@ pub fn otsu_threshold_excluding(image: &GrayImage, excluded: &BinaryImage) -> u8
     otsu_from_histogram(&histogram)
 }
 
-fn otsu_from_histogram(histogram: &[u64; 256]) -> u8 {
+/// Otsu threshold of a precomputed 256-bin histogram, with the same dark
+/// `< threshold` convention and plateau midpoint tie-break.
+pub fn otsu_from_histogram(histogram: &[u64; 256]) -> u8 {
     let total: u64 = histogram.iter().sum();
     if total == 0 {
         return 0;
