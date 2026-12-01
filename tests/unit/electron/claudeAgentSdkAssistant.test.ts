@@ -11,7 +11,12 @@ import {
     discoverClaudeAssistantModels,
     shouldRefuseClaudeContextContinuation,
 } from '@electron/features/agent/claudeAgentSdkAssistant';
-import {getClaudeAgentSdkInfo, resolveClaudeSdkExecutablePath} from '@electron/features/agent/claudeProviderMetadata';
+import {
+    getClaudeAgentSdkInfo,
+    isCustomClaudeApiEndpoint,
+    resolveClaudeProbeAuth,
+    resolveClaudeSdkExecutablePath,
+} from '@electron/features/agent/claudeProviderMetadata';
 
 const sdkMocks = vi.hoisted(() => ({
     readdir: vi.fn(),
@@ -1177,40 +1182,49 @@ describe('claudeAgentSdkAssistant', () => {
         },
     );
 
-    it('publishes unredacted CLI login guidance with configured binary and dotted home on turn-time Claude auth failures', async () => {
+    async function withMockedClaudeService(
+        options: {
+            id?: string;
+            displayName?: string;
+            binaryPath: string;
+            env: Record<string, string>;
+            account?: unknown;
+            turnQuery?: FakeClaudeQuery;
+        },
+        run: (context: {service: typeof import('@electron/features/agent/assistantService'); events: IAssistantEvent[]}) => Promise<void>,
+    ) {
         vi.resetModules();
-        const root = await mkdtemp(join(tmpdir(), 'evb-claude-auth-guidance-'));
+        const root = await mkdtemp(join(tmpdir(), 'evb-claude-auth-'));
         const app = {getPath: () => root, getVersion: () => 'unit-test', isPackaged: false};
         const events: IAssistantEvent[] = [];
-        const dottedHome = '/Users/test/.claude.work';
-        const customBinary = '/opt/$EVB_PROFILE/claude custom';
-        const expectedQuotedBinary = process.platform === 'win32' ? `& '${customBinary}'` : `'${customBinary}'`;
+        const id = options.id ?? 'claude';
+        const displayName = options.displayName ?? 'Claude';
         const config = {
-            id: 'claude',
+            id,
             driver: 'claude' as const,
-            displayName: 'Claude',
+            displayName,
             enabled: true,
-            binaryPath: customBinary,
-            homePath: dottedHome,
+            binaryPath: options.binaryPath,
+            homePath: options.env.CLAUDE_CONFIG_DIR,
         };
         vi.doMock('electron', () => ({default: {app}, app}));
         vi.doMock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
         vi.doMock('@electron/features/agent/assistantInstances', () => ({
             getAssistantInstanceConfigs: async () => [config],
-            getAssistantInstanceFingerprints: async () => new Map([['claude', 'fixture-auth']]),
-            assistantInstanceLabel: () => 'Claude',
+            getAssistantInstanceFingerprints: async () => new Map([[id, `fixture-${id}`]]),
+            assistantInstanceLabel: () => displayName,
             onAssistantInstancesChanged: () => undefined,
             refreshAssistantLocalSetups: async () => undefined,
             resolveAssistantLaunchContext: async () => ({
                 instance: config,
-                binaryPath: customBinary,
-                env: {CLAUDE_CONFIG_DIR: dottedHome},
+                binaryPath: options.binaryPath,
+                env: options.env,
                 launchArgs: [],
-                homePath: dottedHome,
+                homePath: options.env.CLAUDE_CONFIG_DIR ?? null,
                 claudeExtraArgs: {},
             }),
         }));
-        vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({identifyAssistantExecutable: async () => '2.1.332'}));
+        vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({identifyAssistantExecutable: async () => '2.1.333'}));
         vi.doMock('@electron/features/agent/mcpServer', () => ({
             startEmbeddedMcpServer: async () => ({descriptor: {url: 'http://127.0.0.1:3000'}, token: 'fixture'}),
             shutdownEmbeddedMcpServer: async () => undefined,
@@ -1241,47 +1255,17 @@ describe('claudeAgentSdkAssistant', () => {
         }));
         const metadata = new FakeClaudeQuery();
         metadata.supportedModels.mockResolvedValue([{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}]);
-        const query = new FakeClaudeQuery();
-        sdkMocks.query.mockReturnValueOnce(metadata).mockReturnValue(query);
+        if (options.account !== undefined) {
+            metadata.accountInfo.mockResolvedValue(options.account);
+        }
+        if (options.turnQuery) {
+            sdkMocks.query.mockReturnValueOnce(metadata).mockReturnValue(options.turnQuery);
+        } else {
+            sdkMocks.query.mockReturnValueOnce(metadata);
+        }
         const service = await import('@electron/features/agent/assistantService');
         try {
-            await service.getAgentAssistantState({probe: true});
-            await vi.waitFor(async () => {
-                const state = await service.getAgentAssistantState();
-                expect(state.instances[0]?.state).toBe('ready');
-            });
-            const sent = await service.sendAgentAssistantMessage(
-                {
-                    text: 'Inspect',
-                    scope: {kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture')},
-                    selection: {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard'},
-                },
-                {windowId: 1},
-            );
-            expect(sent.ok).toBe(true);
-            query.push({
-                type: 'result',
-                subtype: 'error_during_execution',
-                is_error: true,
-                errors: ['Not logged in · Please run /login'],
-                usage: {
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_input_tokens: 0,
-                    cache_creation_input_tokens: 0,
-                },
-            });
-            await settleAsyncTicks();
-            const state = await service.getAgentAssistantState();
-            expect(state.instances[0]).toMatchObject({
-                state: 'error',
-                auth: 'unauthenticated',
-                message: expect.stringContaining(`${expectedQuotedBinary} auth login`),
-            });
-            expect(state.instances[0]?.message).toContain(dottedHome);
-            expect(state.instances[0]?.message).not.toContain('[redacted host]');
-            const systemItems = events.flatMap((event) => (event.type === 'item' && event.item.kind === 'system' ? [event.item] : []));
-            expect(systemItems.some((item) => item.text.includes('Not logged in'))).toBe(true);
+            await run({service, events});
         } finally {
             await service.shutdownAgentAssistant();
             await rm(root, {recursive: true, force: true});
@@ -1299,5 +1283,161 @@ describe('claudeAgentSdkAssistant', () => {
             }
             vi.resetModules();
         }
+    }
+
+    it('publishes unredacted CLI login guidance with configured binary and dotted home on turn-time Claude auth failures', async () => {
+        const dottedHome = '/Users/test/.claude.work';
+        const customBinary = '/opt/$EVB_PROFILE/claude custom';
+        const expectedQuotedBinary = process.platform === 'win32' ? `& '${customBinary}'` : `'${customBinary}'`;
+        const query = new FakeClaudeQuery();
+        await withMockedClaudeService(
+            {
+                binaryPath: customBinary,
+                env: {CLAUDE_CONFIG_DIR: dottedHome},
+                turnQuery: query,
+            },
+            async ({service, events}) => {
+                await service.getAgentAssistantState({probe: true});
+                await vi.waitFor(async () => {
+                    const state = await service.getAgentAssistantState();
+                    expect(state.instances[0]?.state).toBe('ready');
+                });
+                const sent = await service.sendAgentAssistantMessage(
+                    {
+                        text: 'Inspect',
+                        scope: {kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture')},
+                        selection: {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard'},
+                    },
+                    {windowId: 1},
+                );
+                expect(sent.ok).toBe(true);
+                query.push({
+                    type: 'result',
+                    subtype: 'error_during_execution',
+                    is_error: true,
+                    errors: ['Not logged in · Please run /login'],
+                    usage: {
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_input_tokens: 0,
+                        cache_creation_input_tokens: 0,
+                    },
+                });
+                await settleAsyncTicks();
+                const state = await service.getAgentAssistantState();
+                expect(state.instances[0]).toMatchObject({
+                    state: 'error',
+                    auth: 'unauthenticated',
+                    message: expect.stringContaining(`${expectedQuotedBinary} auth login`),
+                });
+                expect(state.instances[0]?.message).toContain(dottedHome);
+                expect(state.instances[0]?.message).not.toContain('[redacted host]');
+                const systemItems = events.flatMap((event) => (event.type === 'item' && event.item.kind === 'system' ? [event.item] : []));
+                expect(systemItems.some((item) => item.text.includes('Not logged in'))).toBe(true);
+            },
+        );
+    });
+
+    it('distinguishes custom Claude API endpoints from first-party and invalid URLs', () => {
+        expect(isCustomClaudeApiEndpoint('http://127.0.0.1:8317')).toBe(true);
+        expect(isCustomClaudeApiEndpoint('https://proxy.example.test/v1')).toBe(true);
+        expect(isCustomClaudeApiEndpoint('https://api.anthropic.com')).toBe(false);
+        expect(isCustomClaudeApiEndpoint('https://API.ANTHROPIC.COM/v1')).toBe(false);
+        expect(isCustomClaudeApiEndpoint('')).toBe(false);
+        expect(isCustomClaudeApiEndpoint(undefined)).toBe(false);
+        expect(isCustomClaudeApiEndpoint('not-a-url')).toBe(false);
+        expect(isCustomClaudeApiEndpoint('ftp://proxy.example.test')).toBe(false);
+    });
+
+    it('classifies Claude probe account info like T3 Code instead of treating tokenSource=none as authenticated', () => {
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiProvider: 'firstParty'}, false)).toBe('unauthenticated');
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiKeySource: 'none', apiProvider: 'firstParty'}, false)).toBe(
+            'unauthenticated',
+        );
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiProvider: 'firstParty'}, true)).toBe('authenticated');
+        expect(resolveClaudeProbeAuth({tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'}, false)).toBe('authenticated');
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty'}, false)).toBe(
+            'authenticated',
+        );
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', email: 'reader@example.test', apiProvider: 'firstParty'}, false)).toBe(
+            'authenticated',
+        );
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', subscriptionType: 'max', apiProvider: 'firstParty'}, false)).toBe(
+            'authenticated',
+        );
+        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiProvider: 'bedrock'}, false)).toBe('authenticated');
+        expect(resolveClaudeProbeAuth(null, false)).toBe('unknown');
+        expect(resolveClaudeProbeAuth({}, false)).toBe('unknown');
+        expect(resolveClaudeProbeAuth({apiProvider: 'firstParty'}, false)).toBe('unknown');
+    });
+
+    it.each([
+        {
+            name: 'signed-out first-party Claude reports unauthenticated on probe without waiting for a turn',
+            env: {CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy'},
+            account: {tokenSource: 'none', apiProvider: 'firstParty'},
+            expectedState: 'error',
+            expectedAuth: 'unauthenticated',
+            expectedCustomEndpoint: false,
+            expectSignInGuidance: true,
+        },
+        {
+            name: 'signed-out Claude with explicit first-party ANTHROPIC_BASE_URL still reports unauthenticated',
+            env: {CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy', ANTHROPIC_BASE_URL: 'https://api.anthropic.com'},
+            account: {tokenSource: 'none', apiProvider: 'firstParty'},
+            expectedState: 'error',
+            expectedAuth: 'unauthenticated',
+            expectedCustomEndpoint: false,
+            expectSignInGuidance: true,
+        },
+        {
+            name: 'custom proxy ANTHROPIC_BASE_URL reports authenticated with customEndpoint',
+            env: {
+                CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy',
+                ANTHROPIC_BASE_URL: 'http://127.0.0.1:8317',
+                ANTHROPIC_AUTH_TOKEN: 'agent-proxy',
+            },
+            account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+            expectedState: 'ready',
+            expectedAuth: 'authenticated',
+            expectedCustomEndpoint: true,
+            expectSignInGuidance: false,
+        },
+    ])('$name', async ({env, account, expectedState, expectedAuth, expectedCustomEndpoint, expectSignInGuidance}) => {
+        const customBinary = '/Users/test/bin/t3-claude-yolo';
+        const expectedQuotedBinary = process.platform === 'win32' ? `& '${customBinary}'` : `'${customBinary}'`;
+        await withMockedClaudeService(
+            {
+                id: 'claude_b',
+                displayName: 'B',
+                binaryPath: customBinary,
+                env,
+                account,
+            },
+            async ({service}) => {
+                await service.getAgentAssistantState({probe: true});
+                await vi.waitFor(async () => {
+                    const state = await service.getAgentAssistantState();
+                    expect(state.instances[0]?.checkedAt).not.toBeNull();
+                    expect(state.instances[0]?.state).not.toBe('checking');
+                });
+                const state = await service.getAgentAssistantState();
+                const instance = state.instances[0];
+                expect(instance).toMatchObject({
+                    state: expectedState,
+                    auth: expectedAuth,
+                    customEndpoint: expectedCustomEndpoint,
+                    models: [expect.objectContaining({id: 'opus'})],
+                });
+                if (expectSignInGuidance) {
+                    expect(instance?.message).toContain(`${expectedQuotedBinary} auth login`);
+                    expect(instance?.message).toContain(env.CLAUDE_CONFIG_DIR);
+                    expect(instance?.message).not.toContain('[redacted host]');
+                } else {
+                    expect(instance?.message).toBeUndefined();
+                    expect(instance?.authLabel).toBeUndefined();
+                }
+            },
+        );
     });
 });

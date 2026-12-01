@@ -122,6 +122,65 @@ export async function getClaudeAgentSdkInfo(options: IClaudeAgentSdkInfoOptions 
 
 export type TClaudeAuthState = 'signed-in' | 'signed-out' | 'unknown';
 
+export interface IClaudeProbeAccount {
+    email?: string;
+    subscriptionType?: string;
+    tokenSource?: string;
+    apiKeySource?: string;
+    apiProvider?: string;
+}
+
+/**
+ * Whether `ANTHROPIC_BASE_URL` points to a non-first-party HTTP(S) endpoint.
+ * Adapted from T3 Code ClaudeSkills.ts customClaudeApiEndpointHost (1feecb3713), MIT.
+ */
+export function isCustomClaudeApiEndpoint(baseUrl: string | undefined) {
+    const trimmed = baseUrl?.trim();
+    if (!trimmed) {
+        return false;
+    }
+    try {
+        const endpoint = new URL(trimmed);
+        return (
+            (endpoint.protocol === 'http:' || endpoint.protocol === 'https:') &&
+            endpoint.hostname !== '' &&
+            endpoint.hostname !== 'api.anthropic.com'
+        );
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Classifies Claude Agent SDK `initializationResult().account` for status probes.
+ * Adapted from T3 Code ClaudeProvider.ts claudeAuthStatus (1feecb3713), MIT:
+ * probe completion only proves the CLI started; `tokenSource: "none"` without
+ * a third-party backend, API key, email or subscription disproves auth.
+ */
+export function resolveClaudeProbeAuth(
+    account: IClaudeProbeAccount | null | undefined,
+    customEndpoint: boolean,
+): 'authenticated' | 'unauthenticated' | 'unknown' {
+    if (customEndpoint) {
+        return 'authenticated';
+    }
+    if (!account) {
+        return 'unknown';
+    }
+    const apiProvider = account.apiProvider?.trim();
+    if (apiProvider && apiProvider !== 'firstParty') {
+        return 'authenticated';
+    }
+    const tokenSource = account.tokenSource?.trim();
+    const apiKeySource = account.apiKeySource?.trim();
+    const hasApiKey = Boolean(apiKeySource) && apiKeySource !== 'none';
+    const hasIdentity = Boolean(account.email?.trim() || account.subscriptionType?.trim());
+    if (tokenSource === 'none') {
+        return hasApiKey || hasIdentity ? 'authenticated' : 'unauthenticated';
+    }
+    return tokenSource || hasApiKey || hasIdentity ? 'authenticated' : 'unknown';
+}
+
 export interface IClaudeAssistantProviderInfo {
     installed: boolean;
     version: string | null;

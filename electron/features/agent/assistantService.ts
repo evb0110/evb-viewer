@@ -62,7 +62,12 @@ import {ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MODEL_CONFIG_DIR} from '@electron/f
 import {resolveCodexCliPath} from '@electron/features/agent/codexCli';
 import {identifyAssistantExecutable, resolveInstalledAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
 import {CodexInstanceRuntime, type ICodexThreadListener} from '@electron/features/agent/codexInstanceRuntime';
-import {getClaudeAgentSdkInfo, isClaudeAuthErrorMessage} from '@electron/features/agent/claudeProviderMetadata';
+import {
+    getClaudeAgentSdkInfo,
+    isClaudeAuthErrorMessage,
+    isCustomClaudeApiEndpoint,
+    resolveClaudeProbeAuth,
+} from '@electron/features/agent/claudeProviderMetadata';
 import type {ClaudeAgentAssistantSession} from '@electron/features/agent/claudeAgentSdkAssistant';
 import type {IPiChatCallbacks, PiAssistantSession} from '@electron/features/agent/piInstanceRuntime';
 import {abortActiveEmbeddedMcpRequests, shutdownEmbeddedMcpServer, startEmbeddedMcpServer} from '@electron/features/agent/mcpServer';
@@ -544,30 +549,43 @@ async function probeEntry(entry: IInstanceEntry) {
             context.claudeExtraArgs,
             Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)),
         );
-        const customEndpoint = Boolean(context.env.ANTHROPIC_BASE_URL?.trim());
+        const customEndpoint = isCustomClaudeApiEndpoint(context.env.ANTHROPIC_BASE_URL);
+        const auth = resolveClaudeProbeAuth(result.account, customEndpoint);
+        const useCliGuidance = auth === 'unauthenticated';
+        const configuredBinary = entry.config.binaryPath?.trim() ? context.binaryPath : null;
+        const email = result.account?.email?.trim() || undefined;
         entry.reportedModels = result.models;
         const models = mergeInstanceModels(result.models, entry.config.customModels);
-        updateStatus(entry, {
-            state: models.length ? 'ready' : 'warning',
-            version,
-            customEndpoint,
-            auth: result.account || customEndpoint ? 'authenticated' : 'unknown',
-            authLabel: customEndpoint ? undefined : result.account?.email,
-            account: result.account?.email
-                ? {
-                      type: 'other',
-                      email: result.account.email,
-                  }
-                : null,
-            message: models.length ? undefined : te('dialogs.agentAssistant.modelListEmpty'),
-            models,
-            defaultModel: defaultModelOf(models, result.models.find((model) => model.isDefault)?.id ?? null, entry.config.hiddenModels),
-            checkedAt: nowIso(),
-        });
+        updateStatus(
+            entry,
+            {
+                state: useCliGuidance ? 'error' : models.length ? 'ready' : 'warning',
+                version,
+                customEndpoint,
+                auth,
+                authLabel: customEndpoint || useCliGuidance ? undefined : email,
+                account:
+                    !useCliGuidance && email
+                        ? {
+                              type: 'other',
+                              email,
+                          }
+                        : null,
+                message: useCliGuidance
+                    ? claudeSignInMessage(context.env.CLAUDE_CONFIG_DIR, configuredBinary)
+                    : models.length
+                      ? undefined
+                      : te('dialogs.agentAssistant.modelListEmpty'),
+                models,
+                defaultModel: defaultModelOf(models, result.models.find((model) => model.isDefault)?.id ?? null, entry.config.hiddenModels),
+                checkedAt: nowIso(),
+            },
+            {trustedMessage: useCliGuidance},
+        );
     } catch (error) {
         const message = createAssistantErrorEnvelope(error).message;
         const isClaudeUnauth = config.driver === 'claude' && isClaudeAuthErrorMessage(message);
-        const isCustomClaudeEndpoint = config.driver === 'claude' && Boolean(context.env.ANTHROPIC_BASE_URL?.trim());
+        const isCustomClaudeEndpoint = config.driver === 'claude' && isCustomClaudeApiEndpoint(context.env.ANTHROPIC_BASE_URL);
         const useCliGuidance = isClaudeUnauth && !isCustomClaudeEndpoint;
         const configuredBinary = entry.config.binaryPath?.trim() ? context.binaryPath : null;
         updateStatus(
@@ -575,7 +593,7 @@ async function probeEntry(entry: IInstanceEntry) {
             {
                 state: 'error',
                 auth: isClaudeUnauth ? 'unauthenticated' : entry.status.auth,
-                customEndpoint: isCustomClaudeEndpoint ? true : entry.status.customEndpoint,
+                customEndpoint: config.driver === 'claude' ? isCustomClaudeEndpoint : entry.status.customEndpoint,
                 message: useCliGuidance ? claudeSignInMessage(context.env.CLAUDE_CONFIG_DIR, configuredBinary) : message,
                 checkedAt: nowIso(),
             },
