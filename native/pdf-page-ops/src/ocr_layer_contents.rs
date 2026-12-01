@@ -73,7 +73,8 @@ const PAGE_COVER_TOLERANCE: f64 = 1.0;
 /// draws the opaque scan over the whole page; that text is as hidden as `3 Tr`
 /// text and is OCR from another app, not the document's own.
 pub(crate) struct PageCover {
-    /// Resource names of the page's opaque images: no soft mask, no mask, no stencil.
+    /// Resource names of the page's opaque images: no soft mask, no mask, no
+    /// stencil, and no optional content that a reader may hide.
     images: HashSet<Vec<u8>>,
     /// The visible page box, the crop box within the media box.
     visible: PdfRect,
@@ -104,6 +105,7 @@ impl PageCover {
                         .unwrap_or(false)
                     && !dict.has(b"SMask")
                     && !dict.has(b"Mask")
+                    && !dict.has(b"OC")
                     && dict
                         .get(b"SMaskInData")
                         .and_then(Object::as_i64)
@@ -154,10 +156,18 @@ pub(crate) struct PageTextScan {
     saved: Vec<TextPaintState>,
     /// Open marked-content sequences, each true when it names optional content.
     marked_optional: Vec<bool>,
-    /// Painted text shows of this stream that a later opaque scan may still cover.
-    uncovered: Vec<usize>,
+    /// How many content streams of the page this scan has read.
+    streams: usize,
+    /// Painted text shows a later opaque scan may still cover, as (content
+    /// stream, operation) indices: a consumer paints the page's streams as one,
+    /// so a scan in one stream covers text an earlier stream showed.
+    uncovered: Vec<(usize, usize)>,
     /// The page's opaque images; without it no text counts as covered.
     cover: Option<PageCover>,
+    /// Text painted in a mode no scan covers (4 to 6, which also clip).
+    painted_uncoverable: bool,
+    /// Whether text the scans read so far leave showing: uncovered text, or
+    /// text no scan covers. Settled at the end of each content stream.
     pub(crate) painted: bool,
     pub(crate) hidden: bool,
     /// What the open text object has shown so far. A text object may span
@@ -176,8 +186,10 @@ impl Default for PageTextScan {
             plain: true,
             saved: Vec::new(),
             marked_optional: Vec::new(),
+            streams: 0,
             uncovered: Vec::new(),
             cover: None,
+            painted_uncoverable: false,
             painted: false,
             hidden: false,
             object_hidden: false,
@@ -221,14 +233,17 @@ fn read_matrix(operation: &ContentOperation) -> Option<[f64; 6]> {
 }
 
 impl PageTextScan {
-    /// Reads one content stream and returns the indices of its hidden
-    /// (`3 Tr`) text-show operations. `on_draw` receives each `Do` operand
+    /// Reads the page's next content stream and returns the indices of its
+    /// hidden text-show operations: `3 Tr` text, and painted text an opaque
+    /// scan later in the stream covers. `on_draw` receives each `Do` operand
     /// with the rendering mode a Form XObject drawn there inherits.
     pub(crate) fn scan_stream(
         &mut self,
         operations: &[ContentOperation],
         mut on_draw: impl FnMut(&Object, i64),
     ) -> Vec<usize> {
+        let stream = self.streams;
+        self.streams += 1;
         let mut hidden = Vec::new();
         for (index, operation) in operations.iter().enumerate() {
             match operation.operator.as_str() {
@@ -273,8 +288,22 @@ impl PageTextScan {
                                 .zip(self.cover.as_ref())
                                 .is_some_and(|(ctm, cover)| cover.covers(name, ctm));
                         if covers && !self.uncovered.is_empty() {
-                            hidden.append(&mut self.uncovered);
                             self.hidden = true;
+                            let mut earlier = false;
+                            for (shown_in, show) in self.uncovered.drain(..) {
+                                if shown_in == stream {
+                                    hidden.push(show);
+                                } else {
+                                    earlier = true;
+                                }
+                            }
+                            if earlier {
+                                // The writer rewrites each stream as it reads
+                                // it, so an earlier stream's text stays.
+                                self.refuse(
+                                    "an opaque scan covers text an earlier content stream shows",
+                                );
+                            }
                         }
                         on_draw(name, self.mode);
                     }
@@ -285,11 +314,12 @@ impl PageTextScan {
                         self.hidden = true;
                         self.object_hidden = true;
                     } else {
-                        // Modes 4 to 6 paint and clip; mode 7 only clips.
-                        if (0..=2).contains(&self.mode) {
-                            self.uncovered.push(index);
+                        // Modes 4 to 6 paint and clip; mode 7 only clips. A
+                        // page without opaque scans has nothing to cover its text.
+                        if self.cover.is_some() && (0..=2).contains(&self.mode) {
+                            self.uncovered.push((stream, index));
                         } else {
-                            self.painted |= self.mode != 7;
+                            self.painted_uncoverable |= self.mode != 7;
                         }
                         self.object_other = true;
                     }
@@ -304,9 +334,8 @@ impl PageTextScan {
                 _ => {}
             }
         }
-        // Text no scan covered by the end of its stream stays the page's own.
-        self.painted |= !self.uncovered.is_empty();
-        self.uncovered.clear();
+        // Uncovered text stays the page's own unless a later stream's scan covers it.
+        self.painted = self.painted_uncoverable || !self.uncovered.is_empty();
         hidden.sort_unstable();
         if !hidden.is_empty()
             && operations
@@ -662,4 +691,21 @@ pub(crate) fn form_text_omission(source: &Document, page_id: ObjectId) -> Result
         .into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_on_a_page_without_scans_is_painted_without_waiting_for_a_cover() {
+        let mut scan = PageTextScan::default();
+        let first = Content::decode(b"BT (a) Tj (b) Tj ET").unwrap();
+        let second = Content::decode(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
+        assert!(scan.scan_stream(&first.operations, |_, _| {}).is_empty());
+        assert!(scan.scan_stream(&second.operations, |_, _| {}).is_empty());
+        assert!(scan.painted && !scan.hidden && scan.unsupported.is_none());
+        // No later scan can cover the text, so none of it waits for one.
+        assert!(scan.uncovered.is_empty());
+    }
 }

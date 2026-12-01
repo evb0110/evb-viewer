@@ -5,6 +5,7 @@ import {describe, expect, it} from 'vitest';
 import {decodePdfOcrTextVisibilityReport, type IPdfOcrLayerLine, type IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
 import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
+import {MIXED_COLUMN_PAGE, MIXED_COLUMN_PARAGRAPHS, RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
 
 function visibility(overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcrPageTextVisibility {
     return {
@@ -210,6 +211,44 @@ describe('OCR page text classification and supersession', () => {
             }),
         ).toBe('evb-current-generation');
     });
+
+    it('keeps vocalized Hebrew, Arabic and Syriac layers under missing-only', () => {
+        for (const [extractedText, languages] of [
+            // Genesis 1:1 with niqqud and cantillation.
+            ['בְּרֵאשִׁ֖ית בָּרָ֣א אֱלֹהִ֑ים אֵ֥ת הַשָּׁמַ֖יִם וְאֵ֥ת הָאָֽרֶץ', ['heb']],
+            // The basmala with harakat.
+            ['بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ', ['ara']],
+            // The opening of the Peshitta's Genesis with vowel points.
+            ['ܒ݁ܪܺܫܺܝܬ݂ ܒ݁ܪܳܐ ܐܰܠܳܗܳܐ ܝܳܬ݂ ܫܡܰܝܳܐ ܘܝܳܬ݂ ܐܰܪܥܳܐ', ['syr']],
+        ] as const) {
+            const classification = classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]});
+            expect(classification, extractedText).toBe('evb-current-generation');
+            expect(shouldOcrClassifiedPage(classification, 'missing-only'), extractedText).toBe(false);
+        }
+    });
+
+    it('keeps a numeric label beside loose combining marks under missing-only', () => {
+        for (const languages of [['ara'], []]) {
+            const classification = classifyOcrPageText({extractedText: '٢٠٢٦ َ ُ', visibility: evbLayer, languages});
+            expect(classification).toBe('evb-current-generation');
+            expect(shouldOcrClassifiedPage(classification, 'missing-only')).toBe(false);
+        }
+    });
+
+    it('repairs layers of loose combining marks and isolated vocalized glyphs', () => {
+        for (const [extractedText, languages] of [
+            // Points with no letters under them.
+            ['ְ ִ ֵ ַ ָ ּ ֹ', ['heb']],
+            // Single pointed letters, each a fragment.
+            ['בְּ רֵ שִׁ י תּ', ['heb']],
+            ['َ ُ ِ ّ ْ', ['ara']],
+            ['ܒ݁ ܪܺ ܫ ܝ', ['syr']],
+        ] as const) {
+            const classification = classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]});
+            expect(classification, extractedText).toBe('foreign-hidden-ocr');
+            expect(shouldOcrClassifiedPage(classification, 'missing-only'), extractedText).toBe(true);
+        }
+    });
 });
 
 // The lines evb-pdf-page-ops reads from page 1 of the 1677 breviary a user
@@ -252,7 +291,60 @@ describe('OCR layer layout', () => {
             }),
         );
         expect(readOcrLayerLayout(page).regions).toEqual([
-            {columns: [['A heading', 'The first line of a paragraph that runs the whole width of the page and continues here.']]},
+            {
+                columns: [['A heading', 'The first line of a paragraph that runs the whole width of the page and continues here.']],
+                direction: 'ltr',
+            },
         ]);
+    });
+
+    it('reads a right-to-left page right column first, with paragraphs set from the right edge', () => {
+        // Right-to-left lines start right of where they end; their extent is not negative.
+        expect(RTL_TWO_COLUMN_PAGE.filter((line) => line.left < line.right)).toEqual([]);
+        expect(readOcrLayerLayout(RTL_TWO_COLUMN_PAGE).regions).toEqual([
+            {columns: [[RTL_TWO_COLUMN_PARAGRAPHS.title]], direction: 'rtl'},
+            {columns: [RTL_TWO_COLUMN_PARAGRAPHS.right, RTL_TWO_COLUMN_PARAGRAPHS.left], direction: 'rtl'},
+        ]);
+    });
+
+    it('keeps a bilingual page in its majority direction and each column in its own', () => {
+        expect(readOcrLayerLayout(MIXED_COLUMN_PAGE).regions).toEqual([
+            {columns: [MIXED_COLUMN_PARAGRAPHS.english, MIXED_COLUMN_PARAGRAPHS.hebrew], direction: 'ltr'},
+        ]);
+        // With the Hebrew column the longer one, the page reads from the right.
+        const hebrewMajority = MIXED_COLUMN_PAGE.map((line) =>
+            line.left > line.right ? {...line, text: `${line.text} ${line.text} ${line.text}`} : line,
+        );
+        const [region] = readOcrLayerLayout(hebrewMajority).regions;
+        expect(region?.direction).toBe('rtl');
+        expect(region?.columns[0]?.[0]).toMatch(/^הטקסט העברי/u);
+        expect(region?.columns[1]).toEqual(MIXED_COLUMN_PARAGRAPHS.english);
+    });
+
+    it('keeps a centered one-word heading above its paragraph and a margin note after it', () => {
+        const body = (block: number) =>
+            ['פסקה ראשונה של הגוף נמשכת', 'לאורך כל רוחב העמוד', 'ומסתיימת בשורה השלישית'].map((text, index) => ({
+                block,
+                text,
+                left: 900,
+                right: 100,
+                baseline: 900 - 40 * index,
+                size: 30,
+            }));
+        // One word: its first and last glyph origins coincide.
+        const heading = {block: 0, text: 'מבוא', left: 540, right: 540, baseline: 980, size: 40};
+        const page = [heading, ...body(1)];
+        expect(readOcrLayerLayout(page).regions).toEqual([
+            {columns: [['מבוא', 'פסקה ראשונה של הגוף נמשכת לאורך כל רוחב העמוד ומסתיימת בשורה השלישית']], direction: 'rtl'},
+        ]);
+        const note = {block: 2, text: 'הערה', left: 990, right: 990, baseline: 860, size: 20};
+        expect(readOcrLayerLayout([...page, note]).regions[0]?.columns[0]?.at(-1)).toBe('הערה');
+    });
+
+    it('reads the direction of one-word lines from their letters', () => {
+        const words = (texts: string[]) =>
+            texts.map((text, index) => ({block: 0, text, left: 500, right: 500, baseline: 900 - 40 * index, size: 30}));
+        expect(readOcrLayerLayout(words(['שלום', 'עולם', 'ומלואו'])).regions.map((region) => region.direction)).toEqual(['rtl']);
+        expect(readOcrLayerLayout(words(['Hello', 'world', 'again'])).regions.map((region) => region.direction)).toEqual(['ltr']);
     });
 });

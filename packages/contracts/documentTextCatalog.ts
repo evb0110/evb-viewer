@@ -8,9 +8,18 @@ import {isOneOf, isRecord, isStringArray} from '@contracts/runtimeGuards';
 
 export type TDocumentTextSource = 'pdf-native' | 'foreign-ocr' | 'evb-ocr';
 
-/** A run of a page's text: across the page, or set in columns, each a list of paragraphs. */
+export type TDocumentTextDirection = 'ltr' | 'rtl';
+
+const DOCUMENT_TEXT_DIRECTIONS = ['ltr', 'rtl'] as const satisfies readonly TDocumentTextDirection[];
+
+/**
+ * A run of a page's text: across the page, or set in columns, each a list of
+ * paragraphs. Columns come in reading order, so a right-to-left region lists
+ * its right column first; `direction` is how the region reads.
+ */
 export interface IDocumentTextRegion {
     readonly columns: ReadonlyArray<readonly string[]>;
+    readonly direction: TDocumentTextDirection;
 }
 
 /**
@@ -102,7 +111,8 @@ function decodeDocumentTextPageLayout(candidate: unknown): IDocumentTextPageLayo
             !Array.isArray(region.columns) ||
             region.columns.length === 0 ||
             region.columns.length > MAX_DOCUMENT_TEXT_REGION_COLUMNS ||
-            !region.columns.every(isStringArray)
+            !region.columns.every(isStringArray) ||
+            !isOneOf(DOCUMENT_TEXT_DIRECTIONS, region.direction)
         ) {
             return null;
         }
@@ -111,7 +121,7 @@ function decodeDocumentTextPageLayout(candidate: unknown): IDocumentTextPageLayo
         if (textLength > MAX_DOCUMENT_TEXT_CATALOG_PAGE_TEXT_LENGTH) {
             return null;
         }
-        regions.push({columns});
+        regions.push({columns, direction: region.direction});
     }
     return {regions};
 }
