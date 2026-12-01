@@ -946,7 +946,6 @@ struct OutputModeProcessingInput<'a> {
     rendered_acquisition_edge_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
-    canonical_routing_dpi: f64,
     options: &'a CleanupOptions,
     resolved_output_mode: ResolvedOutputMode,
     spread_plan: Option<&'a SpreadBinarizationPlan>,
@@ -1002,7 +1001,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
-        canonical_routing_dpi,
         options,
         resolved_output_mode,
         spread_plan,
@@ -1087,7 +1085,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_trusted_foreground_mask: rendered_trusted_foreground_mask.as_ref(),
                     rendered_acquisition_edge_mask: rendered_acquisition_edge_mask.as_ref(),
                     rendered_manual_protected_mask: rendered_manual_protected_mask.as_ref(),
-                    canonical_routing_dpi,
                     ink_ownership_mask: ink_ownership_mask.as_ref(),
                     normalized_width,
                     normalized_height,
@@ -1139,7 +1136,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_acquisition_edge_mask: rendered_acquisition_edge_mask.as_ref(),
                     rendered_manual_protected_mask: rendered_manual_protected_mask.as_ref(),
                     canonical_routing_sample,
-                    canonical_routing_dpi,
                     options,
                     spread_plan,
                     calibration,
@@ -1320,7 +1316,6 @@ fn process_region_output(
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
-        canonical_routing_dpi,
         options,
         resolved_output_mode,
         spread_plan,
@@ -2572,7 +2567,6 @@ struct BilevelProcessingInput<'a> {
     rendered_trusted_foreground_mask: Option<&'a BinaryImage>,
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
-    canonical_routing_dpi: f64,
     ink_ownership_mask: Option<&'a BinaryImage>,
     normalized_width: usize,
     normalized_height: usize,
@@ -2676,7 +2670,7 @@ struct TrustedBilevelInput<'a> {
     rendered_text_vicinity_mask: Option<&'a BinaryImage>,
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
-    canonical_routing_dpi: f64,
+    analysis_dpi: f64,
     options: &'a CleanupOptions,
     mode: crate::BinarizationMode,
     routing_diagnostics: BinarizationDiagnostics,
@@ -2704,7 +2698,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
         rendered_text_vicinity_mask,
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
-        canonical_routing_dpi,
+        analysis_dpi,
         options,
         mode,
         routing_diagnostics,
@@ -2742,7 +2736,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             source_content_box,
             blank_leaf: fold_edge_blank_leaf,
             dpi: options.dpi,
-            canonical_dpi: canonical_routing_dpi,
+            canonical_dpi: analysis_dpi,
         });
         let fold_removed_edge_bands = fold_output.removed;
         conservation_warnings.push(format!(
@@ -2798,7 +2792,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             source_content_box,
             blank_leaf: fold_edge_blank_leaf,
             dpi: options.dpi,
-            canonical_dpi: canonical_routing_dpi,
+            canonical_dpi: analysis_dpi,
         })
         .kept;
         (
@@ -2833,7 +2827,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
-        canonical_routing_dpi,
         ink_ownership_mask,
         source_page_index,
         half,
@@ -3011,7 +3004,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         source_content_box,
         blank_leaf: fold_edge_blank_leaf,
         dpi: options.dpi,
-        canonical_dpi: canonical_routing_dpi,
+        canonical_dpi: calibration.effective_dpi,
     });
     let binary = fold_output.kept;
     let fold_removed_edge_bands = fold_output.removed;
@@ -3071,7 +3064,6 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             rendered_text_vicinity_mask,
             rendered_acquisition_edge_mask,
             rendered_manual_protected_mask,
-            canonical_routing_dpi,
             normalized_width,
             normalized_height,
             source_page_index,
@@ -3100,7 +3092,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             rendered_text_vicinity_mask,
             rendered_acquisition_edge_mask,
             rendered_manual_protected_mask,
-            canonical_routing_dpi,
+            analysis_dpi: input.calibration.effective_dpi,
             options,
             mode,
             routing_diagnostics,
@@ -3135,7 +3127,6 @@ struct MixedProcessingInput<'a> {
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
-    canonical_routing_dpi: f64,
     options: &'a CleanupOptions,
     spread_plan: Option<&'a SpreadBinarizationPlan>,
     calibration: PageCalibration,
@@ -3181,7 +3172,6 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
-        canonical_routing_dpi,
         options,
         spread_plan,
         calibration,
@@ -3286,7 +3276,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         source_content_box,
         blank_leaf: fold_edge_blank_leaf,
         dpi: options.dpi,
-        canonical_dpi: canonical_routing_dpi,
+        canonical_dpi: calibration.effective_dpi,
     });
     let binary = fold_output.kept;
     let fold_removed_edge_bands = fold_output.removed;
@@ -3355,7 +3345,6 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
-        canonical_routing_dpi,
         options,
         spread_plan,
         calibration,
@@ -3523,14 +3512,17 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             source_content_box,
             blank_leaf: fold_edge_blank_leaf,
             dpi: options.dpi,
-            canonical_dpi: canonical_routing_dpi,
+            canonical_dpi: calibration.effective_dpi,
         });
         let binary = fold_output.kept;
-        let fold_removed_edge_bands = fold_output.removed;
+        let fold_and_acq_removed = match fold_output.acquisition_removed.as_ref() {
+            Some(acq) => fold_output.removed.or(acq),
+            None => fold_output.removed,
+        };
         let removed_edge_bands = if !conserved {
-            Some(removed_edge_bands.or(&fold_removed_edge_bands))
-        } else if fold_removed_edge_bands.count_black() > 0 {
-            Some(fold_removed_edge_bands)
+            Some(removed_edge_bands.or(&fold_and_acq_removed))
+        } else if fold_and_acq_removed.count_black() > 0 {
+            Some(fold_and_acq_removed)
         } else {
             None
         };
@@ -4150,7 +4142,7 @@ fn render_leaf_output(
                 acquisition_mask,
                 rendered_manual_protected_mask.as_ref(),
                 options.dpi,
-                canonical_routing_dpi,
+                calibration.effective_dpi,
             );
             rendered.subtract(&removed)
         } else {

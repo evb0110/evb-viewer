@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::background::IlluminationPreparation;
+use crate::edge_artifacts::drop_acquisition_owned_components;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
 use std::cell::OnceCell;
 
@@ -956,40 +957,6 @@ struct FinalPictureOwnershipInput<'a> {
 struct FinalPictureOwnershipOutput {
     picture_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
-}
-
-fn drop_acquisition_owned_components(
-    mask: &BinaryImage,
-    raw: &GrayImage,
-    acq_dilated: &BinaryImage,
-) -> BinaryImage {
-    let components = ComponentMap::from_binary(mask);
-    let acq_counts = components.mask_counts_by_component(acq_dilated);
-    if !acq_counts.iter().any(|&count| count > 0) {
-        return mask.clone();
-    }
-    let threshold = otsu_threshold(raw);
-    let mut dark_total = vec![0usize; components.components().len() + 1];
-    let mut dark_in_acq = vec![0usize; components.components().len() + 1];
-    for y in 0..mask.height() {
-        for x in 0..mask.width() {
-            let label = components.label_at(x, y) as usize;
-            if label != 0 && acq_counts[label] > 0 && raw.get(x, y) < threshold {
-                dark_total[label] += 1;
-                if acq_dilated.get(x, y) {
-                    dark_in_acq[label] += 1;
-                }
-            }
-        }
-    }
-    components.retain(|component| {
-        let label = component.label as usize;
-        if acq_counts[label] == 0 {
-            return true;
-        }
-        let total = dark_total[label];
-        total > 0 && dark_in_acq[label].saturating_mul(100) < total.saturating_mul(75)
-    })
 }
 
 fn finalize_picture_ownership(

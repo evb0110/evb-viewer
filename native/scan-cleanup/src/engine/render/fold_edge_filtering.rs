@@ -396,7 +396,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         dpi,
         canonical_dpi,
     } = input;
-    let (mut kept, mut removed) = if split.classification != LayoutClassification::TwoPageSpread
+    let (mut kept, removed) = if split.classification != LayoutClassification::TwoPageSpread
         || half == PageHalf::Full
         || binary.width() == 0
         || binary.height() == 0
@@ -464,7 +464,6 @@ pub(crate) fn run(input: Input<'_>) -> Output {
             canonical_dpi,
         );
         kept = kept.subtract(&acq_binary_removed);
-        removed = removed.or(&acq_bg_removed);
         if acq_bg_removed.count_black() > 0 {
             acquisition_removed = Some(acq_bg_removed);
         }

@@ -8517,13 +8517,43 @@ mod tests {
             0,
         )
         .unwrap();
-        let cb = bw_cropped.outputs[0]
+        let cropped_out = &bw_cropped.outputs[0];
+        let cb = cropped_out
             .metadata
             .content_box
             .expect("content box should be detected");
         assert!(
-            cb.x >= 100.0 && cb.y >= 70.0,
-            "crop box should exclude the L acquisition bar: {cb:?}"
+            cb.x >= 100.0 && cb.y >= 70.0 && cb.x <= 150.0 && cb.y <= 115.0,
+            "crop box should exclude the L acquisition bar while retaining the folio: {cb:?}"
+        );
+        let cr = cropped_out.metadata.crop_rect;
+        assert!(
+            cr.x >= 80.0 && cr.y >= 55.0 && cr.x <= 150.0 && cr.y <= 115.0,
+            "shipped crop_rect should tighten past the L acquisition bar without clipping the folio: {cr:?}"
+        );
+        let cropped_fwd = cropped_out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let mut cropped_folio_dark = 0usize;
+        for sy in 100..118 {
+            for sx in 135..155 {
+                let ox = (cropped_fwd[0][0] * sx as f64 + cropped_fwd[0][1] * sy as f64 + cropped_fwd[0][2]).round();
+                let oy = (cropped_fwd[1][0] * sx as f64 + cropped_fwd[1][1] * sy as f64 + cropped_fwd[1][2]).round();
+                if ox >= 0.0
+                    && oy >= 0.0
+                    && (ox as usize) < cropped_out.image.width()
+                    && (oy as usize) < cropped_out.image.height()
+                    && cropped_out.image.get(ox as usize, oy as usize) < 128
+                {
+                    cropped_folio_dark += 1;
+                }
+            }
+        }
+        assert!(
+            cropped_folio_dark >= 40,
+            "cropped raster must retain the authored folio (got {cropped_folio_dark} dark samples)"
         );
 
         // 3. Uncropped Mixed removes the bar from both foreground and background.
@@ -9017,9 +9047,9 @@ mod tests {
             "crop should tighten past the removed left and top acquisition bars (got {:?})",
             cb
         );
-        let sample_rule = |image: &CleanupRaster, fwd: [[f64; 3]; 3]| {
+        let sample_rule = |image: &CleanupRaster, fwd: [[f64; 3]; 3], rows: std::ops::RangeInclusive<usize>| {
             let mut dark_samples = 0usize;
-            for sy in 139..=142 {
+            for sy in rows {
                 for sx in 162..858 {
                     let ox = (fwd[0][0] * sx as f64 + fwd[0][1] * sy as f64 + fwd[0][2]).round();
                     let oy = (fwd[1][0] * sx as f64 + fwd[1][1] * sy as f64 + fwd[1][2]).round();
@@ -9035,24 +9065,27 @@ mod tests {
             }
             dark_samples
         };
-        let cropped_samples = sample_rule(
-            &out.image,
-            out.metadata
-                .forward_transform
-                .expect("forward_transform present")
-                .matrix,
+        let cropped_fwd = out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let uncropped_fwd = uncropped_out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let cropped_core = sample_rule(&out.image, cropped_fwd, 140..=141);
+        let expected_core = (858 - 162) * 2;
+        assert_eq!(
+            cropped_core, expected_core,
+            "every core sample of the printed header rule (rows 140..=141) must remain dark"
         );
-        let uncropped_samples = sample_rule(
-            &uncropped_out.image,
-            uncropped_out
-                .metadata
-                .forward_transform
-                .expect("forward_transform present")
-                .matrix,
-        );
+        let cropped_samples = sample_rule(&out.image, cropped_fwd, 139..=142);
+        let uncropped_samples = sample_rule(&uncropped_out.image, uncropped_fwd, 139..=142);
         assert!(
-            cropped_samples >= uncropped_samples && cropped_samples >= (858 - 162) * 2,
-            "tightened crop and 600 DPI render must preserve all source-supported header rule samples (cropped={cropped_samples}, uncropped={uncropped_samples})"
+            cropped_samples >= uncropped_samples,
+            "tightened crop and 600 DPI render must preserve aggregate header rule stroke weight (cropped={cropped_samples}, uncropped={uncropped_samples})"
         );
     }
 

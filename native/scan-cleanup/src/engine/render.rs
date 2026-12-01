@@ -3895,16 +3895,14 @@ fn suppress_scanner_edge_bands(
         let minor = width.min(height);
         // Tight content crops bring printed header rules and table borders
         // inside the 32 mm boundary-shadow depth. Keep crisp, thin, dark-core
-        // printed rules out of the shadow remover so Mixed output never wipes
-        // table or header rules when outer scanner bars are cropped away.
+        // printed rules out of `mostly_boundary_shadow` while still allowing
+        // components that touch the physical scan boundary to be caught by the
+        // explicit boundary-contact branches below.
         let printed_rule = major >= rule_minimum_span
             && minor <= rule_maximum_thickness
             && major >= minor.saturating_mul(8)
             && (component.area as f64) <= (major as f64) * rule_maximum_mean_stroke
             && dark_core_pixels[component.label as usize].saturating_mul(4) >= component.area;
-        if printed_rule {
-            return false;
-        }
         let left_boundary = component.left <= boundary_contact
             && component.right <= boundary_depth
             && height >= minimum_boundary_span
@@ -3933,23 +3931,26 @@ fn suppress_scanner_edge_bands(
         // content, but allow a tall, deep scanner rail to use the existing
         // 10 mm edge-distance contract. The span/area/depth/thickness gates
         // and ownership guard keep this bounded to catastrophic rails.
-        let tall_deep_left_boundary = component.left <= edge_distance
+        let tall_deep_left_boundary = !printed_rule
+            && component.left <= edge_distance
             && component.right <= boundary_depth
             && height >= edge_distance
             && component.area >= minimum_boundary_area
             && height >= minimum_boundary_span
             && width >= minimum_thickness;
-        let tall_deep_right_boundary = source
-            .width()
-            .saturating_sub(1)
-            .saturating_sub(component.right)
-            <= edge_distance
+        let tall_deep_right_boundary = !printed_rule
+            && source
+                .width()
+                .saturating_sub(1)
+                .saturating_sub(component.right)
+                <= edge_distance
             && source.width().saturating_sub(component.left) <= boundary_depth
             && height >= edge_distance
             && component.area >= minimum_boundary_area
             && height >= minimum_boundary_span
             && width >= minimum_thickness;
-        let mostly_boundary_shadow = component.area >= minimum_boundary_area
+        let mostly_boundary_shadow = !printed_rule
+            && component.area >= minimum_boundary_area
             && boundary_pixels[component.label as usize].saturating_mul(4)
                 >= component.area.saturating_mul(3)
             && luminance_sum[component.label as usize] >= component.area.saturating_mul(72);

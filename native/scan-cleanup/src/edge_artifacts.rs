@@ -686,6 +686,7 @@ pub(crate) fn detect_acquisition_edge_bars(
             let mut adj_out_vals = Vec::new();
             let mut in_vals = Vec::new();
             let mut penumbra_vals = Vec::new();
+            let mut deep_penumbra_vals = Vec::new();
             for &uu in run_u.iter().step_by(stride) {
                 let a = d0_arr[uu].unwrap_or(0);
                 let b = d1_arr[uu];
@@ -706,6 +707,10 @@ pub(crate) fn detect_acquisition_edge_bars(
                 let pen_e = (b + 6).min(probe_d);
                 for d in (b + 1).min(probe_d)..pen_e {
                     penumbra_vals.push(sample_strip_pixel(raw, side, uu, d));
+                }
+                let deep_pen_e = (b + 4).min(probe_d);
+                for d in (b + 2).min(probe_d)..deep_pen_e {
+                    deep_penumbra_vals.push(sample_strip_pixel(raw, side, uu, d));
                 }
             }
 
@@ -734,6 +739,11 @@ pub(crate) fn detect_acquisition_edge_bars(
             } else {
                 percentile_u8(&mut penumbra_vals, 10, 100)
             };
+            let deep_pen_p25 = if deep_penumbra_vals.is_empty() {
+                255
+            } else {
+                percentile_u8(&mut deep_penumbra_vals, 25, 100)
+            };
 
             // Require the flat white surround to extend right up to the bar's
             // outer ramp so a detached printed rule sitting inside toned paper
@@ -744,10 +754,15 @@ pub(crate) fn detect_acquisition_edge_bars(
                 sur_depth[side] >= 2 && med_d0.abs_diff(sur_depth[side]) <= 4 && has_flat_surround;
             let cross_edge_step = has_flat_surround && i32::from(out_med) - i32::from(in_med) >= 4;
             let has_penumbra = i32::from(pen_p10) <= i32::from(paper) - 14;
+            // A crisp flush authored frame can have a 1 px antialiasing fringe at
+            // `b + 1`, whereas a physical scanner bed casts a multi-pixel shadow
+            // penumbra into `b + 2..b + 6`.
+            let has_deep_penumbra = i32::from(deep_pen_p25) <= i32::from(paper) - 10;
 
             let flush_continuous_bed = med_d0 < 2
                 && mid_frac >= 0.04
                 && has_penumbra
+                && has_deep_penumbra
                 && (anchors_corner || u_span.saturating_mul(2) >= span);
             let inset_sheet_rail = has_flat_surround
                 && ((at_sheet_surround
@@ -773,13 +788,16 @@ pub(crate) fn detect_acquisition_edge_bars(
                 },
             });
 
-            // Mark every accepted scanline and also bridge internal dark gaps
-            // within the accepted span so micro-breaks inside the bar do not
-            // leak dots.
+            // Mark only scanlines accepted by `run_u`, bridging skipped internal
+            // gap columns strictly at the last accepted bar depth so a separate
+            // deeper stroke inside a short break is never marked.
             let mut prev_a = d0_arr[u_start].unwrap_or(0);
             let mut prev_b = d1_arr[u_start];
+            let mut run_cursor = 0usize;
             for uu in u_start..=u_end {
-                let (a, b) = if let Some(cur_a) = d0_arr[uu] {
+                let (a, b) = if run_u.get(run_cursor) == Some(&uu) {
+                    run_cursor += 1;
+                    let cur_a = d0_arr[uu].unwrap_or(prev_a);
                     prev_a = cur_a;
                     prev_b = d1_arr[uu];
                     (cur_a, d1_arr[uu])
@@ -921,6 +939,47 @@ pub(crate) fn remove_acquisition_edge_bars(
     });
     let background_suppression = footprint.or(&binary_removed);
     (binary_removed, background_suppression)
+}
+
+/// Drops mask components whose dark ink (or total area, when a light component
+/// has no pixels below Otsu's threshold) is at least 75% owned by the dilated
+/// acquisition-edge halo.
+pub(crate) fn drop_acquisition_owned_components(
+    mask: &BinaryImage,
+    raw: &GrayImage,
+    acq_dilated: &BinaryImage,
+) -> BinaryImage {
+    let components = ComponentMap::from_binary(mask);
+    let acq_counts = components.mask_counts_by_component(acq_dilated);
+    if !acq_counts.iter().any(|&count| count > 0) {
+        return mask.clone();
+    }
+    let threshold = otsu_threshold(raw);
+    let mut dark_total = vec![0usize; components.components().len() + 1];
+    let mut dark_in_acq = vec![0usize; components.components().len() + 1];
+    for y in 0..mask.height() {
+        for x in 0..mask.width() {
+            let label = components.label_at(x, y) as usize;
+            if label != 0 && acq_counts[label] > 0 && raw.get(x, y) < threshold {
+                dark_total[label] += 1;
+                if acq_dilated.get(x, y) {
+                    dark_in_acq[label] += 1;
+                }
+            }
+        }
+    }
+    components.retain(|component| {
+        let label = component.label as usize;
+        if acq_counts[label] == 0 {
+            return true;
+        }
+        let total = dark_total[label];
+        if total == 0 {
+            acq_counts[label].saturating_mul(100) < component.area.saturating_mul(75)
+        } else {
+            dark_in_acq[label].saturating_mul(100) < total.saturating_mul(75)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1209,6 +1268,103 @@ mod tests {
         assert!(
             detect_acquisition_edge_bars(&box_page, 150.0, [true; 4], None).is_empty(),
             "inward-turning authored border box inset from sheet corner must remain intact"
+        );
+
+        // 3. Flush black authored frame on toned paper with only a 1 px
+        // antialiasing ramp at `b + 1` must remain intact, while a genuine
+        // flush continuous-tone scanner bar with multi-pixel shadow penumbra
+        // is detected.
+        let mut flush_frame = continuous_tone_leaf(800, 1100, [0, 0, 0, 0], 230);
+        for x in 0..800 {
+            for y in 0..4 {
+                flush_frame.set(x, y, 0);
+            }
+            flush_frame.set(x, 4, 210);
+        }
+        for y in 0..1100 {
+            for x in 0..4 {
+                flush_frame.set(x, y, 0);
+            }
+            for x in 796..800 {
+                flush_frame.set(x, y, 0);
+            }
+        }
+        assert!(
+            detect_acquisition_edge_bars(&flush_frame, 150.0, [true; 4], None).is_empty(),
+            "flush authored frame with 1 px antialiasing ramp on toned paper must remain intact"
+        );
+
+        let mut flush_bed = continuous_tone_leaf(800, 1100, [0, 0, 0, 0], 235);
+        for x in 0..760 {
+            for y in 0..8 {
+                flush_bed.set(x, y, 18);
+            }
+            flush_bed.set(x, 8, 130);
+            flush_bed.set(x, 9, 175);
+            flush_bed.set(x, 10, 200);
+            flush_bed.set(x, 11, 215);
+            flush_bed.set(x, 12, 221);
+        }
+        let flush_verdict = detect_acquisition_edge_bars(&flush_bed, 150.0, [true; 4], None);
+        assert!(
+            flush_verdict.mask.get(400, 4),
+            "genuine flush continuous-tone scanner bed with multi-pixel penumbra must be detected"
+        );
+
+        // 4. A separate deeper stroke inside a short break in an accepted top
+        // bar must not be marked by the mask writer.
+        let mut gapped_bar = continuous_tone_leaf(800, 1100, [12, 12, 12, 12], 244);
+        for x in 12..620 {
+            if (300..308).contains(&x) {
+                // Separate stroke at depth 24..27 inside the break.
+                for y in 24..27 {
+                    gapped_bar.set(x, y, 15);
+                }
+                continue;
+            }
+            for y in 12..18 {
+                gapped_bar.set(x, y, 16);
+            }
+            gapped_bar.set(x, 18, 190);
+        }
+        let gapped_verdict = detect_acquisition_edge_bars(&gapped_bar, 150.0, [true; 4], None);
+        assert!(
+            gapped_verdict.mask.get(200, 14),
+            "accepted bar span must be detected"
+        );
+        assert!(
+            !gapped_verdict.mask.get(304, 25),
+            "separate deeper stroke inside a bar break must not be marked"
+        );
+    }
+
+    #[test]
+    fn drop_acquisition_owned_components_keeps_light_plate_touching_halo() {
+        let mut raw = GrayImage::new(200, 200, 240);
+        // Dark scanner bar on top-left so Otsu threshold sits below the light plate.
+        for y in 0..20 {
+            for x in 0..160 {
+                raw.set(x, y, 20);
+            }
+        }
+        // Flat light continuous-tone plate touching the bar halo at y=18..20.
+        let mut mask = BinaryImage::new(200, 200);
+        for y in 18..120 {
+            for x in 30..150 {
+                raw.set(x, y, 210);
+                mask.set(x, y, true);
+            }
+        }
+        let mut acq_dilated = BinaryImage::new(200, 200);
+        for y in 0..22 {
+            for x in 0..160 {
+                acq_dilated.set(x, y, true);
+            }
+        }
+        let retained = drop_acquisition_owned_components(&mask, &raw, &acq_dilated);
+        assert!(
+            retained.get(80, 60),
+            "light plate with zero below-Otsu dark pixels touching the halo must be retained"
         );
     }
 }
