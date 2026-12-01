@@ -30,7 +30,7 @@ import {cancelConversion, convertDjvuToPdfFile, withDjvuNativeResourceLease} fro
 import {buildCompactDjvuAwarePdfFromDjvu} from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
 import {getDjvuOutlineBookmarks, getDjvuPageCount, getDjvuResolution} from '@electron/features/djvu/main/metadata';
 import {shutdownDjvuEnginePool} from '@electron/features/djvu/main/djvuEnginePool';
-import {detectDjvuHasText} from '@electron/features/djvu/main/textSearch';
+import {getCachedDjvuHasText} from '@electron/features/djvu/main/getCachedDjvuHasText';
 import {
     estimateDjvuPdfConversionSource,
     evaluateDjvuPdfConversionPolicy,
@@ -1055,17 +1055,21 @@ async function runDjvuConvertToPdf(
                 }
                 throwIfCanceled(job.signal);
 
-                const hasSourceText =
-                    strategy === 'compact-djvu-aware' &&
-                    (await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                        detectDjvuHasText(djvuPath, job.signal, onTerminationProof),
-                    ).catch((error: unknown) => {
-                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                            throw error;
-                        }
-                        logger.warn(`[${jobId}] Source text notice probe failed: ${getErrorMessage(error)}`);
-                        return false;
-                    }));
+                // Neither strategy writes the source text layer, so any export
+                // of a DjVu that carries text tells the user it was left out.
+                // The versioned cache answers again for an unchanged file. The
+                // output holds only page images either way, so a probe that
+                // cannot rule text out keeps the notice rather than dropping it.
+                const hasSourceText = await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
+                    getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof),
+                ).catch((error: unknown) => {
+                    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                        throw error;
+                    }
+                    throwIfCanceled(job.signal);
+                    logger.warn(`[${jobId}] Source text notice probe failed: ${getErrorMessage(error)}`);
+                    return true;
+                });
                 throwIfCanceled(job.signal);
 
                 const bookmarks =

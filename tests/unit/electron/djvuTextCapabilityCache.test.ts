@@ -97,6 +97,37 @@ describe('DjVu text capability cache', () => {
         await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
     });
 
+    it('gives every lease-owning caller of a shared scan its worker termination proofs', async () => {
+        const filePath = await createSource('shared-proof.djvu');
+        const scan = createDeferred<boolean>();
+        let reportProof: ((proof: Promise<boolean>) => void) | undefined;
+        mocks.detectDjvuHasText.mockImplementation(
+            (_path: string, _signal: AbortSignal, onTerminationProof: (proof: Promise<boolean>) => void) => {
+                reportProof = onTerminationProof;
+                return scan.promise;
+            },
+        );
+        const {getCachedDjvuHasText} = await loadCacheModule();
+        const starterProofs: Promise<boolean>[] = [];
+        const joinerProofs: Promise<boolean>[] = [];
+        const lateJoinerProofs: Promise<boolean>[] = [];
+        const workerExit = Promise.resolve(false);
+
+        const starter = getCachedDjvuHasText(filePath, undefined, (proof) => starterProofs.push(proof));
+        const joiner = getCachedDjvuHasText(filePath, undefined, (proof) => joinerProofs.push(proof));
+        await vi.waitFor(() => expect(reportProof).toBeDefined());
+        reportProof!(workerExit);
+        // A caller joining after the worker reported its exit still receives it.
+        const lateJoiner = getCachedDjvuHasText(filePath, undefined, (proof) => lateJoinerProofs.push(proof));
+        await vi.waitFor(() => expect(lateJoinerProofs).toEqual([workerExit]));
+        scan.resolve(true);
+
+        await expect(Promise.all([starter, joiner, lateJoiner])).resolves.toEqual([true, true, true]);
+        expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1);
+        expect(starterProofs).toEqual([workerExit]);
+        expect(joinerProofs).toEqual([workerExit]);
+    });
+
     it('cancels only the departing consumer while another consumer still needs the scan', async () => {
         const filePath = await createSource('shared-cancel.djvu');
         const scan = createDeferred<boolean>();

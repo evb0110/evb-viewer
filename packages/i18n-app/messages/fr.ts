@@ -1130,7 +1130,7 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Le texte source n’a pas été inclus. Ce PDF compact contient des images de pages. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+            'Le texte source n’a pas été inclus. Le PDF converti ne contient que des images de pages. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
         bannerHint: 'Ce fichier DjVu est en lecture seule — convertissez-le en PDF pour le modifier',
         convertToPdf: 'Convertir en PDF...',
         overlayConverting: 'Conversion de DjVu en PDF...',

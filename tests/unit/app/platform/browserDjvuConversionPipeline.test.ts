@@ -22,6 +22,7 @@ import {SerializableError} from '@contracts/serializableError';
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
     getPageSizes: vi.fn(),
+    getWorkerSource: vi.fn(),
     loggerError: vi.fn(),
     loggerInfo: vi.fn(),
     loggerWarn: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock('@contracts/browserPageOpsLimits', async (importOriginal) => {
 vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
     createDjvuWorkerFromPath: mocks.createWorker,
     getDjvuWorkerPageSizes: mocks.getPageSizes,
+    getBrowserDjvuWorkerSource: mocks.getWorkerSource,
 }));
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
@@ -637,6 +639,213 @@ describe('browserDjvuConversionPipeline', () => {
             pageCount: 5,
             hasText: true,
         });
+    });
+
+    it('reports omitted source text only for exported pages that carry text, scanning each file version once', async () => {
+        // Only page 2 of three carries a text layer.
+        const pageTexts = ['', 'Page two text', ''];
+        const pageHasText = vi.fn(async (pageNumber: number) => (pageTexts[pageNumber - 1] ?? '').length > 0);
+        const worker = {
+            getOutline: async () => [],
+            pageHasText,
+            terminate: vi.fn(),
+        };
+        let workerSource = {
+            size: 3,
+            modifiedAt: 3,
+        };
+        const sourceRef = requireDocumentRef('browser://documents/notice.djvu');
+        mocks.getWorkerSource.mockImplementation((openedWorker: unknown) => (openedWorker === worker ? workerSource : undefined));
+        mocks.getPageSizes.mockResolvedValue(pageTexts.map(() => ({width: 100, height: 100, dpi: 300})));
+        mocks.createWorker.mockResolvedValue(worker);
+        mocks.buildCompactPage.mockResolvedValue({
+            route: 'photo',
+            spec: {
+                kind: 'image',
+                pageSize: {widthPoints: 72, heightPoints: 72},
+                image: {fileName: 'page.ppm', data: new Uint8Array([1])},
+            },
+        });
+        mocks.renderDjvuPage.mockResolvedValue({
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+            width: 100,
+            height: 100,
+            dpi: 300,
+        });
+        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        let exportCount = 0;
+        const exportPages = async (
+            pdfStrategy: 'direct' | 'compact-djvu-aware',
+            pageNumbers: readonly number[] | undefined,
+            reportSourceText: boolean,
+        ) => {
+            exportCount += 1;
+            const outputRef = await browserDocumentStore.createStoredDocument(`notice-${exportCount}.pdf`, new Uint8Array(), {
+                mimeType: 'application/pdf',
+                saveKind: 'pdf',
+                kind: 'output',
+                retention: 'transient',
+            });
+            try {
+                const result = await runBrowserDjvuConversion(
+                    sourceRef,
+                    outputRef,
+                    {
+                        jobId: requireJobId(`djvu-notice-${exportCount}`),
+                        pdfStrategy,
+                        preserveBookmarks: false,
+                    },
+                    pageNumbers,
+                    {reportSourceText},
+                );
+                expect(result).toMatchObject({success: true});
+                return result;
+            } finally {
+                await browserDocumentStore.remove(outputRef).catch(() => undefined);
+            }
+        };
+        const scannedPages = () => pageHasText.mock.calls.map(([pageNumber]) => pageNumber);
+
+        try {
+            for (const pdfStrategy of ['direct', 'compact-djvu-aware'] as const) {
+                expect(await exportPages(pdfStrategy, undefined, true)).toMatchObject({notice: 'source-text-not-preserved'});
+                expect(await exportPages(pdfStrategy, [2], true)).toMatchObject({notice: 'source-text-not-preserved'});
+                expect(await exportPages(pdfStrategy, [1, 3], true)).not.toHaveProperty('notice');
+            }
+            // The full scan stops at the first page with text; each page set of
+            // the unchanged file is scanned once, whatever the strategy.
+            expect(scannedPages()).toEqual([1, 2, 2, 1, 3]);
+
+            // Print and combine do not ask for the notice, so a new file
+            // version is not scanned for them.
+            pageHasText.mockClear();
+            workerSource = {
+                size: 4,
+                modifiedAt: 4,
+            };
+            for (const pdfStrategy of ['direct', 'compact-djvu-aware'] as const) {
+                expect(await exportPages(pdfStrategy, undefined, false)).not.toHaveProperty('notice');
+                expect(await exportPages(pdfStrategy, [2], false)).not.toHaveProperty('notice');
+            }
+            expect(pageHasText).not.toHaveBeenCalled();
+
+            // The changed version is scanned when an export reports the notice.
+            expect(await exportPages('direct', undefined, true)).toMatchObject({notice: 'source-text-not-preserved'});
+            expect(scannedPages()).toEqual([1, 2]);
+        } finally {
+            mocks.getWorkerSource.mockReset();
+            mocks.getPageSizes.mockReset();
+            mocks.buildCompactPage.mockReset();
+            mocks.renderDjvuPage.mockReset();
+            mocks.combineWorker.mockReset();
+            mocks.createWorker.mockReset();
+            mocks.pageOps.mockReset();
+        }
+    });
+
+    it('keeps the source text notice when a text layer cannot be read, without caching the unknown answer', async () => {
+        // Page 1's text layer cannot be decoded, page 2 carries text, page 3 has none.
+        const pageHasText = vi.fn(async (pageNumber: number) => {
+            if (pageNumber === 1) {
+                throw new Error('corrupt_text: DjVu text layer could not be decoded');
+            }
+            return pageNumber === 2;
+        });
+        const worker = {
+            getOutline: async () => [],
+            getMetadata: async () => ({}),
+            pageHasText,
+            terminate: vi.fn(),
+        };
+        const sourceRef = requireDocumentRef('browser://documents/unreadable-text.djvu');
+        mocks.getWorkerSource.mockImplementation((openedWorker: unknown) =>
+            openedWorker === worker
+                ? {
+                      size: 5,
+                      modifiedAt: 5,
+                  }
+                : undefined,
+        );
+        mocks.getPageSizes.mockResolvedValue([1, 2, 3].map(() => ({width: 100, height: 100, dpi: 300})));
+        mocks.createWorker.mockResolvedValue(worker);
+        mocks.renderDjvuPage.mockResolvedValue({
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+            width: 100,
+            height: 100,
+            dpi: 300,
+        });
+        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.loggerWarn.mockClear();
+        let exportCount = 0;
+        const exportPages = async (pageNumbers: readonly number[]) => {
+            exportCount += 1;
+            const outputRef = await browserDocumentStore.createStoredDocument(`unreadable-${exportCount}.pdf`, new Uint8Array(), {
+                mimeType: 'application/pdf',
+                saveKind: 'pdf',
+                kind: 'output',
+                retention: 'transient',
+            });
+            try {
+                return await runBrowserDjvuConversion(
+                    sourceRef,
+                    outputRef,
+                    {
+                        jobId: requireJobId(`djvu-unreadable-text-${exportCount}`),
+                        pdfStrategy: 'direct',
+                        preserveBookmarks: false,
+                    },
+                    pageNumbers,
+                    {reportSourceText: true},
+                );
+            } finally {
+                await browserDocumentStore.remove(outputRef).catch(() => undefined);
+            }
+        };
+        const scannedPages = () => pageHasText.mock.calls.map(([pageNumber]) => pageNumber);
+
+        try {
+            // A later page still proves text past the unreadable one.
+            expect(await exportPages([1, 2, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
+            expect(scannedPages()).toEqual([1, 2]);
+
+            // No readable page has text, but page 1 could not be ruled out:
+            // the export succeeds, keeps the notice, and logs the failed probe.
+            pageHasText.mockClear();
+            expect(await exportPages([1, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
+            expect(await exportPages([1, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
+            expect(scannedPages()).toEqual([1, 3, 1, 3]);
+            expect(mocks.loggerWarn).toHaveBeenCalledWith(
+                'djvu-browser',
+                'Source text notice probe failed',
+                expect.objectContaining({error: expect.stringContaining('corrupt_text')}),
+            );
+
+            // Document info stays available and reports no proven text.
+            pageHasText.mockImplementation(async () => {
+                throw new Error('corrupt_text: DjVu text layer could not be decoded');
+            });
+            const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
+                size: 6,
+                modifiedAt: 6,
+            });
+            try {
+                await expect(getBrowserDjvuInfo(requireDocumentRef('browser://documents/all-unreadable.djvu'))).resolves.toMatchObject({
+                    pageCount: 3,
+                    hasText: false,
+                });
+            } finally {
+                stat.mockRestore();
+            }
+        } finally {
+            mocks.getWorkerSource.mockReset();
+            mocks.getPageSizes.mockReset();
+            mocks.renderDjvuPage.mockReset();
+            mocks.combineWorker.mockReset();
+            mocks.createWorker.mockReset();
+            mocks.pageOps.mockReset();
+        }
     });
 
     it('classifies invalid browser output as an expected outcome without capturing', async () => {

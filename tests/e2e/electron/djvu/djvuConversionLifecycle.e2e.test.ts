@@ -288,14 +288,14 @@ describe('DjVu conversion lifecycle', () => {
         expect(sha256(sourcePath)).toBe(sourceSha);
     }, 600_000);
 
-    it('reports omitted source text on compact success, leaving empty and direct exports quiet', async () => {
+    it('reports omitted source text on compact and direct success, leaving image-only exports quiet', async () => {
         const initialSession = sessions.getSession();
         writeFileSync(
             resolve('.devkit/sessions', initialSession.name, 'source-text-session.json'),
             JSON.stringify(getSessionInfo(initialSession.name)),
         );
         const notice =
-            'Source text was not included. This compact PDF contains page images. Run OCR to add searchable text for search and copy.';
+            'Source text was not included. The converted PDF contains only page images. Run OCR to add searchable text for search and copy.';
         const directory = join(suiteRoot, 'text-notice');
         mkdirSync(directory, {recursive: true});
         const textSource = join(directory, 'text.djvu');
@@ -305,7 +305,7 @@ describe('DjVu conversion lifecycle', () => {
         copyFileSync(corpusSource, emptySource);
         // Embed a real DjVu TXTa source text layer; the page images are the
         // tracked mixed-DPI corpus. Words, a coarse line and page-only text
-        // all mean that a compact export must report the omitted source text.
+        // all mean that either export strategy must report the omitted source text.
         setDjvuPageTextInFile(textSource, 1, {
             type: 'page',
             xmin: 0,
@@ -366,11 +366,16 @@ describe('DjVu conversion lifecycle', () => {
         });
         const sourceHashes = [sha256(textSource), sha256(emptySource)];
 
-        for (const kind of ['text', 'empty', 'direct'] as const) {
-            const savePath = join(directory, `${kind}.pdf`);
+        for (const [kind, strategy] of [
+            ['text', 'compact'],
+            ['empty', 'compact'],
+            ['text', 'direct'],
+            ['empty', 'direct'],
+        ] as const) {
+            const savePath = join(directory, `${kind}-${strategy}.pdf`);
             const session = await sessions.start({
                 clean: true,
-                sessionName: () => `e2e-djvu-text-notice-${kind}-${Date.now()}`,
+                sessionName: () => `e2e-djvu-text-notice-${kind}-${strategy}-${Date.now()}`,
                 extraEnv: {
                     ...conversionEnv(directory),
                     EVB_E2E_SAVE_DIALOG_PATH: savePath,
@@ -382,7 +387,7 @@ describe('DjVu conversion lifecycle', () => {
             await waitForDjvuLoaded(session.page, 120_000);
             await session.page.screenshot({path: join(artifactRoot, 'source-text-notice.png')});
             await clickAsUser(session.page, '[data-focus-restore="djvu-convert"]');
-            if (kind === 'direct') {
+            if (strategy === 'direct') {
                 await clickAsUser(session.page, '.convert-advanced-toggle');
                 await waitForFunctionInPage(
                     session.page,
@@ -425,7 +430,7 @@ describe('DjVu conversion lifecycle', () => {
             try {
                 const savedPdf = await loadingTask.promise;
                 expect(savedPdf.numPages).toBe(2);
-                if (kind !== 'direct') {
+                if (strategy === 'compact') {
                     expect((await (await savedPdf.getPage(1)).getTextContent()).items).toEqual([]);
                     expect((await (await savedPdf.getPage(2)).getTextContent()).items).toEqual([]);
                 }
@@ -480,7 +485,7 @@ describe('DjVu conversion lifecycle', () => {
                 elements.map((element) => (element as HTMLElement).innerText).join('\n'),
             );
         await waitForPdfLoaded(session.page, 120_000);
-        expect(await readNotices()).not.toContain(notice);
+        expect(await readNotices()).toContain(notice);
         const loadingTask = getDocument({data: new Uint8Array(readFileSync(savePath))});
         try {
             const savedPdf = await loadingTask.promise;

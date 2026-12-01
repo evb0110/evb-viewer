@@ -7,7 +7,7 @@ import type {IDjvuPageTextRaw} from '@djvu-core/djvuLibreTypes';
 import {assembleSearchablePageTextItems} from '@pdf-core';
 import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
 import {streamItems, type IPageText, type ISearchIndexedDocument} from '@electron/features/search/public';
-import {mainJobBroker} from '@electron/resources/jobBroker';
+import {mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
 import {abortErrorFromSignal} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 
@@ -293,7 +293,7 @@ export async function addDjvuMatchGeometry(
     });
 }
 
-export async function detectDjvuHasText(filePath: string, signal?: AbortSignal, _onTerminationProof?: (proof: Promise<boolean>) => void) {
+export async function detectDjvuHasText(filePath: string, signal?: AbortSignal, onTerminationProof?: TTerminationProofSink) {
     return runDjvuEngine(
         {
             type: 'hasText',
@@ -301,6 +301,7 @@ export async function detectDjvuHasText(filePath: string, signal?: AbortSignal, 
         },
         {
             ...(signal ? {signal} : {}),
+            ...(onTerminationProof ? {onTerminationProof} : {}),
             timeoutMs: 60_000,
         },
     );
