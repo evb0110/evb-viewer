@@ -45,7 +45,7 @@
                 hidden
             />
             <AppTooltip
-                :text="getThumbnailSelectionLabel(pageNumber)"
+                :text="getThumbnailSelectionTooltip(pageNumber)"
                 :delay-duration="400"
             >
                 <button
@@ -324,9 +324,12 @@ function handleRowContextMenu(event: MouseEvent) {
     }
 }
 
+function getThumbnailSelectionTooltip(page: number) {
+    return isSelected(page) ? t('pageOps.deselectPageTooltip') : t('pageOps.selectPageTooltip');
+}
+
 function getThumbnailSelectionLabel(page: number) {
-    const label = formatPageIndicatorWithOptions(page, pageLabels ?? null);
-    return isSelected(page) ? t('pageOps.deselectPage', {page: label}) : t('pageOps.selectPage', {page: label});
+    return isSelected(page) ? t('pageOps.deselectPage', {page}) : t('pageOps.selectPage', {page});
 }
 </script>
 <style src="./PdfThumbnails.css"></style>

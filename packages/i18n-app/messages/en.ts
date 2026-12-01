@@ -1705,6 +1705,8 @@ export default {
         pageTarget: 'Page {page}',
         selectPage: 'Select page {page}',
         deselectPage: 'Deselect page {page}',
+        selectPageTooltip: 'Select page',
+        deselectPageTooltip: 'Deselect page',
         deselect: 'Deselect All',
         operationInProgress: 'Processing pages...',
         movePages: 'Move Pages',

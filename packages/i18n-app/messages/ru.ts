@@ -1762,6 +1762,8 @@ export default {
         pageTarget: 'Страница {page}',
         selectPage: 'Выбрать страницу {page}',
         deselectPage: 'Снять выделение со страницы {page}',
+        selectPageTooltip: 'Выбрать страницу',
+        deselectPageTooltip: 'Снять выделение со страницы',
         deselect: 'Снять выделение',
         operationInProgress: 'Обработка страниц...',
         movePages: 'Переместить страницы',

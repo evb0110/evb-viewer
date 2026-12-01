@@ -1746,6 +1746,8 @@ export default {
         pageTarget: 'Seite {page}',
         selectPage: 'Seite {page} auswählen',
         deselectPage: 'Auswahl für Seite {page} aufheben',
+        selectPageTooltip: 'Seite auswählen',
+        deselectPageTooltip: 'Seitenauswahl aufheben',
         deselect: 'Auswahl aufheben',
         operationInProgress: 'Seiten werden verarbeitet...',
         movePages: 'Seiten verschieben',
