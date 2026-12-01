@@ -36,6 +36,11 @@ const withLandingSecurityHeaders = (headers: Record<string, string> = {}) => ({
     ...landingSecurityHeaders,
     ...headers,
 });
+const landingHomePageHeaders = withLandingSecurityHeaders({
+    'accept-ch': 'Sec-CH-UA-Platform, Sec-CH-UA-Arch, Sec-CH-Prefers-Color-Scheme',
+    'cache-control': 'private, no-store, max-age=0',
+    vary: 'Cookie, User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Arch, Sec-CH-Prefers-Color-Scheme',
+});
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
@@ -43,6 +48,17 @@ export default defineNuxtConfig({
     ...(enableNuxtCompatibilityV5 ? {future: {compatibilityVersion: 5 as const}} : {}),
 
     modules: ['@nuxt/ui', '@nuxtjs/i18n', '@nuxtjs/sitemap', '@vercel/analytics/nuxt'],
+
+    colorMode: {
+        storage: 'cookie',
+        cookieAttrs: {
+            maxAge: 60 * 60 * 24 * 180,
+            path: '/',
+            sameSite: 'lax',
+            ...(process.env.NODE_ENV === 'production' ? {secure: true} : {}),
+        },
+        disableTransition: true,
+    },
 
     devtools: {enabled: false},
 
@@ -95,7 +111,7 @@ export default defineNuxtConfig({
     },
 
     routeRules: {
-        '/': {headers: withLandingSecurityHeaders({'cache-control': 'private, no-store, max-age=0'})},
+        '/': {headers: landingHomePageHeaders},
         '/features': {
             prerender: true,
             headers: withLandingSecurityHeaders(),
@@ -110,7 +126,7 @@ export default defineNuxtConfig({
         },
         ...Object.fromEntries(
             LOCALE_CODES.filter((code) => code !== DEFAULT_LOCALE).flatMap((code) => [
-                [`/${code}`, {headers: withLandingSecurityHeaders({'cache-control': 'private, no-store, max-age=0'})}],
+                [`/${code}`, {headers: landingHomePageHeaders}],
                 [
                     `/${code}/features`,
                     {
@@ -139,6 +155,7 @@ export default defineNuxtConfig({
             headers: withLandingSecurityHeaders(),
         },
         '/api/**': {headers: withLandingSecurityHeaders({'cache-control': 'private, no-store, max-age=0'})},
+        '/fonts/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=86400, stale-while-revalidate=604800'})},
         '/films/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=86400'})},
         '/**': {headers: landingSecurityHeaders},
     },

@@ -122,17 +122,25 @@ function parseHttpsUrl(value: string): string | null {
 
 function getReleaseCohortKey(event: Parameters<typeof getCookie>[0]) {
     const existingCohort = getCookie(event, RELEASE_COHORT_COOKIE);
-    if (existingCohort && /^[a-f\d-]{16,64}$/iu.test(existingCohort)) {
-        return existingCohort;
-    }
+    const isValidExisting = Boolean(existingCohort && /^[a-f\d-]{16,64}$/iu.test(existingCohort));
+    const cohortKey = isValidExisting ? (existingCohort as string) : crypto.randomUUID();
+    const isProduction = process.env.NODE_ENV === 'production';
 
-    const cohortKey = crypto.randomUUID();
+    // Establish the cohort cookie at Path=/ so SSR of / and direct API calls
+    // share the same cohort, and expire any legacy /api/releases/latest cookie.
     setCookie(event, RELEASE_COHORT_COOKIE, cohortKey, {
         httpOnly: true,
         maxAge: RELEASE_COHORT_MAX_AGE_SECONDS,
+        path: '/',
+        sameSite: 'lax',
+        secure: isProduction,
+    });
+    setCookie(event, RELEASE_COHORT_COOKIE, '', {
+        httpOnly: true,
+        maxAge: 0,
         path: '/api/releases/latest',
         sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
+        secure: isProduction,
     });
     return cohortKey;
 }

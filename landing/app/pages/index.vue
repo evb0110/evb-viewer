@@ -394,6 +394,12 @@
 import {track} from '@vercel/analytics';
 import {CHROME_WEB_STORE_URL} from '~/constants/chromeWebStoreUrl';
 import {GITHUB_REPOSITORY_URL} from '~/constants/githubRepositoryUrl';
+import {
+  CLIENT_PROFILE_COOKIE_KEY,
+  CLIENT_PROFILE_COOKIE_MAX_AGE_SECONDS,
+  resolveInitialClientProfile,
+  serializeClientProfileCookie,
+} from '~~/shared/clientProfileCookie';
 import {selectInstallersForPlatform} from '~~/shared/selectInstallersForPlatform';
 import SentryAcknowledgement from '~/components/SentryAcknowledgement.vue';
 import SiteCopyright from '~/components/SiteCopyright.vue';
@@ -405,6 +411,7 @@ import {
   parseArchitectureHint,
   parsePlatformHint,
   recommendInstaller,
+  type ILatestReleaseResponse,
   type IReleaseInstaller,
   type TReleaseArch,
   type IUserAgentProfile,
@@ -420,10 +427,32 @@ type TInstallerTab = TReleasePlatform | 'chrome';
 
 const {t, locale} = useTypedI18n();
 const localePath = useLocalePath();
+const nuxtApp = useNuxtApp();
 const colorMode = useColorMode();
-const browserEntryUrl = new URL('/app', useRequestURL()).href;
-// The film mounts on the client, after color mode has resolved the system preference.
-const filmTheme = computed(() => (colorMode.value === 'dark' ? 'dark' : 'light'));
+const requestUrl = useRequestURL();
+const browserEntryUrl = new URL('/app', requestUrl).href;
+const requestHeaders = useRequestHeaders(['user-agent', 'sec-ch-ua-platform', 'sec-ch-ua-arch', 'sec-ch-prefers-color-scheme']);
+// Hold SSR theme until initial hydration finishes, then follow live colorMode immediately across client navigations.
+const isMounted = ref(import.meta.client && !nuxtApp.isHydrating);
+const ssrColorSchemeHint = useState<'dark' | 'light' | null>('landing-ssr-color-scheme', () => {
+  if (colorMode.preference === 'dark' || colorMode.preference === 'light') {
+    return colorMode.preference;
+  }
+  const chScheme = requestHeaders['sec-ch-prefers-color-scheme']
+    ?.trim()
+    .replace(/^"+|"+$/gu, '')
+    .toLowerCase();
+  if (chScheme === 'dark' || chScheme === 'light') {
+    return chScheme;
+  }
+  return null;
+});
+const filmTheme = computed<'dark' | 'light' | 'system'>(() => {
+  if (isMounted.value && (colorMode.value === 'dark' || colorMode.value === 'light')) {
+    return colorMode.value;
+  }
+  return ssrColorSchemeHint.value ?? 'system';
+});
 
 const FEATURE_ICONS = [
   {
@@ -505,21 +534,39 @@ const {canonicalUrl, ogImage} = useLandingPageSeo({
   ogTitle: () => t('home.seo.ogTitle'),
 });
 
-const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () => {
-  return {
-    platform: 'unknown',
-    arch: 'unknown',
-  };
+const clientProfileCookie = useCookie<string | null>(CLIENT_PROFILE_COOKIE_KEY, {
+  default: () => null,
+  maxAge: CLIENT_PROFILE_COOKIE_MAX_AGE_SECONDS,
+  path: '/',
+  sameSite: 'lax',
+  secure: requestUrl.protocol === 'https:',
 });
+
+const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () =>
+  resolveInitialClientProfile(requestHeaders, clientProfileCookie.value),
+);
+
+const requestFetch = useRequestFetch();
+const requestEvent = import.meta.server ? useRequestEvent() : undefined;
 
 const {
   data: releaseData,
   error,
   refresh,
   status,
-} = await useFetch('/api/releases/latest', {
-  key: 'latest-release-data',
-  server: false,
+} = await useAsyncData<ILatestReleaseResponse>('latest-release-data', async () => {
+  if (import.meta.server && requestEvent) {
+    return await requestFetch<ILatestReleaseResponse>('/api/releases/latest', {
+      onResponse({response}) {
+        const setCookies = response.headers.getSetCookie?.() ?? [];
+        for (const cookie of setCookies) {
+          requestEvent.node.res.appendHeader('set-cookie', cookie);
+        }
+      },
+    });
+  }
+
+  return await $fetch<ILatestReleaseResponse>('/api/releases/latest');
 });
 
 const installers = computed(() => releaseData.value?.assets ?? []);
@@ -623,7 +670,15 @@ useHead(() => ({
 }));
 
 onMounted(async () => {
-  clientProfile.value = await detectClientProfile();
+  isMounted.value = true;
+  const detected = await detectClientProfile();
+  if (detected.platform !== clientProfile.value.platform || detected.arch !== clientProfile.value.arch) {
+    clientProfile.value = detected;
+  }
+  const serialized = serializeClientProfileCookie(detected);
+  if (serialized !== clientProfileCookie.value) {
+    clientProfileCookie.value = serialized;
+  }
 });
 
 async function detectClientProfile(): Promise<IUserAgentProfile> {

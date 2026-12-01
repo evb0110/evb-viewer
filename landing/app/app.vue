@@ -39,6 +39,24 @@ const websiteSchema = computed(() =>
 );
 
 const localeHead = useLocaleHead({seo: true});
+const fontPreloadLinks = computed(() => {
+  const fonts = ['/fonts/space-grotesk-latin.woff2', '/fonts/ibm-plex-mono-400-latin.woff2', '/fonts/ibm-plex-mono-500-latin.woff2'];
+
+  if (locale.value === 'ru') {
+    fonts.push('/fonts/ibm-plex-mono-400-cyrillic.woff2', '/fonts/ibm-plex-mono-500-cyrillic.woff2');
+  } else if (locale.value !== 'en') {
+    fonts.push('/fonts/space-grotesk-latin-ext.woff2');
+  }
+
+  return fonts.map((href) => ({
+    rel: 'preload' as const,
+    href,
+    as: 'font' as const,
+    type: 'font/woff2',
+    crossorigin: 'anonymous' as const,
+    fetchpriority: 'high' as const,
+  }));
+});
 
 useHead(() => ({
   htmlAttrs: {...localeHead.value.htmlAttrs},
@@ -87,27 +105,7 @@ useHead(() => ({
       sizes: '180x180',
       href: '/apple-touch-icon.png',
     },
-    {
-      rel: 'preload',
-      href: '/fonts/space-grotesk-latin.woff2',
-      as: 'font',
-      type: 'font/woff2',
-      crossorigin: 'anonymous',
-    },
-    {
-      rel: 'preload',
-      href: '/fonts/space-grotesk-latin-ext.woff2',
-      as: 'font',
-      type: 'font/woff2',
-      crossorigin: 'anonymous',
-    },
-    {
-      rel: 'preload',
-      href: '/fonts/ibm-plex-mono-400-latin.woff2',
-      as: 'font',
-      type: 'font/woff2',
-      crossorigin: 'anonymous',
-    },
+    ...fontPreloadLinks.value,
     ...localeHead.value.link,
   ],
   script: [
