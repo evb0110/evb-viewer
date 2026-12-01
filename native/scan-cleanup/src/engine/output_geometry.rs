@@ -105,6 +105,8 @@ pub(crate) struct GeometryOutput {
     pub(crate) paper_height: f64,
     pub(crate) content_detected: bool,
     pub(crate) spread_content_top: Option<f64>,
+    /// Rows above the content that are proven paper, on a spread leaf.
+    pub(crate) top_paper_rows: usize,
     pub(crate) optical_content_bounds_x: Option<(f64, f64)>,
     pub(crate) fold_side_near_paper_run: usize,
     pub(crate) outer_near_paper_edge_runs: NearPaperEdgeRuns,
@@ -120,6 +122,7 @@ struct GeometryOutputParts {
     paper_height: f64,
     content_detected: bool,
     spread_content_top: Option<f64>,
+    top_paper_rows: usize,
     optical_content_bounds_x: Option<(f64, f64)>,
     fold_side_near_paper_run: usize,
     outer_near_paper_edge_runs: NearPaperEdgeRuns,
@@ -137,6 +140,7 @@ impl GeometryOutput {
             paper_height: parts.paper_height,
             content_detected: parts.content_detected,
             spread_content_top: parts.spread_content_top,
+            top_paper_rows: parts.top_paper_rows,
             optical_content_bounds_x: parts.optical_content_bounds_x,
             fold_side_near_paper_run: parts.fold_side_near_paper_run,
             outer_near_paper_edge_runs: parts.outer_near_paper_edge_runs,
@@ -412,85 +416,91 @@ pub(crate) fn compose_layers(
     Some(layers)
 }
 
+/// A column or a row of the primary raster.
+#[derive(Clone, Copy)]
+enum RasterLine {
+    Column(usize),
+    Row(usize),
+}
+
+/// Whether any pixel of a primary-raster line, mapped onto a plane of another
+/// size, satisfies `marked`.
+fn line_has(
+    line: RasterLine,
+    primary: (usize, usize),
+    plane: (usize, usize),
+    marked: impl Fn(usize, usize) -> bool,
+) -> bool {
+    match line {
+        RasterLine::Column(x) => {
+            let (start, end) = mapped_column_range(x, primary.0, plane.0);
+            (0..plane.1).any(|y| (start..end).any(|plane_x| marked(plane_x, y)))
+        }
+        RasterLine::Row(y) => {
+            let (start, end) = mapped_column_range(y, primary.1, plane.1);
+            (start..end).any(|plane_y| (0..plane.0).any(|x| marked(x, plane_y)))
+        }
+    }
+}
+
+/// Whether one line of the primary raster is paper in every plane the output
+/// materializes.
+fn line_is_paper_in_every_plane(
+    planes: &GeometryPlaneView<'_>,
+    gray: &GrayImage,
+    line: RasterLine,
+    near_paper_threshold: u8,
+) -> bool {
+    let primary = (gray.width(), gray.height());
+    let dark_gray = |image: &GrayImage| {
+        line_has(line, primary, (image.width(), image.height()), |x, y| {
+            image.get(x, y) < near_paper_threshold
+        })
+    };
+    let dark_color = |image: &RgbImage| {
+        line_has(line, primary, (image.width(), image.height()), |x, y| {
+            image
+                .get(x, y)
+                .iter()
+                .any(|&sample| sample < near_paper_threshold)
+        })
+    };
+    let set = |mask: &BinaryImage| {
+        line_has(line, primary, (mask.width(), mask.height()), |x, y| {
+            mask.get(x, y)
+        })
+    };
+    let opaque = |alpha: &GrayImage| {
+        line_has(line, primary, (alpha.width(), alpha.height()), |x, y| {
+            alpha.get(x, y) > 0
+        })
+    };
+    if dark_gray(gray) {
+        return false;
+    }
+    if planes.output_mode == OutputMode::Bw {
+        return true;
+    }
+    !(planes.color_image.is_some_and(dark_color)
+        || planes.mixed_layers.as_ref().is_some_and(|layers| {
+            set(layers.foreground_mask)
+                || layers.foreground_alpha.is_some_and(opaque)
+                || dark_gray(layers.background)
+                || layers.color_background.is_some_and(dark_color)
+        })
+        || planes.picture_mask.is_some_and(set)
+        || planes.tone_preservation_alpha.is_some_and(opaque))
+}
+
 fn edge_near_paper_run_with_reference(
     planes: &GeometryPlaneView<'_>,
     edge: HorizontalEdge,
     gray: &GrayImage,
     near_paper_threshold: u8,
 ) -> usize {
-    let width = gray.width();
-    edge_column_order(width, edge)
+    edge_column_order(gray.width(), edge)
         .take_while(|&x| {
-            if !(0..gray.height()).all(|y| gray.get(x, y) >= near_paper_threshold) {
-                return false;
-            }
-            if planes.output_mode == OutputMode::Bw {
-                return true;
-            }
-            if let Some(color) = planes.color_image.as_ref() {
-                let (start, end) = mapped_column_range(x, width, color.width());
-                if (0..color.height()).any(|y| {
-                    (start..end).any(|plane_x| {
-                        color
-                            .get(plane_x, y)
-                            .iter()
-                            .any(|&sample| sample < near_paper_threshold)
-                    })
-                }) {
-                    return false;
-                }
-            }
-            if let Some(layers) = planes.mixed_layers.as_ref() {
-                let (start, end) = mapped_column_range(x, width, layers.foreground_mask.width());
-                if (0..layers.foreground_mask.height())
-                    .any(|y| (start..end).any(|plane_x| layers.foreground_mask.get(plane_x, y)))
-                {
-                    return false;
-                }
-                if let Some(alpha) = layers.foreground_alpha.as_ref() {
-                    let (start, end) = mapped_column_range(x, width, alpha.width());
-                    if (0..alpha.height())
-                        .any(|y| (start..end).any(|plane_x| alpha.get(plane_x, y) > 0))
-                    {
-                        return false;
-                    }
-                }
-                let (start, end) = mapped_column_range(x, width, layers.background.width());
-                if (0..layers.background.height()).any(|y| {
-                    (start..end)
-                        .any(|plane_x| layers.background.get(plane_x, y) < near_paper_threshold)
-                }) {
-                    return false;
-                }
-                if let Some(color) = layers.color_background.as_ref() {
-                    let (start, end) = mapped_column_range(x, width, color.width());
-                    if (0..color.height()).any(|y| {
-                        (start..end).any(|plane_x| {
-                            color
-                                .get(plane_x, y)
-                                .iter()
-                                .any(|&sample| sample < near_paper_threshold)
-                        })
-                    }) {
-                        return false;
-                    }
-                }
-            }
-            if let Some(mask) = planes.picture_mask.as_ref() {
-                let (start, end) = mapped_column_range(x, width, mask.width());
-                if (0..mask.height()).any(|y| (start..end).any(|plane_x| mask.get(plane_x, y))) {
-                    return false;
-                }
-            }
-            if let Some(alpha) = planes.tone_preservation_alpha.as_ref() {
-                let (start, end) = mapped_column_range(x, width, alpha.width());
-                if (0..alpha.height())
-                    .any(|y| (start..end).any(|plane_x| alpha.get(plane_x, y) > 0))
-                {
-                    return false;
-                }
-            }
-            true
+            line_is_paper_in_every_plane(planes, gray, RasterLine::Column(x), near_paper_threshold)
         })
         .count()
 }
@@ -556,6 +566,19 @@ pub(crate) fn paper_edge_runs(planes: &GeometryPlaneView<'_>) -> (usize, NearPap
         PageHalf::Full => 0,
     };
     (fold, outer)
+}
+
+/// Rows from the top that are paper in every plane the output materializes,
+/// under the same threshold as [`paper_edge_runs`]. These are the only rows a
+/// spread anchor may trim.
+pub(crate) fn top_paper_rows(planes: &GeometryPlaneView<'_>) -> usize {
+    let gray = planes.image.to_gray();
+    let near_paper_threshold = paper_reference(&gray).min(FOLD_TAIL_NEAR_PAPER_FLOOR);
+    (0..gray.height())
+        .take_while(|&y| {
+            line_is_paper_in_every_plane(planes, &gray, RasterLine::Row(y), near_paper_threshold)
+        })
+        .count()
 }
 
 pub(crate) fn content_ownership(planes: &GeometryPlaneView<'_>) -> Option<BinaryImage> {
@@ -1502,6 +1525,7 @@ pub(crate) fn align_deferred_spread_vertical_placements<T>(
             &mut pair_placements,
             &[pair[0].1.height, pair[1].1.height],
             &[pair[0].1.spread_content_top, pair[1].1.spread_content_top],
+            &[pair[0].1.top_paper_rows, pair[1].1.top_paper_rows],
             canvas,
         );
         for ((index, _), aligned) in pair.into_iter().zip(pair_placements) {
@@ -1619,11 +1643,13 @@ pub(crate) fn align_spread_vertical_placements(
     placements: &mut [Option<(CanvasPlacement, DocumentCanvas)>],
     intrinsic_heights: &[usize],
     content_tops: &[Option<f64>],
+    proven_top_paper: &[usize],
     canvas: &DocumentCanvas,
 ) {
     if placements.len() != 2
         || intrinsic_heights.len() != placements.len()
         || content_tops.len() != placements.len()
+        || proven_top_paper.len() != placements.len()
     {
         return;
     }
@@ -1654,12 +1680,13 @@ pub(crate) fn align_spread_vertical_placements(
     // allowing a leaf with a shorter crop to start visibly lower.
     let current_target =
         (first.top as f64 + first_scaled_top).max(second.top as f64 + second_scaled_top);
-    // A spread may need to trim white crop headroom above a leaf's effective
-    // origin. Allowing that signed origin makes the shared content anchor
-    // feasible even when one leaf already occupies the full margin box; the
-    // materializer records the trimmed source rows and never clips ink.
-    let first_min = -(first.content_height.saturating_sub(1) as f64) + first_scaled_top;
-    let second_min = -(second.content_height.saturating_sub(1) as f64) + second_scaled_top;
+    // A spread may need to trim crop headroom above a leaf's effective origin
+    // to reach the shared content anchor when one leaf already occupies the
+    // full margin box. Only rows proven to be paper in every plane may go,
+    // less one row for the support of the resampling filter; a leaf that runs
+    // out of them stops short of the anchor. The materializer records the
+    // trimmed rows.
+    let trimmable = |proven: usize, scale: f64| ((proven as f64 * scale).floor() - 1.0).max(0.0);
     let first_max_top = canvas
         .height_px
         .saturating_sub(first.requested_margins[3])
@@ -1668,25 +1695,32 @@ pub(crate) fn align_spread_vertical_placements(
         .height_px
         .saturating_sub(second.requested_margins[3])
         .saturating_sub(second.content_height) as f64;
-    let shared_min = first_min.max(second_min);
     let shared_max = (first_max_top + first_scaled_top).min(second_max_top + second_scaled_top);
-    if shared_min > shared_max {
-        return;
-    }
-    let target = current_target.clamp(shared_min, shared_max);
-    let set_effective_top = |placement: &mut CanvasPlacement, desired: f64, max_top: f64| {
-        let minimum_top = -(placement.content_height.saturating_sub(1) as isize);
-        let effective_top = (desired.round() as isize).clamp(minimum_top, max_top as isize);
-        if effective_top < 0 {
-            placement.top = 0;
-            placement.intrinsic_overflow_top = (-effective_top) as usize;
-        } else {
-            placement.top = effective_top as usize;
-            placement.intrinsic_overflow_top = 0;
-        }
-    };
-    set_effective_top(first, target - first_scaled_top, first_max_top);
-    set_effective_top(second, target - second_scaled_top, second_max_top);
+    let target = current_target.min(shared_max);
+    let set_effective_top =
+        |placement: &mut CanvasPlacement, desired: f64, max_top: f64, trimmable: f64| {
+            let effective_top =
+                (desired.round() as isize).clamp(-(trimmable as isize), max_top as isize);
+            if effective_top < 0 {
+                placement.top = 0;
+                placement.intrinsic_overflow_top = (-effective_top) as usize;
+            } else {
+                placement.top = effective_top as usize;
+                placement.intrinsic_overflow_top = 0;
+            }
+        };
+    set_effective_top(
+        first,
+        target - first_scaled_top,
+        first_max_top,
+        trimmable(proven_top_paper[0], first_scale),
+    );
+    set_effective_top(
+        second,
+        target - second_scaled_top,
+        second_max_top,
+        trimmable(proven_top_paper[1], second_scale),
+    );
 }
 #[cfg(test)]
 pub(crate) fn place_on_white_canvas(
@@ -1901,6 +1935,7 @@ pub(crate) fn geometry_output_from_cleanup_result(
         paper_height,
         content_detected: output.metadata.content_box.is_some(),
         spread_content_top: spread_content_top_for_output(output),
+        top_paper_rows: top_paper_rows_for_output(output),
         optical_content_bounds_x: optical_content_bounds_x_for_output(output),
         fold_side_near_paper_run,
         outer_near_paper_edge_runs,
@@ -2089,6 +2124,16 @@ pub(crate) fn optical_content_bounds_x_for_output(output: &CleanupResult) -> Opt
 pub(crate) fn spread_content_top_for_output(output: &CleanupResult) -> Option<f64> {
     let planes = geometry_plane_view(output);
     crate::engine::output_geometry::spread_content_top(&planes)
+}
+
+/// Only the two leaves of a spread are aligned to each other, so a full page
+/// has no rows to prove.
+pub(crate) fn top_paper_rows_for_output(output: &CleanupResult) -> usize {
+    if output.metadata.half == PageHalf::Full {
+        return 0;
+    }
+    let planes = geometry_plane_view(output);
+    crate::engine::output_geometry::top_paper_rows(&planes)
 }
 
 pub(crate) fn apply_canvas_metadata(
@@ -2370,6 +2415,7 @@ mod tests {
             paper_height: height as f64,
             content_detected: false,
             spread_content_top,
+            top_paper_rows: spread_content_top.map_or(0, |top| top as usize),
             optical_content_bounds_x: None,
             fold_side_near_paper_run: 0,
             outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
@@ -2818,6 +2864,7 @@ mod tests {
             &mut placements,
             &[1_000, 1_000],
             &[Some(20.0), Some(120.0)],
+            &[20, 120],
             &canvas,
         );
 
@@ -3236,6 +3283,7 @@ mod tests {
             paper_height: 240.0,
             content_detected: true,
             spread_content_top: None,
+            top_paper_rows: 0,
             optical_content_bounds_x,
             fold_side_near_paper_run: 0,
             outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
@@ -3296,6 +3344,7 @@ mod tests {
             paper_height: 3_136.0,
             content_detected: true,
             spread_content_top: None,
+            top_paper_rows: 0,
             optical_content_bounds_x: Some((336.0, 2_002.0)),
             fold_side_near_paper_run: 219,
             outer_near_paper_edge_runs: NearPaperEdgeRuns {
@@ -3853,6 +3902,7 @@ mod tests {
             &mut placements,
             &[400, 400],
             &[Some(20.0), Some(120.0)],
+            &[20, 120],
             &canvas,
         );
         assert_eq!(placements[0].unwrap().0, first);
@@ -3885,9 +3935,150 @@ mod tests {
             &mut equalized,
             &[400, 400],
             &[Some(20.0), Some(120.0)],
+            &[20, 120],
             &canvas,
         );
         assert_ne!(equalized[0].unwrap().0.top, first.top);
+    }
+
+    /// A 60 x 100 leaf whose text block starts at `content_top`.
+    fn headroom_leaf(content_top: usize) -> GrayImage {
+        let mut leaf = GrayImage::new(60, 100, 255);
+        for y in content_top..90 {
+            for x in 10..50 {
+                leaf.set(x, y, 0);
+            }
+        }
+        leaf
+    }
+
+    fn gray_leaf_planes<'a>(
+        image: &'a GrayImage,
+        half: PageHalf,
+        picture_mask: Option<&'a BinaryImage>,
+        tone_preservation_alpha: Option<&'a GrayImage>,
+    ) -> GeometryPlaneView<'a> {
+        GeometryPlaneView {
+            image: GeometryRasterView::Gray(image),
+            color_image: None,
+            picture_mask,
+            tone_preservation_alpha,
+            mixed_layers: None,
+            output_mode: OutputMode::Grayscale,
+            half,
+            fallback_content_top: None,
+        }
+    }
+
+    /// Aligns a facing pair of 100-row leaves on a 100-row canvas, where the
+    /// leaves can share a content anchor only by trimming rows above one.
+    fn align_full_height_pair(
+        left: &GeometryPlaneView<'_>,
+        right: &GeometryPlaneView<'_>,
+    ) -> (DocumentCanvas, [CanvasPlacement; 2]) {
+        let canvas = DocumentCanvas {
+            width_points: 60.0,
+            height_points: 100.0,
+            width_px: 60,
+            height_px: 100,
+        };
+        let placement = CanvasPlacement {
+            content_width: 60,
+            content_height: 100,
+            ..warning_event_placement()
+        };
+        let mut placements = vec![Some((placement, canvas)), Some((placement, canvas))];
+        align_spread_vertical_placements(
+            &mut placements,
+            &[100, 100],
+            &[spread_content_top(left), spread_content_top(right)],
+            &[top_paper_rows(left), top_paper_rows(right)],
+            &canvas,
+        );
+        (canvas, [placements[0].unwrap().0, placements[1].unwrap().0])
+    }
+
+    fn first_dark_row(image: &GrayImage) -> Option<usize> {
+        (0..image.height()).find(|&y| (0..image.width()).any(|x| image.get(x, y) < 128))
+    }
+
+    #[test]
+    fn spread_anchor_still_trims_headroom_that_is_paper_in_every_plane() {
+        let left = headroom_leaf(2);
+        let right = headroom_leaf(20);
+        let (canvas, placements) = align_full_height_pair(
+            &gray_leaf_planes(&left, PageHalf::Left, None, None),
+            &gray_leaf_planes(&right, PageHalf::Right, None, None),
+        );
+
+        assert_eq!(
+            placements.map(|placement| (placement.top, placement.intrinsic_overflow_top)),
+            [(0, 0), (0, 18)]
+        );
+        for (leaf, placement) in [&left, &right].into_iter().zip(placements) {
+            let placed = materialize_gray_primary_on_canvas(leaf, placement, &canvas);
+            assert_eq!(first_dark_row(&placed), Some(2));
+        }
+    }
+
+    #[test]
+    fn spread_anchor_keeps_a_mark_inside_the_headroom_it_trims() {
+        let left = headroom_leaf(2);
+        // Two pixels are below the three a row needs to count as the content
+        // top, so the anchor still sits at row 20 and the mark is above it.
+        let mut right = headroom_leaf(20);
+        right.set(30, 10, 0);
+        right.set(31, 10, 0);
+        let (canvas, placements) = align_full_height_pair(
+            &gray_leaf_planes(&left, PageHalf::Left, None, None),
+            &gray_leaf_planes(&right, PageHalf::Right, None, None),
+        );
+
+        let trimmed = placements[1].intrinsic_overflow_top;
+        assert!(trimmed < 10, "trimmed {trimmed} rows through the mark");
+        let placed = materialize_gray_primary_on_canvas(&right, placements[1], &canvas);
+        assert_eq!(placed.get(30, 10 - trimmed), 0);
+        assert_eq!(placed.get(31, 10 - trimmed), 0);
+    }
+
+    #[test]
+    fn spread_anchor_stops_at_a_picture_mask_row() {
+        let left = headroom_leaf(2);
+        let right = headroom_leaf(20);
+        let mut picture_mask = BinaryImage::new(60, 100);
+        picture_mask.set(30, 5, true);
+        let (canvas, placements) = align_full_height_pair(
+            &gray_leaf_planes(&left, PageHalf::Left, None, None),
+            &gray_leaf_planes(&right, PageHalf::Right, Some(&picture_mask), None),
+        );
+
+        let trimmed = placements[1].intrinsic_overflow_top;
+        assert!(trimmed <= 5, "trimmed {trimmed} rows through the mask");
+        let placed = compose_picture_mask(Some(picture_mask), placements[1], &canvas).unwrap();
+        assert!(placed.get(30, 5 - trimmed));
+    }
+
+    #[test]
+    fn spread_anchor_stops_at_a_tone_preservation_row() {
+        let left = headroom_leaf(2);
+        let right = headroom_leaf(20);
+        let mut tone_alpha = GrayImage::new(60, 100, 0);
+        for x in 0..60 {
+            tone_alpha.set(x, 7, 128);
+        }
+        let (canvas, placements) = align_full_height_pair(
+            &gray_leaf_planes(&left, PageHalf::Left, None, None),
+            &gray_leaf_planes(&right, PageHalf::Right, None, Some(&tone_alpha)),
+        );
+
+        let trimmed = placements[1].intrinsic_overflow_top;
+        assert!(
+            trimmed <= 7,
+            "trimmed {trimmed} rows through the tone plane"
+        );
+        let placed =
+            compose_tone_preservation_alpha(Some(tone_alpha), placements[1], &canvas).unwrap();
+        assert_eq!(placed.get(30, 7 - trimmed), 128);
     }
 
     fn warning_event_canvas() -> DocumentCanvas {

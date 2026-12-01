@@ -4723,14 +4723,18 @@ fn matched_canvas_preview_places_a_spread_at_the_final_shared_vertical_anchor() 
             final_metadata[index]["half"],
         );
     }
-    assert!(
-        final_metadata
-            .iter()
-            .any(|metadata| metadata["matchedCanvasIntrinsicOverflowTopPx"]
-                .as_u64()
-                .unwrap_or(0)
-                > 0),
-        "fixture did not exercise a negative spread anchor",
+    // The right leaf's text starts on its first row and fills the canvas, so
+    // the left leaf can only meet it by giving up the 300 paper rows above its
+    // own text. One of them stays as the resampling filter's support.
+    let trimmed_rows = |index: usize| {
+        final_metadata[index]["matchedCanvasIntrinsicOverflowTopPx"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    assert_eq!((trimmed_rows(0), trimmed_rows(1)), (299, 0));
+    assert_eq!(
+        [0, 1].map(|index| first_content_row(&final_images[index])),
+        [Some(1), Some(0)],
     );
 }
 

@@ -1371,6 +1371,7 @@ impl FinishedOutput {
             paper_height,
             content_detected: output.metadata.content_box.is_some(),
             spread_content_top: spread_content_top_for_output(output),
+            top_paper_rows: top_paper_rows_for_output(output),
             optical_content_bounds_x,
             fold_side_near_paper_run,
             outer_near_paper_edge_runs,
