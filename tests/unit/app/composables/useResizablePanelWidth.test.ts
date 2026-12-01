@@ -130,4 +130,18 @@ describe('useResizablePanelWidth', () => {
         expect(api.isDragging.value).toBe(false);
         expect(width.value).toBe(360);
     });
+
+    it('preserves stored preference when the container grows during a drag without pointer movement', () => {
+        const {api, width} = mountPanelWidth('start', 460);
+        api.setContainerWidth(852);
+        expect(api.presentedWidth.value).toBe(300);
+
+        api.startDrag(new PointerEvent('pointerdown', {clientX: 500, pointerId: 1}));
+        api.setContainerWidth(1200);
+        expect(api.presentedWidth.value).toBe(460);
+
+        window.dispatchEvent(new PointerEvent('pointerup', {clientX: 500, pointerId: 1}));
+        expect(width.value).toBe(460);
+        expect(api.presentedWidth.value).toBe(460);
+    });
 });

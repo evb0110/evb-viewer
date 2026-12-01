@@ -53,6 +53,7 @@ export function useResizablePanelWidth(options: {
     const isDragging = ref(false);
     const direction = edge === 'end' ? 1 : -1;
     let dragStartX = 0;
+    let lastDragClientX = 0;
     let dragStartWidth = 0;
 
     function applyWidth(requestedWidth: number) {
@@ -69,6 +70,7 @@ export function useResizablePanelWidth(options: {
         if (!isDragging.value) {
             return;
         }
+        lastDragClientX = event.clientX;
         const previousWidth = presentedWidth.value;
         const deltaX = event.clientX - dragStartX;
         if (applyWidth(dragStartWidth + direction * deltaX)) {
@@ -137,6 +139,7 @@ export function useResizablePanelWidth(options: {
         isDragging.value = true;
         activePointerId = event.pointerId;
         dragStartX = event.clientX;
+        lastDragClientX = event.clientX;
         dragStartWidth = presentedWidth.value;
         const captureEl = typeof HTMLElement !== 'undefined' && event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
         if (captureEl !== null && typeof captureEl.setPointerCapture === 'function') {
@@ -175,7 +178,15 @@ export function useResizablePanelWidth(options: {
         if (!Number.isFinite(nextContainerWidth) || nextContainerWidth <= 0) {
             return;
         }
+        const constraintChanged = isDragging.value && resolvePanelEffectiveMaxWidth(nextContainerWidth, bounds) !== effectiveMaxWidth.value;
+        if (constraintChanged) {
+            drag.flushPending();
+        }
         containerWidth.value = nextContainerWidth;
+        if (constraintChanged) {
+            dragStartWidth = presentedWidth.value;
+            dragStartX = lastDragClientX;
+        }
     }
 
     onScopeDispose(releaseDrag, true);
