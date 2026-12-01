@@ -338,7 +338,7 @@ export default {
             li1: 'Open a PDF, DjVu file, or supported image directly in the browser workspace.',
             li2: 'Use search, notes, highlights, page reordering, crop, OCR, and export without installing the desktop app. Keep very large merge batches for desktop.',
             li3: 'Browser workflows are best for lighter files, quick review loops, and capped merge batches.',
-            li4: 'OCR in the browser reads the same languages as the desktop app; move to the desktop app for scan cleanup.',
+            li4: 'OCR and scan cleanup run locally in the browser in the same languages as the desktop app; use the desktop app for large batches.',
         },
         chromeExtension: {
             heading: 'Chrome extension',
@@ -347,6 +347,8 @@ export default {
             li2: 'Runs search, annotations, page editing, OCR, scan cleanup, and DjVu-to-PDF conversion locally in the extension’s browser storage.',
             li3: 'Use Open in Chrome while a file is loading to hand the tab back to Chrome, or save a copy to your Downloads folder from the status bar.',
             li4: 'To open local files from disk, visit {extensionsUrl}, open EVB Viewer details, and turn on {allowFileUrls}. Turn on {allowIncognito} to use it in Incognito windows.',
+            allowFileUrlsLabel: 'Allow access to file URLs',
+            allowIncognitoLabel: 'Allow in Incognito',
             action: 'Install from Chrome Web Store',
         },
         bookmarks: {
@@ -459,7 +461,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR and exports',
-            intro: 'Exports are available across the product. OCR runs locally in the browser and in desktop builds in the same languages; scan cleanup is desktop-only.',
+            intro: 'Exports are available across the product. OCR and scan cleanup run locally in the web app, Chrome extension, and desktop builds in the same languages, with desktop offering more headroom for large batches.',
             li1: 'OCR pop-up supports all pages, current page, or custom range modes.',
             li2: 'Language selection is grouped by script families for faster setup.',
             li3: 'You can cancel running OCR and monitor progress page-by-page.',

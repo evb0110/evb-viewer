@@ -181,7 +181,7 @@ export default {
                 },
                 chromeExtension: {
                     question: 'Existe uma extensão para o Chrome?',
-                    answer: 'Sim, na Chrome Web Store. Ela substitui o visualizador de PDF integrado do Chrome e abre links PDF e DjVu diretamente no EVB Viewer com pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações, mantendo tudo localmente no navegador. Ative “Permitir acesso aos URLs do arquivo” nas configurações da extensão do Chrome para abrir também arquivos locais.',
+                    answer: 'Sim, na Chrome Web Store. Ela substitui o visualizador de PDF integrado do Chrome e abre links PDF e DjVu diretamente no EVB Viewer com pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações, mantendo tudo localmente no navegador. Ative “Permitir acesso a URLs de arquivo” nas configurações da extensão do Chrome para abrir também arquivos locais.',
                 },
                 assistant: {
                     question: 'Ele usa IA?',
@@ -340,7 +340,7 @@ export default {
             li1: 'Abra um PDF, arquivo DjVu ou imagem suportada diretamente no espaço de trabalho do navegador.',
             li2: 'Use pesquisa, notas, destaques, reordenação de páginas, recorte, OCR e exportação sem instalar o aplicativo desktop. Deixe lotes de mesclagem muito grandes para o desktop.',
             li3: 'Fluxos de trabalho do navegador são melhores para arquivos leves, ciclos rápidos de revisão e lotes de mesclagem limitados.',
-            li4: 'O OCR no navegador lê os mesmos idiomas do aplicativo desktop; migre para o aplicativo desktop para limpeza de digitalizações.',
+            li4: 'O OCR e a limpeza de digitalizações rodam localmente no navegador nos mesmos idiomas do aplicativo desktop; use o aplicativo desktop para lotes grandes.',
         },
         chromeExtension: {
             heading: 'Extensão para o Chrome',
@@ -349,6 +349,8 @@ export default {
             li2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR, limpeza de digitalizações e conversão de DjVu para PDF no armazenamento da extensão.',
             li3: 'Use “Abrir no Chrome” enquanto o arquivo carrega para devolver a aba ao Chrome, ou salve uma cópia na pasta Downloads pela barra de status.',
             li4: 'Para abrir arquivos locais do disco, acesse {extensionsUrl}, abra os detalhes do EVB Viewer e ative {allowFileUrls}. Ative {allowIncognito} para usar em janelas anônimas.',
+            allowFileUrlsLabel: 'Permitir acesso a URLs de arquivo',
+            allowIncognitoLabel: 'Permitir na navegação anônima',
             action: 'Instalar pela Chrome Web Store',
         },
         bookmarks: {
@@ -461,7 +463,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR e exportações',
-            intro: 'As exportações estão disponíveis em todo o produto. O OCR roda localmente no navegador e nas builds desktop nos mesmos idiomas; a limpeza de digitalizações está disponível apenas no desktop.',
+            intro: 'As exportações estão disponíveis em todo o produto. O OCR e a limpeza de digitalizações rodam localmente no aplicativo web, na extensão para o Chrome e nas builds desktop nos mesmos idiomas, com mais margem no desktop para lotes grandes.',
             li1: 'O popup de OCR suporta modos de todas as páginas, página atual ou intervalo personalizado.',
             li2: 'A seleção de idioma é agrupada por famílias de scripts para configuração mais rápida.',
             li3: 'Você pode cancelar o OCR em execução e monitorar o progresso página por página.',

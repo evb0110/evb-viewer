@@ -123,8 +123,12 @@
               scope="global"
             >
               <template #extensionsUrl><code>chrome://extensions</code></template>
-              <template #allowFileUrls><code>Allow access to file URLs</code></template>
-              <template #allowIncognito><code>Allow in Incognito</code></template>
+              <template #allowFileUrls
+                ><code>{{ t('docs.chromeExtension.allowFileUrlsLabel') }}</code></template
+              >
+              <template #allowIncognito
+                ><code>{{ t('docs.chromeExtension.allowIncognitoLabel') }}</code></template
+              >
             </i18n-t>
           </ul>
           <div class="section-actions">

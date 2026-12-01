@@ -343,7 +343,7 @@ export default {
             li1: 'Ouvrez un PDF, un fichier DjVu ou une image compatible directement dans l’espace de travail du navigateur.',
             li2: 'Utilisez la recherche, les notes, les surlignages, la réorganisation des pages, le recadrage, l’OCR et l’export sans installer l’application de bureau. Gardez les très grands lots de fusion pour le bureau.',
             li3: 'Les flux navigateur conviennent mieux aux fichiers légers, aux boucles de relecture rapides et aux lots de fusion limités.',
-            li4: 'L’OCR dans le navigateur lit les mêmes langues que l’application de bureau ; passez à l’application de bureau pour le nettoyage des numérisations.',
+            li4: 'L’OCR et le nettoyage des scans fonctionnent localement dans le navigateur dans les mêmes langues que dans l’application de bureau ; utilisez l’application de bureau pour les gros lots.',
         },
         chromeExtension: {
             heading: 'Extension Chrome',
@@ -352,6 +352,8 @@ export default {
             li2: 'Exécute localement la recherche, les annotations, l’édition de pages, l’OCR, le nettoyage des scans et la conversion DjVu vers PDF dans le stockage de l’extension.',
             li3: 'Utilisez « Ouvrir dans Chrome » pendant le chargement d’un fichier pour rendre l’onglet à Chrome, ou enregistrez une copie dans votre dossier Téléchargements depuis la barre d’état.',
             li4: 'Pour ouvrir des fichiers locaux depuis le disque, accédez à {extensionsUrl}, ouvrez les détails d’EVB Viewer et activez {allowFileUrls}. Activez {allowIncognito} pour l’utiliser en navigation privée.',
+            allowFileUrlsLabel: 'Autoriser l’accès aux URL de fichier',
+            allowIncognitoLabel: 'Autoriser en navigation privée',
             action: 'Installer depuis le Chrome Web Store',
         },
         bookmarks: {
@@ -464,7 +466,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR et exports',
-            intro: 'Les exports sont disponibles dans tout le produit. L’OCR s’exécute localement dans le navigateur et dans les builds bureau dans les mêmes langues ; le nettoyage des numérisations est réservé au bureau.',
+            intro: 'Les exports sont disponibles dans tout le produit. L’OCR et le nettoyage des scans s’exécutent localement dans l’application web, l’extension Chrome et les builds bureau dans les mêmes langues ; la version bureau offre davantage de marge pour les gros lots.',
             li1: 'La fenêtre OCR prend en charge les modes toutes les pages, page courante ou plage personnalisée.',
             li2: 'La sélection de langue est regroupée par familles d’écriture pour une configuration plus rapide.',
             li3: 'Vous pouvez annuler un OCR en cours et suivre la progression page par page.',

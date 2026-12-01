@@ -182,24 +182,9 @@ it('exposes Chrome Web Store links on the installer switcher, features, and docs
         );
         const page = await context.newPage();
 
-        await page.goto(`${origin}/`);
-        const chromeTab = page.getByRole('button', {
-            name: 'Chrome',
-            exact: true,
-        });
-        await expect.poll(() => chromeTab.isVisible()).toBe(true);
-        await chromeTab.click();
-
-        const storeCard = page.getByRole('link', {
-            name: 'Get EVB Viewer from Chrome Web Store',
-            exact: true,
-        });
-        await expect.poll(() => storeCard.isVisible()).toBe(true);
-        expect(await storeCard.getAttribute('href')).toBe(CHROME_WEB_STORE_URL);
-
-        for (const [localePrefix, buttonLabel] of [
-            ['', 'Chrome extension'],
-            ['/ru', 'Расширение Chrome'],
+        for (const [localePrefix, buttonLabel, storeAriaLabel] of [
+            ['', 'Chrome extension', 'Get EVB Viewer from Chrome Web Store'],
+            ['/ru', 'Расширение Chrome', 'Установить EVB Viewer из Chrome Web Store'],
         ] as const) {
             for (const path of ['', '/features', '/docs']) {
                 const response = await page.goto(`${origin}${localePrefix}${path}`);
@@ -211,6 +196,21 @@ it('exposes Chrome Web Store links on the installer switcher, features, and docs
                 await expect.poll(() => link.isVisible(), {message: `${localePrefix}${path}`}).toBe(true);
                 expect(await link.getAttribute('href'), `${localePrefix}${path}`).toBe(CHROME_WEB_STORE_URL);
             }
+
+            await page.goto(`${origin}${localePrefix || '/'}`);
+            const chromeTab = page.getByRole('button', {
+                name: 'Chrome',
+                exact: true,
+            });
+            await expect.poll(() => chromeTab.isVisible(), {message: `${localePrefix}/`}).toBe(true);
+            await chromeTab.click();
+
+            const storeCard = page.getByRole('link', {
+                name: storeAriaLabel,
+                exact: true,
+            });
+            await expect.poll(() => storeCard.isVisible(), {message: `${localePrefix}/`}).toBe(true);
+            expect(await storeCard.getAttribute('href'), `${localePrefix}/`).toBe(CHROME_WEB_STORE_URL);
         }
     } finally {
         await context.unrouteAll({behavior: 'wait'});

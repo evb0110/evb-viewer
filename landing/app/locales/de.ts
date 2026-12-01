@@ -343,7 +343,7 @@ export default {
             li1: 'Öffne ein PDF, eine DjVu-Datei oder ein unterstütztes Bild direkt im Browser-Arbeitsbereich.',
             li2: 'Nutze Suche, Notizen, Hervorhebungen, Seitenumordnung, Zuschneiden, OCR und Export, ohne die Desktop-App zu installieren. Sehr große Zusammenführungsstapel gehören auf den Desktop.',
             li3: 'Browser-Workflows eignen sich am besten für leichtere Dateien, schnelle Prüfschleifen und begrenzte Zusammenführungsstapel.',
-            li4: 'OCR im Browser liest dieselben Sprachen wie die Desktop-App; für Scan-Bereinigung wechsle zur Desktop-App.',
+            li4: 'OCR und Scan-Bereinigung laufen lokal im Browser in denselben Sprachen wie in der Desktop-App; nutze die Desktop-App für große Stapel.',
         },
         chromeExtension: {
             heading: 'Chrome-Erweiterung',
@@ -352,6 +352,8 @@ export default {
             li2: 'Führt Suche, Anmerkungen, Seitenbearbeitung, OCR, Scan-Bereinigung und DjVu-zu-PDF-Konvertierung lokal im Browser-Speicher der Erweiterung aus.',
             li3: 'Nutze während des Ladens „In Chrome öffnen“, um den Tab an Chrome zurückzugeben, oder speichere über die Statusleiste eine Kopie im Download-Ordner.',
             li4: 'Um lokale Dateien von der Festplatte zu öffnen, rufe {extensionsUrl} auf, öffne die Details von EVB Viewer und aktiviere {allowFileUrls}. Aktiviere {allowIncognito}, um sie in Inkognito-Fenstern zu nutzen.',
+            allowFileUrlsLabel: 'Zugriff auf Datei-URLs zulassen',
+            allowIncognitoLabel: 'Im Inkognitomodus zulassen',
             action: 'Aus dem Chrome Web Store installieren',
         },
         bookmarks: {
@@ -464,7 +466,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR und Exporte',
-            intro: 'Exporte sind im gesamten Produkt verfügbar. OCR läuft lokal im Browser und in Desktop-Builds in denselben Sprachen; die Scan-Bereinigung gibt es nur auf dem Desktop.',
+            intro: 'Exporte sind im gesamten Produkt verfügbar. OCR und Scan-Bereinigung laufen lokal in der Web-App, der Chrome-Erweiterung und in Desktop-Builds in denselben Sprachen, wobei der Desktop mehr Spielraum für große Stapel bietet.',
             li1: 'Das OCR-Popup unterstützt alle Seiten, aktuelle Seite oder benutzerdefinierte Bereiche.',
             li2: 'Die Sprachauswahl ist nach Schriftfamilien gruppiert, damit die Einrichtung schneller geht.',
             li3: 'Du kannst laufende OCR abbrechen und den Fortschritt seitenweise überwachen.',
