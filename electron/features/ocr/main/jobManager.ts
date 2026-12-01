@@ -72,6 +72,7 @@ interface IOcrRegistryProgress extends IOcrProgress {
 interface IOcrJobError extends IOcrErrorEnvelope {
     errors: string[];
     diagnostics?: IOcrCompleteResult['diagnostics'];
+    omittedCount?: number;
 }
 
 interface IOcrJobOutcome {
@@ -123,11 +124,17 @@ function isOcrErrorEnvelope(cause: unknown): cause is IOcrErrorEnvelope {
     return v.safeParse(OCR_ERROR_ENVELOPE_SCHEMA, cause, {abortEarly: true}).success;
 }
 
-function createOcrJobError(envelope: IOcrErrorEnvelope, errors: string[], diagnostics?: IOcrCompleteResult['diagnostics']): IOcrJobError {
+function createOcrJobError(
+    envelope: IOcrErrorEnvelope,
+    errors: string[],
+    diagnostics?: IOcrCompleteResult['diagnostics'],
+    omittedCount?: number,
+): IOcrJobError {
     return {
         ...envelope,
         errors,
         ...(diagnostics === undefined ? {} : {diagnostics}),
+        ...(omittedCount === undefined ? {} : {omittedCount}),
     };
 }
 
@@ -158,12 +165,13 @@ function toCompleteResult(snapshot: TOcrTerminalSnapshot): IOcrCompleteResult {
     if (snapshot.status === 'completed') {
         return snapshot.result.result;
     }
-    const {errors, diagnostics, ...errorEnvelope} = snapshot.error;
+    const {errors, diagnostics, omittedCount, ...errorEnvelope} = snapshot.error;
     return {
         requestId: requireRequestId(snapshot.jobId),
         success: false,
         errors,
         ...(diagnostics === undefined ? {} : {diagnostics}),
+        ...(omittedCount === undefined ? {} : {omittedCount}),
         errorEnvelope,
     };
 }
@@ -342,6 +350,7 @@ export async function handleOcrCreateSearchablePdfAsync(
                                 buildOcrErrorEnvelope('OCR_INTERNAL_ERROR', result.errors[0] ?? 'OCR failed without an error message'),
                             result.errors,
                             result.diagnostics,
+                            result.omittedCount,
                         ),
                     );
                 }

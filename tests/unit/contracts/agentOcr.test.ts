@@ -1,23 +1,29 @@
 import {describe, expect, it} from 'vitest';
 import {AGENT_OCR_PAGE_SEGMENTATION_MODES, AGENT_OCR_RUN_INPUT_SCHEMA, parseAgentOcrRunOptions} from '@contracts/agentOcr';
+import {AVAILABLE_OCR_LANGUAGES, OCR_MAX_LANGUAGES_PER_PAGE} from '@contracts/ocrLanguages';
 import * as v from 'valibot';
 import {toJsonSchema} from '@valibot/to-json-schema';
+import {AGENT_INPUT_JSON_SCHEMA_CONFIG} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
+
+function advertise() {
+    return toJsonSchema(AGENT_OCR_RUN_INPUT_SCHEMA, AGENT_INPUT_JSON_SCHEMA_CONFIG);
+}
 
 describe('agent OCR contract', () => {
     it('keeps the advertised fields and canonical enum values in one schema', () => {
-        const advertised = toJsonSchema(AGENT_OCR_RUN_INPUT_SCHEMA);
-        const branches = (advertised.anyOf ?? advertised.oneOf) as Array<{
+        const advertised = advertise() as {
             properties: Record<
                 string,
                 {
-                    const?: unknown;
                     enum?: unknown[];
                     type?: unknown;
                 }
             >;
             additionalProperties: boolean;
-        }>;
-        expect(Object.keys(branches[0]!.properties)).toEqual([
+            if: unknown;
+            then: unknown;
+        };
+        expect(Object.keys(advertised.properties)).toEqual([
             'pageRange',
             'customRange',
             'languages',
@@ -28,14 +34,16 @@ describe('agent OCR contract', () => {
             'replaceAllAcknowledged',
             'open',
         ]);
-        expect(
-            new Set([branches[0]!.properties.supersessionPolicy?.const, ...(branches[1]!.properties.supersessionPolicy?.enum ?? [])]),
-        ).toEqual(new Set(['missing-only', 'replace-evb', 'replace-all']));
-        for (const branch of branches) {
-            expect(branch.properties.pageSegmentationMode?.enum).toEqual(AGENT_OCR_PAGE_SEGMENTATION_MODES);
-            expect(branch.properties.pageSegmentationMode?.type).toBe('integer');
-            expect(branch.additionalProperties).toBe(false);
-        }
+        expect(advertised.properties.supersessionPolicy?.enum).toEqual(['missing-only', 'replace-evb', 'replace-all']);
+        expect(advertised.properties.pageSegmentationMode?.enum).toEqual(AGENT_OCR_PAGE_SEGMENTATION_MODES);
+        expect(advertised.properties.pageSegmentationMode?.type).toBe('integer');
+        expect(advertised.properties.replaceAllAcknowledged?.type).toBe('boolean');
+        expect(advertised.additionalProperties).toBe(false);
+        expect(advertised.if).toEqual({properties: {supersessionPolicy: {const: 'replace-all'}}, required: ['supersessionPolicy']});
+        expect(advertised.then).toEqual({
+            properties: {replaceAllAcknowledged: {const: true}},
+            required: ['replaceAllAcknowledged'],
+        });
     });
 
     it('does not advertise OSD-only Tesseract modes as output OCR modes', () => {
@@ -45,12 +53,12 @@ describe('agent OCR contract', () => {
         expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {pageSegmentationMode: 13}).success).toBe(true);
     });
 
-    it('keeps tolerant option parsing and normalization for the OCR popup', () => {
+    it('normalizes accepted options and lets popup-only choices fall back to the popup', () => {
         expect(
             parseAgentOcrRunOptions({
                 pageRange: 'custom',
                 customRange: ' 1-3, 7 ',
-                languages: [' eng ', 'rus', 'eng', null],
+                languages: ['rus'],
                 qualityProfile: 'poor-scan',
                 preprocessingMode: 'clean',
                 pageSegmentationMode: 11,
@@ -61,7 +69,7 @@ describe('agent OCR contract', () => {
         ).toEqual({
             pageRange: 'custom',
             customRange: '1-3, 7',
-            languages: ['eng', 'rus'],
+            languages: ['rus'],
             qualityProfile: 'poor-scan',
             preprocessingMode: 'clean',
             pageSegmentationMode: 11,
@@ -76,13 +84,54 @@ describe('agent OCR contract', () => {
                 selectedLanguages: ['deu'],
                 qualityProfile: 'stock',
                 preprocessingMode: 'maybe',
-                pageSegmentationMode: 14,
-                supersessionPolicy: 'replace-native',
-                replaceAllAcknowledged: 'yes',
+                pageSegmentationMode: null,
                 open: 'yes',
             }),
         ).toEqual({});
         expect(parseAgentOcrRunOptions(null)).toEqual({});
+    });
+
+    it('refuses what desktop and browser OCR refuse, with the same reasons', () => {
+        expect(() => parseAgentOcrRunOptions({languages: ['hebx']})).toThrow('Unsupported OCR language: hebx');
+        expect(() => parseAgentOcrRunOptions({languages: ['hebx', 'eng']})).toThrow('Unsupported OCR language: hebx');
+        expect(() => parseAgentOcrRunOptions({languages: ['eng', 'fra']})).toThrow(
+            `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} language per request`,
+        );
+        expect(() => parseAgentOcrRunOptions({languages: []})).toThrow('Choose an OCR language to recognize');
+        expect(() => parseAgentOcrRunOptions({languages: 'eng'})).toThrow('Choose an OCR language to recognize');
+        expect(() => parseAgentOcrRunOptions({languages: ['eng', null]})).toThrow('Unsupported OCR language: object');
+        expect(() => parseAgentOcrRunOptions({pageSegmentationMode: 14})).toThrow(
+            'pageSegmentationMode must be one of the output-capable Tesseract modes',
+        );
+        expect(() => parseAgentOcrRunOptions({supersessionPolicy: 'replace-all'})).toThrow(
+            'replace-all OCR requires replaceAllAcknowledged=true',
+        );
+        for (const supersessionPolicy of ['replace-all', 'replace-evb', undefined]) {
+            expect(() => parseAgentOcrRunOptions({supersessionPolicy, replaceAllAcknowledged: 'yes'})).toThrow(
+                'replaceAllAcknowledged must be a boolean',
+            );
+        }
+        expect(() => parseAgentOcrRunOptions({languages: [' eng ']})).toThrow('Unsupported OCR language:  eng ');
+        expect(() => parseAgentOcrRunOptions({languages: ['eng', 'eng']})).toThrow(
+            `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} language per request`,
+        );
+    });
+
+    it('advertises only registry language codes, bounded by the shared language limit', () => {
+        expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages: ['eng']}).success).toBe(true);
+        for (const languages of [['hebx'], ['hebx', 'eng'], ['eng', 'fra'], [' eng '], ['eng', 'eng'], []]) {
+            expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages}).success).toBe(false);
+        }
+        const advertised = advertise() as {
+            properties: {languages: {type: string; items: {enum: unknown[]}; minItems: number; maxItems: number; uniqueItems: boolean}};
+        };
+        expect(advertised.properties.languages).toMatchObject({
+            type: 'array',
+            items: {enum: AVAILABLE_OCR_LANGUAGES.map((language) => language.code)},
+            minItems: 1,
+            maxItems: OCR_MAX_LANGUAGES_PER_PAGE,
+            uniqueItems: true,
+        });
     });
 
     it('requires explicit acknowledgement for replace-all and rejects unknown fields', () => {

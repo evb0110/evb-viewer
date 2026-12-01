@@ -5,9 +5,10 @@ import {ASSISTANT_MCP_TOOL_HANDLER_NAMES} from '@electron/features/agent/mcp/mcp
 import {resolveAgentCommandRequestTimeoutMs} from '@electron/features/agent/workspaceBridge';
 import {AGENT_OCR_RUN_INPUT_SCHEMA} from '@contracts/agentOcr';
 import {toJsonSchema} from '@valibot/to-json-schema';
+import {AGENT_INPUT_JSON_SCHEMA_CONFIG} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
 
 function generatedInputSchema(schema: Parameters<typeof toJsonSchema>[0]) {
-    const generated = toJsonSchema(schema);
+    const generated = toJsonSchema(schema, AGENT_INPUT_JSON_SCHEMA_CONFIG);
     delete generated.$schema;
     const removeEmptyRequired = (value: unknown): void => {
         if (Array.isArray(value)) {

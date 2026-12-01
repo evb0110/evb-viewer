@@ -3,14 +3,15 @@ import {extname} from 'path';
 import type {IOcrCancelResult, IOcrJobStartResult} from '@contracts/electronApiOcr';
 import {createJobId, parseJobId, requireJobId, type IOcrLanguage} from '@contracts/shared';
 import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
-import {AVAILABLE_OCR_LANGUAGES} from '@electron/features/ocr/availableLanguages';
+import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
 import {
     buildOcrErrorEnvelope,
-    OcrPayloadValidationError,
     toOcrErrorEnvelope,
     validateCancelRequestId,
     validateCreateSearchablePdfPayload,
 } from '@electron/features/ocr/contracts';
+import {assertOcrPageSelectionWithinDocument, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
+import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {handleOcrAcknowledgeResultFile, handleOcrCancel, handleOcrCreateSearchablePdfAsync} from '@electron/features/ocr/main/jobManager';
 import {createLogger} from '@electron/utils/createLogger';
 import {readDocumentTextSnapshot, readDocumentTextWindow} from '@electron/features/ocr/main/documentText';
@@ -264,6 +265,11 @@ export async function handleOcrCreateSearchablePdf(
             payload.sourcePdfPath,
             context.senderId,
             request.controller.signal,
+        );
+        // A page past the document's end is refused before any model is prepared for it.
+        assertOcrPageSelectionWithinDocument(
+            payload.pages,
+            await getPdfPageCount(validatedSourcePdfPath, {signal: request.controller.signal}),
         );
         const result = await handleOcrCreateSearchablePdfAsync(
             context,

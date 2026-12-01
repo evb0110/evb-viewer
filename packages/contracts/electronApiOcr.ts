@@ -187,21 +187,25 @@ export const OCR_TEXT_SUPERSESSION_POLICIES = ['missing-only', 'replace-evb', 'r
 export type TOcrTextSupersessionPolicy = (typeof OCR_TEXT_SUPERSESSION_POLICIES)[number];
 export type TOcrPageTextClassification = 'native-text' | 'foreign-hidden-ocr' | 'evb-current-generation' | 'no-text';
 
-export const OCR_SEARCHABLE_PDF_OPTIONS_SCHEMA = v.pipe(
-    v.object({
-        renderDpi: v.optional(safeIntegerSchema(1)),
-        qualityProfile: v.optional(v.picklist(OCR_QUALITY_PROFILES)),
-        preprocessingMode: v.optional(v.picklist(OCR_PREPROCESSING_MODES)),
-        pageSegmentationMode: v.optional(safeIntegerSchema(0)),
-        supersessionPolicy: v.optional(v.picklist(OCR_TEXT_SUPERSESSION_POLICIES)),
-        replaceAllAcknowledged: v.optional(v.boolean()),
-    }),
-    v.check(
-        (options) => options.supersessionPolicy !== 'replace-all' || options.replaceAllAcknowledged === true,
-        'replace-all OCR requires acknowledgement',
-    ),
-);
-export type IOcrSearchablePdfOptions = v.InferOutput<typeof OCR_SEARCHABLE_PDF_OPTIONS_SCHEMA>;
+/** Replacing other apps' text needs an explicit acknowledgement at every OCR entry point. */
+export const OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM = 'replace-all OCR requires replaceAllAcknowledged=true';
+
+export function isOcrSupersessionAcknowledged(supersessionPolicy: unknown, replaceAllAcknowledged: unknown) {
+    return supersessionPolicy !== 'replace-all' || replaceAllAcknowledged === true;
+}
+
+/**
+ * Recognition options of one request. `normalizeOcrSearchablePdfOptions` in
+ * `@contracts/ocrRequestValidation` is their one validator.
+ */
+export interface IOcrSearchablePdfOptions {
+    renderDpi?: number;
+    qualityProfile?: TOcrQualityProfile;
+    preprocessingMode?: TOcrPreprocessingMode;
+    pageSegmentationMode?: number;
+    supersessionPolicy?: TOcrTextSupersessionPolicy;
+    replaceAllAcknowledged?: boolean;
+}
 
 /** Recognition options a new OCR run starts with in the popup: automatic layout, no preprocessing. */
 export const DEFAULT_OCR_RECOGNITION_OPTIONS = {
@@ -292,6 +296,8 @@ export interface IOcrRecognizeBatchResult extends IOcrErrorEnvelopeCarrier {
     readonly errors: readonly string[];
 }
 
+/** Errors and diagnostics the job dropped past its own bound, which `errors` and `diagnostics` therefore lack. */
+const ocrOmittedCountSchema = safeIntegerSchema(0);
 const ocrCompleteResultOptionalProperties = {
     outcome: v.optional(v.picklist(OCR_COMPLETION_OUTCOMES)),
     pdfPath: v.optional(documentRefSchema),
@@ -304,6 +310,7 @@ const ocrCompleteResultOptionalProperties = {
     ),
     requiresCleanupAck: v.optional(v.boolean()),
     diagnostics: v.optional(v.array(OCR_DIAGNOSTIC_SCHEMA)),
+    omittedCount: v.optional(ocrOmittedCountSchema),
     errorEnvelope: v.optional(OCR_ERROR_ENVELOPE_SCHEMA),
 };
 const ocrCompleteFailureSchema = v.object({
@@ -325,6 +332,7 @@ const ocrCompleteSuccessSchema = v.object({
     errors: v.array(v.string()),
     outcome: v.optional(v.picklist(OCR_COMPLETION_OUTCOMES)),
     diagnostics: v.optional(v.array(OCR_DIAGNOSTIC_SCHEMA)),
+    omittedCount: v.optional(ocrOmittedCountSchema),
     errorEnvelope: v.optional(OCR_ERROR_ENVELOPE_SCHEMA),
 });
 export const OCR_COMPLETE_RESULT_SCHEMA = v.pipe(

@@ -1,10 +1,4 @@
-import type {
-    IOcrProgress,
-    IOcrSearchablePdfOptions,
-    IOcrSearchablePdfPage,
-    IOcrSearchablePdfPageRange,
-    TOcrSearchablePdfPages,
-} from '@contracts/electronApiOcr';
+import type {IOcrProgress, IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 import {
     OCR_CANCEL_RESULT_SCHEMA,
     OCR_COMPLETE_EVENT_CHANNEL,
@@ -13,8 +7,8 @@ import {
     OCR_PROGRESS_EVENT_CHANNEL,
     OCR_PROGRESS_SCHEMA,
     OCR_RESULT_FILE_ACK_RESULT_SCHEMA,
-    OCR_SEARCHABLE_PDF_OPTIONS_SCHEMA,
 } from '@contracts/electronApiOcr';
+import {normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions} from '@contracts/ocrRequestValidation';
 import {
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
     type IDocumentOcrAvailability,
@@ -23,7 +17,6 @@ import {
     type IDocumentTextSnapshot,
 } from '@contracts/documentTextCatalog';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
 import {isLikelyAbsolutePath} from '@contracts/ipcAssertions';
 import {
@@ -35,11 +28,9 @@ import {
     type TPlatformFeatureSchema,
     type TPlatformResultSpec,
 } from '@contracts/platformFeature';
-import {isRecord} from '@contracts/runtimeGuards';
 import {parseRequestId, type IOcrLanguage, type TRequestId} from '@contracts/shared';
 import * as v from 'valibot';
 
-const MAX_COLLECTION_ITEMS = 100_000;
 const OCR_NATIVE_IPC_TIMEOUT_MS = 30 * 60 * 1_000;
 const OCR_REQUEST_ID_MAX_LENGTH = 128;
 const OMITTED_BROWSER_METHOD = {
@@ -47,107 +38,16 @@ const OMITTED_BROWSER_METHOD = {
     reason: 'not-implemented',
 } as const;
 
-function decodeSafeIntegerArg(args: readonly unknown[], index: number, fieldName: string, min = 0) {
-    const value = args[index];
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) {
-        throw new Error(fieldName + ' must be a safe integer >= ' + min);
-    }
-    return value;
-}
-
-function decodeStringArrayArg(args: readonly unknown[], index: number, fieldName: string) {
-    const value = args[index];
-    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-        throw new Error(fieldName + ' must be an array of strings');
-    }
-    return value.filter((item): item is string => typeof item === 'string');
-}
-
-function decodeBoundedArray(value: unknown, fieldName: string): unknown[] {
-    if (!Array.isArray(value)) {
-        throw new Error(fieldName + ' must be an array');
-    }
-    if (value.length > MAX_COLLECTION_ITEMS) {
-        throw new Error(fieldName + ' exceeds maximum item count (' + MAX_COLLECTION_ITEMS + ')');
-    }
-    return value.map((item: unknown): unknown => item);
-}
-
-function decodeSearchablePdfPages(value: unknown): TOcrSearchablePdfPages {
-    if (Array.isArray(value)) {
-        return decodeBoundedArray(value, 'OCR searchable PDF pages').map((page) => {
-            if (!isRecord(page)) {
-                throw new Error('OCR searchable PDF page must be an object');
-            }
-            return {
-                pageNumber: requirePageNumber(decodeSafeIntegerArg([page.pageNumber], 0, 'pageNumber', 1)),
-                languages: decodeStringArrayArg([page.languages], 0, 'languages'),
-            };
-        }) satisfies IOcrSearchablePdfPage[];
-    }
-    if (!isRecord(value)) {
-        throw new Error('OCR searchable PDF pages must be an array or scalar selection');
-    }
-
-    const selection = value.selection;
-    if (selection !== undefined) {
-        return decodeSearchablePdfPages(selection);
-    }
-    const kind = value.kind ?? value.mode ?? value.type;
-    if (kind === 'pages') {
-        return decodeSearchablePdfPages(value.pages);
-    }
-    if (kind !== 'all' && kind !== 'range' && kind !== 'ranges') {
-        throw new Error('OCR searchable PDF selection kind must be all, range, ranges, or pages');
-    }
-    const languages = decodeStringArrayArg([value.languages], 0, 'languages');
-    const decodePageNumber = (candidate: unknown, fieldName: string, min = 1) => decodeSafeIntegerArg([candidate], 0, fieldName, min);
-    if (kind === 'all') {
-        return {
-            kind: 'all',
-            pageCount: decodePageNumber(value.pageCount, 'pageCount'),
-            languages,
-        };
-    }
-    if (kind === 'range') {
-        const firstPage = decodePageNumber(value.firstPage, 'firstPage');
-        const lastPage = decodePageNumber(value.lastPage, 'lastPage', firstPage);
-        if (lastPage < firstPage) {
-            throw new Error('lastPage must be greater than or equal to firstPage');
-        }
-        return {
-            kind: 'range',
-            firstPage,
-            lastPage,
-            languages,
-        };
-    }
-
-    const ranges = decodeBoundedArray(value.ranges, 'OCR searchable PDF ranges').map((range, index) => {
-        if (!isRecord(range)) {
-            throw new Error('OCR searchable PDF range ' + index + ' must be an object');
-        }
-        const firstPage = decodePageNumber(range.firstPage, 'ranges[' + index + '].firstPage');
-        const lastPage = decodePageNumber(range.lastPage, 'ranges[' + index + '].lastPage', firstPage);
-        if (lastPage < firstPage) {
-            throw new Error('ranges[' + index + '].lastPage must be greater than or equal to firstPage');
-        }
-        return {
-            firstPage,
-            lastPage,
-        } satisfies IOcrSearchablePdfPageRange;
-    });
-    if (ranges.length === 0) {
-        throw new Error('OCR searchable PDF ranges must be non-empty');
-    }
-    return {
-        kind: 'ranges',
-        ranges,
-        languages,
-    };
-}
-
-const searchablePdfPagesSchema = v.pipe(v.unknown(), v.transform(decodeSearchablePdfPages));
+// The registered IPC decoder runs the same normalizers as desktop admission
+// and the browser engine, so every entry point accepts and refuses alike.
+const searchablePdfPagesSchema = v.pipe(
+    v.custom<TOcrSearchablePdfPages>(() => true),
+    v.transform((value) => normalizeOcrPageSelection(value)),
+);
+const searchablePdfOptionsSchema = v.pipe(
+    v.custom<number | IOcrSearchablePdfOptions | null>(() => true),
+    v.transform((value) => normalizeOcrSearchablePdfOptions(value)),
+);
 const safeIntegerSchema = (fieldName: string, min = 0) =>
     v.message(v.pipe(v.number(), v.finite(), v.safeInteger(), v.minValue(min)), fieldName + ' must be a safe integer >= ' + min);
 const absolutePathSchema = (fieldName: string) =>
@@ -220,7 +120,7 @@ const createSearchablePdfArgs = v.pipe(
         absolutePathSchema('ocrCreateSearchablePdf.sourcePdfPath'),
         searchablePdfPagesSchema,
         requestIdSchema('ocrCreateSearchablePdf.requestId'),
-        v.optional(v.union([safeIntegerSchema('renderDpi', 1), OCR_SEARCHABLE_PDF_OPTIONS_SCHEMA])),
+        v.optional(searchablePdfOptionsSchema),
     ]),
     v.transform(([sourcePdfPath, pages, requestId, renderDpiOrOptions]) =>
         renderDpiOrOptions === undefined
@@ -229,7 +129,7 @@ const createSearchablePdfArgs = v.pipe(
                   TDocumentRef,
                   TOcrSearchablePdfPages,
                   TRequestId,
-                  number | IOcrSearchablePdfOptions,
+                  IOcrSearchablePdfOptions,
               ]),
     ),
 );

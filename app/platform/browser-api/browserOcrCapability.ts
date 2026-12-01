@@ -7,16 +7,16 @@ import type {
     IOcrSearchablePdfOptions,
     IOcrSearchablePdfPage,
     TOcrErrorCode,
-    TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {isAbortError} from '@contracts/isAbortError';
 import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
-import {AVAILABLE_OCR_LANGUAGES, isAvailableOcrLanguageCode, type IOcrLanguage, withOcrModelSublanguages} from '@contracts/ocrLanguages';
+import {AVAILABLE_OCR_LANGUAGES, type IOcrLanguage, withOcrModelSublanguages} from '@contracts/ocrLanguages';
 import {createJobId, type TRequestId} from '@contracts/shared';
 import {isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {createEpochMs} from '@contracts/timestamps';
-import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
+import {normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
+import {iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {isOcrFatalJobError} from '@ocr-core/recognizeOcrPages';
 import {hasCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
@@ -94,24 +94,16 @@ function emitComplete(result: IOcrCompleteResult) {
     }
 }
 
-function expandPages(selection: TOcrSearchablePdfPages) {
+/** Validates the request with the desktop's rules, then expands its pages for the job. */
+function prepareRequest(selection: unknown, renderDpiOrOptions: unknown) {
     const pages: IOcrSearchablePdfPage[] = [];
-    for (const batch of iterateOcrPageRequestBatches(selection)) {
+    for (const batch of iterateOcrPageRequestBatches(normalizeOcrPageSelection(selection))) {
         pages.push(...batch);
     }
-    return pages;
-}
-
-function findLanguageProblem(pages: readonly IOcrSearchablePdfPage[]) {
-    const languages = new Set(pages.flatMap((page) => page.languages));
-    if (pages.some((page) => page.languages.length === 0)) {
-        return 'Choose a language to recognize.';
-    }
-    if (languages.size > 1) {
-        return 'OCR recognition accepts one language per request';
-    }
-    const unsupported = [...languages].find((code) => !isAvailableOcrLanguageCode(code));
-    return unsupported === undefined ? null : `Unsupported OCR language: ${unsupported}`;
+    return {
+        pages,
+        options: normalizeOcrSearchablePdfOptions(renderDpiOrOptions),
+    };
 }
 
 /** Ends a result that will not be applied: its layer is cut unless a commit took it. */
@@ -151,9 +143,11 @@ function nothingWrittenResult(
         targeted: boolean;
         errors: string[];
         diagnostics: IOcrDiagnostic[];
+        omittedCount: number;
     },
 ): IOcrCompleteResult {
     const warned = outcome.diagnostics.some((diagnostic) => diagnostic.severity === 'warning');
+    const omittedReport = outcome.omittedCount > 0 ? {omittedCount: outcome.omittedCount} : {};
     if (!outcome.targeted && outcome.errors.length === 0 && !warned) {
         return {
             requestId,
@@ -161,6 +155,7 @@ function nothingWrittenResult(
             outcome: 'no-pages-to-process',
             errors: [],
             diagnostics: outcome.diagnostics,
+            ...omittedReport,
         };
     }
     return {
@@ -168,6 +163,7 @@ function nothingWrittenResult(
         success: false,
         errors: outcome.errors.length > 0 || warned ? outcome.errors : ['No page was recognized'],
         ...(outcome.diagnostics.length > 0 ? {diagnostics: outcome.diagnostics} : {}),
+        ...omittedReport,
     };
 }
 
@@ -235,22 +231,25 @@ async function runJob(
                 requiresCleanupAck: true,
                 errors: outcome.errors,
                 ...(outcome.diagnostics.length > 0 ? {diagnostics: outcome.diagnostics} : {}),
+                ...(outcome.omittedCount > 0 ? {omittedCount: outcome.omittedCount} : {}),
             };
         }
     } catch (error) {
         const canceled = controller.signal.aborted || isAbortError(error);
         const message = canceled ? 'OCR was canceled' : getErrorMessage(error);
         const code: TOcrErrorCode =
-            error instanceof Error &&
-            error.name === 'BrowserOcrJobError' &&
-            'code' in error &&
-            LOCALIZED_BROWSER_ERROR_CODES.has(error.code as TOcrErrorCode)
-                ? (error.code as TOcrErrorCode)
-                : isStorageQuotaError(error)
-                  ? 'OCR_STORAGE_QUOTA_EXCEEDED'
-                  : isOcrFatalJobError(error) && error.code !== undefined
-                    ? error.code
-                    : 'OCR_INTERNAL_ERROR';
+            error instanceof OcrPayloadValidationError
+                ? error.code
+                : error instanceof Error &&
+                    error.name === 'BrowserOcrJobError' &&
+                    'code' in error &&
+                    LOCALIZED_BROWSER_ERROR_CODES.has(error.code as TOcrErrorCode)
+                  ? (error.code as TOcrErrorCode)
+                  : isStorageQuotaError(error)
+                    ? 'OCR_STORAGE_QUOTA_EXCEEDED'
+                    : isOcrFatalJobError(error) && error.code !== undefined
+                      ? error.code
+                      : 'OCR_INTERNAL_ERROR';
         terminal = {
             requestId,
             success: false,
@@ -400,25 +399,16 @@ export const browserOcrCapability: IOcrCapability = {
         if (activeJobsByDocument.has(sourcePdfPath) || stagedResults.has(sourcePdfPath)) {
             return Promise.resolve(refusedStart('OCR_QUEUE_BACKPRESSURE', 'An OCR job is already running for this document', true));
         }
-        let pages: IOcrSearchablePdfPage[];
+        let request: ReturnType<typeof prepareRequest>;
         try {
-            if (getOcrPageSelectionCount(selection) === 0) {
-                throw new Error('Choose at least one page to recognize');
-            }
-            pages = expandPages(selection);
+            request = prepareRequest(selection, renderDpiOrOptions);
         } catch (error) {
             return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', getErrorMessage(error)));
         }
-        const languageProblem = findLanguageProblem(pages);
-        if (languageProblem !== null) {
-            return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', languageProblem));
-        }
-        const options: IOcrSearchablePdfOptions =
-            typeof renderDpiOrOptions === 'number' ? {renderDpi: renderDpiOrOptions} : (renderDpiOrOptions ?? {});
         const controller = new AbortController();
         activeRequests.set(requestId, controller);
         activeJobsByDocument.set(sourcePdfPath, requestId);
-        void runJob(requestId, sourcePdfPath, pages, options, controller);
+        void runJob(requestId, sourcePdfPath, request.pages, request.options, controller);
         return Promise.resolve({
             started: true,
             jobId: createJobId('browser-ocr'),

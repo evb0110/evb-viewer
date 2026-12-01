@@ -135,6 +135,7 @@ function mockOcrJobPorts(options: {
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
         loadBrowserPdfjsDocument: vi.fn(async () => ({
+            numPages: 1,
             getPage: vi.fn(async () => ({
                 getTextContent: async () => ({items: []}),
                 getViewport: () => ({width: 612, height: 792, userUnit: 1}),
@@ -146,15 +147,15 @@ function mockOcrJobPorts(options: {
     }));
 }
 
-/** Runs English OCR over page 1 through the browser capability and returns how the job ended. */
-async function runEnglishOcrJob(requestId: string) {
+/** Runs English OCR over `pageNumber` (page 1 by default) through the browser capability and returns how the job ended. */
+async function runEnglishOcrJob(requestId: string, pageNumber = 1) {
     const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
     const completed = Promise.withResolvers<IOcrCompleteResult>();
     const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
     try {
         const started = await browserOcrCapability.createSearchablePdf(
             requireDocumentRef(`browser://documents/${requestId}/in.pdf`),
-            [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            [{pageNumber: requirePageNumber(pageNumber), languages: ['eng']}],
             requireRequestId(requestId),
             {renderDpi: 150},
         );
@@ -190,6 +191,23 @@ afterEach(() => {
         vi.doUnmock(path);
     }
     vi.resetModules();
+});
+
+describe('browser OCR admission against the document', () => {
+    it('refuses a page past the end of a one-page document before preparing any model', async () => {
+        pinModelsToTestBytes();
+        const {fetchModel} = stubModelCache();
+        mockOcrJobPorts({});
+
+        const terminal = await runEnglishOcrJob('ocr-page-past-end', 2);
+
+        expect(terminal).toMatchObject({
+            success: false,
+            errors: ['pages: page 2 is outside the document, which has 1 page'],
+            errorEnvelope: {code: 'OCR_INVALID_PAYLOAD', retryable: false},
+        });
+        expect(fetchModel).not.toHaveBeenCalled();
+    });
 });
 
 describe('browser OCR with full site storage', () => {

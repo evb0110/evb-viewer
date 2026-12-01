@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
     handleOcrCreateSearchablePdfAsync: vi.fn(),
     handleOcrCancel: vi.fn(),
     handleOcrAcknowledgeResultFile: vi.fn(),
+    getPdfPageCount: vi.fn<(path: string, options?: {signal?: AbortSignal}) => Promise<number>>(),
     getWorkingCopyBackingEntry: vi.fn(),
     readDocumentTextSnapshot: vi.fn(),
     readDocumentTextWindow: vi.fn(),
@@ -91,6 +92,9 @@ vi.mock('@electron/features/ocr/main/jobManager', () => ({
     handleOcrAcknowledgeResultFile: mocks.handleOcrAcknowledgeResultFile,
     subscribeManagedOcrProgress: vi.fn(),
 }));
+vi.mock('@electron/pdf/pdfPageCount', () => ({
+    getPdfPageCount: mocks.getPdfPageCount,
+}));
 vi.mock('@electron/features/ocr/main/documentText', () => ({
     readDocumentTextSnapshot: (...args: unknown[]) => mocks.readDocumentTextSnapshot(...args),
     readDocumentTextWindow: (...args: unknown[]) => mocks.readDocumentTextWindow(...args),
@@ -143,6 +147,7 @@ describe('OCR platform feature main bindings', () => {
             sourceFingerprint: '',
         }));
         mocks.requireManagedWorkingCopyPath.mockImplementation(async (path: string) => path);
+        mocks.getPdfPageCount.mockResolvedValue(10);
 
         mocks.handleOcrCreateSearchablePdfAsync.mockResolvedValue({
             started: true,
@@ -543,6 +548,71 @@ describe('OCR platform feature main bindings', () => {
             },
         });
         expect(mocks.handleOcrCreateSearchablePdfAsync).not.toHaveBeenCalled();
+    });
+
+    it('refuses pages past the document and duplicate explicit pages before any model is prepared', async () => {
+        mocks.getPdfPageCount.mockResolvedValue(2);
+        const handler = getHandler('ocr:createSearchablePdf');
+        const invalidPayload = {
+            started: false,
+            errorEnvelope: {
+                code: 'OCR_INVALID_PAYLOAD',
+                retryable: false,
+            },
+        };
+
+        await expect(
+            handler({sender: createMockSender(24)}, '/tmp/working-copy.pdf', [{pageNumber: 3, languages: ['eng']}], 'job-past-end'),
+        ).resolves.toMatchObject({
+            ...invalidPayload,
+            error: 'pages: page 3 is outside the document, which has 2 pages',
+        });
+        await expect(
+            handler(
+                {sender: createMockSender(25)},
+                '/tmp/working-copy.pdf',
+                {kind: 'range', firstPage: 1, lastPage: 3, languages: ['eng']},
+                'job-range-past-end',
+            ),
+        ).resolves.toMatchObject(invalidPayload);
+        await expect(
+            handler(
+                {sender: createMockSender(26)},
+                '/tmp/working-copy.pdf',
+                [
+                    {pageNumber: 1, languages: ['eng']},
+                    {pageNumber: 1, languages: ['eng']},
+                ],
+                'job-duplicate-pages',
+            ),
+        ).resolves.toMatchObject({
+            ...invalidPayload,
+            error: 'pages lists page 1 more than once',
+        });
+        expect(mocks.handleOcrCreateSearchablePdfAsync).not.toHaveBeenCalled();
+
+        await expect(
+            handler(
+                {sender: createMockSender(27)},
+                '/tmp/working-copy.pdf',
+                [
+                    {pageNumber: 2, languages: ['eng']},
+                    {pageNumber: 1, languages: ['eng']},
+                ],
+                'job-last-page',
+            ),
+        ).resolves.toMatchObject({started: true});
+        expect(mocks.handleOcrCreateSearchablePdfAsync).toHaveBeenCalledWith(
+            expect.anything(),
+            '/tmp/working-copy.pdf',
+            [
+                {pageNumber: 1, languages: ['eng']},
+                {pageNumber: 2, languages: ['eng']},
+            ],
+            'job-last-page',
+            {},
+            expect.any(AbortSignal),
+        );
     });
 
     it('rejects disallowed sourcePdfPath before queuing OCR worker job', async () => {

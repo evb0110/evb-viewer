@@ -1039,6 +1039,7 @@ if (process.versions.electron && process.type === 'browser') {
             'ocr.start',
             {
                 pageRange: 'all',
+                supersessionPolicy: 'replace-evb',
                 open: false,
             },
         ]);
@@ -1537,6 +1538,7 @@ if (process.versions.electron && process.type === 'browser') {
             'ocr.start',
             {
                 pageRange: 'all',
+                supersessionPolicy: 'replace-evb',
                 open: false,
             },
         ]);
@@ -1655,6 +1657,7 @@ if (process.versions.electron && process.type === 'browser') {
                 'ocr.start',
                 {
                     pageRange: 'all',
+                    supersessionPolicy: 'replace-evb',
                     open: false,
                 },
             ]);

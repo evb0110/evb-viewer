@@ -132,6 +132,36 @@ export function parseOcrPageSelection(
     return mergedRanges.flatMap((pageRange) => range(pageRange.firstPage, pageRange.lastPage + 1));
 }
 
+const CUSTOM_RANGE_PAGE_PATTERN = /^(\d+)$/u;
+const CUSTOM_RANGE_SPAN_PATTERN = /^(\d+)\s*-\s*(\d+)$/u;
+
+/**
+ * Why a custom range does not name pages of this document, or null. Unlike
+ * the popup's lenient reading, nothing is clamped or skipped: every
+ * comma-separated part must be a page or an ascending span within 1..totalPages.
+ */
+export function findOcrCustomRangeProblem(customRange: string, totalPages: number): string | null {
+    const parts = customRange.split(',').map((part) => part.trim());
+    if (parts.every((part) => part === '')) {
+        return 'customRange names no pages';
+    }
+    for (const part of parts) {
+        const match = CUSTOM_RANGE_PAGE_PATTERN.exec(part) ?? CUSTOM_RANGE_SPAN_PATTERN.exec(part);
+        if (!match) {
+            return `customRange part "${part.slice(0, 32)}" is not a page number or a span such as 2-5`;
+        }
+        const firstPage = Number(match[1]);
+        const lastPage = Number(match[2] ?? match[1]);
+        if (lastPage < firstPage) {
+            return `customRange part "${part}" ends before it starts`;
+        }
+        if (firstPage < 1 || lastPage > totalPages) {
+            return `customRange part "${part}" is outside the document's pages 1-${totalPages}`;
+        }
+    }
+    return null;
+}
+
 export function parsePageRange(rangeType: TOcrPageRange, customRange: string, currentPage: number, totalPages: number): number[] {
     const selection = parseOcrPageSelection(rangeType, customRange, currentPage, totalPages);
     if (Array.isArray(selection)) {

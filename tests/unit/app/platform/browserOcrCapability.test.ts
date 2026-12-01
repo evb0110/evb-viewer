@@ -16,6 +16,8 @@ import type {
     IRenderBrowserScanCleanupPreviewInput,
 } from '@app/platform/browser-api/browserScanCleanupJob';
 import {cast} from '@tests/helpers/cast';
+import {isRecord} from '@contracts/runtimeGuards';
+import type {IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 
 const browserPlatformWiringTimeoutMs = 8_000;
 
@@ -170,6 +172,229 @@ describe('browser OCR capability', {timeout: 20_000}, () => {
         },
         browserPlatformWiringTimeoutMs,
     );
+});
+
+describe('OCR request validation parity across desktop, browser and the assistant', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        vi.stubGlobal('Worker', function Worker() {});
+        vi.stubGlobal('caches', {open: () => Promise.resolve({match: () => Promise.resolve(undefined)})});
+    });
+    afterEach(() => {
+        vi.doUnmock('@app/platform/browser-api/browserOcrJob');
+        vi.unstubAllGlobals();
+        vi.resetModules();
+    });
+
+    async function loadEntryPoints() {
+        const recognized: Array<{pages: unknown; options: unknown}> = [];
+        vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({
+            runBrowserOcrJob: vi.fn(async (input: {pages: unknown; options: unknown}) => {
+                recognized.push({pages: input.pages, options: input.options});
+                return {kind: 'nothing-written', targeted: false, errors: [], diagnostics: []};
+            }),
+        }));
+        const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
+        const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
+        const {OCR_PLATFORM_FEATURE} = await import('@contracts/ocrPlatformFeature');
+        const {parseAgentOcrRunOptions} = await import('@contracts/agentOcr');
+        const {validateMcpToolArguments} = await import('@electron/features/agent/mcp/mcpToolDefinitions');
+        // The decoder the desktop registrar runs on every ocr:createSearchablePdf invoke.
+        const decodeIpcArgs = OCR_PLATFORM_FEATURE.ipcCodecs[OCR_PLATFORM_FEATURE.invokeChannels.createSearchablePdf]!.decodeArgs;
+        let requestNumber = 0;
+        return {
+            recognized,
+            desktop(pages: unknown, options?: unknown) {
+                try {
+                    const [sourcePdfPath, decodedPages, requestId, decodedOptions] = decodeIpcArgs(
+                        options === undefined
+                            ? ['/tmp/source.pdf', pages, 'parity-request']
+                            : ['/tmp/source.pdf', pages, 'parity-request', options],
+                    );
+                    return validateCreateSearchablePdfPayload(sourcePdfPath, decodedPages, requestId, decodedOptions);
+                } catch (error) {
+                    return (error as Error).message;
+                }
+            },
+            /** The assistant's MCP call, as the advertised schema checks it; its reason follows the field path. */
+            mcp(input: unknown) {
+                try {
+                    const validated: unknown = validateMcpToolArguments('evb_run_action', {id: 'ocr.start', input});
+                    return isRecord(validated) ? validated.input : validated;
+                } catch (error) {
+                    return (error as Error).message;
+                }
+            },
+            async browser(pages: unknown, options?: unknown) {
+                requestNumber += 1;
+                const started = await browserOcrCapability.createSearchablePdf(
+                    requireDocumentRef(`browser://documents/parity-${requestNumber}/in.pdf`),
+                    cast<TOcrSearchablePdfPages>(pages),
+                    requireRequestId(`parity-${requestNumber}`),
+                    cast<IOcrSearchablePdfOptions>(options),
+                );
+                return started.started ? started : started.error;
+            },
+            agent(options: unknown) {
+                try {
+                    return parseAgentOcrRunOptions(options);
+                } catch (error) {
+                    return (error as Error).message;
+                }
+            },
+        };
+    }
+
+    it.each([
+        {languages: ['hebx'], reason: 'Unsupported OCR language: hebx'},
+        {languages: ['hebx', 'eng'], reason: 'Unsupported OCR language: hebx'},
+        {languages: ['eng', 'fra'], reason: 'OCR recognition accepts at most 1 language per request'},
+        {languages: [' eng '], reason: 'Unsupported OCR language:  eng '},
+        {languages: ['eng', 'eng'], reason: 'OCR recognition accepts at most 1 language per request'},
+        {languages: [], reason: 'Choose an OCR language to recognize'},
+    ])('refuses languages $languages everywhere: $reason', async ({languages, reason}) => {
+        const entry = await loadEntryPoints();
+        const selection = {kind: 'all', pageCount: 2, languages};
+        expect(entry.desktop(selection)).toBe(reason);
+        await expect(entry.browser(selection)).resolves.toBe(reason);
+        expect(entry.agent({languages})).toBe(reason);
+        expect(entry.mcp({languages})).toBe(`evb_run_action arguments did not match its advertised schema: /languages ${reason}`);
+        expect(entry.recognized).toEqual([]);
+    });
+
+    it('accepts exact registry languages everywhere', async () => {
+        const entry = await loadEntryPoints();
+        const selection = {kind: 'all', pageCount: 2, languages: ['eng']};
+        expect(entry.desktop(selection)).toMatchObject({pages: selection});
+        await expect(entry.browser(selection)).resolves.toMatchObject({started: true});
+        expect(entry.agent({languages: ['eng']})).toEqual({languages: ['eng']});
+        expect(entry.mcp({languages: ['eng']})).toEqual({languages: ['eng']});
+    });
+
+    it('rounds a fractional render DPI and reads a bare page list identically on desktop and in the browser', async () => {
+        const entry = await loadEntryPoints();
+        const pages = [{pageNumber: 2, languages: ['eng']}];
+        for (const options of [{renderDpi: 299.6}, 299.6]) {
+            expect(entry.desktop({pages}, options)).toMatchObject({pages, options: {renderDpi: 300}});
+            await expect(entry.browser({pages}, options)).resolves.toMatchObject({started: true});
+        }
+        await vi.waitFor(() => expect(entry.recognized).toHaveLength(2));
+        expect(entry.recognized).toEqual([
+            {pages, options: {renderDpi: 300}},
+            {pages, options: {renderDpi: 300}},
+        ]);
+    });
+
+    it('refuses duplicate explicit pages and orders the rest ascending everywhere, before any job starts', async () => {
+        const entry = await loadEntryPoints();
+        const duplicates = [
+            {pageNumber: 1, languages: ['eng']},
+            {pageNumber: 1, languages: ['eng']},
+        ];
+        expect(entry.desktop(duplicates)).toBe('pages lists page 1 more than once');
+        await expect(entry.browser(duplicates)).resolves.toBe('pages lists page 1 more than once');
+        expect(entry.desktop({kind: 'pages', pages: duplicates})).toBe('pages.pages lists page 1 more than once');
+        await expect(entry.browser({kind: 'pages', pages: duplicates})).resolves.toBe('pages.pages lists page 1 more than once');
+        expect(entry.recognized).toEqual([]);
+
+        const unordered = [
+            {pageNumber: 3, languages: ['eng']},
+            {pageNumber: 1, languages: ['eng']},
+        ];
+        const ordered = [unordered[1], unordered[0]];
+        expect(entry.desktop(unordered)).toMatchObject({pages: ordered});
+        await expect(entry.browser(unordered)).resolves.toMatchObject({started: true});
+        await vi.waitFor(() => expect(entry.recognized).toHaveLength(1));
+        expect(entry.recognized[0]?.pages).toEqual(ordered);
+    });
+
+    it('reads only options the request itself carries, and refuses a non-boolean acknowledgement everywhere', async () => {
+        const entry = await loadEntryPoints();
+        const selection = {kind: 'all', pageCount: 1, languages: ['eng']};
+        const inherited: unknown = Object.create({supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, renderDpi: 600});
+        expect(entry.desktop(selection, inherited)).toMatchObject({options: {}});
+        await expect(entry.browser(selection, inherited)).resolves.toMatchObject({started: true});
+        await vi.waitFor(() => expect(entry.recognized).toHaveLength(1));
+        expect(entry.recognized[0]?.options).toEqual({});
+
+        for (const supersessionPolicy of ['replace-evb', 'replace-all']) {
+            const options = {supersessionPolicy, replaceAllAcknowledged: 'yes'};
+            expect(entry.desktop(selection, options)).toBe('ocrOptions.replaceAllAcknowledged must be a boolean');
+            await expect(entry.browser(selection, options)).resolves.toBe('ocrOptions.replaceAllAcknowledged must be a boolean');
+            expect(entry.agent(options)).toBe('replaceAllAcknowledged must be a boolean');
+            expect(entry.mcp(options)).toBe(
+                'evb_run_action arguments did not match its advertised schema: /replaceAllAcknowledged replaceAllAcknowledged must be a boolean',
+            );
+        }
+        expect(entry.recognized).toHaveLength(1);
+    });
+
+    it('refuses pages that together ask for more languages than one request reads', async () => {
+        const entry = await loadEntryPoints();
+        const pages = [
+            {pageNumber: 1, languages: ['eng']},
+            {pageNumber: 2, languages: ['fra']},
+        ];
+        const reason = 'OCR recognition accepts at most 1 language per request';
+        expect(entry.desktop(pages)).toBe(reason);
+        await expect(entry.browser(pages)).resolves.toBe(reason);
+    });
+
+    it('refuses unsupported page segmentation and unacknowledged replace-all everywhere', async () => {
+        const {UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM} = await import('@contracts/agentOcr');
+        const {OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM} = await import('@contracts/electronApiOcr');
+        const entry = await loadEntryPoints();
+        const selection = {kind: 'all', pageCount: 1, languages: ['eng']};
+        for (const pageSegmentationMode of [0, 2, 12, 14]) {
+            expect(entry.desktop(selection, {pageSegmentationMode})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
+            await expect(entry.browser(selection, {pageSegmentationMode})).resolves.toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
+            expect(entry.agent({pageSegmentationMode})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
+            expect(entry.mcp({pageSegmentationMode})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
+        }
+        for (const options of [{supersessionPolicy: 'replace-all'}, {supersessionPolicy: 'replace-all', replaceAllAcknowledged: false}]) {
+            expect(entry.desktop(selection, options)).toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
+            await expect(entry.browser(selection, options)).resolves.toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
+            expect(entry.agent(options)).toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
+            expect(entry.mcp(options)).toBe(
+                `evb_run_action arguments did not match its advertised schema: / ${OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM}`,
+            );
+        }
+        expect(entry.recognized).toEqual([]);
+    });
+
+    it('merges overlapping page ranges and keeps acknowledged options identically on desktop and in the browser', async () => {
+        const entry = await loadEntryPoints();
+        const selection = {
+            kind: 'ranges',
+            ranges: [
+                {firstPage: 5, lastPage: 6},
+                {firstPage: 1, lastPage: 3},
+                {firstPage: 2, lastPage: 4},
+                {firstPage: 9, lastPage: 9},
+            ],
+            languages: ['eng'],
+        };
+        const options = {pageSegmentationMode: 6, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true};
+        expect(entry.desktop(selection, options)).toMatchObject({
+            pages: {
+                kind: 'ranges',
+                ranges: [
+                    {firstPage: 1, lastPage: 6},
+                    {firstPage: 9, lastPage: 9},
+                ],
+                languages: ['eng'],
+            },
+            options,
+        });
+        await expect(entry.browser(selection, options)).resolves.toMatchObject({started: true});
+        await vi.waitFor(() => expect(entry.recognized).toHaveLength(1));
+        expect(entry.recognized[0]).toEqual({
+            pages: [1, 2, 3, 4, 5, 6, 9].map((pageNumber) => ({pageNumber, languages: ['eng']})),
+            options,
+        });
+        expect(entry.agent({languages: ['eng'], ...options})).toEqual({languages: ['eng'], ...options});
+        expect(entry.mcp({languages: ['eng'], ...options})).toEqual({languages: ['eng'], ...options});
+    });
 });
 
 interface IPendingRender {

@@ -686,7 +686,7 @@ describe('feature IPC codec maps', () => {
 
         expect(() =>
             ocrCodec(OCR_CHANNELS.createSearchablePdf).decodeArgs(['/tmp/a.pdf', Array.from({length: 100_001}), 'request-1']),
-        ).toThrow('OCR searchable PDF pages exceeds maximum item count (100000)');
+        ).toThrow('pages exceeds maximum size (100000)');
     });
     it('decodes resolved assistant send failures with their structured envelope', () => {
         const errorEnvelope = {

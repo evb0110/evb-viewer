@@ -9,7 +9,6 @@ import type {
     IOcrErrorEnvelope,
     IOcrSearchablePdfOptions,
     IOcrDiagnostic,
-    TOcrCompletionOutcome,
     TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {DEFAULT_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
@@ -80,7 +79,6 @@ export const useOcr = () => {
     });
     const error = ref<string | null>(null);
     const lastRunReport = ref<IOcrRunReport | null>(null);
-    const lastRunOutcome = computed<TOcrCompletionOutcome | null>(() => lastRunReport.value?.outcome ?? null);
     const isExporting = ref(false);
 
     const activeRunSettings = ref<IOcrSettings | null>(null);
@@ -334,6 +332,11 @@ export const useOcr = () => {
     function recordRunReport(requestId: TRequestId, response: TOcrCompleteResult) {
         const errors = uniq(response.errors);
         const diagnostics = response.diagnostics ?? [];
+        // What the backend dropped past its own bound, plus what this report leaves out.
+        const omittedCount =
+            (response.omittedCount ?? 0) +
+            Math.max(0, errors.length - MAX_OCR_RUN_REPORT_ITEMS) +
+            Math.max(0, diagnostics.length - MAX_OCR_RUN_REPORT_ITEMS);
         lastRunReport.value = {
             requestId,
             success: response.success,
@@ -343,8 +346,7 @@ export const useOcr = () => {
             totalPages: progress.value.totalPages,
             errors: errors.slice(0, MAX_OCR_RUN_REPORT_ITEMS),
             diagnostics: diagnostics.slice(0, MAX_OCR_RUN_REPORT_ITEMS),
-            omittedCount:
-                Math.max(0, errors.length - MAX_OCR_RUN_REPORT_ITEMS) + Math.max(0, diagnostics.length - MAX_OCR_RUN_REPORT_ITEMS),
+            omittedCount,
         };
     }
 
@@ -623,6 +625,11 @@ export const useOcr = () => {
         };
     }
 
+    /** The finished run's report belongs to its document; another document starts without one. */
+    function clearLastRunReport() {
+        lastRunReport.value = null;
+    }
+
     function clearRunSettingsHistory() {
         activeRunSettings.value = null;
         lastCompletedRunSettings.value = null;
@@ -712,7 +719,6 @@ export const useOcr = () => {
         results,
         error,
         lastRunReport,
-        lastRunOutcome,
         isExporting,
         hasResults,
         progressPercent,
@@ -720,6 +726,7 @@ export const useOcr = () => {
         runOcr,
         cancelOcr,
         clearResults,
+        clearLastRunReport,
         clearRunSettingsHistory,
         toggleLanguage,
         exportDocx,

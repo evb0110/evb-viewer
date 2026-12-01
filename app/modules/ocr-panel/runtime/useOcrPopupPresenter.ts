@@ -9,14 +9,16 @@ import {useClipboard, useTimeoutFn} from '@vueuse/core';
 import type {MaybeRefOrGetter} from 'vue';
 import {useOcr} from '@app/composables/useOcr';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
-import type {IAgentOcrRunOptions} from '@contracts/agentOcr';
+import {parseAgentOcrRunOptions, type IAgentOcrRunOptions} from '@contracts/agentOcr';
 import type {IAgentOcrRunAdmission} from '@app/types/ocrPopupAgentExpose';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {getErrorMessage} from '@app/utils/error';
 import {getSettingsCapability} from '@app/utils/getSettingsCapability';
-import type {IOcrSearchablePdfResult, IOcrSettings} from '@app/utils/ocr/ocrTypes';
+import type {IOcrRunReport, IOcrSearchablePdfResult, IOcrSettings} from '@app/utils/ocr/ocrTypes';
 import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
 import {
     applyAgentOcrOptionsToSettings,
+    findAgentOcrRunProblem,
     cloneOcrSettingsSnapshot,
     resolveOcrPageSegmentationModeFromSelectValue,
     resolveOcrPageSegmentationSelectValue,
@@ -280,6 +282,23 @@ function formatLanguagesForDiagnostics(languages: readonly string[]) {
     return languages.length > 0 ? languages.join(',') : '-';
 }
 
+/** The finished run's report for the assistant: its outcome, counts and bounded errors and diagnostics. */
+function cloneRunReport(report: IOcrRunReport | null) {
+    return report
+        ? {
+              requestId: report.requestId,
+              success: report.success,
+              outcome: report.outcome,
+              errorCode: report.errorCode,
+              processedCount: report.processedCount,
+              totalPages: report.totalPages,
+              errors: [...report.errors],
+              diagnostics: report.diagnostics.map((diagnostic) => ({...diagnostic})),
+              omittedCount: report.omittedCount,
+          }
+        : null;
+}
+
 function formatDebugLogEntry(entry: IDebugLogEntry) {
     return `[${entry.timestamp}] [${entry.source}] ${entry.message}`;
 }
@@ -299,7 +318,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         progress,
         results,
         error,
-        lastRunOutcome,
+        lastRunReport,
         hasResults,
         progressPercent,
         availableLanguages,
@@ -308,6 +327,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         runOcr,
         cancelOcr,
         clearResults,
+        clearLastRunReport,
         clearRunSettingsHistory,
     } = useOcr();
 
@@ -545,7 +565,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             return;
         }
 
-        settings.value = applyAgentOcrOptionsToSettings(settings.value, options, availableLanguageCodes.value);
+        settings.value = applyAgentOcrOptionsToSettings(settings.value, options);
     }
 
     function createAgentOcrSnapshot() {
@@ -574,7 +594,9 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             supersessionPolicy: settings.value.supersessionPolicy,
             hasWorkingCopy: Boolean(workingCopyPath.value),
             error: error.value,
-            outcome: lastRunOutcome.value,
+            modelDownload: progress.value.modelDownload ? {...progress.value.modelDownload} : null,
+            outcome: lastRunReport.value?.outcome ?? null,
+            lastRun: cloneRunReport(lastRunReport.value),
             hasResults: hasResults.value,
         };
     }
@@ -662,7 +684,14 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         };
     }
 
-    async function runOcrForAgent(options: IAgentOcrRunOptions = {}, admission?: IAgentOcrRunAdmission) {
+    async function runOcrForAgent(requestedOptions: IAgentOcrRunOptions = {}, admission?: IAgentOcrRunAdmission) {
+        // Refused options leave the draft settings as they were.
+        let options: IAgentOcrRunOptions;
+        try {
+            options = parseAgentOcrRunOptions(requestedOptions);
+        } catch (parseError) {
+            return refuseAgentRun(getErrorMessage(parseError));
+        }
         if (progress.value.isRunning) {
             return refuseAgentRun(t('errors.ocr.alreadyRunning'));
         }
@@ -674,6 +703,13 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         admission?.assertCurrentDocument();
         if (toValue(context.busy)) {
             return refuseAgentRun(t('errors.ocr.disabled'));
+        }
+        if (options.languages?.some((code) => !availableLanguageCodes.value.has(code))) {
+            return refuseAgentRun(t('errors.ocr.noLanguages'));
+        }
+        const runProblem = findAgentOcrRunProblem(settings.value, options, totalPages.value);
+        if (runProblem !== null) {
+            return refuseAgentRun(runProblem);
         }
         applyAgentOcrOptions(options);
 
@@ -732,7 +768,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         }
 
         const agentSnapshot = createAgentOcrSnapshot();
-        if (lastRunOutcome.value === 'no-pages-to-process') {
+        if (lastRunReport.value?.outcome === 'no-pages-to-process') {
             return {
                 ok: true,
                 warning: t('ocr.noPagesToProcess'),
@@ -877,6 +913,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         };
     }
 
+    // Applying a run keeps the working copy path, so a new path is another document:
+    // the previous document's run report is not this one's.
     watch(workingCopyPath, (nextPath, previousPath) => {
         if (nextPath === previousPath) {
             return;
@@ -885,6 +923,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             void cancelOcr();
         }
         resetCompletedOcrState();
+        clearLastRunReport();
     });
 
     watch(error, (nextError) => {

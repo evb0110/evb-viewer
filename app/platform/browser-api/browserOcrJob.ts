@@ -33,6 +33,7 @@ import type {
 } from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_BYTES, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {assertOcrPageSelectionWithinDocument} from '@contracts/ocrRequestValidation';
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {resolveOcrExtractionDpi} from '@ocr-core/ocrRenderDpi';
@@ -71,12 +72,15 @@ export type TBrowserOcrJobOutcome =
           sourceRevisionToken: TDocumentRevisionToken;
           errors: string[];
           diagnostics: IOcrDiagnostic[];
+          /** Errors and diagnostics dropped past the job's collector bound. */
+          omittedCount: number;
       }
     | {
           kind: 'nothing-written';
           targeted: boolean;
           errors: string[];
           diagnostics: IOcrDiagnostic[];
+          omittedCount: number;
       };
 
 /** A failure the workspace explains in the user's language, by its code. */
@@ -344,21 +348,23 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         });
     };
 
-    const modelCodes = withOcrModelSublanguages(input.pages.flatMap((page) => page.languages) as TOcrModelCode[]);
-    try {
-        await ensureModelsBounded(modelCodes, signal);
-    } catch (error) {
-        throwIfAborted(signal);
-        throw new BrowserOcrJobError(
-            isBrowserOcrStorageFullError(error) ? 'OCR_STORAGE_QUOTA_EXCEEDED' : 'OCR_MODEL_DOWNLOAD_FAILED',
-            getErrorMessage(error),
-        );
-    }
-
     const pdf = await loadBrowserPdfjsDocument(input.sourceRef);
     let stagedLease: string | null = null;
     let outcome: TBrowserOcrJobOutcome;
     try {
+        // A page past the document's end is refused before any model downloads for it.
+        assertOcrPageSelectionWithinDocument([...input.pages], pdf.numPages);
+        const modelCodes = withOcrModelSublanguages(input.pages.flatMap((page) => page.languages) as TOcrModelCode[]);
+        try {
+            await ensureModelsBounded(modelCodes, signal);
+        } catch (error) {
+            throwIfAborted(signal);
+            throw new BrowserOcrJobError(
+                isBrowserOcrStorageFullError(error) ? 'OCR_STORAGE_QUOTA_EXCEEDED' : 'OCR_MODEL_DOWNLOAD_FAILED',
+                getErrorMessage(error),
+            );
+        }
+
         stage('pdf-prep');
         const visibility = await readVisibility(
             source,
@@ -592,6 +598,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     targeted,
                     errors: errors.items,
                     diagnostics: diagnostics.items,
+                    omittedCount: errors.omitted + diagnostics.omitted,
                 };
             } else {
                 stage('merging');
@@ -645,6 +652,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     sourceRevisionToken: revision.token,
                     errors: errors.items,
                     diagnostics: diagnostics.items,
+                    omittedCount: errors.omitted + diagnostics.omitted,
                 };
             }
         } finally {
