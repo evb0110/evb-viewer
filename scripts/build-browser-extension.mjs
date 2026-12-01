@@ -41,6 +41,9 @@ const EXCLUDED_WORKSPACE_ENTRIES = new Set([
     'robots.txt',
     'sitemap.xml',
     'workspace',
+    // The desktop's OCR engine pair; the browser loads its revisioned copy.
+    'wasm/evb-tesseract.mjs',
+    'wasm/evb-tesseract.wasm',
 ]);
 /** @type {Record<string, string>} */
 const CHROME_LOCALE_BY_APP_LOCALE = {
@@ -257,7 +260,7 @@ async function main() {
     cpSync(nuxtPublicRoot, unpackedRoot, {
         recursive: true,
         filter: (source) => {
-            const relative = path.relative(nuxtPublicRoot, source);
+            const relative = path.relative(nuxtPublicRoot, source).split(path.sep).join('/');
             return relative === '' || (isPackagedName(path.basename(source)) && !EXCLUDED_WORKSPACE_ENTRIES.has(relative));
         },
     });

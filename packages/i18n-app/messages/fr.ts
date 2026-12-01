@@ -1093,8 +1093,6 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Page {page} : le nettoyage du scan n’est pas disponible ; l’image originale a été utilisée.',
             preprocessingFailed: 'Page {page} : le nettoyage du scan a échoué ; l’image originale a été utilisée.',
-            engineOptionUnsupported:
-                'Page {page} : le moteur OCR ne prend pas en charge le mode de reconnaissance choisi ; la page a été reconnue sans lui.',
             earlyPrintUnavailable:
                 'La page {page} ressemble à un imprimé ancien, mais les modèles d’imprimés anciens n’étaient pas disponibles : le s long (ſ), le æ et les ligatures peuvent être mal lus.',
             preprocessingGeometryChanged:

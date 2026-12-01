@@ -7,12 +7,7 @@ import {canReadEarlyPrint, hasLongSSignature, planEarlyPrintWordEdits, readEarly
 import {hocrWordText, readHocrLines} from '@ocr-core/hocrReading';
 import {resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {
-    buildTesseractArgs,
-    findUnsupportedTesseractOptions,
-    shouldNormalizeGreekMicroSign,
-    type ITesseractOutputs,
-} from '@ocr-core/tesseractRecipe';
+import {buildTesseractArgs, shouldNormalizeGreekMicroSign, type ITesseractOutputs} from '@ocr-core/tesseractRecipe';
 import {parseTsvOcrData, readTesseractWords, TESSERACT_MAX_HOCR_BYTES, TESSERACT_MAX_TSV_BYTES} from '@ocr-core/tesseractTsv';
 import type {IOcrWordEdit} from '@ocr-core/types';
 
@@ -332,15 +327,6 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         message: `The page looks like early print, but the early-print models could not run: ${errorMessage(error)}`,
                     });
                 }
-            }
-            const unsupported = findUnsupportedTesseractOptions(pass!.stderr);
-            if (unsupported.length > 0) {
-                pageDiagnostics.push({
-                    code: 'OCR_ENGINE_OPTION_UNSUPPORTED',
-                    severity: 'warning',
-                    pageNumber,
-                    message: `Tesseract rejected ${unsupported.join(', ')}; the page was recognized without them`,
-                });
             }
             // The TSV parser applies its bounds and keeps each word's ink rectangle.
             const parsed = parseTsvOcrData(tsv, {normalizeGreekMicroSign: shouldNormalizeGreekMicroSign(request.languages)}, wordEdits);

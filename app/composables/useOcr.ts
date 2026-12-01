@@ -337,8 +337,6 @@ export const useOcr = () => {
                 return t('ocr.diagnostic.sourceDpiLimited', params);
             case 'OCR_EXISTING_TEXT_SKIPPED':
                 return t('ocr.diagnostic.existingTextSkipped', params);
-            case 'OCR_ENGINE_OPTION_UNSUPPORTED':
-                return t('ocr.diagnostic.engineOptionUnsupported', params);
             case 'OCR_EARLY_PRINT_UNAVAILABLE':
                 return t('ocr.diagnostic.earlyPrintUnavailable', params);
             case 'OCR_NO_TEXT_RECOGNIZED':

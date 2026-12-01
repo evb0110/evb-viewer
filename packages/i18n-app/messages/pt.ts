@@ -1094,8 +1094,6 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Página {page}: a limpeza da digitalização não está disponível; foi utilizada a imagem original.',
             preprocessingFailed: 'Página {page}: a limpeza da digitalização falhou; foi utilizada a imagem original.',
-            engineOptionUnsupported:
-                'Página {page}: o motor de OCR não suporta o modo de reconhecimento selecionado, pelo que foi reconhecida sem ele.',
             earlyPrintUnavailable:
                 'A página {page} parece um impresso antigo, mas os modelos de impressos antigos não estavam disponíveis, por isso o s longo (ſ), o æ e as ligaduras podem ser mal lidos.',
             preprocessingGeometryChanged:

@@ -11,7 +11,19 @@ const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
  * scripts/lib/lower-wasm-bulk-memory.mjs).
  * @typedef {{builtFileName: string, crateName: string, id: string, label: string, lowerBulkMemory?: boolean, manifestPath: string, packageName: string, publicRelativePath: string, requiredExports: string[], rustTarget: string, rustflags: string[]}} IWasmArtifact
  */
-/** @typedef {{bytes: number, label: string, publicRelativePath: string, sha256: string, url: string}} IPrebuiltWasmFile */
+/**
+ * A prebuilt file and its pin. `revisionedPublicRelativePath` is an immutable
+ * copy, named by the engine revision, that the browser loads instead.
+ * @typedef {{bytes: number, label: string, publicRelativePath: string, revisionedPublicRelativePath?: string, sha256: string, url: string}} IPrebuiltWasmFile
+ */
+
+/**
+ * The browser OCR engine build (BROWSER_OCR_ENGINE_REVISION in
+ * packages/contracts/browserOcrEngine.ts). Each revision's browser files have
+ * their own names, so a tab opened before a deploy keeps loading the pair it
+ * started with instead of a new module beside an old binary, or the reverse.
+ */
+export const TESSERACT_ENGINE_REVISION = '5.5.3-r3';
 
 /** @type {IRequiredWebWasmAsset[]} */
 export const REQUIRED_WEB_WASM_ASSETS = [
@@ -96,6 +108,10 @@ export const REQUIRED_WEB_WASM_ASSETS = [
     // Emscripten minifies the engine's export names; its pinned digest is the identity.
     {
         relativePath: 'wasm/evb-tesseract.wasm',
+        requiredExports: [],
+    },
+    {
+        relativePath: `wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
         requiredExports: [],
     },
     {
@@ -216,18 +232,20 @@ const PREBUILT_WASM_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/d
  */
 export const PREBUILT_WASM_FILES = [
     {
-        bytes: 2536662,
+        bytes: 2537313,
         label: 'Tesseract OCR engine WASM',
         publicRelativePath: 'public/wasm/evb-tesseract.wasm',
-        sha256: 'affb1417875bbea1df8980fc55b3a5f95f4bb6d0638410cf1f40314e5f6bcbd1',
-        url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-5.5.3-r2.wasm`,
+        revisionedPublicRelativePath: `public/wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
+        sha256: 'a4661ea18cf70b110a915b8e002937a83cea1e33051d192c7c35e5e6de9dc6b9',
+        url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
     },
     {
-        bytes: 70908,
+        bytes: 71172,
         label: 'Tesseract OCR engine module',
         publicRelativePath: 'public/wasm/evb-tesseract.mjs',
-        sha256: 'f82b9c7173d9ccc34db0d45ebf49db690dcb905b6be5caee295ff8e24b84a848',
-        url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-5.5.3-r1.mjs`,
+        revisionedPublicRelativePath: `public/wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.mjs`,
+        sha256: 'f2212ad432f1e733bb776e87717f0876b4e1e7ea8500d5f0996510d65b28be75',
+        url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-${TESSERACT_ENGINE_REVISION}.mjs`,
     },
     // scripts/build-qpdf-wasm.sh, the unified qpdf engine for desktop and browser.
     {
@@ -261,10 +279,15 @@ export const PREBUILT_WASM_FILES = [
     },
 ];
 
+/** @param {IPrebuiltWasmFile} file @returns {string[]} Every public/ path that holds the file's pinned bytes. */
+export function getPrebuiltWasmPublicPaths(file) {
+    return file.revisionedPublicRelativePath ? [file.publicRelativePath, file.revisionedPublicRelativePath] : [file.publicRelativePath];
+}
+
 /** Every browser WASM file under public/, built or fetched. */
 export const BROWSER_WASM_PUBLIC_PATHS = [
     ...WASM_ARTIFACTS.map((artifact) => artifact.publicRelativePath),
-    ...PREBUILT_WASM_FILES.map((file) => file.publicRelativePath),
+    ...PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths),
 ];
 
 /** @param {string} crateName @returns {IWasmArtifact[]} */

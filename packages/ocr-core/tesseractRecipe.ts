@@ -83,9 +83,3 @@ export function buildTesseractArgs(pass: ITesseractPass) {
         ...(pass.outputs.hocr ? ['-c', 'tessedit_create_hocr=1', '-c', 'hocr_char_boxes=1', '-c', 'lstm_choice_mode=2'] : []),
     ];
 }
-
-// Tesseract exits 0 when it rejects a -c parameter, so a profile whose option
-// the engine does not know would otherwise run silently without it.
-export function findUnsupportedTesseractOptions(stderrText: string) {
-    return [...stderrText.matchAll(/^Could not set option: (.+)$/gmu)].map((match) => match[1]!.trim());
-}
