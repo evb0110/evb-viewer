@@ -246,25 +246,6 @@ async function recognizeOcrJobPages(stage: {
     const popplerEnv = buildPopplerEnv(paths);
     const cleanupMode = options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(options.preprocessingMode);
     const earlyPrintModels = new Map<TOcrModelCode, Promise<void>>();
-    const prepareEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
-        const uniqueCodes = [...new Set(codes)];
-        const pending: Promise<void>[] = [];
-        for (const code of uniqueCodes) {
-            let loading = earlyPrintModels.get(code);
-            if (!loading) {
-                const tracked = job.prepareEarlyPrintModels([code], jobSignal);
-                tracked.catch(() => {
-                    if (earlyPrintModels.get(code) === tracked) {
-                        earlyPrintModels.delete(code);
-                    }
-                });
-                earlyPrintModels.set(code, tracked);
-                loading = tracked;
-            }
-            pending.push(loading);
-        }
-        await Promise.all(pending);
-    };
     const earlyPrintDictionaries = new Map<string, Promise<ReadonlySet<string>>>();
     const preparedLanguages = new Set<string>();
     let processedPageCount = 0;
@@ -573,7 +554,8 @@ async function recognizeOcrJobPages(stage: {
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
                     runEngine: runPageEngine,
-                    prepareEarlyPrintModels,
+                    prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
+                    earlyPrintModels,
                     earlyPrintDictionaries,
                     readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
                     restorePage: async (pageNumber) =>

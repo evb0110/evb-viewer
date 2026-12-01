@@ -77,6 +77,12 @@ export interface IRecognizeOcrPagesInput<TImage> {
     runEngine: (request: IOcrEngineRequest<TImage>, signal: AbortSignal) => Promise<IOcrEngineResult>;
     /** Installs the needed early-print models (`ita_old` first; `fra` and `lat_dictionary` only when confirmed). */
     prepareEarlyPrintModels: (codes: readonly TOcrModelCode[], signal?: AbortSignal) => Promise<void>;
+    /**
+     * Optional job-scoped cache of in-flight and completed early-print model
+     * installs, keyed by model code. Desktop shares one cache across its
+     * checkpoint batches and clears it when the job settles.
+     */
+    earlyPrintModels?: Map<TOcrModelCode, Promise<void>>;
     readModel: (code: TOcrModelCode) => Promise<Uint8Array>;
     /**
      * Optional job-scoped cache of decoded early-print dictionaries, keyed by
@@ -189,7 +195,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     let processedCount = 0;
     /** Pages this run accepted, recognized now or restored, in the order they settled. */
     const acceptedPages: number[] = [];
-    const preparedEarlyPrintModels = new Map<TOcrModelCode, Promise<void>>();
+    const preparedEarlyPrintModels = input.earlyPrintModels ?? new Map<TOcrModelCode, Promise<void>>();
     const dictionaries = input.earlyPrintDictionaries ?? new Map<string, Promise<ReadonlySet<string>>>();
 
     const ensureEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
