@@ -1670,13 +1670,16 @@ describe('processMcpRequest', () => {
         );
     });
 
-    it('rejects empty page lists, multi-language OCR requests, and nested bookmark placement fields', async () => {
+    it('rejects empty page lists, invalid or over-cap OCR language requests, and nested bookmark placement fields', async () => {
         const options = createOptions();
         for (const [id, input] of [
             ['document.search', {query: 'Heading', pages: []}],
             ['document.read_pages', {pages: []}],
             ['ocr.start', {languages: []}],
-            ['ocr.start', {languages: ['eng', 'rus']}],
+            ['ocr.start', {languages: ['hebx']}],
+            ['ocr.start', {languages: ['hebx', 'eng']}],
+            ['ocr.start', {languages: ['eng', 'eng']}],
+            ['ocr.start', {languages: ['eng', 'rus', 'ell', 'heb', 'deu']}],
             ['bookmarks.add', {bookmark: {title: 'Ch 1', index: 0}}],
             ['bookmarks.add', {bookmark: {title: 'Ch 1', parentPath: [0]}}],
         ] as const) {
@@ -1686,6 +1689,9 @@ describe('processMcpRequest', () => {
                 structuredContent: {message: expect.stringContaining('did not match its advertised schema')},
             });
         }
+
+        const multilingualResponse = await runAction(options, 'ocr.start', {languages: ['heb', 'eng', 'ell', 'rus']});
+        expect(multilingualResponse?.result).not.toHaveProperty('isError', true);
     });
 });
 

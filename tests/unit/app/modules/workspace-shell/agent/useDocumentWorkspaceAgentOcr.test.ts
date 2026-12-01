@@ -140,7 +140,7 @@ describe('createDocumentWorkspaceAgent', () => {
         await expect(
             agent.runAgentAction('ocr.start', {
                 pageRange: 'all',
-                languages: ['rus'],
+                languages: ['rus', 'eng', 'ell', 'heb'],
                 qualityProfile: 'poor-scan',
                 preprocessingMode: 'clean',
                 pageSegmentationMode: 11,
@@ -156,7 +156,7 @@ describe('createDocumentWorkspaceAgent', () => {
         expect(handleDropdownOpen).toHaveBeenCalledWith('ocr', true);
         expect(runOcrForAgent.mock.lastCall?.[0]).toEqual({
             pageRange: 'all',
-            languages: ['rus'],
+            languages: ['rus', 'eng', 'ell', 'heb'],
             qualityProfile: 'poor-scan',
             preprocessingMode: 'clean',
             pageSegmentationMode: 11,
@@ -211,9 +211,14 @@ describe('createDocumentWorkspaceAgent', () => {
     });
 
     it.each([
+        {input: {languages: []}, reason: 'Choose an OCR language to recognize'},
         {input: {languages: ['hebx']}, reason: 'Unsupported OCR language: hebx'},
         {input: {languages: ['hebx', 'eng']}, reason: 'Unsupported OCR language: hebx'},
-        {input: {languages: ['eng', 'rus']}, reason: 'OCR recognition accepts at most 1 language per request'},
+        {input: {languages: ['eng', 'eng']}, reason: 'Duplicate OCR language: eng'},
+        {
+            input: {languages: ['eng', 'rus', 'ell', 'heb', 'deu']},
+            reason: 'OCR recognition accepts at most 4 languages per request',
+        },
         {input: {pageSegmentationMode: 42}, reason: 'pageSegmentationMode must be one of the output-capable Tesseract modes'},
         {input: {supersessionPolicy: 'replace-all'}, reason: 'replace-all OCR requires replaceAllAcknowledged=true'},
     ])('refuses an OCR request desktop and browser OCR would refuse: $reason', async ({input, reason}) => {

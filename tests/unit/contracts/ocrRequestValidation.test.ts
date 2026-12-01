@@ -54,4 +54,31 @@ describe('OCR request validation', () => {
             'pages: page 2 is outside the document, which has 1 page',
         );
     });
+
+    it('accepts 1 to 4 distinct languages in order and rejects 0, >4, duplicate, or invalid codes', () => {
+        expect(normalizeOcrPageSelection({kind: 'all', pageCount: 2, languages: ['heb', 'eng', 'ell', 'rus']})).toEqual({
+            kind: 'all',
+            pageCount: 2,
+            languages: ['heb', 'eng', 'ell', 'rus'],
+        });
+        expect(normalizeOcrPageSelection([page(1, ['eng', 'rus']), page(2, ['ell', 'heb'])])).toEqual([
+            page(1, ['eng', 'rus']),
+            page(2, ['ell', 'heb']),
+        ]);
+
+        expect(() => normalizeOcrPageSelection({kind: 'all', pageCount: 2, languages: []})).toThrow('Choose an OCR language to recognize');
+        expect(() => normalizeOcrPageSelection({kind: 'all', pageCount: 2, languages: ['eng', 'eng']})).toThrow(
+            'Duplicate OCR language: eng',
+        );
+        expect(() => normalizeOcrPageSelection({kind: 'all', pageCount: 2, languages: ['hebx']})).toThrow('Unsupported OCR language: hebx');
+        expect(() => normalizeOcrPageSelection({kind: 'all', pageCount: 2, languages: ['hebx', 'eng']})).toThrow(
+            'Unsupported OCR language: hebx',
+        );
+        expect(() => normalizeOcrPageSelection({kind: 'all', pageCount: 2, languages: ['eng', 'rus', 'ell', 'heb', 'deu']})).toThrow(
+            'OCR recognition accepts at most 4 languages per request',
+        );
+        expect(() => normalizeOcrPageSelection([page(1, ['eng', 'rus']), page(2, ['ell', 'heb']), page(3, ['deu'])])).toThrow(
+            'OCR recognition accepts at most 4 languages per request',
+        );
+    });
 });

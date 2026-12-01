@@ -6,7 +6,8 @@ import {delay} from 'es-toolkit/promise';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {GlobalFonts, createCanvas} from '@napi-rs/canvas';
+import {inflateRawSync} from 'node:zlib';
+import {GlobalFonts, createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts} from 'pdf-lib';
 import type {ElementHandle, Page} from 'puppeteer-core';
 import {describe, expect, it, onTestFinished, vi} from 'vitest';
@@ -54,6 +55,7 @@ import {
 import {activatePaneByTab, splitActiveTabFromTabMenu} from '@tests/e2e/electron/helpers/workspaceTabs';
 
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf'), 'EvbOcrJourneySans');
+GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSerif-Regular.ttf'), 'EvbOcrJourneySerif');
 
 const SCANNED_TEXT = 'Harbor lantern signal';
 const SEARCHED_WORD = 'lantern';
@@ -96,19 +98,20 @@ const sessionFixture = createElectronE2ESessionFixture({
     restartBeforeEach: false,
 });
 
-/** Clicks, with real pointer input, the visible enabled button whose label or text is `name`. */
-async function clickVisibleButton(page: Page, scope: string, name: string, timeoutMs = 30_000) {
+/** Clicks, with real pointer input, the visible enabled button whose label or text matches `name`. */
+async function clickVisibleButton(page: Page, scope: string, name: string | readonly string[], timeoutMs = 30_000) {
+    const expectedNames = Array.isArray(name) ? [...name] : [name];
     const handle = await page.waitForFunction(
-        (selector: string, label: string) =>
+        (selector: string, labels: string[]) =>
             Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} button`)).find(
                 (button) =>
-                    (button.getAttribute('aria-label') ?? button.textContent ?? '').trim() === label &&
+                    labels.includes((button.getAttribute('aria-label') ?? button.textContent ?? '').trim()) &&
                     !button.disabled &&
                     button.checkVisibility(),
             ),
         {timeout: timeoutMs},
         scope,
-        name,
+        expectedNames,
     );
     await clickAsUser(page, handle.asElement() as ElementHandle<HTMLButtonElement>);
 }
@@ -293,28 +296,259 @@ async function createEarlyPrintFixturePdf(filename: string) {
     return filePath;
 }
 
-/** Picks a recognition language by clicking its chip in the OCR dialog. */
+/** Toggles one language chip in the OCR dialog and waits until its checkbox reflects `expectedChecked`. */
+async function toggleOcrLanguageChip(page: Page, code: string, expectedChecked: boolean) {
+    const toggle = await page.waitForFunction(
+        (languageCode: string) => {
+            const checkbox = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
+                .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === languageCode && item.checkVisibility())
+                ?.querySelector<HTMLButtonElement>('[role="checkbox"]');
+            return checkbox && !checkbox.disabled ? checkbox : null;
+        },
+        {timeout: 30_000},
+        code,
+    );
+    await clickAsUser(page, toggle.asElement() as ElementHandle<HTMLButtonElement>);
+    await waitForFunctionInPage(
+        page,
+        (languageCode: string, checked: string) =>
+            Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
+                (item) =>
+                    item.querySelector('.chip-code')?.textContent?.trim() === languageCode &&
+                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === checked,
+            ),
+        {timeout: 10_000},
+        code,
+        expectedChecked ? 'true' : 'false',
+    );
+}
+
+/** Picks a single recognition language in the OCR dialog, deselecting any other checked languages. */
 async function chooseOcrLanguage(page: Page, code: string) {
-    const chip = await page.waitForFunction(
+    await page.waitForFunction(
         (languageCode: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).find(
+            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).some(
                 (item) => item.querySelector('.chip-code')?.textContent?.trim() === languageCode && item.checkVisibility(),
             ),
         {timeout: 30_000},
         code,
     );
-    await clickAsUser(page, chip.asElement() as ElementHandle<HTMLElement>);
-    await waitForFunctionInPage(
-        page,
+    const {alreadyChecked, othersChecked} = await page.$$eval(
+        '[role="dialog"] [data-slot="item"]',
+        (items, targetCode) => {
+            let targetChecked = false;
+            const otherCodes: string[] = [];
+            for (const item of items) {
+                const itemCode = item.querySelector('.chip-code')?.textContent?.trim() ?? '';
+                if (!itemCode) {
+                    continue;
+                }
+                const checked = item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true';
+                if (itemCode === targetCode) {
+                    targetChecked = checked;
+                } else if (checked) {
+                    otherCodes.push(itemCode);
+                }
+            }
+            return {alreadyChecked: targetChecked, othersChecked: otherCodes};
+        },
+        code,
+    );
+    if (!alreadyChecked) {
+        // Free capacity below the 4-language cap while keeping one non-target selected
+        // until the target is checked, then uncheck the last non-target.
+        const othersToUncheckBefore = othersChecked.length > 1 ? othersChecked.slice(0, -1) : [];
+        const remainingOther = othersChecked.at(-1);
+        for (const otherCode of othersToUncheckBefore) {
+            await toggleOcrLanguageChip(page, otherCode, false);
+        }
+        await toggleOcrLanguageChip(page, code, true);
+        if (remainingOther) {
+            await toggleOcrLanguageChip(page, remainingOther, false);
+        }
+        return;
+    }
+    for (const otherCode of othersChecked) {
+        await toggleOcrLanguageChip(page, otherCode, false);
+    }
+}
+
+/** Promotes a secondary selected language chip to Primary via its one-click promote button. */
+async function promoteOcrLanguageChip(page: Page, code: string) {
+    const promoteButton = await page.waitForFunction(
         (languageCode: string) =>
-            Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
-                (item) =>
-                    item.querySelector('.chip-code')?.textContent?.trim() === languageCode &&
-                    item.querySelector('[role="radio"]')?.getAttribute('aria-checked') === 'true',
-            ),
+            document
+                .querySelector<HTMLElement>(`[role="dialog"] [data-language-code="${languageCode}"]`)
+                ?.querySelector<HTMLButtonElement>('.chip-promote-button'),
         {timeout: 10_000},
         code,
     );
+    await clickAsUser(page, promoteButton.asElement() as ElementHandle<HTMLButtonElement>);
+    await waitForFunctionInPage(
+        page,
+        (languageCode: string) =>
+            document.querySelector(`[role="dialog"] [data-language-code="${languageCode}"]`)?.getAttribute('data-primary') === 'true',
+        {timeout: 10_000},
+        code,
+    );
+}
+
+/** Asserts that `document.activeElement` is the checkbox toggle button of the given language chip. */
+async function expectFocusedOcrLanguageChip(page: Page, code: string) {
+    await expect
+        .poll(
+            () =>
+                page.evaluate((languageCode: string) => {
+                    const expected = document.querySelector<HTMLButtonElement>(
+                        `[role="dialog"] [data-language-code="${languageCode}"] .language-chip-toggle`,
+                    );
+                    return expected !== null && document.activeElement === expected;
+                }, code),
+            {timeout: 5_000},
+        )
+        .toBe(true);
+}
+
+/** Asserts that no language chip overflows horizontally and every visible promote button fits within its chip and dialog. */
+async function expectOcrLanguageChipsWithinBounds(page: Page) {
+    const layoutReport = await page.$eval('[role="dialog"]', (dialog) => {
+        const dialogRect = dialog.getBoundingClientRect();
+        const chips = Array.from(dialog.querySelectorAll<HTMLElement>('.language-chip')).filter((chip) => chip.checkVisibility());
+        const overflowingChips = chips
+            .filter((chip) => chip.scrollWidth > chip.clientWidth)
+            .map((chip) => ({
+                code: chip.getAttribute('data-language-code'),
+                scrollWidth: chip.scrollWidth,
+                clientWidth: chip.clientWidth,
+            }));
+        const promoteButtons = chips.flatMap((chip) => {
+            const button = chip.querySelector<HTMLButtonElement>('.chip-promote-button');
+            if (!button || !button.checkVisibility()) {
+                return [];
+            }
+            const chipRect = chip.getBoundingClientRect();
+            const buttonRect = button.getBoundingClientRect();
+            const fitsChip =
+                buttonRect.width > 0 &&
+                buttonRect.height > 0 &&
+                buttonRect.left >= chipRect.left - 0.5 &&
+                buttonRect.right <= chipRect.right + 0.5 &&
+                buttonRect.top >= chipRect.top - 0.5 &&
+                buttonRect.bottom <= chipRect.bottom + 0.5;
+            const fitsDialog =
+                buttonRect.left >= dialogRect.left - 0.5 &&
+                buttonRect.right <= dialogRect.right + 0.5 &&
+                buttonRect.top >= dialogRect.top - 0.5 &&
+                buttonRect.bottom <= dialogRect.bottom + 0.5;
+            return [
+                {
+                    code: chip.getAttribute('data-language-code'),
+                    fitsChip,
+                    fitsDialog,
+                },
+            ];
+        });
+        return {
+            chipCount: chips.length,
+            overflowingChips,
+            promoteButtons,
+        };
+    });
+    expect(layoutReport.chipCount).toBeGreaterThan(0);
+    expect(layoutReport.overflowingChips).toEqual([]);
+    expect(layoutReport.promoteButtons.length).toBeGreaterThan(0);
+    for (const button of layoutReport.promoteButtons) {
+        expect(button).toEqual({
+            code: button.code,
+            fitsChip: true,
+            fitsDialog: true,
+        });
+    }
+}
+
+/** Reads word/document.xml from a saved DOCX archive. */
+async function readDocxDocumentXml(path: string) {
+    const zip = await readFile(path);
+    const endOfCentralDirectory = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    let offset = zip.readUInt32LE(endOfCentralDirectory + 16);
+    const entryCount = zip.readUInt16LE(endOfCentralDirectory + 10);
+    for (let entry = 0; entry < entryCount; entry += 1) {
+        const method = zip.readUInt16LE(offset + 10);
+        const compressedSize = zip.readUInt32LE(offset + 20);
+        const nameLength = zip.readUInt16LE(offset + 28);
+        const extraLength = zip.readUInt16LE(offset + 30);
+        const commentLength = zip.readUInt16LE(offset + 32);
+        const localHeader = zip.readUInt32LE(offset + 42);
+        const name = zip.toString('utf8', offset + 46, offset + 46 + nameLength);
+        if (name === 'word/document.xml') {
+            const dataStart = localHeader + 30 + zip.readUInt16LE(localHeader + 26) + zip.readUInt16LE(localHeader + 28);
+            const data = zip.subarray(dataStart, dataStart + compressedSize);
+            return (method === 8 ? inflateRawSync(data) : data).toString('utf8');
+        }
+        offset += 46 + nameLength + extraLength + commentLength;
+    }
+    throw new Error('word/document.xml is missing from the saved DOCX');
+}
+
+/** Extracts plain text from all `<w:t>` runs inside a DOCX `word/document.xml`. */
+function extractDocxPlainText(xml: string) {
+    return Array.from(xml.matchAll(/<w:t[^>]*>(.*?)<\/w:t>/gsu), (match) => match[1])
+        .join(' ')
+        .replace(/\s+/gu, ' ')
+        .trim();
+}
+
+/**
+ * Renders a 4-language scanned academic page (English, pointed Hebrew, polytonic Greek, Russian).
+ * Pointed Hebrew is copied at 1:1 pixels from `pointed-hebrew-scan.png` (`וְהַטְהֶרֶה`) so niqqud
+ * recognition stays independent of host font rasterization across macOS and Linux CI.
+ */
+async function createMultilingualAcademicFixturePdf(filename: string) {
+    const pointedHebrew = await loadImage(join(process.cwd(), 'tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png'));
+    const width = pointedHebrew.width;
+    const height = pointedHebrew.height;
+    const canvas = createCanvas(width, height);
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, width, height);
+    // Copy the pointed Hebrew line at 1:1 source pixels (no resampling) at matching body-text scale.
+    context.drawImage(pointedHebrew, 350, 1555, 325, 90, 160, 420, 325, 90);
+    context.fillStyle = '#111111';
+    context.textBaseline = 'alphabetic';
+    context.font = '48px EvbOcrJourneySerif';
+    context.direction = 'ltr';
+    context.textAlign = 'left';
+
+    const lines: string[][] = [
+        ['Comparative Philology and Classical Notes'],
+        ['The Greek', 'λόγος', 'and', 'Ἀθῆναι', 'appear beside', 'καὶ'],
+        ['Russian', 'слово', 'and', 'Москва', 'appear in modern studies.'],
+        ['Parallel readings preserve all four scripts.'],
+    ];
+    const rowYs = [320, 620, 760, 900];
+    const runGap = 24;
+    lines.forEach((runs, row) => {
+        let x = 160;
+        const y = rowYs[row]!;
+        for (const text of runs) {
+            context.fillText(text, x, y);
+            x += context.measureText(text).width + runGap;
+        }
+    });
+
+    const doc = await PDFDocument.create();
+    doc.setCreationDate(new Date('2026-12-01T00:00:00Z'));
+    doc.setModificationDate(new Date('2026-12-01T00:00:00Z'));
+    const scan = await doc.embedPng(canvas.toBuffer('image/png'));
+    doc.addPage([612, 792]).drawImage(scan, {
+        x: 0,
+        y: 0,
+        width: 612,
+        height: 792,
+    });
+    const filePath = createFixturePath(filename);
+    await writeFile(filePath, await doc.save());
+    return filePath;
 }
 
 function countWord(text: string, word: string) {
@@ -535,14 +769,7 @@ async function runGermanOcr(
     await session.command('windowResize', [1440, 900]);
     await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
     await page.waitForSelector('[role="dialog"]', {visible: true});
-    const german = await page.waitForFunction(
-        () =>
-            Array.from(document.querySelectorAll('[role="dialog"] .chip-code'))
-                .find((code) => code.textContent?.trim() === 'deu')
-                ?.closest('label'),
-        {timeout: 30_000},
-    );
-    await clickAsUser(page, german.asElement() as ElementHandle<HTMLLabelElement>);
+    await chooseOcrLanguage(page, 'deu');
     await page.screenshot({path: join(scratch, 'before.png')});
     const startedAt = Date.now();
     await clickVisibleButton(page, '[role="dialog"]', 'Download and start OCR');
@@ -2187,5 +2414,224 @@ if (process.versions.electron && process.type === 'browser') {
                 expect(existsSync(modelPath)).toBe(false);
             },
         );
+    });
+
+    it('supports 4-language Primary-aware selection, promotion, diacritic-insensitive search, text layer and DOCX export', async () => {
+        const scratch = await mkdtemp(join(tmpdir(), 'ocr-multilingual-ux-'));
+        const docxPath = join(scratch, 'multilingual-academic.docx');
+        const session = await sessionFixture.restart({
+            clean: true,
+            hard: true,
+            sessionName: () => `e2e-ocr-multilingual-ux-${Date.now()}`,
+            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: docxPath},
+        });
+        try {
+            const {page} = session;
+            const sourcePath = await createMultilingualAcademicFixturePdf('ocr-multilingual-academic.pdf');
+            await openPdfInApp(page, sourcePath, 90_000);
+            await waitForViewerInteractive(page, 90_000);
+            await session.command('windowResize', [1440, 900]);
+
+            await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+            await page.waitForSelector('[role="dialog"]', {visible: true});
+            await page.waitForSelector('[role="dialog"] [data-language-code="eng"]', {visible: true, timeout: 30_000});
+
+            // Initially 1 language (English) is selected as Primary and the multi-language note is hidden.
+            expect(
+                await page.$eval('[role="dialog"] [data-language-code="eng"]', (chip) => ({
+                    primary: chip.getAttribute('data-primary'),
+                    badge: chip.querySelector('.chip-primary-badge')?.textContent?.trim() ?? null,
+                })),
+            ).toEqual({primary: 'true', badge: 'Primary'});
+            expect(await page.$('[role="dialog"] .language-multilingual-note')).toBeNull();
+
+            // Select Hebrew, Ancient Greek, and Russian (4 languages total) and verify real DOM focus follows selection.
+            await toggleOcrLanguageChip(page, 'heb', true);
+            await expectFocusedOcrLanguageChip(page, 'heb');
+            await toggleOcrLanguageChip(page, 'grc', true);
+            await toggleOcrLanguageChip(page, 'rus', true);
+            await expectFocusedOcrLanguageChip(page, 'rus');
+
+            // Non-blocking note appears, counter reads 4 of 4, and a 5th unselected chip is disabled.
+            await page.waitForSelector('[role="dialog"] .language-multilingual-note[role="note"]', {visible: true});
+            const pickerStateAtCap = await page.$eval('[role="dialog"]', (dialog) => ({
+                count: dialog.querySelector('.language-selection-count')?.textContent?.trim() ?? '',
+                note: dialog.querySelector('.language-multilingual-note')?.textContent?.trim() ?? '',
+                deuDisabled: dialog.querySelector<HTMLButtonElement>('[data-language-code="deu"] [role="checkbox"]')?.disabled ?? false,
+                selectedCodes: Array.from(dialog.querySelectorAll('[data-slot="item"].is-selected')).map((item) =>
+                    item.getAttribute('data-language-code'),
+                ),
+            }));
+            expect(pickerStateAtCap.count).toBe('4 of 4');
+            expect(pickerStateAtCap.note).toContain('primary language');
+            expect(pickerStateAtCap.note).toContain('writing system');
+            expect(pickerStateAtCap.deuDisabled).toBe(true);
+            expect(pickerStateAtCap.selectedCodes).toEqual(['eng', 'heb', 'grc', 'rus']);
+            await expectOcrLanguageChipsWithinBounds(page);
+
+            // One-click promote Hebrew to Primary, then promote English back to Primary (preserving remaining order and focus).
+            await promoteOcrLanguageChip(page, 'heb');
+            await expectFocusedOcrLanguageChip(page, 'heb');
+            expect(
+                await page.$$eval('[role="dialog"] [data-slot="item"].is-selected', (items) =>
+                    items.map((item) => ({
+                        code: item.getAttribute('data-language-code'),
+                        primary: item.getAttribute('data-primary') === 'true',
+                    })),
+                ),
+            ).toEqual([
+                {code: 'heb', primary: true},
+                {code: 'eng', primary: false},
+                {code: 'grc', primary: false},
+                {code: 'rus', primary: false},
+            ]);
+            await expectOcrLanguageChipsWithinBounds(page);
+            await promoteOcrLanguageChip(page, 'eng');
+            await expectFocusedOcrLanguageChip(page, 'eng');
+            expect(
+                await page.$$eval('[role="dialog"] [data-slot="item"].is-selected', (items) =>
+                    items.map((item) => item.getAttribute('data-language-code')),
+                ),
+            ).toEqual(['eng', 'heb', 'grc', 'rus']);
+
+            await clickVisibleButton(page, '[role="dialog"]', ['Start OCR', 'Download and start OCR']);
+            await waitForFunctionInPage(
+                page,
+                () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete - PDF is now searchable') === true,
+                {timeout: OCR_TIMEOUT_MS},
+            );
+            await clickVisibleButton(page, '[role="dialog"]', 'Close');
+            await page.waitForSelector('[role="dialog"]', {hidden: true});
+            await waitForViewerInteractive(page, 90_000);
+
+            // Verify rendered .text-layer contains recognized words across all 4 scripts.
+            await waitForFunctionInPage(
+                page,
+                (host: string) =>
+                    (document.querySelector(`${host} .page_container[data-page="1"] .text-layer[data-pdf-text-layer-ready="true"]`)
+                        ?.textContent?.length ?? 0) > 40,
+                {timeout: 30_000},
+                ACTIVE_HOST,
+            );
+            const textLayerContent = await page.$eval(
+                `${ACTIVE_HOST} .page_container[data-page="1"] .text-layer`,
+                (layer) => layer.textContent ?? '',
+            );
+            const stripMarks = (value: string) => value.normalize('NFD').replace(/\p{M}+/gu, '');
+            const strippedLayer = stripMarks(textLayerContent);
+            expect(strippedLayer).toContain('Philology');
+            // PDF.js splits pointed RTL words into per-glyph spans in `.text-layer`, so collapse
+            // inter-glyph spaces when inspecting the raw text layer while still asserting niqqud marks.
+            expect(strippedLayer.replace(/\s+/gu, '')).toContain('והטהרה');
+            expect(strippedLayer).toContain('λογος');
+            expect(strippedLayer).toContain('Москва');
+            // Confirm pointed Hebrew (niqqud) and polytonic Greek diacritics were recognized
+            // so unpointed/accent-free queries prove true diacritic-insensitive matching.
+            expect(textLayerContent).toMatch(/[\u0591-\u05C7]/u);
+            expect(textLayerContent.normalize('NFC')).toContain('λόγος'.normalize('NFC'));
+
+            // Verify in-app search including diacritic-insensitive search on pointed Hebrew and polytonic Greek.
+            await openDocumentSidebarTab(page, 'Search');
+            const searchInputSelector = `${ACTIVE_HOST} .document-search-bar input`;
+            const searchChecks = [
+                {query: 'והטהרה', expectedMarkedForm: 'וְהַטְהֶרֶה'},
+                {query: 'λογος', expectedMarkedForm: 'λόγος'},
+                {query: 'Москва', expectedMarkedForm: 'Москва'},
+            ] as const;
+            for (const {query, expectedMarkedForm} of searchChecks) {
+                await clickAsUser(page, searchInputSelector);
+                await page.$eval(searchInputSelector, (input) => {
+                    (input as HTMLInputElement).select();
+                });
+                await page.keyboard.press('Backspace');
+                await page.keyboard.type(query);
+                await page.keyboard.press('Enter');
+                const normalizedQuery = stripMarks(query).toLocaleLowerCase();
+                await waitForFunctionInPage(
+                    page,
+                    (host: string, rawQuery: string, expectedNormalized: string) => {
+                        const panel = document.querySelector(`${host} .document-search-results`);
+                        if (!panel || panel.querySelector('.document-search-results-spinner') !== null) {
+                            return false;
+                        }
+                        const summary = panel.querySelector('.document-search-results-header-summary')?.textContent ?? '';
+                        if (!summary.includes(rawQuery)) {
+                            return false;
+                        }
+                        const marks = Array.from(
+                            panel.querySelectorAll<HTMLElement>('.document-search-result .document-search-result-highlight'),
+                        );
+                        return marks.some(
+                            (mark) =>
+                                (mark.textContent ?? '')
+                                    .normalize('NFD')
+                                    .replace(/\p{M}+/gu, '')
+                                    .toLocaleLowerCase() === expectedNormalized,
+                        );
+                    },
+                    {timeout: 30_000},
+                    ACTIVE_HOST,
+                    query,
+                    normalizedQuery,
+                );
+                const firstResult = await page.$eval(`${ACTIVE_HOST} .document-search-result`, (row) => ({
+                    highlight: row.querySelector('.document-search-result-highlight')?.textContent ?? '',
+                    snippet: row.querySelector('.document-search-result-snippet')?.textContent ?? '',
+                }));
+                expect(stripMarks(firstResult.highlight).toLocaleLowerCase()).toBe(normalizedQuery);
+                expect(firstResult.highlight.normalize('NFC')).toBe(expectedMarkedForm.normalize('NFC'));
+                expect(firstResult.snippet.normalize('NFC')).toContain(expectedMarkedForm.normalize('NFC'));
+
+                await clickAsUser(page, `${ACTIVE_HOST} .document-search-result`);
+                await waitForFunctionInPage(
+                    page,
+                    (host: string, expectedNormalized: string) => {
+                        const activeRow = document.querySelector(`${host} .document-search-result.is-active`);
+                        const activeHighlight = activeRow?.querySelector('.document-search-result-highlight')?.textContent ?? '';
+                        const normalizedActive = activeHighlight
+                            .normalize('NFD')
+                            .replace(/\p{M}+/gu, '')
+                            .toLocaleLowerCase();
+                        const pageHighlight = document.querySelector<HTMLElement>(`${host} .pdf-search-highlight--current`);
+                        return normalizedActive === expectedNormalized && pageHighlight !== null && pageHighlight.checkVisibility();
+                    },
+                    {timeout: 15_000},
+                    ACTIVE_HOST,
+                    normalizedQuery,
+                );
+            }
+
+            // Export DOCX and verify the exported document contains recognized multilingual text across all 4 scripts.
+            await waitForFunctionInPage(
+                page,
+                () => {
+                    const toolbar = (
+                        window as Window & {
+                            __evbTestApi?: {
+                                getActiveToolbarSnapshot?: () => {
+                                    canExportDocx: boolean;
+                                    isAnySaving: boolean;
+                                    isHistoryBusy: boolean;
+                                } | null;
+                            };
+                        }
+                    ).__evbTestApi?.getActiveToolbarSnapshot?.();
+                    return toolbar?.canExportDocx === true && !toolbar.isAnySaving && !toolbar.isHistoryBusy;
+                },
+                {timeout: 60_000},
+            );
+            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+Shift+E'});
+            await waitForFunctionInPage(page, () => document.body.innerText.includes('DOCX saved'), {timeout: 60_000});
+            expect(existsSync(docxPath)).toBe(true);
+
+            const docxText = stripMarks(extractDocxPlainText(await readDocxDocumentXml(docxPath)));
+            expect(docxText).toContain('Philology');
+            expect(docxText).toContain('והטהרה');
+            expect(docxText).toContain('λογος');
+            expect(docxText).toContain('Москва');
+        } finally {
+            await sessionFixture.restart({clean: true, hard: true});
+            await rm(scratch, {recursive: true, force: true});
+        }
     });
 });

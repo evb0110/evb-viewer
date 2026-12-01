@@ -327,7 +327,7 @@ export function isAvailableOcrLanguageCode(value: unknown): value is TOcrLanguag
  * browser engine and the assistant all check selections against this one
  * bound through `validateOcrLanguageSelection`.
  */
-export const OCR_MAX_LANGUAGES_PER_PAGE = 1;
+export const OCR_MAX_LANGUAGES_PER_PAGE = 4;
 
 export type TOcrLanguageSelection =
     | {
@@ -372,7 +372,7 @@ export function validateOcrLanguageSelection(value: unknown): TOcrLanguageSelect
     if (languages.length > OCR_MAX_LANGUAGES_PER_PAGE) {
         return {
             ok: false,
-            problem: `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} ${OCR_MAX_LANGUAGES_PER_PAGE === 1 ? 'language' : 'languages'} per request`,
+            problem: `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} languages per request`,
         };
     }
     const duplicate = languages.find((code, index) => languages.indexOf(code) !== index);

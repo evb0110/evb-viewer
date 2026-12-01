@@ -502,17 +502,30 @@ describe('OCR platform feature main bindings', () => {
         expect(mocks.handleOcrCreateSearchablePdfAsync).not.toHaveBeenCalled();
     });
 
-    it('rejects multilingual OCR requests, including per-page language overrides', async () => {
+    it('accepts up to 4 languages and rejects requests exceeding 4 languages, including across per-page overrides', async () => {
         const handler = getHandler('ocr:createSearchablePdf');
-        const multiLanguageResult = (await handler(
+        const fourLanguageResult = (await handler(
+            {sender: createMockSender(20)},
+            '/tmp/working-copy.pdf',
+            {
+                kind: 'all',
+                pageCount: 2,
+                languages: ['heb', 'eng', 'ell', 'rus'],
+            },
+            'job-four-languages',
+        )) as {started: boolean};
+        expect(fourLanguageResult).toMatchObject({started: true});
+        mocks.handleOcrCreateSearchablePdfAsync.mockClear();
+
+        const overCapResult = (await handler(
             {sender: createMockSender(21)},
             '/tmp/working-copy.pdf',
             {
                 kind: 'all',
                 pageCount: 2,
-                languages: ['eng', 'rus'],
+                languages: ['eng', 'rus', 'ell', 'heb', 'deu'],
             },
-            'job-multiple-languages',
+            'job-five-languages',
         )) as {
             started: boolean;
             error: string;
@@ -522,7 +535,7 @@ describe('OCR platform feature main bindings', () => {
             };
         };
 
-        expect(multiLanguageResult).toMatchObject({
+        expect(overCapResult).toMatchObject({
             started: false,
             errorEnvelope: {
                 code: 'OCR_INVALID_PAYLOAD',
@@ -536,11 +549,15 @@ describe('OCR platform feature main bindings', () => {
             [
                 {
                     pageNumber: 1,
-                    languages: ['eng'],
+                    languages: ['eng', 'rus'],
                 },
                 {
                     pageNumber: 2,
-                    languages: ['rus'],
+                    languages: ['ell', 'heb'],
+                },
+                {
+                    pageNumber: 3,
+                    languages: ['deu'],
                 },
             ],
             'job-mixed-page-languages',

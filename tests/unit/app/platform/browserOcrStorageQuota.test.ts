@@ -10,7 +10,7 @@ import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 // Stand-ins for the models a job reads, so a test download is a few bytes.
-const TEST_MODEL_CODES = ['eng', ...EARLY_PRINT_MODEL_CODES] as const satisfies readonly TOcrModelCode[];
+const TEST_MODEL_CODES = ['eng', 'rus', 'ell', 'grc', 'heb', ...EARLY_PRINT_MODEL_CODES] as const satisfies readonly TOcrModelCode[];
 const testModelBytes = (code: TOcrModelCode) => new TextEncoder().encode(code);
 
 const STORAGE_FULL_ERRORS = [
@@ -395,5 +395,49 @@ describe('browser OCR with full site storage', () => {
         } finally {
             await store.cleanup();
         }
+    });
+
+    it('prepares the full 4-language closure (including ell -> grc) and maps Safari/Cache Storage QuotaExceededError to non-retryable OCR_STORAGE_QUOTA_EXCEEDED', async () => {
+        pinModelsToTestBytes();
+        const quotaUrl = getOcrModelDownloadUrl('grc');
+        const requestedUrls: string[] = [];
+        const cached = new Set<string>();
+        const fetchModel = vi.fn(async (url: string) => {
+            requestedUrls.push(url);
+            const code = TEST_MODEL_CODES.find((candidate) => getOcrModelDownloadUrl(candidate) === url)!;
+            return new Response(testModelBytes(code).slice());
+        });
+        const put = vi.fn(async (url: string) => {
+            if (url === quotaUrl) {
+                throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+            }
+            cached.add(url);
+        });
+        vi.stubGlobal('fetch', fetchModel);
+        vi.stubGlobal('Worker', function Worker() {});
+        vi.stubGlobal('caches', {
+            open: async () => ({
+                match: async (url: string) => {
+                    if (!cached.has(url)) {
+                        return undefined;
+                    }
+                    const code = TEST_MODEL_CODES.find((candidate) => getOcrModelDownloadUrl(candidate) === url)!;
+                    return new Response(testModelBytes(code).slice());
+                },
+                put,
+                delete: async (url: string) => cached.delete(url),
+            }),
+        });
+        const runEngine = vi.fn(async () => tesseractPage(['ok']));
+        mockOcrJobPorts({runEngine});
+
+        const terminal = await runEnglishOcrJob('ocr-4lang-quota', [
+            {pageNumber: requirePageNumber(1), languages: ['eng', 'rus', 'ell', 'heb']},
+        ]);
+
+        expectStorageFullEnd(terminal);
+        // The sub-language `grc` (from `ell`) was attempted as part of the 4-language closure and never retried on QuotaExceededError.
+        expect(requestedUrls.filter((url) => url === quotaUrl)).toHaveLength(1);
+        expect(runEngine).not.toHaveBeenCalled();
     });
 });

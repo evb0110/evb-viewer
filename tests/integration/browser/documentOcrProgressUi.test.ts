@@ -64,6 +64,7 @@ describe('browser OCR progress', () => {
                 .click();
             const dialog = page.getByRole('dialog');
             await dialog.getByText('Hebrew', {exact: true}).click({timeout: 15_000});
+            await dialog.getByText('English', {exact: true}).click({timeout: 15_000});
             const ocrStartedAt = Date.now();
             await dialog.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
             const completionText = 'OCR complete - PDF is now searchable';

@@ -57,7 +57,7 @@ const advertisedLanguagesField = sharedRuleField(
         maxItems: OCR_MAX_LANGUAGES_PER_PAGE,
         uniqueItems: true,
     },
-    `Exact OCR language codes such as eng, deu, or rus, at most ${OCR_MAX_LANGUAGES_PER_PAGE} per run. Defaults to the OCR popup current setting.`,
+    `Exact OCR language codes such as eng, deu, or rus, at most ${OCR_MAX_LANGUAGES_PER_PAGE} per run; the first is Primary and guides layout order. Defaults to the OCR popup current setting.`,
 );
 const advertisedPageSegmentationModeField = sharedRuleField(
     (value) => (isSupportedPageSegmentationMode(value) ? null : `pageSegmentationMode ${UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM}`),

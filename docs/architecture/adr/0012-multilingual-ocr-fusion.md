@@ -2,8 +2,8 @@
 
 - Status: accepted and wired into the production OCR pipeline
   (`resolveTesseractLanguageConfig`, `recognizeOcrPages`, `runOcrJob`,
-  `browserOcrJob`, and `ocrPageCheckpoints`). `OCR_MAX_LANGUAGES_PER_PAGE`
-  stays `1` until the Primary-selection UX raises the request limit.
+  `browserOcrJob`, and `ocrPageCheckpoints`) with `OCR_MAX_LANGUAGES_PER_PAGE = 4`
+  and the Primary-aware multi-language picker in `OcrPopup.vue`.
 
 ## Context
 

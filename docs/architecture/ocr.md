@@ -172,10 +172,25 @@ clean) beside Tesseract's, since WASM memory never shrinks.
 
 ## Language models
 
-Select the languages present in the document. The searchable picker keeps every
-selected language and downloads missing models once page selection has found
-pages that need recognition, only for those pages' languages. Single-language
-and multilingual recognition use the same pipeline and text-layer writer.
+Select 1 to 4 languages present in the document (`OCR_MAX_LANGUAGES_PER_PAGE = 4`).
+Desktop IPC, the browser capability, the OCR popup and the assistant's `ocr.start`
+schema all share `validateOcrLanguageSelection` (`packages/contracts/ocrLanguages.ts`),
+accepting 1 to 4 distinct registry codes in order (first = **Primary**) and
+rejecting empty lists, duplicates, invalid codes or requests with more than 4
+languages before mutating draft settings or starting OCR. In the searchable
+picker (`OcrPopup.vue`, `useOcrPopupPresenter.ts`), the first selected language
+carries a **Primary** badge, secondary selected languages offer a one-click
+**Make primary** promotion control that moves them to index `0` while keeping
+the remaining order, selecting more than one language shows a non-blocking note
+explaining Primary layout ownership and that each additional writing system adds
+a recognition pass, and existing draft multi-language selections normalize cleanly
+once platform language inventory loads (pruning unavailable or invalid entries
+before applying the 4-language cap and falling back to an available default if
+none remain, without blocking OCR). Missing models and
+their sub-language closures (`withOcrModelSublanguages`) download once page
+selection has found pages that need recognition, only for those pages'
+languages. Single-language and multilingual recognition use the same pipeline
+and text-layer writer.
 
 English and Russian are bundled for offline use. Other languages in
 `packages/contracts/ocrLanguages.ts` download from the pinned `tessdata_best`

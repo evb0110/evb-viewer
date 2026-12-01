@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {TLocale} from '@i18n-app';
+import {LOCALE_MESSAGES} from '@i18n-app';
 import {LOCALE_CODES} from '@i18n-core';
 import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
 import type {IOcrLanguage} from '@contracts/shared';
@@ -66,15 +67,24 @@ describe('OCR language picker ordering and filtering', () => {
         },
     ] satisfies IOcrLanguage[];
 
-    it('orders the selected language before installed and not-installed languages', () => {
-        const items = buildOcrLanguagePickerItems(languages, ['rus'], 'en', '', new Set());
+    it('orders the selected languages in Primary-first selection order and disables unselected chips at the 4-language cap', () => {
+        const items = buildOcrLanguagePickerItems(languages, ['rus', 'eng', 'spa'], 'en', '', new Set());
 
-        expect(items.map((item) => [item.value, item.group])).toEqual([
-            ['rus', 'selected'],
-            ['eng', 'installed'],
-            ['fra', 'installed'],
-            ['deu', 'missing'],
-            ['spa', 'missing'],
+        expect(items.map((item) => [item.value, item.group, item.isPrimary, item.isDisabled])).toEqual([
+            ['rus', 'selected', true, false],
+            ['eng', 'selected', false, false],
+            ['spa', 'selected', false, false],
+            ['fra', 'installed', false, false],
+            ['deu', 'missing', false, false],
+        ]);
+
+        const atLimit = buildOcrLanguagePickerItems(languages, ['rus', 'eng', 'spa', 'fra'], 'en', '', new Set());
+        expect(atLimit.map((item) => [item.value, item.group, item.isPrimary, item.isDisabled])).toEqual([
+            ['rus', 'selected', true, false],
+            ['eng', 'selected', false, false],
+            ['spa', 'selected', false, false],
+            ['fra', 'selected', false, false],
+            ['deu', 'missing', false, true],
         ]);
     });
 
@@ -191,5 +201,29 @@ describe('OCR language picker ordering and filtering', () => {
     it('shows the language search at its threshold', () => {
         expect(shouldShowOcrLanguageSearch(12)).toBe(false);
         expect(shouldShowOcrLanguageSearch(13)).toBe(true);
+    });
+
+    it('marks the sole selected chip as non-removable without dimming it and clears that flag once 2+ are selected', () => {
+        const single = buildOcrLanguagePickerItems(languages, ['eng'], 'en', '', new Set());
+        expect(single.find((item) => item.value === 'eng')).toMatchObject({
+            isSelected: true,
+            isPrimary: true,
+            isDisabled: false,
+            isLastSelected: true,
+        });
+
+        const pair = buildOcrLanguagePickerItems(languages, ['eng', 'rus'], 'en', '', new Set());
+        expect(pair.find((item) => item.value === 'eng')?.isLastSelected).toBe(false);
+        expect(pair.find((item) => item.value === 'rus')?.isLastSelected).toBe(false);
+    });
+
+    it('includes the visible Make primary button label verbatim in its accessible name across all 9 locales', () => {
+        for (const locale of LOCALE_CODES) {
+            const messages = LOCALE_MESSAGES[locale];
+            const {makePrimary, makePrimaryAria} = messages.ocr.languagePicker;
+            expect(makePrimaryAria, `locale ${locale}`).toContain(makePrimary);
+            expect(makePrimaryAria, `locale ${locale}`).toContain('{language}');
+        }
+        expect(LOCALE_MESSAGES.fr.ocr.languagePicker.makePrimary).toBe('Définir comme principale');
     });
 });
