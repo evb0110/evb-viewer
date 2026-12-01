@@ -149,3 +149,248 @@ it('#1608 shows feedback when Copy path is denied by the clipboard', async () =>
         });
     }
 });
+
+interface IFocusRingState {
+    matchesSelector: boolean;
+    focusVisible: boolean;
+    outlineStyle: string;
+    hasVisibleInsetRing: boolean;
+    radii: [number, number, number, number];
+    containerInnerRadius: number | null;
+}
+
+async function readActiveFocusRing(page: Page, selector: string, containerSelector?: string): Promise<IFocusRingState> {
+    return page.evaluate(
+        (sel, containerSel) => {
+            const active = document.activeElement;
+            if (!(active instanceof HTMLElement) || !active.matches(sel)) {
+                return {
+                    matchesSelector: false,
+                    focusVisible: false,
+                    outlineStyle: '',
+                    hasVisibleInsetRing: false,
+                    radii: [0, 0, 0, 0] as [number, number, number, number],
+                    containerInnerRadius: null,
+                };
+            }
+            const style = getComputedStyle(active);
+            const boxShadow = style.boxShadow;
+            const spreadMatch = boxShadow.match(/0px\s+0px\s+0px\s+(\d+(?:\.\d+)?)px/);
+            const spread = spreadMatch ? Number.parseFloat(spreadMatch[1] ?? '0') : 0;
+            const isTransparent = /\/\s*0(?:\.0+)?\)/.test(boxShadow) || /rgba\([^)]*,\s*0(?:\.0+)?\)/.test(boxShadow);
+            const hasVisibleInsetRing = boxShadow.includes('inset') && spread >= 0.9 && !isTransparent;
+            let containerInnerRadius: number | null = null;
+            if (containerSel) {
+                const container = active.closest<HTMLElement>(containerSel);
+                if (container) {
+                    const cs = getComputedStyle(container);
+                    const outer = Number.parseFloat(cs.borderTopLeftRadius) || 0;
+                    const border = Number.parseFloat(cs.borderTopWidth) || 0;
+                    containerInnerRadius = Math.max(0, outer - border);
+                }
+            }
+            return {
+                matchesSelector: true,
+                focusVisible: active.matches(':focus-visible'),
+                outlineStyle: style.outlineStyle,
+                hasVisibleInsetRing,
+                radii: [
+                    Number.parseFloat(style.borderTopLeftRadius) || 0,
+                    Number.parseFloat(style.borderTopRightRadius) || 0,
+                    Number.parseFloat(style.borderBottomRightRadius) || 0,
+                    Number.parseFloat(style.borderBottomLeftRadius) || 0,
+                ] as [number, number, number, number],
+                containerInnerRadius,
+            };
+        },
+        selector,
+        containerSelector,
+    );
+}
+
+async function tabUntilFocused(page: Page, selector: string, direction: 'forward' | 'backward' = 'forward', maxSteps = 30) {
+    const visited: string[] = [];
+    for (let step = 0; step < maxSteps; step += 1) {
+        if (direction === 'backward') {
+            await page.keyboard.down('Shift');
+            await page.keyboard.press('Tab');
+            await page.keyboard.up('Shift');
+        } else {
+            await page.keyboard.press('Tab');
+        }
+        const info = await page.evaluate((sel) => {
+            const active = document.activeElement;
+            if (!(active instanceof HTMLElement)) {
+                return {
+                    matched: false,
+                    desc: String(active?.tagName ?? 'null'),
+                };
+            }
+            return {
+                matched: active.matches(sel),
+                desc: `${active.tagName.toLowerCase()}.${Array.from(active.classList).slice(0, 2).join('.')}[aria-label=${active.getAttribute('aria-label') ?? ''}]`,
+            };
+        }, selector);
+        if (info.matched) {
+            return;
+        }
+        visited.push(info.desc);
+    }
+    throw new Error(
+        `Keyboard Tab (${direction}) did not reach ${selector} within ${maxSteps} steps; visited: ${visited.slice(0, 8).join(' -> ')}`,
+    );
+}
+
+async function expectPaintedInsetFocus(
+    page: Page,
+    selector: string,
+    expectedCorners: readonly [boolean, boolean, boolean, boolean],
+    containerSelector?: string,
+) {
+    await expect
+        .poll(() => readActiveFocusRing(page, selector, containerSelector), {timeout: 2_000})
+        .toMatchObject({
+            matchesSelector: true,
+            focusVisible: true,
+            outlineStyle: 'none',
+            hasVisibleInsetRing: true,
+        });
+    const state = await readActiveFocusRing(page, selector, containerSelector);
+    const targetRadius = state.containerInnerRadius;
+    for (let i = 0; i < 4; i += 1) {
+        if (expectedCorners[i]) {
+            if (targetRadius !== null) {
+                expect(
+                    Math.abs((state.radii[i] ?? 0) - targetRadius),
+                    `${selector} corner[${i}] should match inner radius ${targetRadius}`,
+                ).toBeLessThanOrEqual(1.5);
+            } else {
+                expect(state.radii[i], `${selector} corner[${i}] should be rounded`).toBeGreaterThan(0);
+            }
+        } else {
+            expect(state.radii[i], `${selector} corner[${i}] should stay square`).toBe(0);
+        }
+    }
+}
+
+async function focusPageDisplayByKeyboard(page: Page) {
+    await clickAsUser(page, '.page-controls-display');
+    await expect
+        .poll(() => page.evaluate(() => document.activeElement?.classList.contains('page-controls-inline-input') === true), {
+            timeout: 2_000,
+        })
+        .toBe(true);
+    await page.keyboard.press('Escape');
+    await expect
+        .poll(() => page.evaluate(() => document.activeElement?.matches('.page-controls-display') === true), {timeout: 2_000})
+        .toBe(true);
+}
+
+it('paints rounded inset focus rings aligned with container corners via keyboard Tab', async () => {
+    const session = sessions.getSession();
+    const pdfPath = await createMultiPageTextFixturePdf(`rounded-outlines-${Date.now()}.pdf`, 5);
+    await openPdfInApp(session.page, pdfPath);
+    await waitForPdfLoaded(session.page);
+
+    await readToolbarAtWidth(session, 1440);
+    // Open sidebar, jump to middle page 3 via thumbnail so Back, First/Prev, and Next/Last are all enabled, then switch to Search.
+    await clickAsUser(session.page, 'button[aria-label*="Sidebar" i]');
+    await session.page.waitForSelector('[data-document-thumbnail-item]:nth-of-type(3)', {timeout: 10_000});
+    await clickAsUser(session.page, '[data-document-thumbnail-item]:nth-of-type(3)');
+    await clickAsUser(session.page, '.app-sidebar-shell__tabs-trigger[id*="search" i], [role="tab"][aria-label*="Search" i]');
+    await session.page.waitForSelector('.search-toggle-group .search-toggle', {timeout: 10_000});
+
+    // Tab forward from search input through the search toggle segmented group.
+    await clickAsUser(session.page, '.document-search-bar input');
+    await tabUntilFocused(session.page, '.search-toggle-group .search-toggle:first-child');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.search-toggle-group .search-toggle:first-child',
+        [true, false, false, true],
+        '.search-toggle-group',
+    );
+    await tabUntilFocused(session.page, '.search-toggle-group .search-toggle:nth-child(2)');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.search-toggle-group .search-toggle:nth-child(2)',
+        [false, false, false, false],
+        '.search-toggle-group',
+    );
+    await tabUntilFocused(session.page, '.search-toggle-group .search-toggle:last-child');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.search-toggle-group .search-toggle:last-child',
+        [false, true, true, false],
+        '.search-toggle-group',
+    );
+
+    // Focus page display by opening & cancelling inline edit with Escape, then Tab through toolbar groups.
+    await focusPageDisplayByKeyboard(session.page);
+    await tabUntilFocused(session.page, '.zoom-controls .zoom-controls-item:first-child button');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.zoom-controls .zoom-controls-item:first-child button',
+        [true, false, false, true],
+        '.zoom-controls',
+    );
+    await tabUntilFocused(session.page, '.zoom-controls .zoom-controls-item:last-child button');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.zoom-controls .zoom-controls-item:last-child button',
+        [false, true, true, false],
+        '.zoom-controls',
+    );
+    await tabUntilFocused(session.page, '.toolbar-icon-button');
+    await expectPaintedInsetFocus(session.page, '.toolbar-icon-button', [true, true, true, true]);
+
+    // Walk backward across page-controls, nav-history, save-split trigger, and active tab.
+    await tabUntilFocused(session.page, '.page-controls .page-controls-item:first-child button', 'backward');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.page-controls .page-controls-item:first-child button',
+        [true, false, false, true],
+        '.page-controls',
+    );
+    await tabUntilFocused(session.page, '.toolbar-nav-history .toolbar-nav-history-item:first-child button', 'backward');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.toolbar-nav-history .toolbar-nav-history-item:first-child button',
+        [true, false, false, true],
+        '.toolbar-nav-history',
+    );
+    await tabUntilFocused(session.page, '.save-split.is-primary-disabled .save-split-trigger', 'backward');
+    await expectPaintedInsetFocus(session.page, '.save-split.is-primary-disabled .save-split-trigger', [true, true, true, true]);
+    await tabUntilFocused(session.page, '.tab.is-active', 'backward');
+    await expectPaintedInsetFocus(session.page, '.tab.is-active', [true, true, false, false]);
+
+    // Close sidebar and narrow to 460 px: zoom +/- steps and page edge buttons collapse, so remaining outer segments take the inner radius.
+    await clickAsUser(session.page, 'button[aria-label*="Sidebar" i]');
+    await readToolbarAtWidth(session, 460);
+    await clickAsUser(session.page, '.page-controls .page-controls-item:nth-child(4) button');
+    await expect
+        .poll(() =>
+            session.page.evaluate(() => {
+                const prev = document.querySelector<HTMLButtonElement>('.page-controls .page-controls-item:nth-child(2) button');
+                const next = document.querySelector<HTMLButtonElement>('.page-controls .page-controls-item:nth-child(4) button');
+                return {prevDisabled: prev?.disabled ?? true, nextDisabled: next?.disabled ?? true};
+            }),
+        )
+        .toEqual({prevDisabled: false, nextDisabled: false});
+    await focusPageDisplayByKeyboard(session.page);
+    await tabUntilFocused(session.page, '.page-controls .page-controls-item:nth-child(2) button', 'backward');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.page-controls .page-controls-item:nth-child(2) button',
+        [true, false, false, true],
+        '.page-controls',
+    );
+    await tabUntilFocused(session.page, '.page-controls .page-controls-item:nth-child(4) button');
+    await expectPaintedInsetFocus(
+        session.page,
+        '.page-controls .page-controls-item:nth-child(4) button',
+        [false, true, true, false],
+        '.page-controls',
+    );
+    await tabUntilFocused(session.page, '.zoom-controls .zoom-controls-display');
+    await expectPaintedInsetFocus(session.page, '.zoom-controls .zoom-controls-display', [true, true, true, true], '.zoom-controls');
+});

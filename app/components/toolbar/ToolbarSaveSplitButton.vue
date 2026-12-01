@@ -205,6 +205,10 @@ function getMenuShortcut(item: unknown) {
     border-radius: 0 var(--app-toolbar-button-radius) var(--app-toolbar-button-radius) 0;
 }
 
+.save-split.is-primary-disabled .save-split-trigger {
+    border-radius: var(--app-toolbar-button-radius);
+}
+
 /* HOVER, both actions live → the control lights as one recessed gray pill. */
 .save-split:not(.is-primary-disabled, .is-open):hover .save-split-primary,
 .save-split:not(.is-primary-disabled, .is-open):hover .save-split-trigger {
@@ -216,7 +220,6 @@ function getMenuShortcut(item: unknown) {
 .save-split.is-primary-disabled:not(.is-open) .save-split-trigger:not(:disabled):hover {
     background: var(--app-toolbar-control-hover-bg);
     color: var(--app-toolbar-control-hover-fg);
-    border-radius: var(--app-toolbar-button-radius);
 }
 
 /*
@@ -239,7 +242,6 @@ function getMenuShortcut(item: unknown) {
 .save-split.is-open.is-primary-disabled .save-split-trigger {
     background: var(--app-toolbar-control-active-bg);
     box-shadow: inset 0 0 0 1px var(--app-toolbar-control-active-border);
-    border-radius: var(--app-toolbar-button-radius);
 }
 
 .save-split-primary:focus-visible,

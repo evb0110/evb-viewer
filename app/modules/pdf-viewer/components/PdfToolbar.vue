@@ -669,6 +669,14 @@ function handleToolbarCommand(command: TToolbarCommand) {
     display: flex;
 }
 
+.toolbar-nav-history-item:first-child {
+    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
+}
+
+.toolbar-nav-history-item:last-child {
+    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
+}
+
 /*
  * Collapse tiers
  * ──────────────
@@ -761,6 +769,7 @@ $toolbar-nav-history-collapse-widths: (
                 .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
                     --pdf-toolbar-zoom-step-display: none;
                     --pdf-toolbar-zoom-display-width: 4.5rem;
+                    --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
                 }
             }
 

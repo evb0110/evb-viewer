@@ -196,6 +196,33 @@ defineExpose<IDocumentSearchBarExpose>({focus});
     font-weight: 600;
 }
 
+.search-toggle:first-child {
+    border-start-start-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+    border-end-start-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+}
+
+.search-toggle:last-child {
+    border-start-end-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+    border-end-end-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
+}
+
+.search-toggle:focus {
+    outline: none;
+}
+
+.search-toggle:focus-visible {
+    position: relative;
+    z-index: var(--app-z-local-raised);
+    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+}
+
+@media (forced-colors: active) {
+    .search-toggle:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+
 .search-toggle + .search-toggle {
     border-left: 1px solid var(--ui-border);
 }

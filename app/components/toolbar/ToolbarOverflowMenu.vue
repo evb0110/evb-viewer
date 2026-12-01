@@ -865,6 +865,23 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     border-color: var(--app-toolbar-control-active-hover-border);
 }
 
+.toolbar-icon-button:focus {
+    outline: none;
+}
+
+.toolbar-icon-button:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+    position: relative;
+    z-index: var(--app-z-local-raised);
+}
+
+@media (forced-colors: active) {
+    .toolbar-icon-button:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+
 .toolbar-popover-trigger {
     display: inline-flex;
 }

@@ -222,6 +222,7 @@
     --app-toolbar-button-radius: 0.4375rem;
     --app-toolbar-button-padding: 0.32rem;
     --app-toolbar-segmented-radius: 0.5625rem;
+    --app-toolbar-segmented-inner-radius: calc(var(--app-toolbar-segmented-radius) - var(--app-hairline-height));
     --app-toolbar-save-primary-width: 2rem;
     --app-toolbar-save-trigger-width: 1rem;
     --app-toolbar-save-icon-size: 1.25rem;

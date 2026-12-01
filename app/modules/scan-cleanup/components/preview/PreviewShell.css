@@ -732,8 +732,15 @@
         color var(--app-transition-fast);
 }
 
-.preview-zoom-button:first-child {
+.preview-zoom-controls > :first-child .preview-zoom-button {
     border-inline-start: 0;
+    border-start-start-radius: var(--app-toolbar-segmented-inner-radius);
+    border-end-start-radius: var(--app-toolbar-segmented-inner-radius);
+}
+
+.preview-zoom-controls > :last-child .preview-zoom-button {
+    border-start-end-radius: var(--app-toolbar-segmented-inner-radius);
+    border-end-end-radius: var(--app-toolbar-segmented-inner-radius);
 }
 
 .preview-zoom-button {
