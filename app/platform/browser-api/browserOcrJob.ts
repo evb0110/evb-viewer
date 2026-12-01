@@ -3,7 +3,7 @@ import type {TBrowserOcrRecognizeRequest} from '@contracts/browserOcrEngine';
 import {limitAsync} from 'es-toolkit/promise';
 import {preprocessBrowserOcrRaster, resolveBrowserOcrLanes, runBrowserOcrEngine} from '@app/platform/browser-api/browserOcrEngineClient';
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
-import {ensureBrowserOcrModel, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
+import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {
     BROWSER_OCR_ANNOTATION_MODE,
     getBrowserOcrRasterSize,
@@ -36,7 +36,13 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {resolveOcrExtractionDpi} from '@ocr-core/ocrRenderDpi';
-import {buildOcrTextLayerInstructions, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
+import {
+    buildOcrTextLayerInstructions,
+    OcrFatalJobError,
+    OcrJobMessages,
+    recognizeOcrPages,
+    type IOcrPageRaster,
+} from '@ocr-core/recognizeOcrPages';
 import {OCR_TEXT_PROBE_UNAVAILABLE, selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
 type TBrowserOcrImage = TBrowserOcrRecognizeRequest['payload']['image'];
@@ -76,12 +82,28 @@ export type TBrowserOcrJobOutcome =
 /** A failure the workspace explains in the user's language, by its code. */
 export class BrowserOcrJobError extends Error {
     public constructor(
-        public readonly code: 'OCR_MODEL_DOWNLOAD_FAILED',
+        public readonly code: 'OCR_MODEL_DOWNLOAD_FAILED' | 'OCR_STORAGE_QUOTA_EXCEEDED',
         message: string,
     ) {
         super(message);
         this.name = 'BrowserOcrJobError';
     }
+}
+
+/**
+ * A full site store stays full for every page, so a model a page could not
+ * keep ends the job instead of failing that page or its early-print reread.
+ */
+function endJobWhenStorageFull<TArgs extends unknown[], TResult>(run: (...args: TArgs) => Promise<TResult>) {
+    return async (...args: TArgs): Promise<TResult> => {
+        try {
+            return await run(...args);
+        } catch (error) {
+            throw isBrowserOcrStorageFullError(error)
+                ? new OcrFatalJobError(getErrorMessage(error), {code: 'OCR_STORAGE_QUOTA_EXCEEDED', cause: error})
+                : error;
+        }
+    };
 }
 
 const MIN_BROWSER_OCR_PREP_CONCURRENCY = 2;
@@ -327,7 +349,10 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         await ensureModelsBounded(modelCodes, signal);
     } catch (error) {
         throwIfAborted(signal);
-        throw new BrowserOcrJobError('OCR_MODEL_DOWNLOAD_FAILED', getErrorMessage(error));
+        throw new BrowserOcrJobError(
+            isBrowserOcrStorageFullError(error) ? 'OCR_STORAGE_QUOTA_EXCEEDED' : 'OCR_MODEL_DOWNLOAD_FAILED',
+            getErrorMessage(error),
+        );
     }
 
     const pdf = await loadBrowserPdfjsDocument(input.sourceRef);
@@ -535,8 +560,8 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 lanes,
                 signal,
                 renderPage,
-                runEngine: runBrowserOcrEngine,
-                prepareEarlyPrintModels: async (earlyPrintSignal = signal) => {
+                runEngine: endJobWhenStorageFull(runBrowserOcrEngine),
+                prepareEarlyPrintModels: endJobWhenStorageFull(async (earlyPrintSignal: AbortSignal = signal) => {
                     // Only switch to `model-prep` if a model actually downloads; restore
                     // `processing` immediately once downloads settle (success or fallback)
                     // so the reread never stays stuck showing model preparation.
@@ -549,8 +574,8 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             progress(lastProcessingPage, lastProcessingActive);
                         }
                     }
-                },
-                readModel: (code) => readCachedOcrModel(code, signal),
+                }),
+                readModel: endJobWhenStorageFull((code: TOcrModelCode) => readCachedOcrModel(code, signal)),
                 acceptPage: (page) => checkpoints.stagePage(page),
                 onPageStart: progress,
                 onPageDone: (pageNumber, active, processed) => {

@@ -121,10 +121,12 @@ describe('OCR platform feature', () => {
             {
                 code: 'eng',
                 script: 'latin',
+                direction: 'ltr',
             },
             {
                 code: 'ara',
-                script: 'rtl',
+                script: 'arabic',
+                direction: 'rtl',
             },
         ];
         const ipcRenderer: Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener'> = {
@@ -141,27 +143,32 @@ describe('OCR platform feature', () => {
             {
                 code: 'eng',
                 script: 'latin',
+                direction: 'ltr',
             },
             [
                 {
                     code: 'ENG',
                     script: 'latin',
+                    direction: 'ltr',
                 },
             ],
             [
                 {
                     code: 'eng',
                     script: 'future-script',
+                    direction: 'ltr',
                 },
             ],
             [
                 {
                     code: 'eng',
                     script: 'latin',
+                    direction: 'ltr',
                 },
                 {
                     code: 'eng',
                     script: 'latin',
+                    direction: 'ltr',
                 },
             ],
         ]) {

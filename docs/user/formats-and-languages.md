@@ -58,17 +58,22 @@ demand the first time they are selected:
 - Slovak
 - Hungarian
 - Romanian
+- Lithuanian
+- Latvian
 - Swedish
 - Danish
 - Norwegian
 - Finnish
+- Icelandic
 - Croatian
+- Albanian
 - Indonesian
 - Vietnamese
 - Turkish
 - Greek
 - Ancient Greek
 - Kurdish (Kurmanji)
+- Georgian
 - Russian
 - Ukrainian
 - Bulgarian

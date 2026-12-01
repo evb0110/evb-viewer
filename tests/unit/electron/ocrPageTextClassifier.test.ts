@@ -3,8 +3,10 @@ import {readFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {decodePdfOcrTextVisibilityReport, type IPdfOcrLayerLine, type IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
-import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
+import {readOcrLayerLayout, strongTextDirection} from '@ocr-core/readOcrLayerLayout';
+import {AVAILABLE_OCR_LANGUAGES, type TOcrLanguageScript} from '@contracts/ocrLanguages';
+import {classifyOcrPageText, hasOcrScriptLetter, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
+import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 import {MIXED_COLUMN_PAGE, MIXED_COLUMN_PARAGRAPHS, RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
 
 function visibility(overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcrPageTextVisibility {
@@ -158,6 +160,67 @@ describe('OCR page text classification and supersession', () => {
                     languages,
                 }),
             ).toBe('evb-current-generation');
+        }
+    });
+
+    it('keeps a readable layer in any offered script, whichever language runs', () => {
+        const samples: Record<TOcrLanguageScript, string> = {
+            latin: 'Gallia est omnis divisa',
+            cyrillic: 'Тихий архив записывает',
+            greek: 'Το ήσυχο αρχείο καταγράφει',
+            georgian: 'მშვიდი არქივი აღრიცხავს',
+            hebrew: 'הארכיון השקט רושם',
+            arabic: 'يسجل الأرشيف الهادئ',
+            syriac: 'ܐܪܟܝܘܐ ܫܠܝܐ ܟܬܒ',
+        };
+        // A layer does not record its language, so text in another offered
+        // script is a page in that language, not a misreading to replace.
+        for (const language of AVAILABLE_OCR_LANGUAGES) {
+            for (const [script, text] of Object.entries(samples)) {
+                expect(
+                    classifyOcrPageText({extractedText: text, visibility: evbLayer, languages: [language.code]}),
+                    `${language.code} over ${script}`,
+                ).toBe('evb-current-generation');
+            }
+        }
+    });
+
+    it('keeps an existing Hebrew layer when Arabic OCR runs missing-only, and still repairs fragments', () => {
+        const pages = [1, 2, 3].map((pageNumber) => ({pageNumber, languages: ['ara']}));
+        const selection = selectOcrPagesByExistingText({
+            pages,
+            supersessionPolicy: 'missing-only',
+            visibility: new Map(pages.map(({pageNumber}) => [pageNumber, visibility({pageNumber, evbOcrLayer: true})])),
+            texts: new Map([
+                [1, 'הארכיון השקט רושם את כל המסמכים'],
+                // Single pointed letters, each a fragment.
+                [2, 'בְּ רֵ שִׁ י תּ'],
+                [3, 'sAtFL4w'],
+            ]),
+        });
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([2, 3]);
+    });
+
+    it('counts only letters of a script as that script, not its digits or shared marks', () => {
+        // Arabic-Indic digits are not Arabic letters; the tatweel is shared by Arabic and Syriac.
+        expect(hasOcrScriptLetter('English archive ٢٠٢٦', 'arabic')).toBe(false);
+        expect(hasOcrScriptLetter('أهلا وسهـلا', 'syriac')).toBe(false);
+        expect(hasOcrScriptLetter('أهلا وسهـلا', 'arabic')).toBe(true);
+        expect(hasOcrScriptLetter('ܐܪܟܝܘܐ ܫܠܝܐ', 'syriac')).toBe(true);
+        // A layer in a script OCR does not read is repaired, however many digits or tatweels it holds.
+        for (const [extractedText, languages] of [
+            ['这是中文文本 ٢٠٢٦', ['ara']],
+            ['这是中文文本 内容ـ', ['syr']],
+        ] as const) {
+            expect(classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]}), extractedText).toBe(
+                'foreign-hidden-ocr',
+            );
+        }
+        // A numeric-only page is still kept.
+        for (const extractedText of ['٢٠٢٦', '2026']) {
+            expect(classifyOcrPageText({extractedText, visibility: evbLayer, languages: ['syr']}), extractedText).toBe(
+                'evb-current-generation',
+            );
         }
     });
 
@@ -339,6 +402,12 @@ describe('OCR layer layout', () => {
         ]);
         const note = {block: 2, text: 'הערה', left: 990, right: 990, baseline: 860, size: 20};
         expect(readOcrLayerLayout([...page, note]).regions[0]?.columns[0]?.at(-1)).toBe('הערה');
+    });
+
+    it('reads Georgian as left to right, beside Arabic too', () => {
+        expect(strongTextDirection('მშვიდი არქივი')).toBe('ltr');
+        expect(strongTextDirection('მშვიდი არქივი يسجل الأرشيف')).toBe('ltr');
+        expect(strongTextDirection('يسجل الأرشيف მშვიდი')).toBe('rtl');
     });
 
     it('reads the direction of one-word lines from their letters', () => {

@@ -29,9 +29,9 @@ const RUNTIME_ARCHIVES = {
         archiveSha256: 'da4957f71b3fd9e693ddff18640aef1df4dfac48c61a8b551dfa9ed88b2c1eb8',
     },
     'tesseract-tessdata': {
-        assetName: 'tesseract-tessdata-v3',
-        archiveBytes: 335082789,
-        archiveSha256: '8f5093955af710d99796199d4897268cf36001e94f0375ac10ee6ba0dafaaecc',
+        assetName: 'tesseract-tessdata-v4',
+        archiveBytes: 361890675,
+        archiveSha256: '233e9aef722141fcd4fe12c1f972e05fa4b2ac4103b753ee85bdf56838d69019',
     },
 } as const;
 
@@ -77,5 +77,5 @@ export const TESSDATA_RUNTIME_DATA_ENTRY: IRuntimeBinaryDataManifestEntry = {
 export const RUNTIME_BINARY_MANIFEST: IRuntimeBinaryManifest = {
     entries: RUNTIME_BINARY_MANIFEST_ENTRIES,
     dataEntries: [TESSDATA_RUNTIME_DATA_ENTRY],
-    manifestSha256: '5ef4782a6ae0faad19806a7150980a6b34875ef7ba0f1dd59e3b24c8af490331',
+    manifestSha256: 'aa98896bf95887e957dd94179c2da3fbb9069f93c6a24d0fadb0ca62d644b410',
 };

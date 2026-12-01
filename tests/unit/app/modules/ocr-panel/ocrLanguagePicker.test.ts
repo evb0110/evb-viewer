@@ -37,26 +37,31 @@ describe('OCR language picker ordering and filtering', () => {
         {
             code: 'spa',
             script: 'latin',
+            direction: 'ltr',
             modelState: 'missing',
         },
         {
             code: 'eng',
             script: 'latin',
+            direction: 'ltr',
             modelState: 'installed',
         },
         {
             code: 'fra',
             script: 'latin',
+            direction: 'ltr',
             modelState: 'installed',
         },
         {
             code: 'rus',
             script: 'cyrillic',
+            direction: 'ltr',
             modelState: 'missing',
         },
         {
             code: 'deu',
             script: 'latin',
+            direction: 'ltr',
             modelState: 'downloading',
         },
     ] satisfies IOcrLanguage[];
@@ -88,10 +93,12 @@ describe('OCR language picker ordering and filtering', () => {
                 {
                     code: 'grc',
                     script: 'greek',
+                    direction: 'ltr',
                 },
                 {
                     code: 'syr',
-                    script: 'rtl',
+                    script: 'syriac',
+                    direction: 'rtl',
                 },
             ],
             [],
@@ -167,6 +174,7 @@ describe('OCR language picker ordering and filtering', () => {
             {
                 code: 'nor',
                 script: 'latin',
+                direction: 'ltr',
                 modelState: 'missing',
             },
         ] satisfies IOcrLanguage[];

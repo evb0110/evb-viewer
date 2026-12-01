@@ -27,6 +27,10 @@ const executableSuffix = process.platform === 'win32' ? '.exe' : '';
 function bundledExecutable(family, name) {
     return join(repositoryRoot, 'resources', family, platformArch, 'bin', `${name}${executableSuffix}`);
 }
+// Where `scripts/build-native-tool.mjs` stages a native build.
+function stagedNativeTool(crateName, binaryName) {
+    return join(repositoryRoot, '.tmp', crateName, platformArch, 'bin', `${binaryName}${executableSuffix}`);
+}
 // The OCR engine the app runs, as `scripts/ensure-wasm-artifacts.mjs` stages it.
 const engineDirectory = process.env.EVB_OCR_ENGINE_DIR ?? join(repositoryRoot, 'public', 'wasm');
 const pdftotext = process.env.EVB_PDFTOTEXT_PATH ?? bundledExecutable('poppler', 'pdftotext');
@@ -101,6 +105,7 @@ async function loadProductionRunner() {
                 export {createTesseractEngine} from './packages/ocr-core/tesseractEngine.ts';
                 export {shouldNormalizeGreekMicroSign} from './packages/ocr-core/tesseractRecipe.ts';
                 export {DEFAULT_OCR_RECOGNITION_OPTIONS, POOR_SCAN_OCR_RECOGNITION_OPTIONS} from './packages/contracts/electronApiOcr.ts';
+                export {readOcrEngineImage} from './electron/features/ocr/main/ocrEngineImage.ts';
             `,
             resolveDir: repositoryRoot,
             sourcefile: 'ocr-quality-production-runner.ts',
@@ -127,6 +132,10 @@ async function loadProductionPipeline() {
             resolveDir: repositoryRoot,
             sourcefile: 'ocr-quality-production-pipeline.ts',
         },
+        // The engine pool imports Electron for its utility process; this run
+        // injects its own engine, and Electron's CommonJS entry cannot be
+        // bundled into ESM.
+        external: ['electron'],
         format: 'esm',
         outfile: bundlePath,
         platform: 'node',
@@ -1002,6 +1011,97 @@ async function runCleanLanguageBenchmark({scanCleanupBinary, pdfPageOpsBinary}) 
     return report;
 }
 
+// Faithful [CER, WER] ceilings per language and extractor on the MLOCR-02
+// clean pages, from the tessdata-v4 run (fixture PDF 0b63c789…, 144 pages).
+// Each ceiling is the measured rate rounded up to four decimals; every
+// denominator is below 10,000 characters, so no ceiling admits one more error
+// than was measured. Lower a ceiling when recognition improves, and raise one
+// only with a measured reason in the same change.
+const MLOCR_02_BASELINE_MAX_ERRORS = {
+    eng: {rawOcr: [0.0002, 0], pdfjsText: [0.0002, 0], popplerText: [0.0002, 0]},
+    fra: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    spa: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0002, 0.0026]},
+    por: {rawOcr: [0.0006, 0.0038], pdfjsText: [0.0006, 0.0038], popplerText: [0.0006, 0.0038]},
+    ita: {rawOcr: [0.0062, 0], pdfjsText: [0.0062, 0], popplerText: [0.0062, 0]},
+    nld: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    deu: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    pol: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0019, 0.0119]},
+    ces: {rawOcr: [0.0014, 0], pdfjsText: [0.0014, 0], popplerText: [0.0014, 0]},
+    slk: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    hun: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    ron: {rawOcr: [0.0004, 0.0029], pdfjsText: [0.0004, 0.0029], popplerText: [0.0004, 0.0029]},
+    swe: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    dan: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    nor: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    fin: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0422, 0.0505]},
+    hrv: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0391, 0.0342]},
+    ind: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    vie: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    lat: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    tur: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    ell: {rawOcr: [0.0013, 0.0085], pdfjsText: [0.0013, 0.0085], popplerText: [0.0013, 0.0085]},
+    grc: {rawOcr: [0.0012, 0.006], pdfjsText: [0.0012, 0.006], popplerText: [0.0024, 0.0084]},
+    kmr: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0043, 0.0183]},
+    lit: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    lav: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    isl: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    sqi: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0009, 0.0026]},
+    rus: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0328, 0.0289]},
+    ukr: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    bul: {rawOcr: [0.0003, 0.0015], pdfjsText: [0.0003, 0.0015], popplerText: [0.0003, 0.0015]},
+    srp: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
+    kat: {rawOcr: [0.001, 0.0149], pdfjsText: [0.001, 0.0149], popplerText: [0.001, 0.0149]},
+    ara: {rawOcr: [0.0295, 0.0431], pdfjsText: [0.0295, 0.0431], popplerText: [0.1082, 0.0728]},
+    heb: {rawOcr: [0.0043, 0.0245], pdfjsText: [0.0043, 0.0245], popplerText: [0.0439, 0.0367]},
+    syr: {rawOcr: [0.0124, 0.0583], pdfjsText: [0.0124, 0.0583], popplerText: [0.0821, 0.0583]},
+};
+
+// The report keeps every non-zero score in `failures`; the run fails only when
+// a page goes unscored, the PDF.js text layer reads worse than recognition, or
+// any score rises above its baseline ceiling.
+function assertCleanLanguageReport(report) {
+    const pagesPerLanguage = report.fixture.pageCount / LANGUAGE_CODES.length;
+    const reportedLanguages = report.languages.map((language) => language.language);
+    const failures = [
+        ...Object.entries(report.fixture.extractorPageCounts)
+            .filter(([, count]) => count !== report.fixture.pageCount)
+            .map(([extractor, count]) => `${extractor} read ${count} of ${report.fixture.pageCount} pages`),
+        ...reportedLanguages.filter((code) => !Object.hasOwn(MLOCR_02_BASELINE_MAX_ERRORS, code)).map((code) => `${code}: no baseline`),
+        ...Object.keys(MLOCR_02_BASELINE_MAX_ERRORS)
+            .filter((code) => !reportedLanguages.includes(code))
+            .map((code) => `${code}: baseline language was not measured`),
+        ...report.languages.flatMap((language) => {
+            const {rawOcr, pdfjsText} = language.scores;
+            const ceilings = MLOCR_02_BASELINE_MAX_ERRORS[language.language] ?? {};
+            return [
+                ...(language.sampleCount === pagesPerLanguage && language.invalidFixtureCount === 0 && language.coverageGaps.length === 0
+                    ? []
+                    : [
+                          `${language.language}: ${language.sampleCount} of ${pagesPerLanguage} pages scored, ${language.coverageGaps.length} with missing glyphs`,
+                      ]),
+                ...['cer', 'wer']
+                    .filter((metric) => pdfjsText.faithful[metric] > rawOcr.faithful[metric])
+                    .map(
+                        (metric) =>
+                            `${language.language}: pdfjsText ${metric} ${pdfjsText.faithful[metric]} exceeds rawOcr ${rawOcr.faithful[metric]}`,
+                    ),
+                ...Object.entries(ceilings).flatMap(([extractor, [maxCer, maxWer]]) =>
+                    Object.entries({cer: maxCer, wer: maxWer})
+                        .filter(([metric, ceiling]) => !(language.scores[extractor].faithful[metric] <= ceiling))
+                        .map(
+                            ([metric, ceiling]) =>
+                                `${language.language}: ${extractor} ${metric} ${language.scores[extractor].faithful[metric]} exceeds baseline ${ceiling}`,
+                        ),
+                ),
+            ];
+        }),
+    ];
+    if (failures.length > 0) {
+        throw new Error(`MLOCR-02 clean raster regression:\n${failures.join('\n')}`);
+    }
+    process.stdout.write(`MLOCR-02 clean raster passed: ${report.languages.length} languages within baseline\n`);
+}
+
 async function resolveOptionalScanCleanup() {
     const candidate = process.env.EVB_SCAN_CLEANUP_PATH ?? stagedNativeTool('scan-cleanup', 'evb-scan-cleanup');
     try {
@@ -1096,7 +1196,8 @@ try {
                 }),
                 loadModel: async (code) => new Uint8Array(await readFile(join(tessdataDirectory, `${code}.traineddata`))),
             });
-            runEngine = (request) => recognize(request);
+            // The OCR job hands the engine host page rasters as files, as on desktop.
+            runEngine = async (request) => recognize({...request, image: await productionRunner.readOcrEngineImage(request.image)});
             const recognitionPresets = {
                 defaults: productionRunner.DEFAULT_OCR_RECOGNITION_OPTIONS,
                 'balanced-clean': {
@@ -1124,7 +1225,8 @@ try {
             } else if (required && !scanCleanupBinary) {
                 reportIncomplete(['required clean preprocessing tool is unavailable']);
             } else {
-                await runCleanLanguageBenchmark({
+                // Asserted after the other corpora so every report is printed.
+                const cleanLanguageReport = await runCleanLanguageBenchmark({
                     scanCleanupBinary,
                     pdfPageOpsBinary,
                 });
@@ -1219,6 +1321,7 @@ try {
                 if (failures.length > 0) {
                     throw new Error(`OCR quality regression:\n${JSON.stringify(failures, null, 2)}`);
                 }
+                assertCleanLanguageReport(cleanLanguageReport);
                 if (required && !preprocessingCoverage.has('clean-applied')) {
                     reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
                 } else {

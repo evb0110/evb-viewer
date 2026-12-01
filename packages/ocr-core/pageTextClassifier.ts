@@ -1,5 +1,6 @@
 import type {TOcrPageTextClassification, TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import {getOcrLanguageScript, type TOcrLanguageScript} from '@contracts/ocrLanguages';
 
 // Combining marks belong to the word they sit in: Hebrew points, Arabic
 // harakat and Syriac vowels would otherwise split a vocalized word into
@@ -10,86 +11,41 @@ const OCR_TEXT_SINGLE_CHARACTER_TOKEN_MAX_FRACTION = 0.6;
 const OCR_TEXT_MINIMUM_LONG_TOKEN_COUNT = 2;
 const OCR_TEXT_SHORT_PHRASE_MAX_TOKEN_COUNT = 2;
 
-type TOcrTextScript = 'latin' | 'cyrillic' | 'greek' | 'rtl' | 'han' | 'kana' | 'hangul' | 'devanagari' | 'thai';
-
-const OCR_LANGUAGE_SCRIPTS: Record<string, readonly TOcrTextScript[]> = {
-    ara: ['rtl'],
-    bul: ['cyrillic'],
-    ces: ['latin'],
-    chi_sim: ['han'],
-    chi_tra: ['han'],
-    dan: ['latin'],
-    deu: ['latin'],
-    ell: ['greek'],
-    eng: ['latin'],
-    fin: ['latin'],
-    fra: ['latin'],
-    grc: ['greek'],
-    heb: ['rtl'],
-    hrv: ['latin'],
-    hun: ['latin'],
-    ind: ['latin'],
-    ita: ['latin'],
-    jpn: ['han', 'kana'],
-    kmr: ['latin'],
-    kor: ['hangul'],
-    lat: ['latin'],
-    nld: ['latin'],
-    nor: ['latin'],
-    pol: ['latin'],
-    por: ['latin'],
-    ron: ['latin'],
-    rus: ['cyrillic'],
-    slk: ['latin'],
-    spa: ['latin'],
-    srp: ['cyrillic'],
-    swe: ['latin'],
-    syr: ['rtl'],
-    tha: ['thai'],
-    tur: ['latin'],
-    ukr: ['cyrillic'],
-    vie: ['latin'],
+// A letter written in the script: digits, marks and letters several scripts
+// share, such as the Arabic tatweel, belong to none of them.
+const OCR_SCRIPT_LETTER_PATTERNS: Record<TOcrLanguageScript, RegExp> = {
+    latin: /(?=\p{L})\p{Script=Latin}/u,
+    cyrillic: /(?=\p{L})\p{Script=Cyrillic}/u,
+    greek: /(?=\p{L})\p{Script=Greek}/u,
+    georgian: /(?=\p{L})\p{Script=Georgian}/u,
+    hebrew: /(?=\p{L})\p{Script=Hebrew}/u,
+    arabic: /(?=\p{L})\p{Script=Arabic}/u,
+    syriac: /(?=\p{L})\p{Script=Syriac}/u,
 };
 
-const OCR_SCRIPT_PATTERNS: Record<TOcrTextScript, RegExp> = {
-    latin: /\p{Script_Extensions=Latin}/u,
-    cyrillic: /\p{Script_Extensions=Cyrillic}/u,
-    greek: /\p{Script_Extensions=Greek}/u,
-    rtl: /[\p{Script_Extensions=Arabic}\p{Script_Extensions=Hebrew}\p{Script_Extensions=Syriac}]/u,
-    han: /\p{Script_Extensions=Han}/u,
-    kana: /[\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u,
-    hangul: /\p{Script_Extensions=Hangul}/u,
-    devanagari: /\p{Script_Extensions=Devanagari}/u,
-    thai: /\p{Script_Extensions=Thai}/u,
-};
-
-function getLanguageScripts(languages: readonly string[]) {
-    const scripts = new Set<TOcrTextScript>();
-    for (const language of languages) {
-        for (const script of OCR_LANGUAGE_SCRIPTS[language] ?? []) {
-            scripts.add(script);
-        }
-    }
-    return scripts;
+/** Whether `text` holds a letter of `script`. */
+export function hasOcrScriptLetter(text: string, script: TOcrLanguageScript) {
+    return OCR_SCRIPT_LETTER_PATTERNS[script].test(text);
 }
 
-function hasLanguageScript(text: string, languages: readonly string[] | undefined) {
+/**
+ * Whether the text is written in a script OCR reads. A layer does not record
+ * the language it was recognized in, so readable text in any offered script is
+ * the layer's own: running Arabic over a document keeps its Hebrew pages.
+ */
+function isInOcrScript(text: string, languages: readonly string[] | undefined) {
     // Digits are script-neutral. A page containing only a page number, date,
     // or other numeric label is still valid selectable OCR regardless of the
     // selected language model.
     if (!/\p{L}/u.test(text)) {
         return true;
     }
-    if (languages === undefined || languages.length === 0) {
+    // An unrecognized model must not make the classifier reject otherwise
+    // valid OCR in a script it does not know about yet.
+    if (languages === undefined || !languages.some((code) => getOcrLanguageScript(code) !== undefined)) {
         return true;
     }
-    const scripts = getLanguageScripts(languages);
-    // An unrecognized model code must not make the classifier guess Latin and
-    // reject otherwise valid OCR in a script it does not know about yet.
-    if (scripts.size === 0) {
-        return true;
-    }
-    return [...scripts].some((script) => OCR_SCRIPT_PATTERNS[script].test(text));
+    return Object.values(OCR_SCRIPT_LETTER_PATTERNS).some((pattern) => pattern.test(text));
 }
 
 /**
@@ -101,7 +57,7 @@ function hasLanguageScript(text: string, languages: readonly string[] | undefine
  */
 function isLikelyUsableOcrText(text: string, languages?: readonly string[]) {
     const tokens = text.match(OCR_TEXT_WORD_RE) ?? [];
-    if (tokens.length === 0 || !hasLanguageScript(text, languages)) {
+    if (tokens.length === 0 || !isInOcrScript(text, languages)) {
         return false;
     }
     // A token's length counts its letters and digits, not the marks on them,

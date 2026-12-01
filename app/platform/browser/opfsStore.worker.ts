@@ -7,6 +7,7 @@
 import {contentWitness} from '@document-store/contentWitness';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
+import {isStorageQuotaError} from '@app/utils/storageQuotaError';
 import type {IOcrTextLayerAppendRequest, IPdfAppendRequest} from '@app/platform/browser/pdfPageEngine';
 
 type TSyncOrAsync<T> = T | Promise<T>;
@@ -383,7 +384,8 @@ self.addEventListener('message', (event: MessageEvent<TOpfsRequest>) => {
             result = await invokeOperation(request);
         } catch (error) {
             const {name, message} = error instanceof Error ? error : new Error(String(error));
-            failed = {name, message};
+            // Engines name a full store differently; the window tests the standard name.
+            failed = {name: isStorageQuotaError(error) ? 'QuotaExceededError' : name, message};
         }
         try {
             if (failed) {

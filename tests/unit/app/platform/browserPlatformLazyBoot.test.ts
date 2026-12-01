@@ -46,7 +46,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                         for (const listener of ocrProgressListeners) {
                             listener({requestId: 'req-1', status: 'running'});
                         }
-                        return [{code: 'eng', script: 'latin', modelState: 'missing'}];
+                        return [{code: 'eng', script: 'latin', direction: 'ltr', modelState: 'missing'}];
                     }),
                     resolveDocumentTextCatalog: vi.fn(),
                     resolveDocumentTextCatalogWindow: vi.fn(),
@@ -131,7 +131,9 @@ describe('browserPlatformApi lazy capability loading', () => {
         });
 
         // First active OCR call loads only OCR and attaches active buffered listeners before invoking the method.
-        await expect(browserPlatformApi.ocr.getLanguages()).resolves.toEqual([{code: 'eng', script: 'latin', modelState: 'missing'}]);
+        await expect(browserPlatformApi.ocr.getLanguages()).resolves.toEqual([
+            {code: 'eng', script: 'latin', direction: 'ltr', modelState: 'missing'},
+        ]);
         expect(loads.ocr).toBe(1);
         expect(receivedOcr).toEqual([{requestId: 'req-1', status: 'running'}]);
         expect(droppedOcr).toEqual([]);

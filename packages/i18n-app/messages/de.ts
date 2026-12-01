@@ -1071,9 +1071,13 @@ export default {
                 hrv: 'Kroatisch',
                 hun: 'Ungarisch',
                 ind: 'Indonesisch',
+                isl: 'Isländisch',
                 ita: 'Italienisch',
+                kat: 'Georgisch',
                 kmr: 'Kurdisch (Kurmandschi)',
                 lat: 'Latein',
+                lav: 'Lettisch',
+                lit: 'Litauisch',
                 nld: 'Niederländisch',
                 nor: 'Norwegisch',
                 pol: 'Polnisch',
@@ -1082,6 +1086,7 @@ export default {
                 rus: 'Russisch',
                 slk: 'Slowakisch',
                 spa: 'Spanisch',
+                sqi: 'Albanisch',
                 srp: 'Serbisch (Kyrillisch)',
                 swe: 'Schwedisch',
                 syr: 'Syrisch',
@@ -2084,6 +2089,8 @@ export default {
                 documentTooLarge: 'Dieses Dokument ist für die Texterkennung im Browser zu groß. Verwenden Sie die Desktop-App.',
                 modelDownloadFailed:
                     'Das Sprachmodell konnte nicht heruntergeladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.',
+                storageQuotaExceeded:
+                    'Der Browserspeicher ist voll, daher konnte die Texterkennung nicht fortgesetzt werden. Geben Sie Speicher für diese Website frei und versuchen Sie es erneut.',
             },
         },
         pageOps: {

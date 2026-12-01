@@ -119,6 +119,30 @@ revision on first use. Downloads must match the registry's SHA-256 digest before
 atomic publication into the profile's tessdata directory. Concurrent requests
 share a download; canceling one request does not abort other waiters.
 
+The registry gives each language its script (Latin, Cyrillic, Greek, Georgian,
+Hebrew, Arabic or Syriac), its reading direction and its `tessdata_best`
+source. The page-text classifier and right-to-left handling read those fields
+instead of keeping their own lists. An existing EVB layer does not record the
+language it was recognized in, so under `missing-only` the classifier keeps
+readable text whose letters belong to any offered script, whichever language
+runs now: Arabic OCR over a document keeps its Hebrew pages. Digits and marks
+several scripts share, such as the Arabic tatweel, count for no script.
+Georgian, Lithuanian, Latvian, Icelandic and
+Albanian were added after the clean-page benchmark (MLOCR-02). Lithuanian,
+Latvian, Icelandic and Albanian read back from recognition and the PDF.js text
+layer with no character or word error; Georgian read with 0.09% character and
+1.48% word error. Biblical Hebrew (`hbo`, upstream `script/Hebrew`) measured
+10.97% character error in a clean-page probe and is not offered. A new model also needs a new
+`tesseract-tessdata` runtime archive pinned in `scripts/runtimeBinaryManifest.ts`,
+because the resource generator rejects a registry model missing from it.
+
+In the browser, a full site store ends the run with `OCR_STORAGE_QUOTA_EXCEEDED`:
+a model the page, an early-print reread or an engine worker's repair cannot
+store, and page checkpoints once the store is full and their bounded memory
+fallback is spent. It is not retried, since downloading again cannot free
+space. The OPFS worker reports every engine's full-store error, such as
+Firefox's `NS_ERROR_DOM_QUOTA_REACHED`, as `QuotaExceededError`.
+
 Latin keeps the selection code `lat` but recognizes with upstream
 `script/Latin`, whose character set includes æ, Æ, œ and Œ. Its pinned data is
 101.4 MB rather than `lat`'s 9.7 MB. On the 39 transcribed lines of the 1835
@@ -269,7 +293,13 @@ corpora use the popup's default recognition options; set
 presets come from `packages/contracts/electronApiOcr.ts`, so the benchmark cannot
 drift from what the popup runs. The benchmark reports faithful
 NFC character and word error separately from compatibility normalization, and
-measures raw recognition, PDF.js and Poppler extraction.
+measures raw recognition, PDF.js and Poppler extraction. On the clean language
+pages (MLOCR-02) the report lists every non-zero score, and the run fails when a
+page goes unscored, when the PDF.js text layer reads worse than raw recognition,
+or when any language's faithful error rises above its ceiling in
+`MLOCR_02_BASELINE_MAX_ERRORS`. Those ceilings are the measured rates rounded up
+to four decimals, so a measured zero stays zero and one more wrong character or
+word on any language fails the run.
 Search, DOCX export and the assistant read page text with `pdftotext`. A page
 whose only text is an invisible OCR layer is read in recognition order instead:
 column by column, one recognized line per line. On a skewed scan each OCR line
