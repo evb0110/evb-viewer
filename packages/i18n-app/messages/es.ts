@@ -1025,7 +1025,7 @@ export default {
             },
         },
         settingHelpAria: 'Acerca de {setting}',
-        languages: 'Idioma de reconocimiento',
+        languages: 'Idiomas de reconocimiento',
         languageModelState: {
             ready: 'Listo',
             missing: 'Descarga necesaria',
@@ -1035,7 +1035,12 @@ export default {
         },
         languagePicker: {
             searchPlaceholder: 'Buscar idiomas de reconocimiento o códigos',
-            chooseOneLanguage: 'La configuración guardada incluye varios idiomas. Elige uno antes de iniciar el OCR.',
+            selectionCount: '{selected} de {max}',
+            primaryBadge: 'Principal',
+            makePrimary: 'Hacer principal',
+            makePrimaryAria: 'Hacer principal: {language}',
+            multiLanguageNote:
+                'El idioma principal guía el diseño y el orden de lectura. Cada sistema de escritura adicional ejecuta una pasada de reconocimiento extra.',
             inventoryLoading: 'Comprobando la disponibilidad de los datos de idioma...',
             inventoryUnavailable:
                 'La disponibilidad de los datos de idioma no está disponible. Inténtelo de nuevo antes de iniciar el OCR.',

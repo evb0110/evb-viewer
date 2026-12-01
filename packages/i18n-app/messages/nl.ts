@@ -1031,7 +1031,7 @@ export default {
             },
         },
         settingHelpAria: 'Over {setting}',
-        languages: 'Herkenningstaal',
+        languages: 'Herkenningstalen',
         languageModelState: {
             ready: 'Gereed',
             missing: 'Download vereist',
@@ -1041,7 +1041,12 @@ export default {
         },
         languagePicker: {
             searchPlaceholder: 'Herkenningstalen of codes zoeken',
-            chooseOneLanguage: 'Deze opgeslagen instellingen bevatten meerdere talen. Kies één taal voordat je OCR start.',
+            selectionCount: '{selected} van {max}',
+            primaryBadge: 'Primair',
+            makePrimary: 'Primair maken',
+            makePrimaryAria: 'Primair maken: {language}',
+            multiLanguageNote:
+                'De primaire taal bepaalt de opmaak en leesvolgorde. Elk extra schriftsysteem voert een aanvullende herkenningsronde uit.',
             inventoryLoading: 'Beschikbaarheid van taalgegevens controleren...',
             inventoryUnavailable: 'De beschikbaarheid van taalgegevens is onbekend. Probeer het opnieuw voordat u OCR start.',
             downloadAndStart: 'Downloaden en OCR starten',

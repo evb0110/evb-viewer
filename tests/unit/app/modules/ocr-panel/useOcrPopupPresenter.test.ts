@@ -105,6 +105,11 @@ function createLanguages(): IOcrLanguage[] {
             script: 'arabic',
             direction: 'rtl',
         },
+        {
+            code: 'heb',
+            script: 'hebrew',
+            direction: 'rtl',
+        },
     ];
 }
 
@@ -163,7 +168,6 @@ function createOcrMock() {
         clearResults,
         clearLastRunReport,
         clearRunSettingsHistory,
-        toggleLanguage: vi.fn(),
         exportDocx: vi.fn(),
     };
 }
@@ -365,7 +369,7 @@ describe('useOcrPopupPresenter', () => {
                 open: true,
                 pageRange: 'custom',
                 customRange: '2-5',
-                languages: ['rus'],
+                languages: ['rus', 'eng', 'ell', 'heb'],
                 qualityProfile: 'poor-scan',
                 preprocessingMode: 'clean',
                 pageSegmentationMode: 6,
@@ -389,7 +393,7 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.ocr.settings.value).toMatchObject({
                 pageRange: 'custom',
                 customRange: '2-5',
-                selectedLanguages: ['rus'],
+                selectedLanguages: ['rus', 'eng', 'ell', 'heb'],
                 qualityProfile: 'poor-scan',
                 preprocessingMode: 'clean',
                 pageSegmentationMode: 6,
@@ -408,7 +412,7 @@ describe('useOcrPopupPresenter', () => {
                 ok: true,
                 ocr: {
                     hasResults: true,
-                    selectedLanguages: ['rus'],
+                    selectedLanguages: ['rus', 'eng', 'ell', 'heb'],
                 },
             });
             expect(harness.presenter.showSuccessState.value).toBe(true);
@@ -418,29 +422,155 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
-    it('preserves saved multilingual settings until the user chooses one language', async () => {
-        const harness = createPresenterHarness();
-        harness.ocr.settings.value = {
-            ...harness.ocr.settings.value,
+    it('normalizes existing draft multi-language selections (2, 4, and >4 languages) without blocking OCR and removes the legacy gate', async () => {
+        const ocr = createOcrMock();
+        ocr.settings.value = {
+            ...ocr.settings.value,
             selectedLanguages: ['eng', 'rus'],
         };
-
-        harness.ocr.runOcr.mockImplementation(async () => {
-            setSearchableResult(harness.ocr, 'req-multilingual', '/tmp/multilingual.pdf');
-        });
+        const harness = createPresenterHarness(ocr);
 
         try {
             await nextTick();
-            expect(harness.presenter.hasSavedMultipleLanguages.value).toBe(true);
-            expect(harness.presenter.selectedLanguageModel.value).toBeUndefined();
+            expect('hasSavedMultipleLanguages' in harness.presenter).toBe(false);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['eng', 'rus']);
             expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng', 'rus']);
-            expect(harness.presenter.canRunOcr.value).toBe(false);
-            expect(harness.presenter.languagePickerItems.value.filter((item) => item.group === 'selected')).toHaveLength(2);
-
-            harness.presenter.selectedLanguageModel.value = 'rus';
-            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['rus']);
-            expect(harness.presenter.hasSavedMultipleLanguages.value).toBe(false);
+            expect(harness.presenter.hasMultipleSelectedLanguages.value).toBe(true);
             expect(harness.presenter.canRunOcr.value).toBe(true);
+
+            // 4 draft languages stay in selection order without blocking OCR.
+            harness.ocr.settings.value = {
+                ...harness.ocr.settings.value,
+                selectedLanguages: ['heb', 'eng', 'ell', 'rus'],
+            };
+            await nextTick();
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['heb', 'eng', 'ell', 'rus']);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['heb', 'eng', 'ell', 'rus']);
+            expect(harness.presenter.canRunOcr.value).toBe(true);
+
+            // >4 draft languages (plus invalid/duplicate entries) normalize cleanly to the first 4 valid available languages in order.
+            harness.ocr.settings.value = {
+                ...harness.ocr.settings.value,
+                selectedLanguages: ['hebx', 'rus', 'eng', 'rus', 'ell', 'heb', 'ara'],
+            };
+            await nextTick();
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['rus', 'eng', 'ell', 'heb']);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['rus', 'eng', 'ell', 'heb']);
+            expect(harness.presenter.canRunOcr.value).toBe(true);
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('keeps a usable 5th draft language when an earlier entry is unavailable once inventory loads', async () => {
+        const ocr = createOcrMock();
+        ocr.availableLanguages.value = [];
+        ocr.languageLoadState.value = 'loading';
+        // `fra` is a valid registry code but unavailable in this inventory; `eng` is the 5th valid entry.
+        ocr.settings.value = {
+            ...ocr.settings.value,
+            selectedLanguages: ['fra', 'rus', 'ell', 'heb', 'eng'],
+        };
+        const harness = createPresenterHarness(ocr);
+
+        try {
+            await nextTick();
+            // Do not truncate before inventory arrives.
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['fra', 'rus', 'ell', 'heb', 'eng']);
+
+            // Once inventory arrives without `fra`, filter unavailable codes first, then cap at 4 so `eng` survives.
+            ocr.availableLanguages.value = createLanguages();
+            ocr.languageLoadState.value = 'ready';
+            await nextTick();
+
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['rus', 'ell', 'heb', 'eng']);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['rus', 'ell', 'heb', 'eng']);
+            expect(harness.presenter.canRunOcr.value).toBe(true);
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('falls back to English (or the first available language) when all draft languages are corrupt or unavailable', async () => {
+        const ocr = createOcrMock();
+        ocr.settings.value = {
+            ...ocr.settings.value,
+            selectedLanguages: ['hebx', 'fra'],
+        };
+        const harness = createPresenterHarness(ocr);
+
+        try {
+            await nextTick();
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['eng']);
+            expect(harness.presenter.canRunOcr.value).toBe(true);
+
+            // When English is absent from inventory, fall back to the first available language.
+            ocr.availableLanguages.value = createLanguages().filter((language) => language.code !== 'eng');
+            harness.ocr.settings.value = {
+                ...harness.ocr.settings.value,
+                selectedLanguages: ['not-a-language'],
+            };
+            await nextTick();
+
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['rus']);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['rus']);
+            expect(harness.presenter.canRunOcr.value).toBe(true);
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('caps multi-select at 4 languages, badges index 0 as Primary, promotes secondary languages, guards final chip removal, and shows the note iff >1 selected', async () => {
+        const harness = createPresenterHarness();
+
+        try {
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['eng']);
+            expect(harness.presenter.hasMultipleSelectedLanguages.value).toBe(false);
+            expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isPrimary).toBe(true);
+            expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isLastSelected).toBe(true);
+
+            // Clicking the final remaining selected chip keeps it selected (never produces []).
+            harness.presenter.toggleLanguageSelection('eng');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['eng']);
+
+            harness.presenter.toggleLanguageSelection('rus');
+            harness.presenter.toggleLanguageSelection('ell');
+            harness.presenter.toggleLanguageSelection('heb');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng', 'rus', 'ell', 'heb']);
+            expect(harness.presenter.hasMultipleSelectedLanguages.value).toBe(true);
+            expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isLastSelected).toBe(false);
+
+            // Attempting to select a 5th language is ignored while unselected chips are marked disabled.
+            expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'ara')?.isDisabled).toBe(true);
+            harness.presenter.toggleLanguageSelection('ara');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng', 'rus', 'ell', 'heb']);
+
+            // One-click promote moves a secondary language to index 0 and preserves the remaining order.
+            harness.presenter.promotePrimaryLanguage('ell');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['ell', 'eng', 'rus', 'heb']);
+            const selectedItems = harness.presenter.languagePickerItems.value.filter((item) => item.group === 'selected');
+            expect(selectedItems.map((item) => [item.value, item.isPrimary])).toEqual([
+                ['ell', true],
+                ['eng', false],
+                ['rus', false],
+                ['heb', false],
+            ]);
+
+            // Unchecking works cleanly even at the 4-language cap, and the multi-language note hides once back to 1.
+            harness.presenter.toggleLanguageSelection('ell');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng', 'rus', 'heb']);
+            expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'ara')?.isDisabled).toBe(false);
+            harness.presenter.toggleLanguageSelection('rus');
+            harness.presenter.toggleLanguageSelection('heb');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
+            expect(harness.presenter.hasMultipleSelectedLanguages.value).toBe(false);
+            expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isLastSelected).toBe(true);
+
+            // Attempting to uncheck the final remaining chip again still keeps it selected.
+            harness.presenter.toggleLanguageSelection('eng');
+            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
         } finally {
             stopHarness(harness.scope);
         }
@@ -573,10 +703,11 @@ describe('useOcrPopupPresenter', () => {
     });
 
     it.each([
+        {languages: [], error: 'Choose an OCR language to recognize'},
         {languages: ['hebx'], error: 'Unsupported OCR language: hebx'},
         {languages: ['hebx', 'eng'], error: 'Unsupported OCR language: hebx'},
-        {languages: ['eng', 'fra'], error: 'OCR recognition accepts at most 1 language per request'},
-        {languages: ['eng', 'ara'], error: 'OCR recognition accepts at most 1 language per request'},
+        {languages: ['eng', 'eng'], error: 'Duplicate OCR language: eng'},
+        {languages: ['eng', 'rus', 'ell', 'heb', 'ara'], error: 'OCR recognition accepts at most 4 languages per request'},
     ])('refuses agent languages $languages before any draft setting changes', async ({languages, error}) => {
         const harness = createPresenterHarness();
         const draft = createSettings();
@@ -715,6 +846,65 @@ describe('useOcrPopupPresenter', () => {
                 error: 'errors.ocr.noLanguages',
             });
             expect(harness.ocr.settings.value).toEqual(draft);
+            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
+    it('leaves draft settings untouched when refused ocr.start changes quality profile with invalid/empty effective languages or no document', async () => {
+        const ocr = createOcrMock();
+        ocr.availableLanguages.value = [];
+        ocr.settings.value = {...createSettings(), selectedLanguages: []};
+        const harness = createPresenterHarness(ocr);
+        const emptyDraft = {...ocr.settings.value, selectedLanguages: []};
+
+        try {
+            // Inherited empty languages with a new qualityProfile must not mutate qualityProfile or preprocessingMode.
+            await expect(
+                harness.presenter.runOcrForAgent({
+                    pageRange: 'all',
+                    qualityProfile: 'poor-scan',
+                }),
+            ).resolves.toMatchObject({
+                ok: false,
+                ocr: {draftSettings: emptyDraft},
+            });
+            expect(harness.ocr.settings.value).toEqual(emptyDraft);
+            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
+
+            // Inherited invalid/corrupt languages while inventory is empty must not mutate the draft.
+            const corruptDraft = {...createSettings(), selectedLanguages: ['hebx']};
+            ocr.settings.value = {...corruptDraft, selectedLanguages: ['hebx']};
+            await expect(
+                harness.presenter.runOcrForAgent({
+                    pageRange: 'all',
+                    qualityProfile: 'poor-scan',
+                }),
+            ).resolves.toMatchObject({
+                ok: false,
+                ocr: {draftSettings: corruptDraft},
+            });
+            expect(harness.ocr.settings.value).toEqual(corruptDraft);
+            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
+
+            // Missing active document with valid options and new qualityProfile must not mutate the draft.
+            ocr.availableLanguages.value = createLanguages();
+            await nextTick();
+            const validDraft = {...harness.ocr.settings.value, selectedLanguages: [...harness.ocr.settings.value.selectedLanguages]};
+            harness.workingCopyPath.value = null;
+            await expect(
+                harness.presenter.runOcrForAgent({
+                    pageRange: 'all',
+                    qualityProfile: 'poor-scan',
+                    languages: ['eng', 'rus'],
+                }),
+            ).resolves.toMatchObject({
+                ok: false,
+                error: 'errors.ocr.noDocument',
+                ocr: {draftSettings: validDraft},
+            });
+            expect(harness.ocr.settings.value).toEqual(validDraft);
             expect(harness.ocr.runOcr).not.toHaveBeenCalled();
         } finally {
             stopHarness(harness.scope);

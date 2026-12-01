@@ -128,18 +128,18 @@ afterEach(async () => {
 });
 
 describe('OCR supersession page selection', () => {
-    it('accepts one request language and rejects multiple languages across pages', () => {
+    it('accepts up to 4 request languages and rejects more than 4 languages across pages', () => {
         expect(
             validateCreateSearchablePdfPayload(
                 '/tmp/source.pdf',
                 {
                     kind: 'all',
                     pageCount: 2,
-                    languages: ['eng'],
+                    languages: ['heb', 'eng', 'ell', 'rus'],
                 },
-                'single-language',
+                'four-languages',
             ).pages,
-        ).toMatchObject({languages: ['eng']});
+        ).toMatchObject({languages: ['heb', 'eng', 'ell', 'rus']});
 
         expect(() =>
             validateCreateSearchablePdfPayload(
@@ -147,11 +147,11 @@ describe('OCR supersession page selection', () => {
                 {
                     kind: 'all',
                     pageCount: 2,
-                    languages: ['eng', 'rus'],
+                    languages: ['eng', 'rus', 'ell', 'heb', 'deu'],
                 },
-                'multiple-languages',
+                'five-languages',
             ),
-        ).toThrow('OCR recognition accepts at most 1 language per request');
+        ).toThrow('OCR recognition accepts at most 4 languages per request');
 
         expect(() =>
             validateCreateSearchablePdfPayload(
@@ -159,16 +159,20 @@ describe('OCR supersession page selection', () => {
                 [
                     {
                         pageNumber: 1,
-                        languages: ['eng'],
+                        languages: ['eng', 'rus'],
                     },
                     {
                         pageNumber: 2,
-                        languages: ['rus'],
+                        languages: ['ell', 'heb'],
+                    },
+                    {
+                        pageNumber: 3,
+                        languages: ['deu'],
                     },
                 ],
                 'per-page-languages',
             ),
-        ).toThrow('OCR recognition accepts at most 1 language per request');
+        ).toThrow('OCR recognition accepts at most 4 languages per request');
     });
 
     it('keeps million-page selections scalar and expands only bounded worker batches', () => {

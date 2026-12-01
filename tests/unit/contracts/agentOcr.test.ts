@@ -87,14 +87,17 @@ describe('agent OCR contract', () => {
                 open: 'yes',
             }),
         ).toEqual({});
+        expect(parseAgentOcrRunOptions({languages: ['heb', 'eng', 'ell', 'rus']})).toEqual({
+            languages: ['heb', 'eng', 'ell', 'rus'],
+        });
         expect(parseAgentOcrRunOptions(null)).toEqual({});
     });
 
     it('refuses what desktop and browser OCR refuse, with the same reasons', () => {
         expect(() => parseAgentOcrRunOptions({languages: ['hebx']})).toThrow('Unsupported OCR language: hebx');
         expect(() => parseAgentOcrRunOptions({languages: ['hebx', 'eng']})).toThrow('Unsupported OCR language: hebx');
-        expect(() => parseAgentOcrRunOptions({languages: ['eng', 'fra']})).toThrow(
-            `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} language per request`,
+        expect(() => parseAgentOcrRunOptions({languages: ['eng', 'fra', 'deu', 'spa', 'ita']})).toThrow(
+            `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} languages per request`,
         );
         expect(() => parseAgentOcrRunOptions({languages: []})).toThrow('Choose an OCR language to recognize');
         expect(() => parseAgentOcrRunOptions({languages: 'eng'})).toThrow('Choose an OCR language to recognize');
@@ -114,14 +117,13 @@ describe('agent OCR contract', () => {
             );
         }
         expect(() => parseAgentOcrRunOptions({languages: [' eng ']})).toThrow('Unsupported OCR language:  eng ');
-        expect(() => parseAgentOcrRunOptions({languages: ['eng', 'eng']})).toThrow(
-            `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} language per request`,
-        );
+        expect(() => parseAgentOcrRunOptions({languages: ['eng', 'eng']})).toThrow('Duplicate OCR language: eng');
     });
 
     it('advertises only registry language codes, bounded by the shared language limit', () => {
         expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages: ['eng']}).success).toBe(true);
-        for (const languages of [['hebx'], ['hebx', 'eng'], ['eng', 'fra'], [' eng '], ['eng', 'eng'], []]) {
+        expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages: ['heb', 'eng', 'ell', 'rus']}).success).toBe(true);
+        for (const languages of [['hebx'], ['hebx', 'eng'], ['eng', 'fra', 'deu', 'spa', 'ita'], [' eng '], ['eng', 'eng'], []]) {
             expect(v.safeParse(AGENT_OCR_RUN_INPUT_SCHEMA, {languages}).success).toBe(false);
         }
         const advertised = advertise() as {

@@ -5,14 +5,14 @@ capabilities need the desktop app.
 
 ## Runtime Matrix
 
-| Capability | Desktop (`/electron`) | Browser (`/`) |
-| --- | --- | --- |
-| PDF viewing/editing | Yes | Yes |
-| PDF + image combine | Yes | Yes |
-| DjVu viewing/conversion | Yes | Yes |
-| OCR + searchable PDF | Yes | Yes, with the limits under [Browser OCR](#browser-ocr) |
-| Auto-updates | Packaged macOS arm64 and standalone Windows x64/ARM64 | No |
-| Tabs, splits, recent files | Yes | Yes |
+| Capability                 | Desktop (`/electron`)                                 | Browser (`/`)                                          |
+| -------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
+| PDF viewing/editing        | Yes                                                   | Yes                                                    |
+| PDF + image combine        | Yes                                                   | Yes                                                    |
+| DjVu viewing/conversion    | Yes                                                   | Yes                                                    |
+| OCR + searchable PDF       | Yes                                                   | Yes, with the limits under [Browser OCR](#browser-ocr) |
+| Auto-updates               | Packaged macOS arm64 and standalone Windows x64/ARM64 | No                                                     |
+| Tabs, splits, recent files | Yes                                                   | Yes                                                    |
 
 ## Supported Formats
 
@@ -34,9 +34,12 @@ capabilities need the desktop app.
 
 ### OCR Languages
 
-Select one or more languages present in the document. OCR uses all selected
-language models during recognition, so select only the languages the pages
-actually contain. Each extra model gives Tesseract another way to misread a word.
+Select 1 to 4 languages present in the document. The first selected language is
+marked **Primary** and guides layout and reading order; click **Make primary** on
+any other selected language to promote it to the primary slot without clearing
+your selection. Select only the languages the pages actually contain: extra
+languages across different writing systems run additional recognition passes,
+and extra same-script models give Tesseract more ways to misread a word.
 
 Pages that mix several right-to-left scripts are the weakest case. Arabic, Hebrew
 and Syriac selected together measured about 5% character error on clean

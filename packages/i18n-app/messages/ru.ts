@@ -517,7 +517,7 @@ export default {
             },
         },
         settingHelpAria: 'О параметре «{setting}»',
-        languages: 'Язык распознавания',
+        languages: 'Языки распознавания',
         languageModelState: {
             ready: 'Установлен',
             missing: 'Нужно скачать',
@@ -527,7 +527,12 @@ export default {
         },
         languagePicker: {
             searchPlaceholder: 'Поиск по названию или коду',
-            chooseOneLanguage: 'В сохранённых настройках выбрано несколько языков. Перед запуском OCR выберите один язык.',
+            selectionCount: '{selected} из {max}',
+            primaryBadge: 'Основной',
+            makePrimary: 'Сделать основным',
+            makePrimaryAria: 'Сделать основным: {language}',
+            multiLanguageNote:
+                'Основной язык задаёт разметку и порядок чтения. Каждая дополнительная система письма запускает отдельный проход распознавания.',
             inventoryLoading: 'Проверка доступности языковых данных...',
             inventoryUnavailable: 'Не удалось проверить языковые данные. Повторите попытку перед запуском OCR.',
             downloadAndStart: 'Скачать и запустить OCR',

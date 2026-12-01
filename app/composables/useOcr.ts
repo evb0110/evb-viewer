@@ -11,6 +11,7 @@ import type {
     IOcrDiagnostic,
     TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
+import {validateOcrLanguageSelection} from '@contracts/ocrLanguages';
 import {DEFAULT_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
@@ -151,7 +152,7 @@ export const useOcr = () => {
         return {
             pageRange: source.pageRange,
             customRange: source.customRange,
-            selectedLanguages: uniq(source.selectedLanguages.map((language) => language.trim()).filter(Boolean)),
+            selectedLanguages: [...source.selectedLanguages],
             qualityProfile: source.qualityProfile,
             preprocessingMode: source.preprocessingMode,
             pageSegmentationMode: source.pageSegmentationMode,
@@ -416,8 +417,9 @@ export const useOcr = () => {
         workingCopyPath: TDocumentRef | null,
         runSettings: IOcrSettings,
     ): workingCopyPath is TDocumentRef {
-        if (runSettings.selectedLanguages.length === 0) {
-            error.value = t('errors.ocr.noLanguages');
+        const languageValidation = validateOcrLanguageSelection(runSettings.selectedLanguages);
+        if (!languageValidation.ok) {
+            error.value = runSettings.selectedLanguages.length === 0 ? t('errors.ocr.noLanguages') : languageValidation.problem;
             return false;
         }
         if (getPageSelectionCount(selection) === 0) {
@@ -635,15 +637,6 @@ export const useOcr = () => {
         lastCompletedRunSettings.value = null;
     }
 
-    function toggleLanguage(code: string, selected: boolean) {
-        const selectedLanguages = selected ? [code] : settings.value.selectedLanguages.filter((languageCode) => languageCode !== code);
-
-        settings.value = {
-            ...settings.value,
-            selectedLanguages,
-        };
-    }
-
     const hasResults = computed(() => results.value.searchablePdfResult !== null);
 
     const progressPercent = computed(() => {
@@ -728,7 +721,6 @@ export const useOcr = () => {
         clearResults,
         clearLastRunReport,
         clearRunSettingsHistory,
-        toggleLanguage,
         exportDocx,
         cancelDocxExport,
     };

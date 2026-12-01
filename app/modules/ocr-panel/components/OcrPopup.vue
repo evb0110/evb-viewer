@@ -236,7 +236,17 @@
                     </div>
                     <div class="section language-picker">
                         <div class="language-picker-header">
-                            <span class="label">{{ t('ocr.languages') }}</span>
+                            <div class="language-picker-heading">
+                                <span class="label">{{ t('ocr.languages') }}</span>
+                                <span class="language-selection-count">
+                                    {{
+                                        t('ocr.languagePicker.selectionCount', {
+                                            selected: selectedLanguagesModel.length,
+                                            max: maxLanguagesPerPage,
+                                        })
+                                    }}
+                                </span>
+                            </div>
                             <AppSearchInput
                                 v-if="showLanguageSearch"
                                 v-model="languageSearchQueryModel"
@@ -248,13 +258,21 @@
                             />
                         </div>
                         <p
-                            v-if="hasSavedMultipleLanguages"
-                            class="language-inventory-status"
-                            role="status"
+                            v-if="hasMultipleSelectedLanguages"
+                            class="language-multilingual-note"
+                            role="note"
                         >
-                            {{ t('ocr.languagePicker.chooseOneLanguage') }}
+                            <UIcon
+                                name="i-ph-info"
+                                class="language-multilingual-note-icon size-3.5"
+                                aria-hidden="true"
+                            />
+                            <span>{{ t('ocr.languagePicker.multiLanguageNote') }}</span>
                         </p>
-                        <div class="language-picker-list app-scrollbar app-scroll-region--balanced">
+                        <div
+                            ref="languagePickerListRef"
+                            class="language-picker-list app-scrollbar app-scroll-region--balanced"
+                        >
                             <p
                                 v-if="languageInventoryState === 'loading'"
                                 class="language-inventory-status"
@@ -278,41 +296,77 @@
                                     <p class="language-group-heading">
                                         {{ group.legend }}
                                     </p>
-                                    <URadioGroup
-                                        v-bind="selectedLanguageModelBinding"
-                                        name="ocrLanguage"
-                                        :legend="group.legend"
-                                        :items="group.items"
-                                        value-key="value"
-                                        size="sm"
-                                        variant="card"
-                                        orientation="horizontal"
-                                        indicator="hidden"
-                                        :ui="languageChipGroupUi"
-                                        @update:model-value="selectedLanguageModel = $event"
+                                    <div
+                                        role="group"
+                                        :aria-label="group.legend"
+                                        class="language-chip-group"
                                     >
-                                        <template #label="{item}">
-                                            <span class="chip-name">{{ item.label }}</span>
-                                            <span
-                                                class="chip-code"
-                                                :class="{'is-selected': selectedLanguageModel === item.value}"
-                                                >{{ item.value }}</span
+                                        <div
+                                            v-for="item in group.items"
+                                            :key="item.value"
+                                            data-slot="item"
+                                            :data-language-code="item.value"
+                                            :data-primary="item.isPrimary ? 'true' : undefined"
+                                            :class="[
+                                                'language-chip',
+                                                {
+                                                    'is-selected': item.isSelected,
+                                                    'is-primary': item.isPrimary,
+                                                    'is-disabled': item.isDisabled,
+                                                },
+                                            ]"
+                                        >
+                                            <button
+                                                type="button"
+                                                role="checkbox"
+                                                class="language-chip-toggle"
+                                                :aria-checked="item.isSelected ? 'true' : 'false'"
+                                                :aria-disabled="item.isDisabled || item.isLastSelected ? 'true' : undefined"
+                                                :disabled="item.isDisabled"
+                                                @click="handleToggleLanguageChip(item.value)"
                                             >
-                                            <span
-                                                v-if="item.modelState !== 'ready'"
-                                                class="chip-state"
-                                                :class="{'is-error': item.modelState === 'error'}"
+                                                <span class="chip-name">{{ item.label }}</span>
+                                                <span
+                                                    class="chip-code"
+                                                    :class="{'is-selected': item.isSelected}"
+                                                    >{{ item.value }}</span
+                                                >
+                                                <span
+                                                    v-if="item.isPrimary"
+                                                    class="chip-primary-badge"
+                                                >
+                                                    {{ t('ocr.languagePicker.primaryBadge') }}
+                                                </span>
+                                                <span
+                                                    v-if="item.modelState !== 'ready'"
+                                                    class="chip-state"
+                                                    :class="{'is-error': item.modelState === 'error'}"
+                                                >
+                                                    <UIcon
+                                                        :name="getLanguageModelStateIcon(item.modelState)"
+                                                        class="size-3"
+                                                        :class="{'animate-spin': item.modelState === 'downloading'}"
+                                                        aria-hidden="true"
+                                                    />
+                                                    {{ t(getLanguageModelStateLabelKey(item.modelState), undefined) }}
+                                                </span>
+                                            </button>
+                                            <button
+                                                v-if="item.isSelected && !item.isPrimary"
+                                                type="button"
+                                                class="chip-promote-button"
+                                                :aria-label="t('ocr.languagePicker.makePrimaryAria', {language: item.label})"
+                                                @click="handlePromotePrimaryLanguage(item.value)"
                                             >
                                                 <UIcon
-                                                    :name="getLanguageModelStateIcon(item.modelState)"
+                                                    name="i-ph-arrow-up"
                                                     class="size-3"
-                                                    :class="{'animate-spin': item.modelState === 'downloading'}"
                                                     aria-hidden="true"
                                                 />
-                                                {{ t(getLanguageModelStateLabelKey(item.modelState), undefined) }}
-                                            </span>
-                                        </template>
-                                    </URadioGroup>
+                                                <span>{{ t('ocr.languagePicker.makePrimary') }}</span>
+                                            </button>
+                                        </div>
+                                    </div>
                                 </template>
                             </template>
                             <p
@@ -444,6 +498,7 @@
 <script setup lang="ts">
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TOcrPreprocessingMode, TOcrQualityProfile} from '@contracts/electronApiOcr';
+import type {TOcrLanguageCode} from '@contracts/ocrLanguages';
 import type {TTranslationKey} from '@i18n-app';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import OcrSettingHelpTooltip from '@app/modules/ocr-panel/components/OcrSettingHelpTooltip.vue';
@@ -511,12 +566,6 @@ const segmentedRadioGroupUi = {
     item: 'flex-1 cursor-pointer items-center justify-center px-2 py-1.5',
     label: 'w-full truncate text-center text-xs font-medium',
 } as const;
-const languageChipGroupUi = {
-    fieldset: 'w-full flex-wrap gap-x-1.5 gap-y-1.5',
-    legend: 'sr-only',
-    item: 'language-chip',
-    label: 'language-chip-label font-normal text-xs',
-} as const;
 
 interface IProps {
     /** The document's OCR run: it outlives this popup and the view showing it. */
@@ -566,7 +615,8 @@ const {
     languagePickerItems,
     languagePickerGroups,
     languageInventoryState,
-    hasSavedMultipleLanguages,
+    hasMultipleSelectedLanguages,
+    maxLanguagesPerPage,
     hasSelectedLanguageDownload,
     showLanguageSearch,
     hasLanguageDownloadFailure,
@@ -575,7 +625,9 @@ const {
     preprocessingModeModel,
     supersessionChoiceModel,
     replaceOnlyEvbModel,
-    selectedLanguageModel,
+    selectedLanguagesModel,
+    toggleLanguageSelection,
+    promotePrimaryLanguage,
     pageSegmentationModeSelectValue,
     qualityProfileModel,
     handleCopyLogs,
@@ -604,6 +656,22 @@ function handleCancelDocxExport() {
 }
 
 const repeatAdvancedOpen = ref(false);
+const languagePickerListRef = useTemplateRef<HTMLElement>('languagePickerListRef');
+
+async function focusLanguageChipToggle(code: TOcrLanguageCode) {
+    await nextTick();
+    languagePickerListRef.value?.querySelector<HTMLButtonElement>(`[data-language-code="${code}"] .language-chip-toggle`)?.focus();
+}
+
+function handleToggleLanguageChip(code: TOcrLanguageCode) {
+    toggleLanguageSelection(code);
+    void focusLanguageChipToggle(code);
+}
+
+function handlePromotePrimaryLanguage(code: TOcrLanguageCode) {
+    promotePrimaryLanguage(code);
+    void focusLanguageChipToggle(code);
+}
 
 const visibleLanguagePickerGroups = computed(() =>
     languagePickerGroups.value
@@ -613,9 +681,6 @@ const visibleLanguagePickerGroups = computed(() =>
             legend: t(`ocr.languagePicker.groups.${group.key}`, undefined),
             items: group.items,
         })),
-);
-const selectedLanguageModelBinding = computed(() =>
-    selectedLanguageModel.value === undefined ? {} : {modelValue: selectedLanguageModel.value},
 );
 
 const triggerIcon = computed(() => (showSuccessState.value ? 'ph:check-circle' : getReaderCommandToolbarIcon('ocr')));
@@ -890,8 +955,41 @@ function getLanguageModelStateIcon(state: string) {
     margin-bottom: var(--app-space-3xl);
 }
 
-.language-picker-header .label {
+.language-picker-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-3xl);
+}
+
+.language-picker-heading .label {
     margin-bottom: 0;
+}
+
+.language-selection-count {
+    color: var(--ui-text-dimmed);
+    font-size: var(--app-text-size-micro);
+    font-variant-numeric: tabular-nums;
+}
+
+.language-multilingual-note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--app-space-sm);
+    margin: 0 0 var(--app-space-3xl);
+    padding: var(--app-space-md) var(--app-space-3xl);
+    border: var(--app-hairline-height) solid var(--ui-border);
+    border-radius: var(--app-radius-md);
+    background: var(--ui-bg-elevated);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-text);
+}
+
+.language-multilingual-note-icon {
+    flex: none;
+    margin-top: var(--app-space-3xs);
+    color: var(--ui-primary);
 }
 
 .language-search {
@@ -957,38 +1055,112 @@ function getLanguageModelStateIcon(state: string) {
     margin-top: var(--app-space-xs);
 }
 
-:deep(.language-chip) {
+.language-chip-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--app-space-lg);
+}
+
+.language-chip {
+    display: inline-flex;
     flex: none;
+    align-items: center;
     width: auto;
     max-width: 100%;
-    padding: var(--app-space-md) var(--app-space-9xl);
-    border-color: var(--ui-border);
+    border: var(--app-hairline-height) solid var(--ui-border);
     border-radius: var(--app-radius-full);
     background: var(--ui-bg);
-    cursor: pointer;
+    overflow: hidden;
 
     @include transition-properties($ease-quick, border-color, background-color);
 }
 
-:deep(.language-chip:hover) {
+.language-chip:hover:not(.is-disabled) {
     border-color: color-mix(in oklab, var(--ui-border) 60%, var(--ui-text-muted));
 }
 
 /* A selected chip is pressed in like every other choice (`.app-choice`). */
-:deep(.language-chip:has([data-state='checked'])) {
+.language-chip.is-selected {
     border-color: var(--app-choice-selected-border);
     background: var(--app-choice-selected-bg);
 }
 
-:deep(.language-chip:has([data-state='checked']) .language-chip-label) {
-    color: var(--ui-text-highlighted);
+.language-chip.is-disabled {
+    opacity: var(--app-opacity-disabled);
 }
 
-:deep(.language-chip-label) {
+.language-chip-toggle {
     display: inline-flex;
     align-items: center;
     gap: var(--app-space-sm);
+    padding: var(--app-space-md) var(--app-space-9xl);
+    border: 0;
+    background: transparent;
+    color: var(--ui-text);
+    font-size: var(--app-text-size-kicker);
+    font-weight: normal;
+    line-height: var(--app-line-height-text);
     white-space: nowrap;
+    cursor: pointer;
+}
+
+.language-chip.is-selected .language-chip-toggle {
+    color: var(--ui-text-highlighted);
+}
+
+.language-chip-toggle[aria-disabled='true'] {
+    cursor: default;
+}
+
+.language-chip-toggle:disabled {
+    cursor: not-allowed;
+}
+
+.language-chip-toggle:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: -2px;
+}
+
+.chip-primary-badge {
+    padding: var(--app-space-3xs) var(--app-space-lg);
+    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-primary) 30%, transparent);
+    border-radius: var(--app-radius-full);
+    background: var(--app-scan-accent-soft-bg);
+    color: var(--ui-primary);
+    font-size: var(--app-text-size-tiny);
+    font-weight: var(--app-font-weight-semibold);
+    letter-spacing: 0.04em;
+    line-height: var(--app-line-height-tight);
+    text-transform: uppercase;
+}
+
+.chip-promote-button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-3xs);
+    align-self: stretch;
+    padding: var(--app-space-md) var(--app-space-6xl);
+    border: 0;
+    border-inline-start: var(--app-hairline-height) solid var(--app-choice-selected-border);
+    background: transparent;
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-micro);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-tight);
+    white-space: nowrap;
+    cursor: pointer;
+
+    @include transition-properties($ease-quick, color, background-color);
+}
+
+.chip-promote-button:hover {
+    background: var(--app-scan-accent-soft-bg);
+    color: var(--ui-primary);
+}
+
+.chip-promote-button:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: -2px;
 }
 
 .chip-code {

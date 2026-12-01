@@ -371,4 +371,46 @@ describe('useOcr run state', () => {
         await nextTick();
         expect(presenter.getAgentOcrSnapshot()).toMatchObject({lastRun: null, outcome: null});
     });
+
+    it('passes up to 4 selected languages in Primary-first order to createSearchablePdf and exposes no toggleLanguage helper', async () => {
+        const state = mountOcr();
+        expect('toggleLanguage' in state).toBe(false);
+
+        state.settings.value = {
+            ...state.settings.value,
+            selectedLanguages: ['eng', 'ell', 'heb', 'rus'],
+        };
+
+        const {run, requestId} = await startRun(state);
+        expect(ocr.capability.createSearchablePdf).toHaveBeenCalledWith(
+            documentRef,
+            expect.objectContaining({languages: ['eng', 'ell', 'heb', 'rus']}),
+            requestId,
+            expect.any(Object),
+        );
+        emitComplete({requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: []});
+        await run;
+    });
+
+    it.each([
+        {languages: [], label: 'empty selection'},
+        {languages: ['hebx'], label: 'unsupported code'},
+        {languages: [' eng '], label: 'untrimmed code'},
+        {languages: ['eng', 'eng'], label: 'duplicate codes'},
+        {languages: ['eng', 'rus', 'ell', 'heb', 'ara'], label: 'more than 4 languages'},
+    ])('rejects $label via validateOcrLanguageSelection before entering run progress', async ({languages}) => {
+        const state = mountOcr();
+        state.settings.value = {
+            ...state.settings.value,
+            pageRange: 'all',
+            selectedLanguages: languages,
+        };
+
+        await state.runOcr(1, 10, documentRef);
+
+        expect(state.progress.value.isRunning).toBe(false);
+        expect(state.activeRunSettings.value).toBeNull();
+        expect(state.error.value).toBeTruthy();
+        expect(ocr.capability.createSearchablePdf).not.toHaveBeenCalled();
+    });
 });

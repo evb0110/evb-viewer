@@ -290,9 +290,9 @@ describe('OCR request validation parity across desktop, browser and the assistan
     it.each([
         {languages: ['hebx'], reason: 'Unsupported OCR language: hebx'},
         {languages: ['hebx', 'eng'], reason: 'Unsupported OCR language: hebx'},
-        {languages: ['eng', 'fra'], reason: 'OCR recognition accepts at most 1 language per request'},
+        {languages: ['eng', 'fra', 'deu', 'spa', 'ita'], reason: 'OCR recognition accepts at most 4 languages per request'},
         {languages: [' eng '], reason: 'Unsupported OCR language:  eng '},
-        {languages: ['eng', 'eng'], reason: 'OCR recognition accepts at most 1 language per request'},
+        {languages: ['eng', 'eng'], reason: 'Duplicate OCR language: eng'},
         {languages: [], reason: 'Choose an OCR language to recognize'},
     ])('refuses languages $languages everywhere: $reason', async ({languages, reason}) => {
         const entry = await loadEntryPoints();
@@ -304,13 +304,15 @@ describe('OCR request validation parity across desktop, browser and the assistan
         expect(entry.recognized).toEqual([]);
     });
 
-    it('accepts exact registry languages everywhere', async () => {
+    it('accepts 1 to 4 exact registry languages in Primary-first order everywhere', async () => {
         const entry = await loadEntryPoints();
-        const selection = {kind: 'all', pageCount: 2, languages: ['eng']};
-        expect(entry.desktop(selection)).toMatchObject({pages: selection});
-        await expect(entry.browser(selection)).resolves.toMatchObject({started: true});
-        expect(entry.agent({languages: ['eng']})).toEqual({languages: ['eng']});
-        expect(entry.mcp({languages: ['eng']})).toEqual({languages: ['eng']});
+        for (const languages of [['eng'], ['heb', 'eng', 'ell', 'rus']]) {
+            const selection = {kind: 'all', pageCount: 2, languages};
+            expect(entry.desktop(selection)).toMatchObject({pages: selection});
+            await expect(entry.browser(selection)).resolves.toMatchObject({started: true});
+            expect(entry.agent({languages})).toEqual({languages});
+            expect(entry.mcp({languages})).toEqual({languages});
+        }
     });
 
     it('rounds a fractional render DPI and reads a bare page list identically on desktop and in the browser', async () => {
@@ -371,13 +373,21 @@ describe('OCR request validation parity across desktop, browser and the assistan
         expect(entry.recognized).toHaveLength(1);
     });
 
-    it('refuses pages that together ask for more languages than one request reads', async () => {
+    it('refuses pages that together ask for more than 4 languages across one request', async () => {
         const entry = await loadEntryPoints();
-        const pages = [
-            {pageNumber: 1, languages: ['eng']},
-            {pageNumber: 2, languages: ['fra']},
+        const validFourAcrossPages = [
+            {pageNumber: 1, languages: ['eng', 'rus']},
+            {pageNumber: 2, languages: ['ell', 'heb']},
         ];
-        const reason = 'OCR recognition accepts at most 1 language per request';
+        expect(entry.desktop(validFourAcrossPages)).toMatchObject({pages: validFourAcrossPages});
+        await expect(entry.browser(validFourAcrossPages)).resolves.toMatchObject({started: true});
+
+        const pages = [
+            {pageNumber: 1, languages: ['eng', 'rus']},
+            {pageNumber: 2, languages: ['ell', 'heb']},
+            {pageNumber: 3, languages: ['fra']},
+        ];
+        const reason = 'OCR recognition accepts at most 4 languages per request';
         expect(entry.desktop(pages)).toBe(reason);
         await expect(entry.browser(pages)).resolves.toBe(reason);
     });
@@ -1396,6 +1406,32 @@ describe('browser OCR lanes', () => {
 
         // 8 GiB browser 1-lane fallback when even 1 lane + cleanup + 6 huge rasters exceed 4 GiB.
         expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 8}, 9_000 * 9_000, engHebBytes, 'clean', 6)).toEqual({
+            lanes: 1,
+            preprocessLanes: 1,
+            maxChunkPages: 1,
+        });
+    });
+
+    it('sizes lanes and maxChunkPages cleanly for a 4-language selection (including ell -> grc sub-language closure) on a 4 GiB profile', async () => {
+        const {OCR_LANGUAGE_MODEL_BYTES, withOcrModelSublanguages} = await import('@contracts/ocrLanguages');
+        const closure = withOcrModelSublanguages(['eng', 'rus', 'ell', 'heb']);
+        expect(closure).toEqual(['eng', 'rus', 'ell', 'grc', 'heb']);
+        const closureBytes = closure.reduce((sum, code) => sum + OCR_LANGUAGE_MODEL_BYTES[code], 0);
+
+        // Standard 300 DPI letter page on a 4 GiB profile keeps 1 lane and full 6-page multi-script chunk.
+        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 2_550 * 3_300, closureBytes, 'clean', 6)).toEqual({
+            lanes: 1,
+            preprocessLanes: 1,
+            maxChunkPages: 6,
+        });
+        // Large 45 MP foldout with polarity-only shrinks maxChunkPages to fit inside the 2 GiB OCR budget.
+        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 7_500 * 6_000, closureBytes, 'polarity-only', 6)).toEqual({
+            lanes: 1,
+            preprocessLanes: 1,
+            maxChunkPages: 2,
+        });
+        // Large 40 MP foldout with full cleanup shrinks maxChunkPages all the way to 1.
+        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 6_400 * 6_250, closureBytes, 'clean', 6)).toEqual({
             lanes: 1,
             preprocessLanes: 1,
             maxChunkPages: 1,

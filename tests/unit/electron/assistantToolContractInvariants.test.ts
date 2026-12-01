@@ -201,7 +201,7 @@ describe('assistant tool contract invariants', () => {
             validateJsonObjectAgainstSchema(
                 'ocr.start',
                 {
-                    languages: ['eng'],
+                    languages: ['heb', 'eng', 'ell', 'rus'],
                     supersessionPolicy: 'replace-all',
                     replaceAllAcknowledged: true,
                     open: false,
@@ -209,6 +209,9 @@ describe('assistant tool contract invariants', () => {
                 template.inputSchema,
             ),
         ).not.toThrow();
+        for (const languages of [[], ['hebx'], ['hebx', 'eng'], ['eng', 'eng'], ['eng', 'rus', 'ell', 'heb', 'deu']]) {
+            expect(() => validateJsonObjectAgainstSchema('ocr.start', {languages}, template.inputSchema)).toThrow(/advertised schema/u);
+        }
         expect(() => validateJsonObjectAgainstSchema('ocr.start', {selectedLanguages: ['eng']}, template.inputSchema)).toThrow(
             /advertised schema/u,
         );

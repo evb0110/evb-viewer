@@ -54,24 +54,49 @@ async function recognizeScan(scanPath: string, ppi: number, languageCode: string
     await page.waitForSelector('[role="dialog"]', {visible: true});
     const language = await page.waitForFunction(
         (code: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).find(
-                (item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility(),
-            ),
+            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
+                .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility())
+                ?.querySelector<HTMLButtonElement>('[role="checkbox"]'),
         {timeout: 30_000},
         languageCode,
     );
-    await clickAsUser(page, language.asElement() as ElementHandle<HTMLElement>);
+    await clickAsUser(page, language.asElement() as ElementHandle<HTMLButtonElement>);
     await waitForFunctionInPage(
         page,
         (code: string) =>
             Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
                 (item) =>
                     item.querySelector('.chip-code')?.textContent?.trim() === code &&
-                    item.querySelector('[role="radio"]')?.getAttribute('aria-checked') === 'true',
+                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true',
             ),
         {timeout: 10_000},
         languageCode,
     );
+    // Deselect other languages (such as default English) so this test measures the single target model.
+    const othersToUncheck = await page.$$eval(
+        '[role="dialog"] [data-slot="item"]',
+        (items, targetCode) =>
+            items
+                .filter(
+                    (item) =>
+                        item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true' &&
+                        item.querySelector('.chip-code')?.textContent?.trim() !== targetCode,
+                )
+                .map((item) => item.querySelector('.chip-code')?.textContent?.trim() ?? '')
+                .filter(Boolean),
+        languageCode,
+    );
+    for (const otherCode of othersToUncheck) {
+        const other = await page.waitForFunction(
+            (code: string) =>
+                Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
+                    .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility())
+                    ?.querySelector<HTMLButtonElement>('[role="checkbox"]'),
+            {timeout: 10_000},
+            otherCode,
+        );
+        await clickAsUser(page, other.asElement() as ElementHandle<HTMLButtonElement>);
+    }
     await clickButton(page, '[role="dialog"]', 'Start OCR');
     await waitForFunctionInPage(
         page,
