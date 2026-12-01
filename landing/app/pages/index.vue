@@ -32,6 +32,19 @@
           :ui="{label: 'max-sm:hidden'}"
         />
 
+        <UButton
+          :label="t('home.hero.chromeExtension')"
+          :aria-label="t('home.hero.chromeExtension')"
+          :to="CHROME_WEB_STORE_URL"
+          target="_blank"
+          rel="noreferrer"
+          color="neutral"
+          variant="ghost"
+          size="md"
+          icon="i-simple-icons-googlechrome"
+          :ui="{label: 'max-sm:hidden'}"
+        />
+
         <UColorModeButton
           color="neutral"
           variant="ghost"
@@ -111,7 +124,7 @@
           </div>
 
           <div
-            v-else-if="installersForSelectedPlatform.length"
+            v-else-if="selectedInstallerTab === 'chrome' || installersForSelectedPlatform.length"
             class="installer-content"
           >
             <div class="installer-platforms">
@@ -184,6 +197,37 @@
                     aria-hidden="true"
                   />
                 </template>
+              </div>
+
+              <div
+                v-if="selectedInstallerTab === 'chrome'"
+                class="installer-row"
+              >
+                <a
+                  class="installer-item installer-item-store"
+                  :href="CHROME_WEB_STORE_URL"
+                  target="_blank"
+                  rel="noreferrer"
+                  :aria-label="t('home.installers.chromeStore.ariaLabel')"
+                >
+                  <div class="installer-item-info">
+                    <div class="installer-item-header">
+                      <span class="installer-item-variant">{{ t('home.installers.chromeStore.title') }}</span>
+                    </div>
+                    <span class="installer-item-detail">
+                      {{ t('home.installers.chromeStore.detail') }}
+                    </span>
+                    <span class="installer-item-meta">
+                      {{ t('home.installers.chromeStore.meta') }}
+                    </span>
+                  </div>
+                  <span class="installer-item-chip">
+                    <UIcon
+                      name="i-simple-icons-googlechrome"
+                      class="installer-item-icon"
+                    />
+                  </span>
+                </a>
               </div>
 
               <div
@@ -348,6 +392,7 @@
 
 <script setup lang="ts">
 import {track} from '@vercel/analytics';
+import {CHROME_WEB_STORE_URL} from '~/constants/chromeWebStoreUrl';
 import {GITHUB_REPOSITORY_URL} from '~/constants/githubRepositoryUrl';
 import {selectInstallersForPlatform} from '~~/shared/selectInstallersForPlatform';
 import SentryAcknowledgement from '~/components/SentryAcknowledgement.vue';
@@ -370,6 +415,8 @@ interface INavigatorUADataLike {
   platform?: string;
   getHighEntropyValues?: (hints: string[]) => Promise<{architecture?: string}>;
 }
+
+type TInstallerTab = TReleasePlatform | 'chrome';
 
 const {t, locale} = useTypedI18n();
 const localePath = useLocalePath();
@@ -422,7 +469,7 @@ const AUDIENCE_ICONS = [
     icon: 'i-ph-books',
   },
 ] as const;
-const FAQ_KEYS = ['free', 'files', 'languages', 'formats', 'browser', 'assistant'] as const;
+const FAQ_KEYS = ['free', 'files', 'languages', 'formats', 'browser', 'chromeExtension', 'assistant'] as const;
 
 const features = computed(() =>
   FEATURE_ICONS.map(({key, icon}) => ({
@@ -481,7 +528,7 @@ const selectablePlatforms = computed<TReleasePlatform[]>(() =>
   INSTALLER_PLATFORM_ORDER.filter((platform) => installers.value.some((asset) => asset.platform === platform)),
 );
 
-const installerTabs = computed<TReleasePlatform[]>(() => selectablePlatforms.value);
+const installerTabs = computed<TInstallerTab[]>(() => [...selectablePlatforms.value, 'chrome']);
 
 const recommendedInstaller = computed<IReleaseInstaller | null>(() => {
   if (!installers.value.length || clientProfile.value.platform === 'unknown') {
@@ -491,9 +538,9 @@ const recommendedInstaller = computed<IReleaseInstaller | null>(() => {
   return recommendInstaller(installers.value, clientProfile.value);
 });
 
-const selectedInstallerTabOverride = ref<TReleasePlatform | null>(null);
+const selectedInstallerTabOverride = ref<TInstallerTab | null>(null);
 
-const selectedInstallerTab = computed<TReleasePlatform>(() => {
+const selectedInstallerTab = computed<TInstallerTab>(() => {
   if (selectedInstallerTabOverride.value && installerTabs.value.includes(selectedInstallerTabOverride.value)) {
     return selectedInstallerTabOverride.value;
   }
@@ -503,10 +550,12 @@ const selectedInstallerTab = computed<TReleasePlatform>(() => {
     return recPlatform;
   }
 
-  return selectablePlatforms.value[0] ?? 'unknown';
+  return selectablePlatforms.value[0] ?? 'chrome';
 });
 
-const installersForSelectedPlatform = computed(() => selectInstallersForPlatform(installers.value, selectedInstallerTab.value));
+const installersForSelectedPlatform = computed(() =>
+  selectedInstallerTab.value === 'chrome' ? [] : selectInstallersForPlatform(installers.value, selectedInstallerTab.value),
+);
 
 // The mirror column is reserved for the whole list so every download chip lands
 // in the same place. Platforms whose assets are all absent from the mirror drop
@@ -528,6 +577,10 @@ const installerPlatformHint = computed(() => {
     return t('home.installers.platformHint.linux');
   }
 
+  if (selectedInstallerTab.value === 'chrome') {
+    return t('home.installers.platformHint.chrome');
+  }
+
   return t('home.installers.platformHint.default');
 });
 
@@ -540,7 +593,7 @@ const softwareApplicationSchema = computed(() => {
     '@type': 'SoftwareApplication',
     name: t('app.title'),
     applicationCategory: 'UtilitiesApplication',
-    operatingSystem: 'Web, macOS, Windows, Linux',
+    operatingSystem: 'Web, Chrome, macOS, Windows, Linux',
     description: pageDescription.value,
     url: canonicalUrl.value,
     image: ogImage.value,
@@ -608,11 +661,11 @@ function isRecommendedInstaller(installer: IReleaseInstaller) {
   return recommendedInstaller.value?.id === installer.id;
 }
 
-function selectInstallerTab(tab: TReleasePlatform) {
+function selectInstallerTab(tab: TInstallerTab) {
   selectedInstallerTabOverride.value = tab;
 }
 
-function installerPlatformLabel(platform: TReleasePlatform): string {
+function installerPlatformLabel(platform: TInstallerTab): string {
   if (platform === 'macos') {
     return t('features.platforms.macOs');
   }
@@ -623,6 +676,10 @@ function installerPlatformLabel(platform: TReleasePlatform): string {
 
   if (platform === 'linux') {
     return t('features.platforms.linux');
+  }
+
+  if (platform === 'chrome') {
+    return t('features.platforms.chrome');
   }
 
   return formatPlatform(platform);

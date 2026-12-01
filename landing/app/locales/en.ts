@@ -41,6 +41,7 @@ export default {
             downloadForArch: 'Download for {platform} ({arch})',
             downloadInstaller: 'Download {installerLabel}',
             browseInstallers: 'Browse all installers',
+            chromeExtension: 'Chrome extension',
             openInBrowser: 'Use in browser',
             detectionUnavailable:
                 'Automatic installer detection is unavailable. You can still open the web app or choose a desktop build below.',
@@ -73,11 +74,18 @@ export default {
                 meta: 'Automatic updates through the Store',
                 ariaLabel: 'Get EVB Viewer from Microsoft Store',
             },
+            chromeStore: {
+                title: 'Chrome Web Store',
+                detail: 'PDF and DjVu viewer for Chrome',
+                meta: 'Automatic updates through the Web Store',
+                ariaLabel: 'Get EVB Viewer from Chrome Web Store',
+            },
             packageSize: '{package} · {size}',
             platformHint: {
                 macos: 'For Macs with Apple silicon (M-series chips).',
                 windows: 'Most Windows PCs use Intel / AMD 64-bit; choose ARM64 for Snapdragon or ARM devices.',
                 linux: 'DEB packages for Ubuntu, Debian and their derivatives.',
+                chrome: 'Replaces Chrome’s PDF viewer and opens DjVu links directly in Chrome 128+ and Chromium browsers.',
                 default: 'Choose the build that matches your operating system and processor.',
             },
             arch: {
@@ -157,7 +165,7 @@ export default {
                 },
                 files: {
                     question: 'Are my documents uploaded anywhere?',
-                    answer: 'No. The desktop app cleans up, recognizes, annotates, and exports documents on your computer and works offline. The browser app processes the files you open in your browser.',
+                    answer: 'No. The desktop app cleans up, recognizes, annotates, and exports documents on your computer and works offline. The browser app and Chrome extension process the files you open locally in your browser.',
                 },
                 languages: {
                     question: 'Which languages can OCR read?',
@@ -171,6 +179,10 @@ export default {
                     question: 'Can I use it without installing anything?',
                     answer: 'Yes, at {webAppUrl}. The browser app opens local PDFs, DjVu files, and images, runs OCR in the same languages as the desktop app, and edits, saves, combines, and optimizes large documents; producing a cleaned scan still needs the desktop app.',
                 },
+                chromeExtension: {
+                    question: 'Is there a Chrome extension?',
+                    answer: 'Yes, on the Chrome Web Store. It replaces Chrome’s built-in PDF viewer and opens PDF and DjVu links directly in EVB Viewer with search, annotations, page edits, OCR, and scan cleanup, keeping everything local in your browser. Turn on “Allow access to file URLs” in Chrome’s extension settings to open local files too.',
+                },
                 assistant: {
                     question: 'Does it use AI?',
                     answer: 'EVB Assistant is optional and off by default. If enabled, it uses your own Codex or Claude account and can expose a local MCP server, while scan cleanup, OCR, search, and export never use it.',
@@ -180,7 +192,7 @@ export default {
         entryPoints: {
             heading: 'Choose the right entry point',
             description:
-                'Start in the browser for quick local PDF, DjVu, and image work, including OCR in about 30 languages, or choose the desktop app for scan cleanup, native OS integration, and larger merges.',
+                'Start in the web app for quick local files, add the Chrome extension to open PDF and DjVu links right inside Chrome, or install the desktop app for native OS integration and heavier workflows.',
             web: {
                 title: 'Web app',
                 description:
@@ -189,6 +201,14 @@ export default {
                 point2: 'No install or updater friction',
                 point3: 'Great for quick review, markup, page edits, OCR, and export',
                 action: 'Open web app',
+            },
+            chromeExtension: {
+                title: 'Chrome extension',
+                description: 'Best when you open PDF and DjVu links in Chrome and want EVB Viewer to replace the built-in viewer.',
+                point1: 'Replaces Chrome’s PDF viewer and opens DjVu links',
+                point2: 'Runs search, annotations, page edits, OCR, and scan cleanup locally',
+                point3: 'Optional local file access and Incognito support in Chrome settings',
+                action: 'Install from Chrome Web Store',
             },
             desktop: {
                 title: 'Desktop app',
@@ -277,13 +297,17 @@ export default {
         },
         platforms: {
             heading: 'Availability matrix',
-            description: 'EVB Viewer now spans one web surface and three desktop operating systems.',
+            description: 'EVB Viewer spans the web app, a Chrome extension, and three desktop operating systems.',
             colOs: 'Surface',
             colArch: 'Availability',
             colInstallers: 'How it is delivered',
             web: 'Web app',
             webArch: 'Modern desktop browser',
             webInstallers: 'No install',
+            chrome: 'Chrome',
+            chromeExtension: 'Chrome extension',
+            chromeArch: 'Chrome 128+ and Chromium browsers',
+            chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
             macArch: 'arm64',
             macInstallers: 'DMG',
@@ -316,9 +340,19 @@ export default {
             li3: 'Browser workflows are best for lighter files, quick review loops, and capped merge batches.',
             li4: 'OCR in the browser reads the same languages as the desktop app; move to the desktop app for scan cleanup.',
         },
+        chromeExtension: {
+            heading: 'Chrome extension',
+            intro: 'Install EVB Viewer from the Chrome Web Store to replace Chrome’s built-in PDF viewer and open PDF and DjVu links directly in the EVB Viewer workspace.',
+            li1: 'Opens web links to PDF and DjVu files in EVB Viewer while keeping the document address in Chrome’s URL bar.',
+            li2: 'Runs search, annotations, page editing, OCR, scan cleanup, and DjVu-to-PDF conversion locally in the extension’s browser storage.',
+            li3: 'Use Open in Chrome while a file is loading to hand the tab back to Chrome, or save a copy to your Downloads folder from the status bar.',
+            li4: 'To open local files from disk, visit {extensionsUrl}, open EVB Viewer details, and turn on {allowFileUrls}. Turn on {allowIncognito} to use it in Incognito windows.',
+            action: 'Install from Chrome Web Store',
+        },
         bookmarks: {
             title: 'On this page',
             browserQuickstart: 'Browser quick start',
+            chromeExtension: 'Chrome extension',
             repository: 'Repository',
             workspaceOverview: 'Workspace overview',
             unsignedInstallation: 'Installing unsigned builds',

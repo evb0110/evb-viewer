@@ -3,6 +3,7 @@ import {once} from 'node:events';
 import {resolve} from 'node:path';
 import {afterAll, beforeAll, expect, it, vi} from 'vitest';
 import type {Browser} from 'playwright';
+import {CHROME_WEB_STORE_URL} from '@landing/app/constants/chromeWebStoreUrl';
 import {buildNuxtDevServerEnv} from '@scripts/electron-run/electronRunLaunchConfig';
 import {findFreePort, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
@@ -132,3 +133,87 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
         await context.close();
     }
 }, 120_000);
+
+it('exposes Chrome Web Store links on the installer switcher, features, and docs pages', async () => {
+    const context = await browser.newContext();
+    try {
+        await context.route('**/api/releases/latest', (route) =>
+            route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                    release: {
+                        tag: 'v0.1.534',
+                        name: 'EVB Viewer v0.1.534',
+                        publishedAt: '2026-12-01T00:00:00Z',
+                        htmlUrl: 'https://github.com/evb0110/evb-viewer/releases/tag/v0.1.534',
+                    },
+                    assets: [
+                        {
+                            id: 'mac-arm64',
+                            name: 'EVB-Viewer-0.1.534-arm64.dmg',
+                            platform: 'macos',
+                            arch: 'arm64',
+                            extension: 'dmg',
+                            size: 100_000_000,
+                            downloadUrl: 'https://example.invalid/evb-arm64.dmg',
+                        },
+                        {
+                            id: 'win-x64',
+                            name: 'EVB-Viewer-Setup-0.1.534-x64.exe',
+                            platform: 'windows',
+                            arch: 'x64',
+                            extension: 'exe',
+                            size: 110_000_000,
+                            downloadUrl: 'https://example.invalid/evb-x64.exe',
+                        },
+                        {
+                            id: 'linux-x64',
+                            name: 'EVB-Viewer-0.1.534-amd64.deb',
+                            platform: 'linux',
+                            arch: 'x64',
+                            extension: 'deb',
+                            size: 95_000_000,
+                            downloadUrl: 'https://example.invalid/evb-amd64.deb',
+                        },
+                    ],
+                }),
+            }),
+        );
+        const page = await context.newPage();
+
+        await page.goto(`${origin}/`);
+        const chromeTab = page.getByRole('button', {
+            name: 'Chrome',
+            exact: true,
+        });
+        await expect.poll(() => chromeTab.isVisible()).toBe(true);
+        await chromeTab.click();
+
+        const storeCard = page.getByRole('link', {
+            name: 'Get EVB Viewer from Chrome Web Store',
+            exact: true,
+        });
+        await expect.poll(() => storeCard.isVisible()).toBe(true);
+        expect(await storeCard.getAttribute('href')).toBe(CHROME_WEB_STORE_URL);
+
+        for (const [localePrefix, buttonLabel] of [
+            ['', 'Chrome extension'],
+            ['/ru', 'Расширение Chrome'],
+        ] as const) {
+            for (const path of ['', '/features', '/docs']) {
+                const response = await page.goto(`${origin}${localePrefix}${path}`);
+                expect(response?.status(), `${localePrefix}${path}`).toBe(200);
+                const link = page.getByRole('link', {
+                    name: buttonLabel,
+                    exact: true,
+                });
+                await expect.poll(() => link.isVisible(), {message: `${localePrefix}${path}`}).toBe(true);
+                expect(await link.getAttribute('href'), `${localePrefix}${path}`).toBe(CHROME_WEB_STORE_URL);
+            }
+        }
+    } finally {
+        await context.unrouteAll({behavior: 'wait'});
+        await context.close();
+    }
+});

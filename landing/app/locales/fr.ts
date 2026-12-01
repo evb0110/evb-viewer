@@ -41,6 +41,7 @@ export default {
             downloadForArch: 'Télécharger pour {platform} ({arch})',
             downloadInstaller: 'Télécharger {installerLabel}',
             browseInstallers: 'Voir tous les installateurs',
+            chromeExtension: 'Extension Chrome',
             openInBrowser: 'Utiliser dans le navigateur',
             detectionUnavailable:
                 'La détection automatique de l’installateur n’est pas disponible. Vous pouvez toujours ouvrir l’application web ou choisir un build bureau ci-dessous.',
@@ -74,11 +75,18 @@ export default {
                 meta: 'Mises à jour automatiques via le Store',
                 ariaLabel: 'Obtenir EVB Viewer sur le Microsoft Store',
             },
+            chromeStore: {
+                title: 'Chrome Web Store',
+                detail: 'Visionneuse PDF et DjVu pour Chrome',
+                meta: 'Mises à jour automatiques via le Web Store',
+                ariaLabel: 'Obtenir EVB Viewer sur le Chrome Web Store',
+            },
             packageSize: '{package} · {size}',
             platformHint: {
                 macos: 'Pour les Macs avec Apple Silicon (puces de la série M).',
                 windows: 'La plupart des PC Windows utilisent Intel / AMD 64-bit ; choisissez ARM64 pour les appareils Snapdragon ou ARM.',
                 linux: 'Paquets DEB pour Ubuntu, Debian et leurs dérivées.',
+                chrome: 'Remplace la visionneuse PDF de Chrome et ouvre directement les liens DjVu dans Chrome 128+ et les navigateurs Chromium.',
                 default: 'Choisissez le build qui correspond à votre système d’exploitation et à votre processeur.',
             },
             arch: {
@@ -158,7 +166,7 @@ export default {
                 },
                 files: {
                     question: 'Mes documents sont-ils envoyés quelque part ?',
-                    answer: "Non. L'application de bureau nettoie, reconnaît, annote et exporte les documents sur votre ordinateur et fonctionne hors ligne. L'application web traite dans votre navigateur les fichiers que vous ouvrez.",
+                    answer: "Non. L'application de bureau nettoie, reconnaît, annote et exporte les documents sur votre ordinateur et fonctionne hors ligne. L'application web et l'extension Chrome traitent localement dans votre navigateur les fichiers que vous ouvrez.",
                 },
                 languages: {
                     question: "Quelles langues l'OCR reconnaît-il ?",
@@ -172,6 +180,10 @@ export default {
                     question: "Puis-je l'utiliser sans rien installer ?",
                     answer: 'Oui, sur {webAppUrl}. L’application web ouvre des PDF, des fichiers DjVu et des images locaux, fait l’OCR dans les mêmes langues que l’application de bureau et modifie, enregistre, combine et optimise aussi les gros documents ; produire une numérisation nettoyée nécessite encore l’application de bureau.',
                 },
+                chromeExtension: {
+                    question: 'Existe-t-il une extension Chrome ?',
+                    answer: 'Oui, sur le Chrome Web Store. Elle remplace la visionneuse PDF intégrée de Chrome et ouvre directement les liens PDF et DjVu dans EVB Viewer avec recherche, annotations, édition de pages, OCR et nettoyage des scans, en gardant tout localement dans votre navigateur. Activez « Autoriser l’accès aux URL de fichier » dans les réglages de l’extension Chrome pour ouvrir aussi les fichiers locaux.',
+                },
                 assistant: {
                     question: "Utilise-t-il l'IA ?",
                     answer: "EVB Assistant est optionnel et désactivé par défaut. Si vous l'activez, il utilise votre propre compte Codex ou Claude et peut exposer un serveur MCP local ; le nettoyage des scans, l'OCR, la recherche et l'export ne l'utilisent jamais.",
@@ -181,7 +193,7 @@ export default {
         entryPoints: {
             heading: 'Choisir le bon point d’entrée',
             description:
-                'Commencez dans le navigateur pour un travail rapide sur PDF, DjVu et images locaux, y compris l’OCR dans une trentaine de langues, ou choisissez l’application de bureau pour le nettoyage des numérisations, l’intégration native au système et les grandes fusions.',
+                'Commencez dans l’application web pour les fichiers locaux rapides, ajoutez l’extension Chrome pour ouvrir les liens PDF et DjVu directement dans Chrome, ou installez l’application de bureau pour l’intégration native au système et les tâches plus lourdes.',
             web: {
                 title: 'Application web',
                 description:
@@ -190,6 +202,15 @@ export default {
                 point2: 'Aucune friction d’installation ou de mise à jour',
                 point3: 'Parfait pour la relecture rapide, les annotations, les éditions de pages, l’OCR et l’export',
                 action: 'Ouvrir l’application web',
+            },
+            chromeExtension: {
+                title: 'Extension Chrome',
+                description:
+                    'Idéale lorsque vous ouvrez des liens PDF et DjVu dans Chrome et souhaitez remplacer la visionneuse intégrée par EVB Viewer.',
+                point1: 'Remplace la visionneuse PDF de Chrome et ouvre les liens DjVu',
+                point2: 'Exécute localement recherche, annotations, édition de pages, OCR et nettoyage des scans',
+                point3: 'Accès facultatif aux fichiers locaux et à la navigation privée dans les réglages Chrome',
+                action: 'Installer depuis le Chrome Web Store',
             },
             desktop: {
                 title: 'Application de bureau',
@@ -281,13 +302,17 @@ export default {
         },
         platforms: {
             heading: 'Matrice de disponibilité',
-            description: 'EVB Viewer couvre désormais une surface web et trois systèmes d’exploitation de bureau.',
+            description: 'EVB Viewer couvre l’application web, une extension Chrome et trois systèmes d’exploitation de bureau.',
             colOs: 'Surface',
             colArch: 'Disponibilité',
             colInstallers: 'Mode de distribution',
             web: 'Application web',
             webArch: 'Navigateur de bureau moderne',
             webInstallers: 'Aucune installation',
+            chrome: 'Chrome',
+            chromeExtension: 'Extension Chrome',
+            chromeArch: 'Chrome 128+ et navigateurs Chromium',
+            chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
             macArch: 'arm64',
             macInstallers: 'DMG',
@@ -320,9 +345,19 @@ export default {
             li3: 'Les flux navigateur conviennent mieux aux fichiers légers, aux boucles de relecture rapides et aux lots de fusion limités.',
             li4: 'L’OCR dans le navigateur lit les mêmes langues que l’application de bureau ; passez à l’application de bureau pour le nettoyage des numérisations.',
         },
+        chromeExtension: {
+            heading: 'Extension Chrome',
+            intro: 'Installez EVB Viewer depuis le Chrome Web Store pour remplacer la visionneuse PDF intégrée de Chrome et ouvrir directement les liens PDF et DjVu dans l’espace de travail d’EVB Viewer.',
+            li1: 'Ouvre les liens web vers des fichiers PDF et DjVu dans EVB Viewer tout en conservant l’adresse du document dans la barre d’URL de Chrome.',
+            li2: 'Exécute localement la recherche, les annotations, l’édition de pages, l’OCR, le nettoyage des scans et la conversion DjVu vers PDF dans le stockage de l’extension.',
+            li3: 'Utilisez « Ouvrir dans Chrome » pendant le chargement d’un fichier pour rendre l’onglet à Chrome, ou enregistrez une copie dans votre dossier Téléchargements depuis la barre d’état.',
+            li4: 'Pour ouvrir des fichiers locaux depuis le disque, accédez à {extensionsUrl}, ouvrez les détails d’EVB Viewer et activez {allowFileUrls}. Activez {allowIncognito} pour l’utiliser en navigation privée.',
+            action: 'Installer depuis le Chrome Web Store',
+        },
         bookmarks: {
             title: 'Sur cette page',
             browserQuickstart: 'Démarrage rapide navigateur',
+            chromeExtension: 'Extension Chrome',
             repository: 'Dépôt',
             workspaceOverview: 'Aperçu de l’espace de travail',
             unsignedInstallation: 'Installer des builds non signés',
