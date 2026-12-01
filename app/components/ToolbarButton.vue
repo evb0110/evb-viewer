@@ -101,6 +101,10 @@ function handleClick() {
     max-width: var(--toolbar-segmented-button-width, none);
     height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     border-radius: 0;
+    border-start-start-radius: var(--toolbar-segmented-radius-start, 0);
+    border-end-start-radius: var(--toolbar-segmented-radius-start, 0);
+    border-start-end-radius: var(--toolbar-segmented-radius-end, 0);
+    border-end-end-radius: var(--toolbar-segmented-radius-end, 0);
 }
 
 .toolbar-btn.is-toggle {

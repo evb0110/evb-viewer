@@ -301,9 +301,25 @@ onClickOutside(
     display: flex;
 }
 
+.page-controls-item:first-child {
+    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
+}
+
+.page-controls-item:last-child {
+    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
+}
+
 @container (max-width: 520px) {
     .page-controls-item--edge {
         display: none;
+    }
+
+    .page-controls-item:nth-child(2) {
+        --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
+    }
+
+    .page-controls-item:nth-last-child(2) {
+        --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
     }
 }
 

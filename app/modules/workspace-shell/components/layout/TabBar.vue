@@ -677,6 +677,14 @@ function runContextCommand(command: TTabContextCommand) {
     background: var(--app-tab-hover-bg);
 }
 
+.tab:focus {
+    outline: none;
+}
+
+.tab:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ui-text);
+}
+
 .tab.is-active {
     color: var(--ui-text);
     background: var(--app-tab-active-bg);
@@ -808,6 +816,22 @@ function runContextCommand(command: TTabContextCommand) {
 .tab-new:hover {
     background: var(--app-chrome-subtle-hover);
     color: var(--ui-text);
+}
+
+.tab-new:focus {
+    outline: none;
+}
+
+.tab-new:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ui-text);
+}
+
+@media (forced-colors: active) {
+    .tab:focus-visible,
+    .tab-new:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .tab-bar:has(.is-dragging) .tab-list {

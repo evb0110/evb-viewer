@@ -1270,6 +1270,12 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     color: var(--ui-text);
 }
 
+.providers-add-row:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: -2px;
+    border-radius: var(--app-radius-md);
+}
+
 .providers-add-row:disabled {
     cursor: not-allowed;
     opacity: var(--app-opacity-disabled);

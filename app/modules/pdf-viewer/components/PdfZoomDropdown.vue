@@ -345,6 +345,14 @@ function selectCustomZoomInput(event: FocusEvent) {
     align-items: stretch;
 }
 
+.zoom-controls-item:first-child {
+    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
+}
+
+.zoom-controls-item:last-child {
+    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
+}
+
 .zoom-controls-item--step {
     display: var(--pdf-toolbar-zoom-step-display, flex);
 }
@@ -364,7 +372,7 @@ function selectCustomZoomInput(event: FocusEvent) {
     height: var(--toolbar-control-height, 2.25rem);
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 0;
+    border-radius: var(--pdf-toolbar-zoom-display-radius, 0);
     cursor: pointer;
     color: var(--ui-text);
 
