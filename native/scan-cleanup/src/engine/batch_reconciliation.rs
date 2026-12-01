@@ -295,8 +295,24 @@ pub(crate) fn reconcile_classification_batch(
 
         for index in cluster {
             let metadata = results[index];
-            let rerun_with_prior = prior.dominant_layout == LayoutClassification::TwoPageSpread
-                && metadata.tier1_confidence < policy.minimum_confidence;
+            let decision = crate::split::reconcile_layout_decision(
+                metadata.tier1_verdict,
+                metadata.tier1_confidence,
+                metadata.cutter_x,
+                metadata.candidate_cutter_ratio,
+                metadata.whitespace_score,
+                metadata.rotated_width,
+                metadata.rotated_height,
+                prior,
+                policy.minimum_confidence,
+            );
+            // Any reconciliation that changes the layout (or moves a low-confidence
+            // spread's cutter) changes the per-leaf evidence domains, so Auto mode
+            // must be recomputed on the final rectangles rather than reusing the
+            // tier-1 recommendation.
+            let rerun_with_prior = decision.reconciliation.reconciled
+                || (prior.dominant_layout == LayoutClassification::TwoPageSpread
+                    && metadata.tier1_confidence < policy.minimum_confidence);
             if rerun_with_prior {
                 actions.push(ReconciliationAction {
                     index,
@@ -313,17 +329,6 @@ pub(crate) fn reconcile_classification_batch(
                 continue;
             }
 
-            let decision = crate::split::reconcile_layout_decision(
-                metadata.tier1_verdict,
-                metadata.tier1_confidence,
-                metadata.cutter_x,
-                metadata.candidate_cutter_ratio,
-                metadata.whitespace_score,
-                metadata.rotated_width,
-                metadata.rotated_height,
-                prior,
-                policy.minimum_confidence,
-            );
             actions.push(ReconciliationAction {
                 index,
                 change: PageReconciliation::Update {
@@ -445,14 +450,16 @@ mod tests {
                                 panic!("confident minority must not rerun")
                             }
                         }
-                    } else if majority == LayoutClassification::TwoPageSpread {
+                    } else if majority == LayoutClassification::TwoPageSpread
+                        || minority != majority
+                    {
                         assert!(matches!(change, PageReconciliation::Rerun { .. }));
                     } else {
                         assert!(matches!(
                             change,
                             PageReconciliation::Update {
                                 classification: LayoutClassification::SingleUncutPage,
-                                reconciled: true,
+                                reconciled: false,
                                 ..
                             }
                         ));
@@ -556,12 +563,25 @@ mod tests {
         assert_eq!(cutter_x, Some(200.0));
         assert!(!reconciled);
 
-        // A doubtful one becomes a single page, which has nothing to cut.
+        // A doubtful one becomes a single page, so its evidence domain grows
+        // back to the full raster and reconciliation must rerun analysis.
         let doubtful = [single(), single(), offcut(0.5)];
-        let (classification, cutter_x, reconciled, _) = update_of(&doubtful, 2);
-        assert_eq!(classification, LayoutClassification::SingleUncutPage);
-        assert_eq!(cutter_x, None);
-        assert!(reconciled);
+        let actions = reconcile_classification_batch(&doubtful, MANIFEST_RECONCILIATION_POLICY);
+        let change = actions
+            .iter()
+            .find(|action| action.index == 2)
+            .expect("the doubtful offcut is reconciled")
+            .change;
+        assert!(matches!(
+            change,
+            PageReconciliation::Rerun {
+                prior: crate::split::DocumentPrior {
+                    dominant_layout: LayoutClassification::SingleUncutPage,
+                    ..
+                },
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -122,11 +122,12 @@ pub(crate) fn analyze_page(
     )
     .into_iter()
     .map(|(region, half)| {
-        let analysis_region = Rect::new(
-            region.x * prepared.scale_x,
-            region.y * prepared.scale_y,
-            region.width * prepared.scale_x,
-            region.height * prepared.scale_y,
+        let analysis_region = scale_analysis_region(
+            region,
+            prepared.scale_x,
+            prepared.scale_y,
+            prepared.normalized.width(),
+            prepared.normalized.height(),
         );
         let working = crop_gray(&prepared.normalized, analysis_region);
         let text_tone_diagnostics =
@@ -1732,17 +1733,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     {
         output_regions(full_width, full_height, &split, options.layout)
             .into_iter()
-            .map(|(region, _)| {
-                let left = (region.x * scale_x).round().clamp(0.0, page.width - 1.0);
-                let top = (region.y * scale_y).round().clamp(0.0, page.height - 1.0);
-                let right = (region.right() * scale_x)
-                    .round()
-                    .clamp(left + 1.0, page.width);
-                let bottom = (region.bottom() * scale_y)
-                    .round()
-                    .clamp(top + 1.0, page.height);
-                Rect::new(left, top, right - left, bottom - top)
-            })
+            .map(|(region, _)| scale_analysis_region(region, scale_x, scale_y, size.0, size.1))
             .collect()
     } else {
         vec![page]

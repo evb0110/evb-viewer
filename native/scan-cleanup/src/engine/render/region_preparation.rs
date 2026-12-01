@@ -27,11 +27,12 @@ pub(crate) struct Output {
 }
 
 pub(crate) fn prepare(input: Input<'_>) -> Output {
-    let analysis_region = Rect::new(
-        input.region.x * input.analysis_scale_x,
-        input.region.y * input.analysis_scale_y,
-        input.region.width * input.analysis_scale_x,
-        input.region.height * input.analysis_scale_y,
+    let analysis_region = scale_analysis_region(
+        input.region,
+        input.analysis_scale_x,
+        input.analysis_scale_y,
+        input.analysis_normalized.width(),
+        input.analysis_normalized.height(),
     );
     let analysis_working = crop_gray(input.analysis_normalized, analysis_region);
     let analysis_picture_working = input

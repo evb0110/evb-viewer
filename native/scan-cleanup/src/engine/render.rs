@@ -4084,6 +4084,32 @@ fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
     ink <= dpi_floor.max(coverage_floor)
 }
 
+/// Maps a source-space output rectangle into integer-aligned analysis-plane
+/// coordinates by rounding both endpoints together, so evidence construction
+/// and content planning crop identical columns and rows without overhanging.
+pub(super) fn scale_analysis_region(
+    region: Rect,
+    scale_x: f64,
+    scale_y: f64,
+    width: usize,
+    height: usize,
+) -> Rect {
+    if width == 0 || height == 0 {
+        return Rect::new(0.0, 0.0, 0.0, 0.0);
+    }
+    let max_width = width as f64;
+    let max_height = height as f64;
+    let left = (region.x * scale_x).round().clamp(0.0, max_width - 1.0);
+    let top = (region.y * scale_y).round().clamp(0.0, max_height - 1.0);
+    let right = (region.right() * scale_x)
+        .round()
+        .clamp(left + 1.0, max_width);
+    let bottom = (region.bottom() * scale_y)
+        .round()
+        .clamp(top + 1.0, max_height);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
 fn crop_gray(source: &GrayImage, rect: Rect) -> GrayImage {
     let left = rect.x.round().clamp(0.0, source.width() as f64) as usize;
     let top = rect.y.round().clamp(0.0, source.height() as f64) as usize;

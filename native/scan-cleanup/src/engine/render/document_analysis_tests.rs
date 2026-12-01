@@ -549,3 +549,38 @@ fn a_photo_leaf_keeps_the_page_tonal() {
         }
     }
 }
+
+#[test]
+fn scale_analysis_region_matches_rounded_endpoints_without_overhang() {
+    let source_right = Rect::new(1001.0, 0.0, 999.0, 1200.0);
+    let scaled = super::scale_analysis_region(source_right, 0.5, 0.5, 1000, 600);
+    assert_eq!(scaled, Rect::new(501.0, 0.0, 499.0, 600.0));
+    let plane = GrayImage::new(1000, 600, 120);
+    let cropped = super::crop_gray(&plane, scaled);
+    assert_eq!((cropped.width(), cropped.height()), (499, 600));
+    assert_eq!(cropped.get(498, 300), 120);
+
+    let prepared = super::region_preparation::prepare(super::region_preparation::Input {
+        analysis_normalized: &plane,
+        analysis_scale_x: 0.5,
+        analysis_scale_y: 0.5,
+        analysis_picture_mask: None,
+        faint_stroke_masks: [None, None],
+        tone_picture_mask: None,
+        text_mask: None,
+        text_vicinity_mask: None,
+        options: &CleanupOptions::default(),
+        half: PageHalf::Right,
+        region: source_right,
+        working_width: 999,
+        working_height: 1200,
+    });
+    assert_eq!(
+        (
+            prepared.analysis_working.width(),
+            prepared.analysis_working.height()
+        ),
+        (499, 600)
+    );
+    assert_eq!(prepared.analysis_working.get(498, 300), 120);
+}

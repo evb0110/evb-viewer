@@ -1864,7 +1864,8 @@ fn threshold_with_mode(
                 .flatten();
             threshold_local_midpoint(
                 source,
-                global_threshold_source.is_some().then_some(normalized),
+                (options.normalize_illumination && global_threshold_source.is_some())
+                    .then_some(normalized),
                 precomputed_smoothed,
                 None,
                 options.dpi,
@@ -1947,7 +1948,8 @@ fn threshold_with_mode_excluding(
             }
             threshold_local_midpoint(
                 source,
-                global_threshold_source.is_some().then_some(normalized),
+                (options.normalize_illumination && global_threshold_source.is_some())
+                    .then_some(normalized),
                 None,
                 Some(picture_mask),
                 options.dpi,
@@ -6335,6 +6337,61 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unnormalized_otsu_keeps_faded_stroke_shoulders_in_both_paths() {
+        let (width, height) = (320usize, 240usize);
+        let mut raw = GrayImage::new(width, height, 240);
+        // Dark ink block anchors page_ink_core near 20.
+        for y in 20..50 {
+            for x in 20..120 {
+                raw.set(x, y, 20);
+            }
+        }
+        // Local faded stroke (core 170, shoulders 190) far from the dark block.
+        for y in 150..162 {
+            for x in 80..220 {
+                raw.set(x, y, if (154..158).contains(&y) { 170 } else { 190 });
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 150.0,
+            normalize_illumination: false,
+            ..CleanupOptions::default()
+        };
+        let calibration = PageCalibration::estimate(&raw, 150.0, CalibrationConfig::default());
+        let picture_mask = BinaryImage::new(width, height);
+
+        let regular = threshold_with_mode(
+            None,
+            &raw,
+            Some(&raw),
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            None,
+        );
+        let excluding = threshold_with_mode_excluding(
+            None,
+            &raw,
+            Some(&raw),
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            &picture_mask,
+            None,
+        );
+
+        for (label, mask) in [("regular", &regular), ("excluding", &excluding)] {
+            let shoulder_ink = (100..200)
+                .filter(|&x| mask.get(x, 151) && mask.get(x, 160))
+                .count();
+            assert!(
+                shoulder_ink >= 80,
+                "{label} Otsu with normalize_illumination=false dropped faded stroke shoulders ({shoulder_ink}/100)"
+            );
         }
     }
 }

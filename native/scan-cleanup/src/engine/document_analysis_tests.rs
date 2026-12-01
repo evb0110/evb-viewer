@@ -397,3 +397,49 @@ fn indexed_recorded_lookup_preserves_first_occurrence_validation_and_scales_line
     let error = next_analysis_step(&doc, &analyses).err().unwrap();
     assert!(error.message.contains("outside the document"));
 }
+
+#[test]
+fn reconciling_a_doubtful_spread_or_offcut_to_single_page_reruns_and_updates_auto_mode() {
+    for doubtful_layout in [
+        LayoutClassification::TwoPageSpread,
+        LayoutClassification::PageWithOffcut,
+    ] {
+        let doc = document((0..4).map(|_| plain_page()).collect());
+        let mut analyses = jobs(next_analysis_step(&doc, &[]).unwrap())
+            .into_iter()
+            .map(|job| {
+                let mut page = if job.index == 3 {
+                    metadata(job.index, doubtful_layout, 0.4)
+                } else {
+                    metadata(job.index, LayoutClassification::SingleUncutPage, 0.92)
+                };
+                page.recommended_output_mode = Some(crate::OutputMode::Bw);
+                analyzed(job, page)
+            })
+            .collect::<Vec<_>>();
+        let reruns = jobs(next_analysis_step(&doc, &analyses).unwrap());
+        assert_eq!(reruns.len(), 1, "{doubtful_layout:?}");
+        let rerun = reruns[0];
+        assert_eq!(
+            (rerun.index, rerun.view, rerun.rerun),
+            (3, AnalysisView::Primary, true)
+        );
+        let prior = rerun
+            .document_prior
+            .expect("reconciled single-page rerun carries the document prior");
+        assert_eq!(prior.dominant_layout, LayoutClassification::SingleUncutPage);
+
+        let mut rerun_page = metadata(3, LayoutClassification::SingleUncutPage, 0.85);
+        rerun_page.recommended_output_mode = Some(crate::OutputMode::Color);
+        analyses.push(analyzed(rerun, rerun_page));
+        let pages = finished(next_analysis_step(&doc, &analyses).unwrap());
+        let page = &pages[3];
+        assert_eq!(
+            page.layout_classification,
+            LayoutClassification::SingleUncutPage
+        );
+        assert_eq!(page.tier1_verdict, doubtful_layout);
+        assert!(page.reconciled);
+        assert_eq!(page.recommended_output_mode, Some(crate::OutputMode::Color));
+    }
+}
