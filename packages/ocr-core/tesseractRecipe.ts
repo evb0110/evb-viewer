@@ -35,6 +35,7 @@ export interface ITesseractPassRequest {
 }
 
 const TESSERACT_OUTPUT_KINDS = ['pdf', 'tsv', 'hocr'] as const;
+type TTesseractOutputKind = (typeof TESSERACT_OUTPUT_KINDS)[number];
 
 function shouldPreserveDictionaries(options: IOcrSearchablePdfOptions | undefined) {
     return options?.qualityProfile === 'accurate';
@@ -78,7 +79,8 @@ export function resolveTesseractRecipe(languages: readonly string[], options: IO
  * variables make its `initKey`: a worker keeps one warm instance per key and
  * changes only the per-call parameters (`runtime`) between calls on it. The
  * hOCR alternatives (`lstm_choice_mode`) must reach every sub-language, which
- * only Init does, so an hOCR pass has its own key.
+ * only Init does, so an hOCR pass has its own key; its character boxes are a
+ * per-call switch.
  */
 export function createTesseractPassPlan(request: ITesseractPassRequest): IOcrPassPlan {
     const recipe = resolveTesseractRecipe(request.languages, request.options);
@@ -104,6 +106,7 @@ export function createTesseractPassPlan(request: ITesseractPassRequest): IOcrPas
                 tsv: request.outputs.tsv === true,
                 hocr: request.outputs.hocr === true,
             },
+            ...(request.outputs.hocr ? {hocrCharBoxes: true} : {}),
         },
         outputBase: request.outputBase,
     };
@@ -112,6 +115,11 @@ export function createTesseractPassPlan(request: ITesseractPassRequest): IOcrPas
 /** The files a pass writes, in the order the engine returns their bytes. */
 export function listTesseractPassOutputs(plan: Pick<IOcrPassPlan, 'outputBase' | 'runtime'>) {
     return TESSERACT_OUTPUT_KINDS.filter((kind) => plan.runtime.outputs[kind]).map((kind) => `${plan.outputBase}.${kind}`);
+}
+
+/** Where a pass's `kind` output sits among the bytes the engine returns for it, or -1 when the pass does not write it. */
+export function findTesseractPassOutput(plan: Pick<IOcrPassPlan, 'outputBase' | 'runtime'>, kind: TTesseractOutputKind) {
+    return listTesseractPassOutputs(plan).indexOf(`${plan.outputBase}.${kind}`);
 }
 
 /**
@@ -135,6 +143,6 @@ export function buildTesseractPassArgv(plan: IOcrPassPlan, raster: {bilevel: boo
         ...(runtime.thresholdingMethod === 'sauvola' && !raster.bilevel ? ['-c', 'thresholding_method=2'] : []),
         ...(runtime.outputs.tsv ? ['-c', 'tessedit_create_tsv=1'] : []),
         ...(runtime.outputs.pdf ? ['-c', 'tessedit_create_pdf=1', '-c', 'textonly_pdf=1'] : []),
-        ...(runtime.outputs.hocr ? ['-c', 'tessedit_create_hocr=1', '-c', 'hocr_char_boxes=1'] : []),
+        ...(runtime.outputs.hocr ? ['-c', 'tessedit_create_hocr=1', '-c', `hocr_char_boxes=${runtime.hocrCharBoxes ? 1 : 0}`] : []),
     ];
 }

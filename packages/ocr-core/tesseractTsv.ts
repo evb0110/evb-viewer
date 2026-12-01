@@ -163,11 +163,13 @@ export function parseTsvOcrData(
     };
 }
 
+/** `page-block-paragraph-line`: Tesseract numbers blocks, paragraphs and lines afresh on each page. */
 function getTsvLineKey(parts: string[]) {
+    const pageNum = parts[1]?.length ? parts[1] : '0';
     const blockNum = parts[2]?.length ? parts[2] : '0';
     const parNum = parts[3]?.length ? parts[3] : '0';
     const lineNum = parts[4]?.length ? parts[4] : '0';
-    return `${blockNum}-${parNum}-${lineNum}`;
+    return `${pageNum}-${blockNum}-${parNum}-${lineNum}`;
 }
 
 function flushTsvTextLine(outputLines: string[], currentWords: string[]) {
@@ -274,6 +276,7 @@ export function readTesseractWords(tsvContent: string): ITesseractWord[] {
             ordinal: row.wordOrdinal,
             lineKey: getTsvLineKey(row.parts),
             text: row.text,
+            confidence: parseNonNegativeTsvInt(row.parts[10]),
         });
     }
     return words;

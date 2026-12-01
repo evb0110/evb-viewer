@@ -103,6 +103,7 @@ async function loadProductionRunner() {
             contents: `
                 export {runProductionOcrQualityCase} from './electron/features/ocr/pipeline/runProductionOcrQualityCase.ts';
                 export {createTesseractEngine} from './packages/ocr-core/tesseractEngine.ts';
+                export {withHocrTsvParityCheck} from './packages/ocr-core/hocrTsvParity.ts';
                 export {shouldNormalizeGreekMicroSign} from './packages/ocr-core/tesseractRecipe.ts';
                 export {DEFAULT_OCR_RECOGNITION_OPTIONS, POOR_SCAN_OCR_RECOGNITION_OPTIONS} from './packages/contracts/electronApiOcr.ts';
                 export {readOcrEngineImage} from './electron/features/ocr/main/ocrEngineImage.ts';
@@ -231,6 +232,8 @@ async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, 
             replaceAllAcknowledged: true,
         },
         runEngine,
+        // The corpus starts only once every model it reads is in tessdataDirectory.
+        prepareLanguageModels: async () => {},
         prepareEarlyPrintModels: async () => {},
         paths: {
             tessdataPath: tessdataDirectory,
@@ -1196,8 +1199,11 @@ try {
                 }),
                 loadModel: async (code) => new Uint8Array(await readFile(join(tessdataDirectory, `${code}.traineddata`))),
             });
-            // The OCR job hands the engine host page rasters as files, as on desktop.
-            runEngine = async (request) => recognize({...request, image: await productionRunner.readOcrEngineImage(request.image)});
+            // The OCR job hands the engine host page rasters as files, as on desktop, and every TSV
+            // pass also writes hOCR, which must hold the same words.
+            runEngine = productionRunner.withHocrTsvParityCheck(async (request) =>
+                recognize({...request, image: await productionRunner.readOcrEngineImage(request.image)}),
+            );
             const recognitionPresets = {
                 defaults: productionRunner.DEFAULT_OCR_RECOGNITION_OPTIONS,
                 'balanced-clean': {

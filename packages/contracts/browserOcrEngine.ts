@@ -92,9 +92,11 @@ const passObjectSchema = v.object({
         outputs: v.object({
             pdf: v.boolean(),
             tsv: v.boolean(),
-            /** hOCR with each character's box. */
+            /** hOCR down to its words; `hocrCharBoxes` adds each character's box. */
             hocr: v.boolean(),
         }),
+        /** hOCR with each character's box (`hocr_char_boxes`), only for a pass that writes hOCR. */
+        hocrCharBoxes: v.optional(v.boolean()),
     }),
     /** Tesseract writes `<outputBase>.pdf`, `.tsv` and `.hocr`, returned in that order. */
     outputBase: enginePathSchema,
@@ -112,6 +114,7 @@ const passSchema = v.pipe(
         (pass) => pass.runtime.outputs.pdf || pass.runtime.outputs.tsv || pass.runtime.outputs.hocr,
         'An OCR pass writes at least one output',
     ),
+    v.check((pass) => !pass.runtime.hocrCharBoxes || pass.runtime.outputs.hocr, 'An OCR pass writes character boxes only into its hOCR'),
     v.check((pass) => {
         if (new Set(pass.languages).size !== pass.languages.length) {
             return false;
