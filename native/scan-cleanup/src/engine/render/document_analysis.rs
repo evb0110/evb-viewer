@@ -458,6 +458,7 @@ fn prepare_analysis_page_impl(
                 );
                 if confirmed.classification == LayoutClassification::PageWithOffcut {
                     split = confirmed;
+                    split.diagnostics.decision_x *= analysis.scale_x;
                     split_is_full_resolution = true;
                 }
             }

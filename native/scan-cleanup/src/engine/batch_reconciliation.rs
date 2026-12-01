@@ -313,13 +313,10 @@ pub(crate) fn reconcile_classification_batch(
                 continue;
             }
 
-            let tier1_cutter = (metadata.tier1_verdict == LayoutClassification::TwoPageSpread)
-                .then_some(metadata.cutter_x)
-                .flatten();
             let decision = crate::split::reconcile_layout_decision(
                 metadata.tier1_verdict,
                 metadata.tier1_confidence,
-                tier1_cutter,
+                metadata.cutter_x,
                 metadata.candidate_cutter_ratio,
                 metadata.whitespace_score,
                 metadata.rotated_width,
@@ -500,5 +497,102 @@ mod tests {
             },
         )
         .is_empty());
+    }
+
+    fn update_of(
+        candidates: &[ReconciliationCandidate],
+        index: usize,
+    ) -> (
+        LayoutClassification,
+        Option<f64>,
+        bool,
+        crate::split::DocumentPrior,
+    ) {
+        let actions = reconcile_classification_batch(candidates, MANIFEST_RECONCILIATION_POLICY);
+        match actions
+            .iter()
+            .find(|action| action.index == index)
+            .expect("the page is reconciled")
+            .change
+        {
+            PageReconciliation::Update {
+                classification,
+                cutter_x,
+                reconciled,
+                prior,
+                ..
+            } => (classification, cutter_x, reconciled, prior),
+            PageReconciliation::Rerun { .. } => panic!("the page must not rerun"),
+        }
+    }
+
+    #[test]
+    fn an_offcut_page_keeps_its_cutter_through_reconciliation() {
+        let offcut = |confidence| {
+            candidate(
+                LayoutClassification::PageWithOffcut,
+                confidence,
+                Some(200.0),
+                Some(200.0 / 240.0),
+            )
+        };
+        let single = || candidate(LayoutClassification::SingleUncutPage, 1.0, None, None);
+
+        // A cohort of offcut pages agrees with each of its members.
+        let cohort = [offcut(0.9), offcut(0.9), offcut(0.9)];
+        for index in 0..cohort.len() {
+            let (classification, cutter_x, reconciled, prior) = update_of(&cohort, index);
+            assert_eq!(prior.dominant_layout, LayoutClassification::PageWithOffcut);
+            assert_eq!(classification, LayoutClassification::PageWithOffcut);
+            assert_eq!(cutter_x, Some(200.0));
+            assert!(!reconciled);
+        }
+
+        // A confident offcut page among single pages keeps its own verdict.
+        let minority = [single(), single(), offcut(0.9)];
+        let (classification, cutter_x, reconciled, prior) = update_of(&minority, 2);
+        assert_eq!(prior.dominant_layout, LayoutClassification::SingleUncutPage);
+        assert_eq!(classification, LayoutClassification::PageWithOffcut);
+        assert_eq!(cutter_x, Some(200.0));
+        assert!(!reconciled);
+
+        // A doubtful one becomes a single page, which has nothing to cut.
+        let doubtful = [single(), single(), offcut(0.5)];
+        let (classification, cutter_x, reconciled, _) = update_of(&doubtful, 2);
+        assert_eq!(classification, LayoutClassification::SingleUncutPage);
+        assert_eq!(cutter_x, None);
+        assert!(reconciled);
+    }
+
+    #[test]
+    fn an_offcut_cutter_does_not_enter_the_spread_cutter_median() {
+        let spread = || {
+            candidate(
+                LayoutClassification::TwoPageSpread,
+                0.9,
+                Some(120.0),
+                Some(0.5),
+            )
+        };
+        let spreads = [spread(), spread(), spread()];
+        let with_offcut = [
+            spread(),
+            spread(),
+            spread(),
+            candidate(
+                LayoutClassification::PageWithOffcut,
+                0.9,
+                Some(60.0),
+                Some(0.25),
+            ),
+        ];
+
+        let median =
+            |candidates: &[ReconciliationCandidate]| update_of(candidates, 0).3.cutter_ratio_median;
+        assert_eq!(median(&spreads), Some(0.5));
+        assert_eq!(median(&with_offcut), Some(0.5));
+        let (classification, cutter_x, ..) = update_of(&with_offcut, 3);
+        assert_eq!(classification, LayoutClassification::PageWithOffcut);
+        assert_eq!(cutter_x, Some(60.0));
     }
 }

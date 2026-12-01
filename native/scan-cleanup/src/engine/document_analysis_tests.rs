@@ -266,6 +266,41 @@ fn a_portrait_crop_of_a_landscape_sheet_is_analyzed_wide_and_kept_only_when_it_p
 }
 
 #[test]
+fn an_alternate_spread_decided_on_a_smaller_working_raster_is_still_proven() {
+    let view = portrait_crop_of_landscape_sheet();
+    let document = document(vec![AnalysisPage {
+        document_prior: None,
+        alternate_view: Some(&view),
+        placement: None,
+    }]);
+    let primary = jobs(next_analysis_step(&document, &[]).unwrap())[0];
+    let analyses = vec![analyzed(
+        primary,
+        metadata(0, LayoutClassification::SingleUncutPage, 0.8),
+    )];
+    let alternate = jobs(next_analysis_step(&document, &analyses).unwrap())[0];
+    // A 4000 px sheet whose split was decided on a 1000 px working raster:
+    // the cutter is in sheet pixels, the decision line in working pixels.
+    let downscaled = |candidate_cutter_ratio| {
+        let mut spread = proven_spread(0);
+        spread.rotated_width = 4_000;
+        spread.rotated_height = 3_000;
+        spread.cutter_x_px = Some(2_000.0);
+        spread.candidate_cutter_ratio = Some(candidate_cutter_ratio);
+        spread.split_diagnostics.decision_x = 500.0;
+        spread
+    };
+    let alternate_view_accepted = |candidate_cutter_ratio| {
+        let mut recorded = analyses.clone();
+        recorded.push(analyzed(alternate, downscaled(candidate_cutter_ratio)));
+        finished(next_analysis_step(&document, &recorded).unwrap())[0].alternate_view
+    };
+
+    assert!(alternate_view_accepted(0.5));
+    assert!(!alternate_view_accepted(0.10));
+}
+
+#[test]
 fn an_undersized_crop_alone_never_starts_an_alternate_analysis() {
     let view = AlternateView {
         primary_width_points: 300.0,
