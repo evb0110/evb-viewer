@@ -12,10 +12,10 @@ use crate::engine::render_plan::{
 use crate::engine::text_axis::{detect_text_axis, TextAxisHint};
 use crate::mode_select::{
     has_pale_tonal_structure, independent_chroma_mask, is_blank_scan_candidate,
-    is_line_art_picture, protect_bilevel_text_fidelity, qualifies_independent_outside_tone,
-    recommend_output_mode_with_tone, should_veto_bilevel_fidelity, text_soft_edge_to_ink_ratio,
-    veto_contradictory_mixed_ownership, OutputModeDiagnostics, OutputModeRecommendation,
-    PreparedModeEvidence,
+    is_line_art_picture, join_leaf_recommendations, protect_bilevel_text_fidelity,
+    qualifies_independent_outside_tone, recommend_output_mode_with_tone,
+    should_veto_bilevel_fidelity, text_soft_edge_to_ink_ratio, veto_contradictory_mixed_ownership,
+    OutputModeDiagnostics, OutputModeRecommendation, PreparedModeEvidence,
 };
 use crate::{
     auto_dewarp::detect_curves_at_dpi_with_depth,
@@ -1264,7 +1264,6 @@ struct AnalysisArtifact {
     full_width: usize,
     full_height: usize,
     calibration: PageCalibration,
-    effective_dpi: f64,
     canonical_routing_dpi: f64,
     picture_mask: Option<Arc<BinaryImage>>,
     halftone_zone_mask: Option<Arc<BinaryImage>>,
@@ -1284,8 +1283,9 @@ struct AnalysisArtifact {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
-    analysis_threshold: Option<u8>,
     text_axis: Option<TextAxisHint>,
+    /// The split whose output leaves the semantic evidence was read from.
+    split: SplitResult,
 }
 
 /// A fixed source plane for every decision that must not move with output DPI.
@@ -2296,15 +2296,6 @@ fn prepare_page<'a>(
             (source.height(), source.width())
         }
     };
-    if prepared_analysis.split.classification == LayoutClassification::TwoPageSpread
-        && gutter_band_needs_raw_remeasurement(&prepared_analysis.split)
-    {
-        prepared_analysis.split.remeasure_gutter_band_from_source(
-            &prepared_analysis.canonical_routing_source,
-            prepared_analysis.full_width,
-            prepared_analysis.full_height,
-        );
-    }
     // Preserve the exact canonical leaf rectangles before the split is scaled
     // onto the working raster. Mapping rounded working rectangles back into
     // canonical pixels can move a crop edge by one sample at nearby DPIs and
@@ -2507,6 +2498,7 @@ fn analysis_artifact_bytes(artifact: &AnalysisArtifact) -> usize {
     });
     gray.saturating_add(masks)
         .saturating_add(alphas)
+        .saturating_add(split_result_bytes(&artifact.split))
         .saturating_add(std::mem::size_of::<AnalysisArtifact>())
 }
 
@@ -4092,6 +4084,32 @@ fn is_effectively_blank(image: &GrayImage, dpi: f64) -> bool {
     ink <= dpi_floor.max(coverage_floor)
 }
 
+/// Maps a source-space output rectangle into integer-aligned analysis-plane
+/// coordinates by rounding both endpoints together, so evidence construction
+/// and content planning crop identical columns and rows without overhanging.
+pub(super) fn scale_analysis_region(
+    region: Rect,
+    scale_x: f64,
+    scale_y: f64,
+    width: usize,
+    height: usize,
+) -> Rect {
+    if width == 0 || height == 0 {
+        return Rect::new(0.0, 0.0, 0.0, 0.0);
+    }
+    let max_width = width as f64;
+    let max_height = height as f64;
+    let left = (region.x * scale_x).round().clamp(0.0, max_width - 1.0);
+    let top = (region.y * scale_y).round().clamp(0.0, max_height - 1.0);
+    let right = (region.right() * scale_x)
+        .round()
+        .clamp(left + 1.0, max_width);
+    let bottom = (region.bottom() * scale_y)
+        .round()
+        .clamp(top + 1.0, max_height);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
 fn crop_gray(source: &GrayImage, rect: Rect) -> GrayImage {
     let left = rect.x.round().clamp(0.0, source.width() as f64) as usize;
     let top = rect.y.round().clamp(0.0, source.height() as f64) as usize;
@@ -4133,6 +4151,67 @@ fn crop_binary(source: &BinaryImage, rect: Rect) -> BinaryImage {
         }
     }
     output
+}
+
+/// A plane that per-domain evidence can be pasted back from.
+trait DomainPlane: Sized {
+    fn blank(width: usize, height: usize) -> Self;
+    fn size(&self) -> (usize, usize);
+    fn copy_into(&self, canvas: &mut Self, left: usize, top: usize);
+}
+
+impl DomainPlane for BinaryImage {
+    fn blank(width: usize, height: usize) -> Self {
+        Self::new(width, height)
+    }
+    fn size(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+    fn copy_into(&self, canvas: &mut Self, left: usize, top: usize) {
+        for (x, y) in (0..self.height()).flat_map(|y| (0..self.width()).map(move |x| (x, y))) {
+            canvas.set(left + x, top + y, self.get(x, y));
+        }
+    }
+}
+
+impl DomainPlane for GrayImage {
+    fn blank(width: usize, height: usize) -> Self {
+        Self::new(width, height, 0)
+    }
+    fn size(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+    fn copy_into(&self, canvas: &mut Self, left: usize, top: usize) {
+        for y in 0..self.height() {
+            canvas.row_mut(top + y)[left..left + self.width()].copy_from_slice(self.row(y));
+        }
+    }
+}
+
+/// Pastes each domain's plane into a page canvas that stays empty (false or
+/// zero) outside every domain. One plane that already covers the page is
+/// returned as is, so a single page shares its allocation.
+fn paste_domains<'a, P: DomainPlane + 'a, T>(
+    domains: &[Rect],
+    (width, height): (usize, usize),
+    items: &'a [T],
+    plane: impl Fn(&'a T) -> Option<&'a Arc<P>>,
+) -> Option<Arc<P>> {
+    let planes: Vec<_> = items.iter().map(plane).collect();
+    if let [Some(only)] = planes[..] {
+        if only.size() == (width, height) {
+            return Some(Arc::clone(only));
+        }
+    }
+    planes.iter().any(Option::is_some).then(|| {
+        let mut canvas = P::blank(width, height);
+        for (domain, plane) in domains.iter().zip(&planes) {
+            if let Some(plane) = plane {
+                plane.copy_into(&mut canvas, domain.x as usize, domain.y as usize);
+            }
+        }
+        Arc::new(canvas)
+    })
 }
 
 /// Builds the sole Auto-routing input before working-resolution rendering.

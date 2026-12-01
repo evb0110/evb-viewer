@@ -76,23 +76,7 @@ pub(crate) fn analyze_page(
         trusted_mrc_background: None,
         timings,
     })?;
-    let mut split = prepared.split;
-    let needs_raw_gutter_remeasurement = gutter_band_needs_raw_remeasurement(&split);
-    if plan_content
-        && split.classification == LayoutClassification::TwoPageSpread
-        && needs_raw_gutter_remeasurement
-    {
-        // Analysis geometry is published before the final cleanup pass. Use
-        // the rotated full-resolution source here as well, otherwise the
-        // final renderer can discover the right edge only after the analyze
-        // pass has already fixed both leaf origins at the cutter.
-        let raw_source = rotate_orthogonal(source, options.rotation);
-        split.remeasure_gutter_band_from_source(
-            &raw_source,
-            raw_source.width(),
-            raw_source.height(),
-        );
-    }
+    let split = prepared.split;
     if !plan_content {
         return Ok(PageAnalysisResult {
             outputs: Vec::new(),
@@ -138,11 +122,12 @@ pub(crate) fn analyze_page(
     )
     .into_iter()
     .map(|(region, half)| {
-        let analysis_region = Rect::new(
-            region.x * prepared.scale_x,
-            region.y * prepared.scale_y,
-            region.width * prepared.scale_x,
-            region.height * prepared.scale_y,
+        let analysis_region = scale_analysis_region(
+            region,
+            prepared.scale_x,
+            prepared.scale_y,
+            prepared.normalized.width(),
+            prepared.normalized.height(),
         );
         let working = crop_gray(&prepared.normalized, analysis_region);
         let text_tone_diagnostics =
@@ -316,27 +301,30 @@ pub(crate) struct Input<'a, 'p> {
     pub timings: &'a mut PageStageTimings,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn prepare_analysis_page_impl(
-    source: &GrayImage,
-    color_source: Option<&RgbImage>,
-    options: &CleanupOptions,
-    prepare_quality_raster: bool,
-    render_policy: PageRenderPolicy<'_>,
-    document_prior: Option<DocumentPrior>,
-    calibration_config: CalibrationConfig,
-    cache: Option<&PageCache>,
-    trusted_mrc_background: Option<&GrayImage>,
-    timings: &mut PageStageTimings,
-) -> Result<PreparedAnalysis, super::AnalysisError> {
+pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::AnalysisError> {
+    let Input {
+        source,
+        color_source,
+        options,
+        prepare_quality_raster,
+        render_policy,
+        document_prior,
+        calibration_config,
+        cache,
+        trusted_mrc_background,
+        timings,
+    } = input;
     render_policy.check_canceled()?;
     debug_assert!(
         render_policy.analyze_layout
             || matches!(options.layout, crate::LayoutMode::Single) && !options.has_split_evidence(),
         "skipping layout analysis requires an already-resolved single-region layout",
     );
-    let analysis_key = cache.map(|cache| {
-        StageCacheKey::analysis(
+    // Leaf evidence is read from the split's output rectangles, so the
+    // artifact lives under the split key. That key nests the analysis key, so
+    // a cutter or prior change invalidates the evidence with the split.
+    let split_key = cache.map(|cache| {
+        let analysis_key = StageCacheKey::analysis(
             &cache.source,
             options,
             prepare_quality_raster,
@@ -344,19 +332,21 @@ fn prepare_analysis_page_impl(
             render_policy.analyze_layout,
             render_policy.create_mixed_layers,
             calibration_config,
-        )
+        );
+        StageCacheKey::split(options, &analysis_key, document_prior)
     });
     let cached_analysis = cache
-        .zip(analysis_key.as_ref())
+        .zip(split_key.as_ref())
         .and_then(|(cache, key)| cache.shared.lock().ok()?.get::<AnalysisArtifact>(key));
     let analysis = cached_analysis.unwrap_or_else(|| {
         build_analysis_artifact(ArtifactInput {
-            analysis_key: analysis_key.clone(),
+            cache_key: split_key.clone(),
             source,
             color_source,
             options,
             prepare_quality_raster,
             render_policy,
+            document_prior,
             calibration_config,
             cache,
             trusted_mrc_background,
@@ -364,125 +354,7 @@ fn prepare_analysis_page_impl(
         })
     });
     render_policy.check_canceled()?;
-    let applicable_prior = document_prior
-        .filter(|prior| prior.applies_to_dimensions(analysis.full_width, analysis.full_height));
-    let split_key = analysis_key
-        .as_ref()
-        .map(|analysis_key| StageCacheKey::split(options, analysis_key, document_prior));
-    render_policy.check_canceled()?;
-    let cached_split = cache
-        .zip(split_key.as_ref())
-        .and_then(|(cache, key)| cache.shared.lock().ok()?.get::<SplitResult>(key));
-    let split_started = Instant::now();
-    let analysis_threshold = analysis.analysis_threshold;
-    let text_axis = analysis.text_axis;
-    // A quarter turn puts the authored pages above one another, where the
-    // declared side-by-side geometry no longer describes the raster.
-    let upright_facing_pair = options.facing_pair_geometry
-        && matches!(
-            options.rotation,
-            OrthogonalRotation::None | OrthogonalRotation::Clockwise180
-        );
-    let split = cached_split.as_deref().cloned().unwrap_or_else(|| {
-        let mut split_is_full_resolution = false;
-        let mut split = match analysis_threshold {
-            None => crate::split::single_page(
-                analysis.layout_normalized.width(),
-                analysis.layout_normalized.height(),
-            ),
-            Some(analysis_threshold) if options.ocr_mode => {
-                detect_split_at_analysis_level_with_threshold(
-                    &analysis.layout_normalized,
-                    analysis.effective_dpi,
-                    crate::LayoutMode::Single,
-                    None,
-                    analysis_threshold,
-                    None,
-                    false,
-                )
-            }
-            Some(analysis_threshold) => detect_split_at_analysis_level_with_threshold(
-                &analysis.layout_normalized,
-                analysis.effective_dpi,
-                options.layout,
-                options.resolved_split_x(analysis.normalized.width()),
-                analysis_threshold,
-                applicable_prior,
-                upright_facing_pair,
-            ),
-        };
-        if matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence() {
-            if let Some(prior) = applicable_prior {
-                split.apply_document_prior(
-                    analysis.normalized.width(),
-                    analysis.normalized.height(),
-                    prior.with_cluster_dimensions(
-                        analysis.normalized.width(),
-                        analysis.normalized.height(),
-                    ),
-                );
-            }
-        }
-        if (analysis.scale_x < 1.0
-            || analysis.scale_y < 1.0
-            || analysis.effective_dpi < SPLIT_ANALYSIS_DPI)
-            && matches!(options.layout, crate::LayoutMode::Auto)
-            && !options.has_split_evidence()
-        {
-            let resolution_limited_populated_offcut = split.classification
-                == LayoutClassification::PageWithOffcut
-                && split.diagnostics.offcut_empty_score < 0.95
-                && split.diagnostics.offcut_populated_score >= 0.80;
-            split.abstain_from_resolution_limited_offcut();
-            // A populated strip cannot use the empty-strip bypass above. If
-            // the bounded raster found one, confirm it independently on the
-            // full source rather than either trusting or discarding a
-            // resolution-limited decision. This path is intentionally cold:
-            // ordinary single pages and strongly empty offcuts never allocate
-            // or analyze the full-resolution layout plane here.
-            if resolution_limited_populated_offcut
-                && split.classification == LayoutClassification::SingleUncutPage
-            {
-                let full_layout = match options.rotation {
-                    OrthogonalRotation::None => Cow::Borrowed(source),
-                    rotation => Cow::Owned(rotate_orthogonal(source, rotation)),
-                };
-                let full_threshold = otsu_threshold(&full_layout);
-                let confirmed = detect_split_at_analysis_level_with_threshold(
-                    &full_layout,
-                    options.dpi,
-                    options.layout,
-                    None,
-                    full_threshold,
-                    applicable_prior,
-                    upright_facing_pair,
-                );
-                if confirmed.classification == LayoutClassification::PageWithOffcut {
-                    split = confirmed;
-                    split.diagnostics.decision_x *= analysis.scale_x;
-                    split_is_full_resolution = true;
-                }
-            }
-        }
-        if !split_is_full_resolution {
-            scale_split_result(
-                &mut split,
-                analysis.scale_x,
-                analysis.scale_y,
-                analysis.full_width,
-                analysis.full_height,
-            );
-        }
-        if let (Some(cache), Some(key)) = (cache, split_key.clone()) {
-            let value = Arc::new(split.clone());
-            let bytes = split_result_bytes(&value);
-            if let Ok(mut shared) = cache.shared.lock() {
-                shared.insert(key, value, bytes);
-            }
-        }
-        split
-    });
-    timings.split_ms += split_started.elapsed().as_secs_f64() * 1_000.0;
+    let split = analysis.split.clone();
     let candidate_cutter_ratio = (split.diagnostics.decision_x > 0.0)
         .then_some(split.diagnostics.decision_x / analysis.normalized.width().max(1) as f64);
     let whitespace_score = split.diagnostics.whitespace_score;
@@ -498,7 +370,7 @@ fn prepare_analysis_page_impl(
         canonical_routing_dpi: analysis.canonical_routing_dpi,
         candidate_cutter_ratio,
         whitespace_score,
-        text_axis,
+        text_axis: analysis.text_axis,
         content_picture_mask: analysis.content_picture_mask.clone(),
         faint_stroke_masks: analysis.faint_stroke_masks.clone(),
         faint_core: analysis.faint_core.clone(),
@@ -522,12 +394,13 @@ fn prepare_analysis_page_impl(
 }
 
 struct ArtifactInput<'a, 'p> {
-    analysis_key: Option<StageCacheKey>,
+    cache_key: Option<StageCacheKey>,
     source: &'a GrayImage,
     color_source: Option<&'a RgbImage>,
     options: &'a CleanupOptions,
     prepare_quality_raster: bool,
     render_policy: PageRenderPolicy<'p>,
+    document_prior: Option<DocumentPrior>,
     calibration_config: CalibrationConfig,
     cache: Option<&'a PageCache>,
     trusted_mrc_background: Option<&'a GrayImage>,
@@ -549,7 +422,6 @@ struct AnalysisPlaneOutput {
     full_height: usize,
     scale_x: f64,
     scale_y: f64,
-    blank_scan_candidate: bool,
 }
 
 fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput {
@@ -592,10 +464,6 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
     };
     let scale_x = rotated.width() as f64 / full_width.max(1) as f64;
     let scale_y = rotated.height() as f64 / full_height.max(1) as f64;
-    let blank_scan_candidate = options.manual_content_boxes.is_empty()
-        && options.manual_zones.picture.is_empty()
-        && options.manual_zones.fill.is_empty()
-        && is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
     timings.analysis_level_ms += analysis_started.elapsed().as_secs_f64() * 1_000.0;
     AnalysisPlaneOutput {
         effective_dpi,
@@ -605,16 +473,14 @@ fn prepare_analysis_plane(input: AnalysisPlaneInput<'_>) -> AnalysisPlaneOutput 
         full_height,
         scale_x,
         scale_y,
-        blank_scan_candidate,
     }
 }
 
-struct LayoutPictureEvidenceInput<'a, 'p> {
+struct LayoutEvidenceInput<'a, 'p> {
     rotated: &'a GrayImage,
     effective_dpi: f64,
     full_width: usize,
     full_height: usize,
-    blank_scan_candidate: bool,
     render_policy: PageRenderPolicy<'p>,
     calibration_config: CalibrationConfig,
     options: &'a CleanupOptions,
@@ -622,17 +488,15 @@ struct LayoutPictureEvidenceInput<'a, 'p> {
     timings: &'a mut PageStageTimings,
 }
 
-struct LayoutPictureEvidenceOutput {
+struct LayoutEvidenceOutput {
     illumination_preparation: Option<IlluminationPreparation>,
     /// None when illumination normalization is off: the layout plane is then
     /// the rotated analysis plane itself.
     layout_normalized: Option<GrayImage>,
     calibration: PageCalibration,
-    continuous_tone_mask: Option<Arc<BinaryImage>>,
-    detected_picture_mask: Option<Arc<BinaryImage>>,
-    automatic_picture_mask: Option<Arc<BinaryImage>>,
-    picture_mask: Option<Arc<BinaryImage>>,
-    trusted_mrc_tone_mask: Option<Arc<BinaryImage>>,
+    compute_picture_mask: bool,
+    /// Producer-authored tone on the page plane; each leaf qualifies its part.
+    trusted_mrc_tone_mask: Option<BinaryImage>,
     content_evidence_complete: bool,
 }
 
@@ -649,15 +513,14 @@ fn needs_picture_mask(
             || (options.crop_content && !content_evidence_complete))
 }
 
-fn prepare_layout_picture_evidence(
-    input: LayoutPictureEvidenceInput<'_, '_>,
-) -> LayoutPictureEvidenceOutput {
-    let LayoutPictureEvidenceInput {
+/// Page-domain evidence: what the split consumes, plus the calibration and
+/// producer tone that every output leaf shares.
+fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidenceOutput {
+    let LayoutEvidenceInput {
         rotated,
         effective_dpi,
         full_width,
         full_height,
-        blank_scan_candidate,
         render_policy,
         calibration_config,
         options,
@@ -715,9 +578,79 @@ fn prepare_layout_picture_evidence(
                 })
         }
     };
-    let picture_mask_started = Instant::now();
     let compute_picture_mask =
         needs_picture_mask(options, render_policy, content_evidence_complete);
+    let trusted_mrc_tone_mask = trusted_mrc_background
+        .filter(|_| compute_picture_mask && options.trusted_mrc_source_available)
+        .map(|background| {
+            let native_tone =
+                detect_continuous_tone_mask(background, options.source_background_dpi());
+            let rotated_tone = rotate_binary_orthogonal(&native_tone, options.rotation);
+            resample_binary_mask_nearest(&rotated_tone, rotated.width(), rotated.height())
+        });
+    LayoutEvidenceOutput {
+        illumination_preparation,
+        layout_normalized,
+        calibration,
+        compute_picture_mask,
+        trusted_mrc_tone_mask,
+        content_evidence_complete,
+    }
+}
+
+struct LeafEvidenceInput<'a, 'p> {
+    rotated: &'a GrayImage,
+    layout_plane: &'a GrayImage,
+    analysis_rgb: Option<&'a RgbImage>,
+    trusted_mrc_tone_mask: Option<&'a BinaryImage>,
+    effective_dpi: f64,
+    calibration: PageCalibration,
+    compute_picture_mask: bool,
+    content_evidence_complete: bool,
+    prepare_quality_raster: bool,
+    render_policy: PageRenderPolicy<'p>,
+    options: &'a CleanupOptions,
+    timings: &'a mut PageStageTimings,
+}
+
+/// Semantic evidence of one output leaf, in that leaf's own pixels.
+struct LeafEvidence {
+    continuous_tone_mask: Option<Arc<BinaryImage>>,
+    spatial_tone_mask: Option<Arc<BinaryImage>>,
+    text_mask: Option<Arc<BinaryImage>>,
+    text_vicinity_mask: Option<Arc<BinaryImage>>,
+    content_picture_mask: Option<Arc<BinaryImage>>,
+    picture_mask: Option<Arc<BinaryImage>>,
+    tonal_protection_mask: Option<Arc<BinaryImage>>,
+    tone_semantic_preservation_alpha: Option<Arc<GrayImage>>,
+    semantic_preservation_alpha: Option<Arc<GrayImage>>,
+    text_line_count: usize,
+    source_effectively_blank: bool,
+    recommendation: Option<OutputModeRecommendation>,
+    faint_strokes: Option<[Option<BinaryImage>; 2]>,
+    chroma_mask: Option<BinaryImage>,
+}
+
+fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
+    let LeafEvidenceInput {
+        rotated,
+        layout_plane,
+        analysis_rgb,
+        trusted_mrc_tone_mask,
+        effective_dpi,
+        calibration,
+        compute_picture_mask,
+        content_evidence_complete,
+        prepare_quality_raster,
+        render_policy,
+        options,
+        timings,
+    } = input;
+    let blank_scan_candidate = options.manual_content_boxes.is_empty()
+        && options.manual_zones.picture.is_empty()
+        && options.manual_zones.fill.is_empty()
+        && is_blank_scan_candidate(rotated, analysis_rgb);
+    let picture_mask_started = Instant::now();
     let continuous_tone_mask = compute_picture_mask.then(|| {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
@@ -728,7 +661,7 @@ fn prepare_layout_picture_evidence(
     // The detector returns an owner that has already passed the
     // artifact/size vetoes, so every downstream consumer sees exactly the
     // same vetted owner. Tone evidence only corroborates its candidates.
-    let detected_picture_mask = compute_picture_mask.then(|| {
+    let automatic_picture_mask = compute_picture_mask.then(|| {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
         } else {
@@ -742,7 +675,6 @@ fn prepare_layout_picture_evidence(
             )
         })
     });
-    let automatic_picture_mask = detected_picture_mask.clone();
     let picture_mask = automatic_picture_mask.as_deref().map(|automatic| {
         let mut mask = automatic.clone();
         apply_manual_zones(&mut mask, options);
@@ -757,21 +689,10 @@ fn prepare_layout_picture_evidence(
     // of photo ownership. Keep it separate until text geometry is known;
     // the existing flattened-page detector may cover only the darkest
     // lobe of the same photograph.
-    let corroborated_picture_owner_pixels = detected_picture_mask
+    let corroborated_picture_owner_pixels = automatic_picture_mask
         .as_deref()
         .map_or(0, BinaryImage::count_black);
-    let trusted_mrc_tone_mask = trusted_mrc_background
-        .filter(|_| compute_picture_mask && options.trusted_mrc_source_available)
-        .map(|background| {
-            let native_tone =
-                detect_continuous_tone_mask(background, options.source_background_dpi());
-            let rotated_tone = rotate_binary_orthogonal(&native_tone, options.rotation);
-            Arc::new(resample_binary_mask_nearest(
-                &rotated_tone,
-                rotated.width(),
-                rotated.height(),
-            ))
-        })
+    let trusted_mrc_tone_mask = trusted_mrc_tone_mask
         .filter(|mask| mask.count_black() > 0)
         // Producer tone is a recall fallback, not a second classifier.
         // Once the flattened source already has a corroborated owner,
@@ -779,48 +700,134 @@ fn prepare_layout_picture_evidence(
         // otherwise-correct photos and can join paper texture to them.
         .filter(|_| corroborated_picture_owner_pixels == 0);
     timings.picture_mask_ms += picture_mask_started.elapsed().as_secs_f64() * 1_000.0;
-
-    LayoutPictureEvidenceOutput {
-        illumination_preparation,
-        layout_normalized,
-        calibration,
-        continuous_tone_mask,
-        detected_picture_mask,
-        automatic_picture_mask,
-        picture_mask: picture_mask.clone(),
+    // Automatic mode reuses the normal line detector. A normalized crop
+    // needs the same text-vicinity evidence even after Auto has resolved
+    // to an explicit mode: quality normalization otherwise erases faint
+    // running furniture before the crop detector sees it. Destructive
+    // blank-page cleanup itself depends only on raw luminance, chroma and
+    // coherent edge structure: normalized texture is exactly the unstable
+    // evidence that caused preview/final disagreements here.
+    let ContentTextEvidenceOutput {
+        text_line_count,
+        protected_text_blocks,
+        text_mask,
+        text_vicinity_mask,
+        trusted_mrc_owned_tone_mask,
+    } = prepare_content_text_evidence(ContentTextEvidenceInput {
+        rotated,
+        layout_normalized: layout_plane,
+        picture_mask: picture_mask.as_deref(),
         trusted_mrc_tone_mask,
-        content_evidence_complete,
-    }
-}
-
-struct TextEvidenceInput<'a, 'p> {
-    layout_normalized: &'a GrayImage,
-    render_policy: PageRenderPolicy<'p>,
-    timings: &'a mut PageStageTimings,
-}
-
-struct TextEvidenceOutput {
-    analysis_threshold: Option<u8>,
-    text_axis: Option<TextAxisHint>,
-}
-
-fn prepare_text_evidence(input: TextEvidenceInput<'_, '_>) -> TextEvidenceOutput {
-    let TextEvidenceInput {
-        layout_normalized,
         render_policy,
-        timings,
-    } = input;
-    let text_axis_started = Instant::now();
-    let analysis_threshold = render_policy
-        .analyze_layout
-        .then(|| otsu_threshold(layout_normalized));
-    let text_axis =
-        analysis_threshold.and_then(|threshold| detect_text_axis(layout_normalized, threshold));
-    timings.text_axis_ms += text_axis_started.elapsed().as_secs_f64() * 1_000.0;
-
-    TextEvidenceOutput {
-        analysis_threshold,
-        text_axis,
+        prepare_quality_raster,
+        options,
+        effective_dpi,
+        calibration,
+    });
+    // Final ownership and glyph-topology exclusion consume the same raw-tone pass.
+    let permissive_tone_mask = compute_picture_mask
+        .then(|| {
+            text_vicinity_mask
+                .as_deref()
+                .map(|_| detect_continuous_tone_mask(rotated, effective_dpi))
+        })
+        .flatten();
+    let bed = OnceCell::new();
+    let FinalPictureOwnershipOutput {
+        picture_mask,
+        content_picture_mask,
+    } = finalize_picture_ownership(FinalPictureOwnershipInput {
+        rotated,
+        automatic_picture_mask: automatic_picture_mask.as_deref(),
+        trusted_mrc_owned_tone_mask: trusted_mrc_owned_tone_mask.as_deref(),
+        text_mask: text_mask.as_deref(),
+        text_vicinity_mask: text_vicinity_mask.as_deref(),
+        permissive_tone_mask: permissive_tone_mask.as_ref(),
+        picture_mask,
+        bed: &bed,
+        options,
+        effective_dpi,
+        calibration,
+        content_evidence_complete,
+    });
+    let TonalEvidenceOutput {
+        outside_tone,
+        continuous_tone_mask,
+        spatial_tone_mask,
+        picture_tone_evidence,
+        independent_picture_evidence,
+        tonal_protection_mask,
+        tone_semantic_preservation_alpha,
+        semantic_preservation_alpha,
+        source_effectively_blank,
+        text_soft_edge_ratio,
+        picture_mask,
+        content_picture_mask,
+    } = prepare_tonal_evidence(TonalEvidenceInput {
+        rotated,
+        layout_normalized: layout_plane,
+        text_vicinity_mask: text_vicinity_mask.as_deref(),
+        bed: &bed,
+        permissive_tone_mask,
+        picture_mask,
+        automatic_picture_mask: automatic_picture_mask.as_deref(),
+        trusted_mrc_owned_tone_mask,
+        continuous_tone_mask,
+        options,
+        calibration,
+        text_line_count,
+        blank_scan_candidate,
+        content_evidence_complete,
+        content_picture_mask,
+        compute_picture_mask,
+    });
+    let recommendation = picture_mask.as_deref().map(|picture_mask| {
+        let (recommendation, faint_strokes, chroma_mask) = recommend_output_mode_with_tone(
+            PreparedModeEvidence {
+                analysis: rotated,
+                flattened: layout_plane,
+                analysis_rgb,
+                picture_mask,
+                picture_tone_evidence,
+                text_line_count,
+                source_effectively_blank,
+            },
+            outside_tone,
+        );
+        let recommendation = veto_contradictory_mixed_ownership(
+            recommendation,
+            options.output_mode == OutputMode::Auto,
+            &protected_text_blocks,
+            independent_picture_evidence,
+        );
+        let recommendation = protect_bilevel_text_fidelity(
+            recommendation,
+            calibration,
+            options.source_dpi(),
+            text_line_count,
+            text_soft_edge_ratio,
+        );
+        (recommendation, faint_strokes, chroma_mask)
+    });
+    let (recommendation, faint_strokes, chroma_mask) = match recommendation {
+        Some((recommendation, strokes, chroma)) => (Some(recommendation), Some(strokes), chroma),
+        None => (None, None, None),
+    };
+    LeafEvidence {
+        continuous_tone_mask,
+        spatial_tone_mask,
+        text_mask,
+        text_vicinity_mask,
+        content_picture_mask,
+        picture_mask,
+        tonal_protection_mask,
+        tone_semantic_preservation_alpha,
+        semantic_preservation_alpha,
+        text_line_count,
+        source_effectively_blank,
+        recommendation,
+        faint_strokes,
+        chroma_mask,
     }
 }
 
@@ -1024,15 +1031,10 @@ struct TonalEvidenceInput<'a> {
 
 struct TonalEvidenceOutput {
     outside_tone: OutsideTonalEvidence,
-    tonal_seed_mask: BinaryImage,
     continuous_tone_mask: Option<Arc<BinaryImage>>,
-    destructive_tone_mask: Option<Arc<BinaryImage>>,
-    structural_tone_mask: Option<Arc<BinaryImage>>,
     spatial_tone_mask: Option<Arc<BinaryImage>>,
     picture_tone_evidence: bool,
     independent_picture_evidence: bool,
-    ordinary_tonal_protection_mask: Option<Arc<BinaryImage>>,
-    trusted_tonal_protection_mask: Option<Arc<BinaryImage>>,
     tonal_protection_mask: Option<Arc<BinaryImage>>,
     tone_semantic_preservation_alpha: Option<Arc<GrayImage>>,
     semantic_preservation_alpha: Option<Arc<GrayImage>>,
@@ -1056,10 +1058,8 @@ struct TonalCandidateInput<'a> {
 
 struct TonalCandidateOutput {
     outside_tone: OutsideTonalEvidence,
-    tonal_seed_mask: BinaryImage,
     flat_graphic_preservation_alpha: Option<Arc<GrayImage>>,
     destructive_tone_mask: Option<Arc<BinaryImage>>,
-    structural_tone_mask: Option<Arc<BinaryImage>>,
     spatial_tone_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
 }
@@ -1079,10 +1079,8 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     if !compute_picture_mask && (!options.crop_content || content_evidence_complete) {
         return TonalCandidateOutput {
             outside_tone: OutsideTonalEvidence::default(),
-            tonal_seed_mask: BinaryImage::new(rotated.width(), rotated.height()),
             flat_graphic_preservation_alpha: None,
             destructive_tone_mask: None,
-            structural_tone_mask: None,
             spatial_tone_mask: None,
             content_picture_mask,
         };
@@ -1159,10 +1157,8 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     }
     TonalCandidateOutput {
         outside_tone,
-        tonal_seed_mask,
         flat_graphic_preservation_alpha,
         destructive_tone_mask,
-        structural_tone_mask,
         spatial_tone_mask,
         content_picture_mask,
     }
@@ -1189,10 +1185,8 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
     } = input;
     let TonalCandidateOutput {
         outside_tone,
-        tonal_seed_mask,
         flat_graphic_preservation_alpha,
         destructive_tone_mask,
-        structural_tone_mask,
         spatial_tone_mask,
         content_picture_mask,
     } = prepare_tonal_candidates(TonalCandidateInput {
@@ -1294,15 +1288,10 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
 
     TonalEvidenceOutput {
         outside_tone,
-        tonal_seed_mask,
         continuous_tone_mask,
-        destructive_tone_mask,
-        structural_tone_mask,
         spatial_tone_mask,
         picture_tone_evidence,
         independent_picture_evidence,
-        ordinary_tonal_protection_mask,
-        trusted_tonal_protection_mask,
         tonal_protection_mask,
         tone_semantic_preservation_alpha,
         semantic_preservation_alpha,
@@ -1317,26 +1306,19 @@ struct ModePreservationInput<'a, 'p> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     analysis_rgb: Option<&'a RgbImage>,
-    picture_mask: Option<Arc<BinaryImage>>,
-    outside_tone: OutsideTonalEvidence,
-    picture_tone_evidence: bool,
-    text_line_count: usize,
-    source_effectively_blank: bool,
-    protected_text_blocks: Vec<ContentBlockEvidence>,
-    independent_picture_evidence: bool,
+    leaf: &'a mut LeafEvidence,
     calibration: PageCalibration,
     options: &'a CleanupOptions,
     render_policy: PageRenderPolicy<'p>,
-    tonal_protection_mask: Option<Arc<BinaryImage>>,
-    tone_semantic_preservation_alpha: Option<Arc<GrayImage>>,
-    semantic_preservation_alpha: Option<Arc<GrayImage>>,
-    text_soft_edge_ratio: Option<f64>,
+    /// The page's joined recommendation, returned with this leaf's
+    /// representation choices folded in.
+    output_mode_recommendation: Option<OutputModeRecommendation>,
+    resolved_output_mode: ResolvedOutputMode,
 }
 
 struct ModePreservationOutput {
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     output_mode_recommendation: Option<OutputModeRecommendation>,
-    resolved_output_mode: ResolvedOutputMode,
     chroma_picture_mask: Option<Arc<BinaryImage>>,
     significant_picture: bool,
     output_picture_mask: Option<Arc<BinaryImage>>,
@@ -1346,293 +1328,36 @@ struct ModePreservationOutput {
     tone_preservation_alpha: Option<Arc<GrayImage>>,
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
-    protect_tonal_text_vicinity: bool,
+    tonal_semantic_alpha: Option<Arc<GrayImage>>,
 }
 
-struct NormalizationEvidence {
-    illumination_preparation: Option<IlluminationPreparation>,
-    rotated: GrayImage,
-    layout_normalized: Option<GrayImage>,
-    picture_mask: Option<Arc<BinaryImage>>,
-    tonal_protection_mask: Option<Arc<BinaryImage>>,
-    semantic_preservation_alpha: Option<Arc<GrayImage>>,
-    text_vicinity_mask: Option<Arc<BinaryImage>>,
-}
-
-struct ArtifactEvidence {
-    continuous_tone_mask: Option<Arc<BinaryImage>>,
-    spatial_tone_mask: Option<Arc<BinaryImage>>,
-    text_mask: Option<Arc<BinaryImage>>,
-    content_picture_mask: Option<Arc<BinaryImage>>,
-    source_effectively_blank: bool,
-    analysis_threshold: Option<u8>,
-    text_axis: Option<TextAxisHint>,
-}
-
-struct ArtifactAssemblyMetadata {
-    scale_x: f64,
-    scale_y: f64,
-    full_width: usize,
-    full_height: usize,
-    calibration: PageCalibration,
-    effective_dpi: f64,
-}
-
-struct QualityNormalizationInput<'a> {
-    analysis_key: Option<StageCacheKey>,
-    source: &'a GrayImage,
-    options: &'a CleanupOptions,
-    prepare_quality_raster: bool,
-    cache: Option<&'a PageCache>,
-    timings: &'a mut PageStageTimings,
-    normalization_started: Instant,
-    evidence: NormalizationEvidence,
-    artifact_evidence: ArtifactEvidence,
-    metadata: ArtifactAssemblyMetadata,
-    mode: ModePreservationOutput,
-}
-
-struct QualityNormalizationOutput {
-    artifact: Arc<AnalysisArtifact>,
-}
-
-fn normalize_and_assemble_analysis_artifact(
-    input: QualityNormalizationInput<'_>,
-) -> QualityNormalizationOutput {
-    let QualityNormalizationInput {
-        analysis_key,
-        source,
-        options,
-        prepare_quality_raster,
-        cache,
-        timings,
-        normalization_started,
-        evidence,
-        artifact_evidence,
-        metadata,
-        mode,
-    } = input;
-    let NormalizationEvidence {
-        illumination_preparation,
-        rotated,
-        layout_normalized,
-        picture_mask,
-        tonal_protection_mask,
-        semantic_preservation_alpha,
-        text_vicinity_mask,
-    } = evidence;
-    let ArtifactEvidence {
-        continuous_tone_mask,
-        spatial_tone_mask,
-        text_mask,
-        content_picture_mask,
-        source_effectively_blank,
-        analysis_threshold,
-        text_axis,
-    } = artifact_evidence;
-    let ArtifactAssemblyMetadata {
-        scale_x,
-        scale_y,
-        full_width,
-        full_height,
-        calibration,
-        effective_dpi,
-    } = metadata;
-    let ModePreservationOutput {
-        faint_stroke_masks,
-        output_mode_recommendation,
-        resolved_output_mode,
-        chroma_picture_mask,
-        output_picture_mask,
-        photographic_picture_mask,
-        coherent_photo_mask,
-        photo_preservation_alpha,
-        tone_preservation_alpha,
-        preserve_confirmed_photo_tones,
-        use_soft_alpha_foreground,
-        protect_tonal_text_vicinity,
-        significant_picture,
-    } = mode;
-
-    let quality_normalization_started = Instant::now();
-    // Planes with the same pixels share one allocation. The analysis level is
-    // an exact copy of the source when nothing downscaled it, so its rotation
-    // is then the canonical routing source too.
-    let rotated = Arc::new(rotated);
-    let layout_normalized = layout_normalized.map_or_else(|| Arc::clone(&rotated), Arc::new);
-    let canonical_routing_source =
-        if (rotated.width(), rotated.height()) == (full_width, full_height) {
-            Arc::clone(&rotated)
-        } else {
-            Arc::new(rotate_orthogonal(source, options.rotation))
-        };
-    let normalized = if options.normalize_illumination {
-        if prepare_quality_raster {
-            let grayscale_normalization_exclusion = if resolved_output_mode
-                == ResolvedOutputMode::Grayscale
-                && coherent_photo_mask.is_some()
-            {
-                photographic_picture_mask.clone()
-            } else {
-                union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
-            };
-            let normalization_model_exclusion = match resolved_output_mode {
-                ResolvedOutputMode::Grayscale => grayscale_normalization_exclusion.as_deref(),
-                ResolvedOutputMode::Mixed => photographic_picture_mask.as_deref(),
-                ResolvedOutputMode::Color if significant_picture => {
-                    grayscale_normalization_exclusion.as_deref()
-                }
-                ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
-            };
-            let semantic_alpha = match resolved_output_mode {
-                ResolvedOutputMode::Grayscale if protect_tonal_text_vicinity => None,
-                ResolvedOutputMode::Grayscale => semantic_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Mixed if protect_tonal_text_vicinity => None,
-                ResolvedOutputMode::Mixed => semantic_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Color if significant_picture => {
-                    semantic_preservation_alpha.as_deref()
-                }
-                ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
-            };
-            let photo_alpha = match resolved_output_mode {
-                ResolvedOutputMode::Grayscale => photo_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Mixed => photo_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Color if significant_picture => {
-                    photo_preservation_alpha.as_deref()
-                }
-                ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
-            };
-            let preparation = illumination_preparation
-                .expect("illumination preparation exists when normalization is enabled");
-            Arc::new(normalize_illumination_prepared_with_masks(
-                &rotated,
-                normalization_model_exclusion,
-                semantic_alpha,
-                photo_alpha,
-                text_vicinity_mask.as_deref(),
-                preparation,
-            ))
-        } else {
-            Arc::clone(&layout_normalized)
-        }
-    } else {
-        Arc::clone(&rotated)
-    };
-    timings.quality_normalization_ms +=
-        quality_normalization_started.elapsed().as_secs_f64() * 1_000.0;
-    let faint_core = faint_stroke_masks[0]
-        .as_deref()
-        .map(|mask| Arc::new(crate::faint_core::printed_core(mask, &layout_normalized)));
-    let artifact = Arc::new(AnalysisArtifact {
-        normalized,
-        layout_normalized,
-        canonical_routing_source,
-        scale_x,
-        scale_y,
-        full_width,
-        full_height,
-        calibration,
-        effective_dpi,
-        canonical_routing_dpi: options.dpi,
-        picture_mask: output_picture_mask,
-        halftone_zone_mask: continuous_tone_mask,
-        spatial_tone_mask,
-        chroma_picture_mask,
-        tonal_protection_mask,
-        semantic_preservation_alpha,
-        photo_preservation_alpha,
-        tone_preservation_alpha,
-        text_mask,
-        text_vicinity_mask,
-        content_picture_mask,
-        faint_stroke_masks,
-        faint_core,
-        source_effectively_blank,
-        output_mode_recommendation,
-        preserve_confirmed_photo_tones,
-        use_soft_alpha_foreground,
-        resolved_output_mode,
-        analysis_threshold,
-        text_axis,
-    });
-    timings.normalization_ms += normalization_started.elapsed().as_secs_f64() * 1_000.0;
-    if let (Some(cache), Some(key)) = (cache, analysis_key) {
-        let bytes = analysis_artifact_bytes(&artifact);
-        if let Ok(mut shared) = cache.shared.lock() {
-            shared.insert(key, Arc::clone(&artifact), bytes);
-        }
-    }
-    QualityNormalizationOutput { artifact }
-}
-
+/// The preservation half of mode resolution for one leaf, under the page's
+/// resolved mode.
 fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePreservationOutput {
     let ModePreservationInput {
         rotated,
         layout_normalized,
         analysis_rgb,
-        picture_mask,
-        outside_tone,
-        picture_tone_evidence,
-        text_line_count,
-        source_effectively_blank,
-        protected_text_blocks,
-        independent_picture_evidence,
+        leaf,
         calibration,
         options,
         render_policy,
-        tonal_protection_mask,
-        tone_semantic_preservation_alpha,
-        semantic_preservation_alpha,
-        text_soft_edge_ratio,
+        mut output_mode_recommendation,
+        resolved_output_mode,
     } = input;
-    let recommendation_and_strokes = picture_mask.as_deref().map(|picture_mask| {
-        let (recommendation, faint_strokes) = recommend_output_mode_with_tone(
-            PreparedModeEvidence {
-                analysis: rotated,
-                flattened: layout_normalized,
-                analysis_rgb,
-                picture_mask,
-                picture_tone_evidence,
-                text_line_count,
-                source_effectively_blank,
-            },
-            outside_tone,
-        );
-        let recommendation = veto_contradictory_mixed_ownership(
-            recommendation,
-            options.output_mode == OutputMode::Auto,
-            &protected_text_blocks,
-            independent_picture_evidence,
-        );
-        let recommendation = protect_bilevel_text_fidelity(
-            recommendation,
-            calibration,
-            options.source_dpi(),
-            text_line_count,
-            text_soft_edge_ratio,
-        );
-        (recommendation, faint_strokes)
-    });
-    let (mode_recommendation, faint_strokes) = recommendation_and_strokes.unzip();
+    let picture_mask = leaf.picture_mask.clone();
+    let (text_line_count, source_effectively_blank) =
+        (leaf.text_line_count, leaf.source_effectively_blank);
     // Maps and dense line art often satisfy the generous picture detector
     // over almost the whole page. Restoring that full rectangle also
     // restores its gray paper. Use pixel-refined preservation when the
     // page-global evidence says "large, bimodal, low-midtone line art";
     // genuine continuous photographs keep their full mask so highlights
     // and smooth gradients cannot become contrast stencils.
-    let picture_ownership_diagnostics =
-        mode_recommendation.map(|recommendation| recommendation.diagnostics);
-    let mut output_mode_recommendation =
-        mode_recommendation.filter(|_| render_policy.recommend_output_mode);
-    let resolved_output_mode = if options.output_mode == OutputMode::Auto {
-        output_mode_recommendation
-            .map(|recommendation| recommendation.mode)
-            .unwrap_or(OutputMode::Bw)
-    } else {
-        options.output_mode
-    }
-    .into();
-    let [preserved, rejected] = faint_strokes.unwrap_or_else(|| {
+    let picture_ownership_diagnostics = leaf
+        .recommendation
+        .map(|recommendation| recommendation.diagnostics);
+    let [preserved, rejected] = leaf.faint_strokes.take().unwrap_or_else(|| {
         if render_policy.analyze_layout
             && resolved_output_mode == ResolvedOutputMode::Bw
             && !source_effectively_blank
@@ -1652,9 +1377,17 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
         rejected.filter(|_| bw && options.output_mode == OutputMode::Auto),
     ]
     .map(|mask| mask.map(Arc::new));
+    // Mixed owns the chroma the recommendation measured. Only a page that
+    // skipped layout analysis, and so has no recommendation, measures it here.
     let chroma_picture_mask = (resolved_output_mode == ResolvedOutputMode::Mixed)
-        .then(|| independent_chroma_mask(rotated, analysis_rgb, text_line_count).map(Arc::new))
-        .flatten();
+        .then(|| {
+            leaf.chroma_mask
+                .take()
+                .or_else(|| independent_chroma_mask(rotated, analysis_rgb, text_line_count))
+        })
+        .flatten()
+        .filter(|mask| mask.count_black() > 0)
+        .map(Arc::new);
     let significant_picture =
         picture_ownership_diagnostics.is_some_and(|diagnostics| diagnostics.significant_picture);
     let refine_picture_ownership = picture_ownership_diagnostics
@@ -1696,7 +1429,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
             // representation and carries no additional source ownership.
             && !render_policy.create_mixed_layers;
     if let Some(recommendation) = output_mode_recommendation.as_mut() {
-        recommendation.prefer_soft_alpha_foreground = use_soft_alpha_foreground;
+        recommendation.prefer_soft_alpha_foreground |= use_soft_alpha_foreground;
         recommendation.diagnostics.bilevel_fidelity_veto |= mixed_foreground_fidelity_veto;
     }
     let protect_tonal_text_vicinity = significant_picture && !refine_picture_ownership;
@@ -1737,7 +1470,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     let detected_photo_preservation_alpha = picture_and_line_art_preservation_alpha(
         layout_normalized,
         rotated,
-        tonal_protection_mask.as_deref(),
+        leaf.tonal_protection_mask.as_deref(),
         photographic_picture_mask.as_deref(),
         refine_picture_ownership,
     );
@@ -1750,7 +1483,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     let expanded_photo_preservation_alpha = if significant_picture && !refine_picture_ownership {
         union_optional_gray_fields(
             detected_photo_preservation_alpha.as_ref(),
-            tone_semantic_preservation_alpha.as_ref(),
+            leaf.tone_semantic_preservation_alpha.as_ref(),
         )
     } else {
         detected_photo_preservation_alpha
@@ -1793,19 +1526,17 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     } else {
         expanded_photo_preservation_alpha
     };
-    let tone_preservation_alpha = if protect_tonal_text_vicinity {
-        photo_preservation_alpha.clone()
-    } else {
-        union_optional_gray_fields(
-            semantic_preservation_alpha.as_ref(),
-            photo_preservation_alpha.as_ref(),
-        )
-    };
+    let tonal_semantic_alpha = (!protect_tonal_text_vicinity)
+        .then(|| leaf.semantic_preservation_alpha.clone())
+        .flatten();
+    let tone_preservation_alpha = union_optional_gray_fields(
+        tonal_semantic_alpha.as_ref(),
+        photo_preservation_alpha.as_ref(),
+    );
 
     ModePreservationOutput {
         faint_stroke_masks,
         output_mode_recommendation,
-        resolved_output_mode,
         chroma_picture_mask,
         significant_picture,
         output_picture_mask,
@@ -1815,18 +1546,30 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
         tone_preservation_alpha,
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
-        protect_tonal_text_vicinity,
+        tonal_semantic_alpha,
     }
+}
+
+/// Borrows a plane its domain covers, otherwise crops the domain out of it.
+fn domain_plane<'a, P: Clone>(
+    plane: &'a P,
+    crop: Option<Rect>,
+    cut: fn(&P, Rect) -> P,
+) -> Cow<'a, P> {
+    crop.map_or(Cow::Borrowed(plane), |domain| {
+        Cow::Owned(cut(plane, domain))
+    })
 }
 
 fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact> {
     let ArtifactInput {
-        analysis_key,
+        cache_key,
         source,
         color_source,
         options,
         prepare_quality_raster,
         render_policy,
+        document_prior,
         calibration_config,
         cache,
         trusted_mrc_background,
@@ -1840,7 +1583,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         full_height,
         scale_x,
         scale_y,
-        blank_scan_candidate,
     } = prepare_analysis_plane(AnalysisPlaneInput {
         source,
         color_source,
@@ -1848,22 +1590,18 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         timings,
     });
     let normalization_started = Instant::now();
-    let LayoutPictureEvidenceOutput {
+    let LayoutEvidenceOutput {
         illumination_preparation,
         layout_normalized,
         calibration,
-        continuous_tone_mask,
-        detected_picture_mask: _detected_picture_mask,
-        automatic_picture_mask,
-        picture_mask,
+        compute_picture_mask,
         trusted_mrc_tone_mask,
         content_evidence_complete,
-    } = prepare_layout_picture_evidence(LayoutPictureEvidenceInput {
+    } = prepare_layout_evidence(LayoutEvidenceInput {
         rotated: &rotated,
         effective_dpi,
         full_width,
         full_height,
-        blank_scan_candidate,
         render_policy,
         calibration_config,
         options,
@@ -1874,187 +1612,329 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     crate::sub_page_progress::report_sub_page_stage(
         crate::sub_page_progress::SubPageStage::Analyze,
     );
-    let TextEvidenceOutput {
-        analysis_threshold,
-        text_axis,
-    } = prepare_text_evidence(TextEvidenceInput {
-        layout_normalized: layout_plane,
-        render_policy,
-        timings,
-    });
-    let mode_recommendation_started = Instant::now();
-    // Automatic mode reuses the normal line detector. A normalized crop
-    // needs the same text-vicinity evidence even after Auto has resolved
-    // to an explicit mode: quality normalization otherwise erases faint
-    // running furniture before the crop detector sees it. Destructive
-    // blank-page cleanup itself depends only on raw luminance, chroma and
-    // coherent edge structure: normalized texture is exactly the unstable
-    // evidence that caused preview/final disagreements here.
-    let ContentTextEvidenceOutput {
-        text_line_count,
-        protected_text_blocks,
-        text_mask,
-        text_vicinity_mask,
-        trusted_mrc_owned_tone_mask,
-    } = prepare_content_text_evidence(ContentTextEvidenceInput {
-        rotated: &rotated,
-        layout_normalized: layout_plane,
-        picture_mask: picture_mask.as_deref(),
-        trusted_mrc_tone_mask: trusted_mrc_tone_mask.as_deref(),
-        render_policy,
-        prepare_quality_raster,
-        options,
-        effective_dpi,
-        calibration,
-    });
-    let compute_picture_mask =
-        needs_picture_mask(options, render_policy, content_evidence_complete);
-    // Final ownership and glyph-topology exclusion consume the same raw-tone pass.
-    let permissive_tone_mask = compute_picture_mask
-        .then(|| {
-            text_vicinity_mask
-                .as_deref()
-                .map(|_| detect_continuous_tone_mask(&rotated, effective_dpi))
-        })
-        .flatten();
-    let bed = OnceCell::new();
-    let FinalPictureOwnershipOutput {
-        picture_mask,
-        content_picture_mask,
-    } = finalize_picture_ownership(FinalPictureOwnershipInput {
-        rotated: &rotated,
-        automatic_picture_mask: automatic_picture_mask.as_deref(),
-        trusted_mrc_owned_tone_mask: trusted_mrc_owned_tone_mask.as_deref(),
-        text_mask: text_mask.as_deref(),
-        text_vicinity_mask: text_vicinity_mask.as_deref(),
-        permissive_tone_mask: permissive_tone_mask.as_ref(),
-        picture_mask,
-        bed: &bed,
-        options,
-        effective_dpi,
-        calibration,
-        content_evidence_complete,
-    });
-    let TonalEvidenceOutput {
-        outside_tone,
-        tonal_seed_mask: _tonal_seed_mask,
-        continuous_tone_mask,
-        destructive_tone_mask: _destructive_tone_mask,
-        structural_tone_mask: _structural_tone_mask,
-        spatial_tone_mask,
-        picture_tone_evidence,
-        independent_picture_evidence,
-        ordinary_tonal_protection_mask: _ordinary_tonal_protection_mask,
-        trusted_tonal_protection_mask: _trusted_tonal_protection_mask,
-        tonal_protection_mask,
-        tone_semantic_preservation_alpha,
-        semantic_preservation_alpha,
-        source_effectively_blank,
-        text_soft_edge_ratio,
-        picture_mask,
-        content_picture_mask,
-    } = prepare_tonal_evidence(TonalEvidenceInput {
-        rotated: &rotated,
-        layout_normalized: layout_plane,
-        text_vicinity_mask: text_vicinity_mask.as_deref(),
-        bed: &bed,
-        permissive_tone_mask,
-        picture_mask,
-        automatic_picture_mask: automatic_picture_mask.as_deref(),
-        trusted_mrc_owned_tone_mask,
-        continuous_tone_mask,
-        options,
-        calibration,
-        text_line_count,
-        blank_scan_candidate,
-        content_evidence_complete,
-        content_picture_mask,
-        compute_picture_mask,
-    });
-    let mode = resolve_mode_and_preservation(ModePreservationInput {
-        rotated: &rotated,
-        layout_normalized: layout_plane,
-        analysis_rgb: analysis_rgb.as_ref(),
-        picture_mask: picture_mask.clone(),
-        outside_tone,
-        picture_tone_evidence,
-        text_line_count,
-        source_effectively_blank,
-        protected_text_blocks,
-        independent_picture_evidence,
-        calibration,
-        options,
-        render_policy,
-        tonal_protection_mask: tonal_protection_mask.clone(),
-        tone_semantic_preservation_alpha,
-        semantic_preservation_alpha: semantic_preservation_alpha.clone(),
-        text_soft_edge_ratio,
-    });
-    timings.mode_recommendation_ms += mode_recommendation_started.elapsed().as_secs_f64() * 1_000.0;
-    let QualityNormalizationOutput { artifact } =
-        normalize_and_assemble_analysis_artifact(QualityNormalizationInput {
-            analysis_key,
-            source,
-            options,
-            prepare_quality_raster,
-            cache,
-            timings,
-            normalization_started,
-            evidence: NormalizationEvidence {
-                illumination_preparation,
-                rotated,
-                layout_normalized,
-                picture_mask,
-                tonal_protection_mask,
-                semantic_preservation_alpha,
-                text_vicinity_mask,
-            },
-            artifact_evidence: ArtifactEvidence {
-                continuous_tone_mask,
-                spatial_tone_mask,
-                text_mask,
-                content_picture_mask,
-                source_effectively_blank,
-                analysis_threshold,
-                text_axis,
-            },
-            metadata: ArtifactAssemblyMetadata {
-                scale_x,
-                scale_y,
-                full_width,
-                full_height,
-                calibration,
+    let text_axis_started = Instant::now();
+    let analysis_threshold = render_policy
+        .analyze_layout
+        .then(|| otsu_threshold(layout_plane));
+    let text_axis =
+        analysis_threshold.and_then(|threshold| detect_text_axis(layout_plane, threshold));
+    timings.text_axis_ms += text_axis_started.elapsed().as_secs_f64() * 1_000.0;
+    let split_started = Instant::now();
+    let applicable_prior =
+        document_prior.filter(|prior| prior.applies_to_dimensions(full_width, full_height));
+    // A quarter turn puts the authored pages above one another, where the
+    // declared side-by-side geometry no longer describes the raster.
+    let upright_facing_pair = options.facing_pair_geometry
+        && matches!(
+            options.rotation,
+            OrthogonalRotation::None | OrthogonalRotation::Clockwise180
+        );
+    let mut split = {
+        let mut split_is_full_resolution = false;
+        let mut split = match analysis_threshold {
+            None => crate::split::single_page(layout_plane.width(), layout_plane.height()),
+            Some(analysis_threshold) if options.ocr_mode => {
+                detect_split_at_analysis_level_with_threshold(
+                    layout_plane,
+                    effective_dpi,
+                    crate::LayoutMode::Single,
+                    None,
+                    analysis_threshold,
+                    None,
+                    false,
+                )
+            }
+            Some(analysis_threshold) => detect_split_at_analysis_level_with_threshold(
+                layout_plane,
                 effective_dpi,
-            },
-            mode,
-        });
+                options.layout,
+                options.resolved_split_x(rotated.width()),
+                analysis_threshold,
+                applicable_prior,
+                upright_facing_pair,
+            ),
+        };
+        if matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence() {
+            if let Some(prior) = applicable_prior {
+                split.apply_document_prior(
+                    rotated.width(),
+                    rotated.height(),
+                    prior.with_cluster_dimensions(rotated.width(), rotated.height()),
+                );
+            }
+        }
+        if (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI)
+            && matches!(options.layout, crate::LayoutMode::Auto)
+            && !options.has_split_evidence()
+        {
+            let resolution_limited_populated_offcut = split.classification
+                == LayoutClassification::PageWithOffcut
+                && split.diagnostics.offcut_empty_score < 0.95
+                && split.diagnostics.offcut_populated_score >= 0.80;
+            split.abstain_from_resolution_limited_offcut();
+            // A populated strip cannot use the empty-strip bypass above. If
+            // the bounded raster found one, confirm it independently on the
+            // full source rather than either trusting or discarding a
+            // resolution-limited decision. This path is intentionally cold:
+            // ordinary single pages and strongly empty offcuts never allocate
+            // or analyze the full-resolution layout plane here.
+            if resolution_limited_populated_offcut
+                && split.classification == LayoutClassification::SingleUncutPage
+            {
+                let full_layout = match options.rotation {
+                    OrthogonalRotation::None => Cow::Borrowed(source),
+                    rotation => Cow::Owned(rotate_orthogonal(source, rotation)),
+                };
+                let full_threshold = otsu_threshold(&full_layout);
+                let confirmed = detect_split_at_analysis_level_with_threshold(
+                    &full_layout,
+                    options.dpi,
+                    options.layout,
+                    None,
+                    full_threshold,
+                    applicable_prior,
+                    upright_facing_pair,
+                );
+                if confirmed.classification == LayoutClassification::PageWithOffcut {
+                    split = confirmed;
+                    split.diagnostics.decision_x *= scale_x;
+                    split_is_full_resolution = true;
+                }
+            }
+        }
+        if !split_is_full_resolution {
+            scale_split_result(&mut split, scale_x, scale_y, full_width, full_height);
+        }
+        split
+    };
+    // Published leaf rectangles come from the raw-source fold measurement.
+    // Take it before the leaves are read, so evidence and output share them.
+    // The analysis level is an exact copy of the source when nothing
+    // downscaled it, so its rotation is then the canonical routing source.
+    let canonical_routing_source = ((rotated.width(), rotated.height())
+        != (full_width, full_height))
+        .then(|| Arc::new(rotate_orthogonal(source, options.rotation)));
+    if prepare_quality_raster && gutter_band_needs_raw_remeasurement(&split) {
+        let raw = canonical_routing_source.as_deref().unwrap_or(&rotated);
+        split.remeasure_gutter_band_from_source(raw, full_width, full_height);
+    }
+    timings.split_ms += split_started.elapsed().as_secs_f64() * 1_000.0;
+    let mode_recommendation_started = Instant::now();
+    // Auto evidence is read from each output leaf, so a gutter, a fold shadow
+    // or a discarded offcut cannot speak for the pages. Operator zones are
+    // page-normalized, so an operator-edited page keeps the full-page domain.
+    let size = (rotated.width(), rotated.height());
+    let page = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
+    let domains: Vec<Rect> = if options.manual_zones.picture.is_empty()
+        && options.manual_zones.fill.is_empty()
+        && size.0 > 0
+        && size.1 > 0
+    {
+        output_regions(full_width, full_height, &split, options.layout)
+            .into_iter()
+            .map(|(region, _)| scale_analysis_region(region, scale_x, scale_y, size.0, size.1))
+            .collect()
+    } else {
+        vec![page]
+    };
+    // A domain covering the page borrows the page planes, so a single page
+    // reads the same pixels through the same code as before.
+    let leaf_planes: Vec<_> = domains
+        .iter()
+        .map(|&domain| {
+            let crop = (domain != page).then_some(domain);
+            (
+                domain_plane(&rotated, crop, crop_gray),
+                layout_normalized
+                    .as_ref()
+                    .map(|plane| domain_plane(plane, crop, crop_gray)),
+                analysis_rgb
+                    .as_ref()
+                    .map(|rgb| domain_plane(rgb, crop, crop_rgb)),
+                trusted_mrc_tone_mask
+                    .as_ref()
+                    .map(|mask| domain_plane(mask, crop, crop_binary)),
+            )
+        })
+        .collect();
+    let mut leaves: Vec<LeafEvidence> = leaf_planes
+        .iter()
+        .map(|(rotated, layout, rgb, trusted)| {
+            prepare_leaf_evidence(LeafEvidenceInput {
+                rotated,
+                layout_plane: layout.as_deref().unwrap_or(rotated),
+                analysis_rgb: rgb.as_deref(),
+                trusted_mrc_tone_mask: trusted.as_deref(),
+                effective_dpi,
+                calibration,
+                compute_picture_mask,
+                content_evidence_complete,
+                prepare_quality_raster,
+                render_policy,
+                options,
+                timings,
+            })
+        })
+        .collect();
+    let recommendations: Vec<_> = leaves
+        .iter()
+        .filter_map(|leaf| leaf.recommendation)
+        .collect();
+    let mut output_mode_recommendation =
+        join_leaf_recommendations(&recommendations).filter(|_| render_policy.recommend_output_mode);
+    let resolved_output_mode = if options.output_mode == OutputMode::Auto {
+        output_mode_recommendation
+            .map(|recommendation| recommendation.mode)
+            .unwrap_or(OutputMode::Bw)
+    } else {
+        options.output_mode
+    }
+    .into();
+    let modes: Vec<_> = leaves
+        .iter_mut()
+        .zip(&leaf_planes)
+        .map(|(leaf, (rotated, layout, rgb, _))| {
+            let mode = resolve_mode_and_preservation(ModePreservationInput {
+                rotated,
+                layout_normalized: layout.as_deref().unwrap_or(rotated),
+                analysis_rgb: rgb.as_deref(),
+                leaf,
+                calibration,
+                options,
+                render_policy,
+                output_mode_recommendation,
+                resolved_output_mode,
+            });
+            output_mode_recommendation = mode.output_mode_recommendation;
+            mode
+        })
+        .collect();
+    drop(leaf_planes);
+    timings.mode_recommendation_ms += mode_recommendation_started.elapsed().as_secs_f64() * 1_000.0;
+    // The page views of the leaf evidence: each leaf's planes pasted at its
+    // domain, empty outside every domain.
+    let leaf = |plane: fn(&LeafEvidence) -> Option<&Arc<BinaryImage>>| {
+        paste_domains(&domains, size, &leaves, plane)
+    };
+    let mode = |plane: fn(&ModePreservationOutput) -> Option<&Arc<BinaryImage>>| {
+        paste_domains(&domains, size, &modes, plane)
+    };
+    let picture_mask = leaf(|leaf| leaf.picture_mask.as_ref());
+    let tonal_protection_mask = leaf(|leaf| leaf.tonal_protection_mask.as_ref());
+    let text_vicinity_mask = leaf(|leaf| leaf.text_vicinity_mask.as_ref());
+    let semantic_preservation_alpha = paste_domains(&domains, size, &leaves, |leaf| {
+        leaf.semantic_preservation_alpha.as_ref()
+    });
+    let photo_preservation_alpha = paste_domains(&domains, size, &modes, |mode| {
+        mode.photo_preservation_alpha.as_ref()
+    });
+    let photographic_picture_mask = mode(|mode| mode.photographic_picture_mask.as_ref());
+    let coherent_photo_mask = mode(|mode| mode.coherent_photo_mask.as_ref());
+    let faint_stroke_masks = [0, 1].map(|index| {
+        paste_domains(&domains, size, &modes, |mode| {
+            mode.faint_stroke_masks[index].as_ref()
+        })
+    });
+    let significant_picture = modes.iter().any(|mode| mode.significant_picture);
+    let rotated = Arc::new(rotated);
+    let canonical_routing_source = canonical_routing_source.unwrap_or_else(|| Arc::clone(&rotated));
+    let quality_normalization_started = Instant::now();
+    // Planes with the same pixels share one allocation.
+    let layout_normalized = layout_normalized.map_or_else(|| Arc::clone(&rotated), Arc::new);
+    let normalized = if options.normalize_illumination && prepare_quality_raster {
+        let grayscale_exclusion = if resolved_output_mode == ResolvedOutputMode::Grayscale
+            && coherent_photo_mask.is_some()
+        {
+            photographic_picture_mask.clone()
+        } else {
+            union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
+        };
+        let model_exclusion = match resolved_output_mode {
+            ResolvedOutputMode::Grayscale => grayscale_exclusion.as_deref(),
+            ResolvedOutputMode::Mixed => photographic_picture_mask.as_deref(),
+            ResolvedOutputMode::Color if significant_picture => grayscale_exclusion.as_deref(),
+            ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
+        };
+        let tonal_mode = matches!(
+            resolved_output_mode,
+            ResolvedOutputMode::Grayscale | ResolvedOutputMode::Mixed
+        );
+        let color_picture =
+            resolved_output_mode == ResolvedOutputMode::Color && significant_picture;
+        let tonal_semantic_alpha = tonal_mode
+            .then(|| paste_domains(&domains, size, &modes, |m| m.tonal_semantic_alpha.as_ref()))
+            .flatten();
+        let semantic_alpha = if tonal_mode {
+            tonal_semantic_alpha.as_deref()
+        } else if color_picture {
+            semantic_preservation_alpha.as_deref()
+        } else {
+            None
+        };
+        let photo_alpha = (tonal_mode || color_picture)
+            .then_some(photo_preservation_alpha.as_deref())
+            .flatten();
+        Arc::new(normalize_illumination_prepared_with_masks(
+            &rotated,
+            model_exclusion,
+            semantic_alpha,
+            photo_alpha,
+            text_vicinity_mask.as_deref(),
+            illumination_preparation.expect("illumination preparation when normalizing"),
+        ))
+    } else if options.normalize_illumination {
+        Arc::clone(&layout_normalized)
+    } else {
+        Arc::clone(&rotated)
+    };
+    timings.quality_normalization_ms +=
+        quality_normalization_started.elapsed().as_secs_f64() * 1_000.0;
+    let faint_core = faint_stroke_masks[0]
+        .as_deref()
+        .map(|mask| Arc::new(crate::faint_core::printed_core(mask, &layout_normalized)));
+    let artifact = Arc::new(AnalysisArtifact {
+        normalized,
+        layout_normalized,
+        canonical_routing_source,
+        scale_x,
+        scale_y,
+        full_width,
+        full_height,
+        calibration,
+        canonical_routing_dpi: options.dpi,
+        picture_mask: mode(|mode| mode.output_picture_mask.as_ref()),
+        halftone_zone_mask: leaf(|leaf| leaf.continuous_tone_mask.as_ref()),
+        spatial_tone_mask: leaf(|leaf| leaf.spatial_tone_mask.as_ref()),
+        chroma_picture_mask: mode(|mode| mode.chroma_picture_mask.as_ref()),
+        tonal_protection_mask,
+        semantic_preservation_alpha,
+        photo_preservation_alpha,
+        tone_preservation_alpha: paste_domains(&domains, size, &modes, |mode| {
+            mode.tone_preservation_alpha.as_ref()
+        }),
+        text_mask: leaf(|leaf| leaf.text_mask.as_ref()),
+        text_vicinity_mask,
+        content_picture_mask: leaf(|leaf| leaf.content_picture_mask.as_ref()),
+        faint_stroke_masks,
+        faint_core,
+        source_effectively_blank: leaves.iter().all(|leaf| leaf.source_effectively_blank),
+        output_mode_recommendation,
+        preserve_confirmed_photo_tones: modes
+            .iter()
+            .any(|mode| mode.preserve_confirmed_photo_tones),
+        use_soft_alpha_foreground: modes.iter().any(|mode| mode.use_soft_alpha_foreground),
+        resolved_output_mode,
+        text_axis,
+        split,
+    });
+    timings.normalization_ms += normalization_started.elapsed().as_secs_f64() * 1_000.0;
+    if let (Some(cache), Some(key)) = (cache, cache_key) {
+        let bytes = analysis_artifact_bytes(&artifact);
+        if let Ok(mut shared) = cache.shared.lock() {
+            shared.insert(key, Arc::clone(&artifact), bytes);
+        }
+    }
     artifact
-}
-pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::AnalysisError> {
-    let Input {
-        source,
-        color_source,
-        options,
-        prepare_quality_raster,
-        render_policy,
-        document_prior,
-        calibration_config,
-        cache,
-        trusted_mrc_background,
-        timings,
-    } = input;
-    prepare_analysis_page_impl(
-        source,
-        color_source,
-        options,
-        prepare_quality_raster,
-        render_policy,
-        document_prior,
-        calibration_config,
-        cache,
-        trusted_mrc_background,
-        timings,
-    )
 }
 
 #[cfg(test)]
