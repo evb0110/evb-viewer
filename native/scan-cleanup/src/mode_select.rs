@@ -47,6 +47,10 @@ const BLANK_EDGE_BAND_FRACTION: f64 = 0.04;
 const LEAF_EDGE_STRIP_MIN_ELONGATION: usize = 3;
 /// Reach of a glyph's color fringe beyond its neutral ink.
 const GLYPH_FRINGE_RADIUS: usize = 2;
+/// Share of a component's pixels inside one side's edge band that makes it
+/// edge shade, and the mean saturation that shade stays below.
+const EDGE_SHADE_MIN_BAND_FRACTION: f64 = 0.9;
+const EDGE_SHADE_MAX_SATURATION: f64 = 0.20;
 /// Coarse grid used to find page-scale pale continuous-tone regions without
 /// promoting isolated scanner noise.
 const PALE_TONE_GRID_SIZE: usize = 64;
@@ -1674,7 +1678,12 @@ fn chroma_evidence_and_mask(
         let fringe = fringe_pixels
             .as_ref()
             .is_some_and(|inside| inside[component.label as usize] == component.area);
-        if !fringe && !is_leaf_edge_strip(component, gray.width(), gray.height()) {
+        if !fringe
+            && !is_leaf_edge_strip(component, gray.width(), gray.height())
+            && !is_edge_band_shade(component, &components, |x, y| {
+                pixel_saturation(x, y).unwrap_or(0.0)
+            })
+        {
             largest_component_pixels = largest_component_pixels.max(component.area);
             continue;
         }
@@ -1714,6 +1723,45 @@ fn is_leaf_edge_strip(component: &Component, width: usize, height: usize) -> boo
         || component.top >= height.saturating_sub(band_y))
         && component_width >= component_height * LEAF_EDGE_STRIP_MIN_ELONGATION;
     along_side || along_top_or_bottom
+}
+
+/// Whether a weakly colored component lies almost wholly in the edge band of
+/// one side, as fold shade or a fore-edge line does whatever its shape. A
+/// vivid mark at the edge, or any mark reaching into the page, keeps its color.
+fn is_edge_band_shade(
+    component: &Component,
+    components: &ComponentMap,
+    saturation: impl Fn(usize, usize) -> f64,
+) -> bool {
+    let (width, height) = (components.width(), components.height());
+    let band_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
+    let band_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
+    let right_band = width.saturating_sub(band_x);
+    let bottom_band = height.saturating_sub(band_y);
+    if component.left >= band_x
+        && component.right < right_band
+        && component.top >= band_y
+        && component.bottom < bottom_band
+    {
+        return false;
+    }
+    let mut sides = [0usize; 4];
+    let mut saturation_sum = 0.0;
+    for y in component.top..=component.bottom {
+        for x in component.left..=component.right {
+            if components.label_at(x, y) != component.label {
+                continue;
+            }
+            sides[0] += usize::from(x < band_x);
+            sides[1] += usize::from(x >= right_band);
+            sides[2] += usize::from(y < band_y);
+            sides[3] += usize::from(y >= bottom_band);
+            saturation_sum += saturation(x, y);
+        }
+    }
+    let area = component.area as f64;
+    sides.into_iter().max().unwrap_or(0) as f64 >= EDGE_SHADE_MIN_BAND_FRACTION * area
+        && saturation_sum < EDGE_SHADE_MAX_SATURATION * area
 }
 
 pub(crate) fn luminance_evidence(image: &GrayImage) -> LuminanceEvidence {
@@ -2548,6 +2596,80 @@ mod tests {
         }
         let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
         report("red-stroke-beside-fringed-text", recommendation);
+        assert!(
+            recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    /// An 850 x 1240 text leaf whose 4% edge band is 34 pixels wide.
+    fn edge_band_leaf() -> RgbImage {
+        let mut rgb = RgbImage::new(850, 1_240, [245; 3]);
+        for row in 0..30 {
+            for column in 0..30 {
+                let left = 100 + column * 22;
+                let top = 100 + row * 34;
+                for y in top..top + 14 {
+                    for x in left..left + 12 {
+                        if x < left + 2 || x >= left + 10 || y < top + 2 || y >= top + 12 {
+                            rgb.set(x, y, [35, 32, 28]);
+                        }
+                    }
+                }
+            }
+        }
+        rgb
+    }
+
+    fn fill(
+        rgb: &mut RgbImage,
+        xs: std::ops::Range<usize>,
+        ys: std::ops::Range<usize>,
+        value: [u8; 3],
+    ) {
+        for y in ys {
+            for x in xs.clone() {
+                rgb.set(x, y, value);
+            }
+        }
+    }
+
+    const WEAK_TINT: [u8; 3] = [230, 205, 196];
+    const VIVID_TINT: [u8; 3] = [230, 120, 92];
+
+    #[test]
+    fn weak_tint_inside_the_leaf_edge_band_is_not_page_color() {
+        let mut rgb = edge_band_leaf();
+        // A fore-edge line that crosses the band by two columns, and a
+        // gutter-shoulder blob too squat to count as an edge strip.
+        fill(&mut rgb, 14..36, 420..1_170, WEAK_TINT);
+        fill(&mut rgb, 3..21, 1_154..1_206, WEAK_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("weak-edge-band-tint", recommendation);
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    #[test]
+    fn a_vivid_mark_at_the_leaf_edge_keeps_its_color() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 3..21, 1_154..1_206, VIVID_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("vivid-edge-band-mark", recommendation);
+        assert!(
+            recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    #[test]
+    fn a_weak_tint_reaching_into_the_page_keeps_its_color() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 3..123, 1_154..1_206, WEAK_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("weak-tint-reaching-inward", recommendation);
         assert!(
             recommendation.diagnostics.significant_color,
             "{recommendation:?}"
