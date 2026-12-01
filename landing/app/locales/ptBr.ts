@@ -340,7 +340,7 @@ export default {
             li1: 'Abra um PDF, arquivo DjVu ou imagem suportada diretamente no espaço de trabalho do navegador.',
             li2: 'Use pesquisa, notas, destaques, reordenação de páginas, recorte, OCR e exportação sem instalar o aplicativo desktop. Deixe lotes de mesclagem muito grandes para o desktop.',
             li3: 'Fluxos de trabalho do navegador são melhores para arquivos leves, ciclos rápidos de revisão e lotes de mesclagem limitados.',
-            li4: 'O OCR e a limpeza de digitalizações rodam localmente no navegador nos mesmos idiomas do aplicativo desktop; use o aplicativo desktop para lotes grandes.',
+            li4: 'O OCR no navegador lê os mesmos idiomas do aplicativo desktop; migre para o aplicativo desktop para limpeza de digitalizações.',
         },
         chromeExtension: {
             heading: 'Extensão para o Chrome',
@@ -463,7 +463,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR e exportações',
-            intro: 'As exportações estão disponíveis em todo o produto. O OCR e a limpeza de digitalizações rodam localmente no aplicativo web, na extensão para o Chrome e nas builds desktop nos mesmos idiomas, com mais margem no desktop para lotes grandes.',
+            intro: 'As exportações estão disponíveis em todo o produto. O OCR roda localmente no navegador e nas builds desktop nos mesmos idiomas; a limpeza de digitalizações está disponível na extensão para o Chrome e nas builds desktop.',
             li1: 'O popup de OCR suporta modos de todas as páginas, página atual ou intervalo personalizado.',
             li2: 'A seleção de idioma é agrupada por famílias de scripts para configuração mais rápida.',
             li3: 'Você pode cancelar o OCR em execução e monitorar o progresso página por página.',

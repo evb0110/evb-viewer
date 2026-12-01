@@ -343,7 +343,7 @@ export default {
             li1: 'Öffne ein PDF, eine DjVu-Datei oder ein unterstütztes Bild direkt im Browser-Arbeitsbereich.',
             li2: 'Nutze Suche, Notizen, Hervorhebungen, Seitenumordnung, Zuschneiden, OCR und Export, ohne die Desktop-App zu installieren. Sehr große Zusammenführungsstapel gehören auf den Desktop.',
             li3: 'Browser-Workflows eignen sich am besten für leichtere Dateien, schnelle Prüfschleifen und begrenzte Zusammenführungsstapel.',
-            li4: 'OCR und Scan-Bereinigung laufen lokal im Browser in denselben Sprachen wie in der Desktop-App; nutze die Desktop-App für große Stapel.',
+            li4: 'OCR im Browser liest dieselben Sprachen wie die Desktop-App; für Scan-Bereinigung wechsle zur Desktop-App.',
         },
         chromeExtension: {
             heading: 'Chrome-Erweiterung',
@@ -466,7 +466,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR und Exporte',
-            intro: 'Exporte sind im gesamten Produkt verfügbar. OCR und Scan-Bereinigung laufen lokal in der Web-App, der Chrome-Erweiterung und in Desktop-Builds in denselben Sprachen, wobei der Desktop mehr Spielraum für große Stapel bietet.',
+            intro: 'Exporte sind im gesamten Produkt verfügbar. OCR läuft lokal im Browser und in Desktop-Builds in denselben Sprachen; die Scan-Bereinigung ist in der Chrome-Erweiterung und in Desktop-Builds verfügbar.',
             li1: 'Das OCR-Popup unterstützt alle Seiten, aktuelle Seite oder benutzerdefinierte Bereiche.',
             li2: 'Die Sprachauswahl ist nach Schriftfamilien gruppiert, damit die Einrichtung schneller geht.',
             li3: 'Du kannst laufende OCR abbrechen und den Fortschritt seitenweise überwachen.',

@@ -341,7 +341,7 @@ export default {
             li1: 'Abre un PDF, archivo DjVu o imagen compatible directamente en el espacio de trabajo del navegador.',
             li2: 'Usa búsqueda, notas, resaltados, reordenación de páginas, recorte, OCR y exportación sin instalar la app de escritorio. Reserva los lotes de combinación muy grandes para escritorio.',
             li3: 'Los flujos del navegador son mejores para archivos ligeros, ciclos rápidos de revisión y lotes de combinación limitados.',
-            li4: 'El OCR y la limpieza de escaneos se ejecutan localmente en el navegador en los mismos idiomas que en la app de escritorio; usa la app de escritorio para lotes grandes.',
+            li4: 'El OCR en el navegador lee los mismos idiomas que la app de escritorio; pasa a la app de escritorio para limpieza de escaneos.',
         },
         chromeExtension: {
             heading: 'Extensión de Chrome',
@@ -464,7 +464,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR y exportaciones',
-            intro: 'Las exportaciones están disponibles en todo el producto. El OCR y la limpieza de escaneos se ejecutan localmente en la app web, la extensión de Chrome y los builds de escritorio en los mismos idiomas; el escritorio ofrece más margen para lotes grandes.',
+            intro: 'Las exportaciones están disponibles en todo el producto. El OCR se ejecuta localmente en el navegador y en los builds de escritorio en los mismos idiomas; la limpieza de escaneos está disponible en la extensión de Chrome y en los builds de escritorio.',
             li1: 'La ventana de OCR admite modos de todas las páginas, página actual o rango personalizado.',
             li2: 'La selección de idioma se agrupa por familias de escritura para configurar más rápido.',
             li3: 'Puedes cancelar un OCR en curso y supervisar el progreso página por página.',

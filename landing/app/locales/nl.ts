@@ -339,7 +339,7 @@ export default {
             li1: 'Open een PDF, DjVu-bestand of ondersteunde afbeelding direct in de browserwerkruimte.',
             li2: 'Gebruik zoeken, notities, markeringen, pagina’s herschikken, bijsnijden, OCR en exporteren zonder de desktop-app te installeren. Bewaar zeer grote samenvoegbatches voor desktop.',
             li3: 'Browserworkflows zijn het best voor lichtere bestanden, snelle reviewrondes en beperkte samenvoegbatches.',
-            li4: 'OCR en scanopschoning draaien lokaal in de browser in dezelfde talen als de desktop-app; gebruik de desktop-app voor grote batches.',
+            li4: 'OCR in de browser leest dezelfde talen als de desktop-app; ga naar de desktop-app voor scanopschoning.',
         },
         chromeExtension: {
             heading: 'Chrome-extensie',
@@ -462,7 +462,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR en exports',
-            intro: 'Exports zijn in het hele product beschikbaar. OCR en scanopschoning draaien lokaal in de web-app, Chrome-extensie en desktopbuilds in dezelfde talen, met meer ruimte voor grote batches op desktop.',
+            intro: 'Exports zijn in het hele product beschikbaar. OCR draait lokaal in de browser en in desktopbuilds in dezelfde talen; scanopschoning is beschikbaar in de Chrome-extensie en in desktopbuilds.',
             li1: 'De OCR-pop-up ondersteunt alle pagina’s, huidige pagina of aangepaste bereiken.',
             li2: 'Taalkeuze is gegroepeerd op schriftfamilies voor snellere instelling.',
             li3: 'Je kunt lopende OCR annuleren en voortgang per pagina volgen.',
