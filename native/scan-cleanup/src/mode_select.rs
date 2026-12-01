@@ -2,6 +2,7 @@ use crate::coherent_edges::has_coherent_edge_structure;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
 use crate::{calibration::PageCalibration, faint_core, io::png::RgbImage, OutputMode};
 use scan_primitives::{
+    morphology::dilate,
     threshold::{otsu_from_histogram, otsu_threshold},
     BinaryImage, Component, ComponentMap, GrayImage,
 };
@@ -23,6 +24,11 @@ const COLOR_DOMINANT_MAX_TEXT_LINES: usize = 6;
 const COLOR_TEXT_MAX_INK_FRACTION: f64 = 0.70;
 const SIGNIFICANT_CHROMA_COMPONENT_PIXELS: usize = 500;
 const CHROMA_COMPONENT_HYSTERESIS_PIXELS: usize = 80;
+/// Separate vivid pen marks: too sparse for the fraction arm and too small
+/// for the component arm, but far more saturated than glyph fringes (about
+/// 0.30) or paper and fold shade (0.12 to 0.16).
+const VIVID_MARK_FRACTION_FLOOR: f64 = 0.001;
+const VIVID_MARK_SATURATION_FLOOR: f64 = 0.40;
 #[cfg(test)]
 const MIN_PICTURE_COMPONENT_PIXELS: usize = 1_024;
 const PICTURE_NOISE_FLOOR: f64 = 0.012;
@@ -44,6 +50,13 @@ const BLANK_MAX_ROBUST_LUMINANCE_RANGE: f64 = 48.0;
 const BLANK_EDGE_BAND_FRACTION: f64 = 0.04;
 /// A leaf-edge strip is at least this many times longer than it is thick.
 const LEAF_EDGE_STRIP_MIN_ELONGATION: usize = 3;
+/// Reach of a glyph's color fringe beyond its neutral ink.
+const GLYPH_FRINGE_RADIUS: usize = 2;
+/// Share of a component's pixels inside one side's edge band, elongation along
+/// that side, and mean saturation ceiling that identify edge shade.
+const EDGE_SHADE_MIN_BAND_FRACTION: f64 = 0.9;
+const EDGE_SHADE_MIN_ELONGATION: usize = 2;
+const EDGE_SHADE_MAX_SATURATION: f64 = 0.20;
 /// Coarse grid used to find page-scale pale continuous-tone regions without
 /// promoting isolated scanner noise.
 const PALE_TONE_GRID_SIZE: usize = 64;
@@ -536,11 +549,17 @@ pub(crate) fn text_soft_edge_to_ink_ratio(
     (ink > 0).then(|| soft_edges as f64 / ink as f64)
 }
 
+/// Also returns the chroma ownership mask the recommendation measured, so a
+/// Mixed page owns exactly the color that selected it.
 pub(crate) fn recommend_output_mode_with_tone(
     evidence: PreparedModeEvidence<'_>,
     outside_tone: crate::text_tone::OutsideTonalEvidence,
-) -> (OutputModeRecommendation, [Option<BinaryImage>; 2]) {
-    let (mut result, faint_strokes) = recommend_output_mode(evidence);
+) -> (
+    OutputModeRecommendation,
+    [Option<BinaryImage>; 2],
+    Option<BinaryImage>,
+) {
+    let (mut result, faint_strokes, chroma_mask) = recommend_output_mode_and_chroma(evidence);
     result.diagnostics.outside_tonal_fraction = outside_tone.fraction;
     result.diagnostics.outside_tonal_largest_component_fraction =
         outside_tone.largest_component_fraction;
@@ -556,7 +575,207 @@ pub(crate) fn recommend_output_mode_with_tone(
     result.diagnostics.destructive_mode_tonal_veto = outside_tone.vetoes_destructive_mode();
 
     // Outside tone is diagnostic only; qualified owners alone decide picture mode.
-    (result, faint_strokes)
+    (result, faint_strokes, chroma_mask)
+}
+
+/// Exhaustive total order over `OutputModeDiagnostics` so equal-confidence,
+/// equal-area leaves break ties identically regardless of slice order.
+fn diagnostics_tie_break_cmp(
+    a: &OutputModeDiagnostics,
+    b: &OutputModeDiagnostics,
+) -> std::cmp::Ordering {
+    let OutputModeDiagnostics {
+        rule: _,
+        fallback_used: _,
+        analysis_width: _,
+        analysis_height: _,
+        otsu_threshold: _,
+        dark_mean: _,
+        light_mean: _,
+        midtone_lower: _,
+        midtone_upper: _,
+        p01: _,
+        p50: _,
+        p99: _,
+        bimodality: _,
+        midtone_fraction: _,
+        relative_midtone_fraction: _,
+        mode_distance: _,
+        ink_fraction: _,
+        edge_fraction: _,
+        robust_luminance_range: _,
+        colored_fraction: _,
+        largest_color_component_pixels: _,
+        mean_saturation: _,
+        picture_fraction: _,
+        text_line_count: _,
+        significant_color: _,
+        significant_picture: _,
+        picture_gate_margin: _,
+        tonal_midtone_gate_margin: _,
+        strong_bimodality_gate_margin: _,
+        confident_text_bimodality_margin: _,
+        confident_text_mode_distance_margin: _,
+        confident_text_midtone_margin: _,
+        dense_text_line_margin: _,
+        dense_text_bimodality_margin: _,
+        dense_text_mode_distance_margin: _,
+        dense_text_midtone_margin: _,
+        outside_tonal_fraction: _,
+        outside_tonal_largest_component_fraction: _,
+        outside_tonal_largest_component_width_fraction: _,
+        outside_tonal_largest_component_height_fraction: _,
+        coherent_outside_tonal_region: _,
+        destructive_mode_tonal_veto: _,
+        protected_text_block_count: _,
+        protected_text_block_picture_overlap_pixels: _,
+        protected_text_block_picture_overlap_fraction: _,
+        mixed_ownership_independent_picture_evidence: _,
+        mixed_ownership_veto: _,
+        source_dpi: _,
+        analysis_dpi: _,
+        calibrated_source_stroke_width_px: _,
+        calibrated_source_x_height_px: _,
+        soft_edge_to_ink_ratio: _,
+        bilevel_fidelity_veto: _,
+    } = a;
+    let key = |d: &OutputModeDiagnostics| {
+        (
+            (
+                d.rule as u8,
+                d.fallback_used,
+                d.analysis_width,
+                d.analysis_height,
+                d.otsu_threshold,
+                d.largest_color_component_pixels,
+                d.text_line_count,
+                d.significant_color,
+            ),
+            (
+                d.significant_picture,
+                d.coherent_outside_tonal_region,
+                d.destructive_mode_tonal_veto,
+                d.protected_text_block_count,
+                d.protected_text_block_picture_overlap_pixels,
+                d.mixed_ownership_independent_picture_evidence,
+                d.mixed_ownership_veto,
+                d.bilevel_fidelity_veto,
+            ),
+        )
+    };
+    let floats = |d: &OutputModeDiagnostics| {
+        [
+            d.dark_mean,
+            d.light_mean,
+            d.midtone_lower,
+            d.midtone_upper,
+            d.p01,
+            d.p50,
+            d.p99,
+            d.bimodality,
+            d.midtone_fraction,
+            d.relative_midtone_fraction,
+            d.mode_distance,
+            d.ink_fraction,
+            d.edge_fraction,
+            d.robust_luminance_range,
+            d.colored_fraction,
+            d.mean_saturation,
+            d.picture_fraction,
+            d.picture_gate_margin,
+            d.tonal_midtone_gate_margin,
+            d.strong_bimodality_gate_margin,
+            d.confident_text_bimodality_margin,
+            d.confident_text_mode_distance_margin,
+            d.confident_text_midtone_margin,
+            d.dense_text_line_margin,
+            d.dense_text_bimodality_margin,
+            d.dense_text_mode_distance_margin,
+            d.dense_text_midtone_margin,
+            d.outside_tonal_fraction,
+            d.outside_tonal_largest_component_fraction,
+            d.outside_tonal_largest_component_width_fraction,
+            d.outside_tonal_largest_component_height_fraction,
+            d.protected_text_block_picture_overlap_fraction,
+            d.source_dpi,
+            d.analysis_dpi,
+            d.calibrated_source_stroke_width_px,
+            d.calibrated_source_x_height_px,
+            d.soft_edge_to_ink_ratio,
+        ]
+    };
+    key(a).cmp(&key(b)).then_with(|| {
+        floats(a)
+            .into_iter()
+            .zip(floats(b))
+            .map(|(x, y)| x.total_cmp(&y))
+            .find(|ord| *ord != std::cmp::Ordering::Equal)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })
+}
+
+/// Joins per-leaf Auto recommendations into one page recommendation.
+/// Blank leaves yield to non-blank leaves; B&W yields to any tonal or color
+/// mode; conflicting non-B&W modes widen to Color when any voter carries
+/// color and Grayscale otherwise. Diagnostics come from the strongest leaf
+/// that chose the joined mode, or the strongest leaf when none did, so the
+/// result does not depend on leaf order.
+pub(crate) fn join_leaf_recommendations(
+    leaves: &[OutputModeRecommendation],
+) -> Option<OutputModeRecommendation> {
+    let blank =
+        |leaf: &OutputModeRecommendation| leaf.reason == OutputModeRecommendationReason::Blank;
+    let all_blank = leaves.iter().all(blank);
+    let voters: Vec<_> = leaves
+        .iter()
+        .filter(|leaf| all_blank || !blank(leaf))
+        .collect();
+    let colored = voters
+        .iter()
+        .any(|leaf| leaf.mode == OutputMode::Color || leaf.diagnostics.significant_color);
+    let mode = voters
+        .iter()
+        .map(|leaf| leaf.mode)
+        .reduce(|joined, mode| match (joined, mode) {
+            (OutputMode::Bw, other) | (other, OutputMode::Bw) => other,
+            (joined, mode) if joined == mode => joined,
+            _ if colored => OutputMode::Color,
+            _ => OutputMode::Grayscale,
+        })?;
+    let strongest = |a: &&&OutputModeRecommendation, b: &&&OutputModeRecommendation| {
+        let a_area = a.diagnostics.analysis_width * a.diagnostics.analysis_height;
+        let b_area = b.diagnostics.analysis_width * b.diagnostics.analysis_height;
+        a.confidence
+            .total_cmp(&b.confidence)
+            .then(a_area.cmp(&b_area))
+            .then_with(|| (a.reason as u8).cmp(&(b.reason as u8)))
+            .then_with(|| {
+                a.prefer_soft_alpha_foreground
+                    .cmp(&b.prefer_soft_alpha_foreground)
+            })
+            .then_with(|| diagnostics_tie_break_cmp(&a.diagnostics, &b.diagnostics))
+    };
+    let source = voters
+        .iter()
+        .filter(|leaf| leaf.mode == mode)
+        .max_by(strongest)
+        .or_else(|| voters.iter().max_by(strongest))?;
+    let reason = if source.mode == mode {
+        source.reason
+    } else if mode == OutputMode::Color {
+        OutputModeRecommendationReason::ColorChroma
+    } else {
+        OutputModeRecommendationReason::UncertainTonal
+    };
+    Some(OutputModeRecommendation {
+        mode,
+        confidence: voters
+            .iter()
+            .map(|leaf| leaf.confidence)
+            .fold(f64::INFINITY, f64::min),
+        reason,
+        ..**source
+    })
 }
 
 /// Preserves protected text's continuous representation when a candidate
@@ -691,10 +910,22 @@ pub(crate) fn faint_stroke_masks(
     faint_core::split(&map, &shallow, preserved)
 }
 
-/// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
+#[cfg(test)]
 pub(crate) fn recommend_output_mode(
     evidence: PreparedModeEvidence<'_>,
 ) -> (OutputModeRecommendation, [Option<BinaryImage>; 2]) {
+    let (recommendation, faint_strokes, _) = recommend_output_mode_and_chroma(evidence);
+    (recommendation, faint_strokes)
+}
+
+/// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
+fn recommend_output_mode_and_chroma(
+    evidence: PreparedModeEvidence<'_>,
+) -> (
+    OutputModeRecommendation,
+    [Option<BinaryImage>; 2],
+    Option<BinaryImage>,
+) {
     let luminance = if evidence.source_effectively_blank {
         luminance_evidence_region(evidence.analysis, blank_interior_bounds(evidence.analysis))
     } else {
@@ -707,7 +938,7 @@ pub(crate) fn recommend_output_mode(
             luminance_evidence(evidence.flattened)
         }
     });
-    let (chroma, _) = chroma_evidence_and_mask(
+    let (chroma, chroma_mask) = chroma_evidence_and_mask(
         evidence.analysis,
         evidence.analysis_rgb,
         if evidence.source_effectively_blank {
@@ -1134,7 +1365,7 @@ pub(crate) fn recommend_output_mode(
             bilevel_fidelity_veto: false,
         },
     };
-    (recommendation, faint_strokes)
+    (recommendation, faint_strokes, chroma_mask)
 }
 
 /// Returns whether a bounded raw scan contains no meaningful luminance or
@@ -1176,6 +1407,8 @@ fn has_significant_chroma(chroma: ChromaEvidence) -> bool {
             .largest_component_pixels
             .saturating_add(CHROMA_COMPONENT_HYSTERESIS_PIXELS)
             >= SIGNIFICANT_CHROMA_COMPONENT_PIXELS
+        || (chroma.colored_fraction >= VIVID_MARK_FRACTION_FLOOR
+            && chroma.mean_saturation >= VIVID_MARK_SATURATION_FLOOR)
 }
 
 fn is_blank_luminance(luminance: LuminanceEvidence) -> bool {
@@ -1579,10 +1812,31 @@ fn chroma_evidence_and_mask(
     // A photographed book carries its fore-edge, gutter or head as a thin
     // tinted strip along the leaf border. The strip lies outside the printed
     // page and the content crop removes it, so it cannot own the page's color.
+    // Misregistered color planes fringe every black glyph; a fringe lies
+    // wholly within reach of neutral ink, while a colored mark has pixels of
+    // its own beyond it.
     let components = ComponentMap::from_binary(&chroma_mask);
+    let fringe_pixels = (text_line_count > 0).then(|| {
+        let ink_cutoff = otsu_threshold(gray).min(bright_cutoff.saturating_sub(12));
+        let neutral_ink = BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| {
+            gray.get(x, y) <= ink_cutoff && !chroma_mask.get(x, y)
+        });
+        components.mask_counts_by_component(&dilate(
+            &neutral_ink,
+            GLYPH_FRINGE_RADIUS,
+            GLYPH_FRINGE_RADIUS,
+        ))
+    });
     let mut largest_component_pixels = 0;
     for component in components.components() {
-        if !is_leaf_edge_strip(component, gray.width(), gray.height()) {
+        let fringe = fringe_pixels
+            .as_ref()
+            .is_some_and(|inside| inside[component.label as usize] == component.area);
+        let edge_shade = text_line_count > 0
+            && is_edge_band_shade(component, &components, |x, y| {
+                pixel_saturation(x, y).unwrap_or(0.0)
+            });
+        if !fringe && !is_leaf_edge_strip(component, gray.width(), gray.height()) && !edge_shade {
             largest_component_pixels = largest_component_pixels.max(component.area);
             continue;
         }
@@ -1622,6 +1876,59 @@ fn is_leaf_edge_strip(component: &Component, width: usize, height: usize) -> boo
         || component.top >= height.saturating_sub(band_y))
         && component_width >= component_height * LEAF_EDGE_STRIP_MIN_ELONGATION;
     along_side || along_top_or_bottom
+}
+
+/// Whether a weakly colored component lies almost wholly in the edge band of
+/// one side and runs along that side, as fold shade or a fore-edge line does.
+/// A compact stamp, a vivid mark at the edge, or any mark reaching into the
+/// page keeps its color.
+fn is_edge_band_shade(
+    component: &Component,
+    components: &ComponentMap,
+    saturation: impl Fn(usize, usize) -> f64,
+) -> bool {
+    let (width, height) = (components.width(), components.height());
+    let band_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
+    let band_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
+    let right_band = width.saturating_sub(band_x);
+    let bottom_band = height.saturating_sub(band_y);
+    if component.left >= band_x
+        && component.right < right_band
+        && component.top >= band_y
+        && component.bottom < bottom_band
+    {
+        return false;
+    }
+    let mut sides = [0usize; 4];
+    let mut saturation_sum = 0.0;
+    for y in component.top..=component.bottom {
+        for x in component.left..=component.right {
+            if components.label_at(x, y) != component.label {
+                continue;
+            }
+            sides[0] += usize::from(x < band_x);
+            sides[1] += usize::from(x >= right_band);
+            sides[2] += usize::from(y < band_y);
+            sides[3] += usize::from(y >= bottom_band);
+            saturation_sum += saturation(x, y);
+        }
+    }
+    let (best_side, best_count) = sides
+        .into_iter()
+        .enumerate()
+        .max_by_key(|&(_, count)| count)
+        .unwrap_or((0, 0));
+    let component_width = component.right - component.left + 1;
+    let component_height = component.bottom - component.top + 1;
+    let elongated_along_edge = if best_side < 2 {
+        component_height >= component_width * EDGE_SHADE_MIN_ELONGATION
+    } else {
+        component_width >= component_height * EDGE_SHADE_MIN_ELONGATION
+    };
+    let area = component.area as f64;
+    elongated_along_edge
+        && best_count as f64 >= EDGE_SHADE_MIN_BAND_FRACTION * area
+        && saturation_sum < EDGE_SHADE_MAX_SATURATION * area
 }
 
 pub(crate) fn luminance_evidence(image: &GrayImage) -> LuminanceEvidence {
@@ -1882,8 +2189,12 @@ mod tests {
         gray
     }
 
+    /// These fixtures are one page each. Several are landscape, which the
+    /// split detector reads as a spread with no gutter; a single layout keeps
+    /// the mode tests on the whole page they were drawn as.
     fn auto_options() -> CleanupOptions {
         CleanupOptions {
+            layout: crate::LayoutMode::Single,
             output_mode: OutputMode::Auto,
             dpi: 150.0,
             normalize_illumination: false,
@@ -2408,6 +2719,172 @@ mod tests {
         );
     }
 
+    /// A camera or scanner with misregistered color planes leaves a thin red
+    /// and blue fringe on either side of every black glyph.
+    fn fringed_text_page() -> RgbImage {
+        let mut rgb = RgbImage::new(1_200, 1_600, [245; 3]);
+        for row in 0..40 {
+            for column in 0..30 {
+                let left = 40 + column * 36;
+                let top = 40 + row * 38;
+                for y in top..top + 14 {
+                    for x in left..left + 12 {
+                        if x < left + 2 || x >= left + 10 || y < top + 2 || y >= top + 12 {
+                            rgb.set(x, y, [35, 32, 28]);
+                        }
+                    }
+                    rgb.set(left - 1, y, [170, 80, 70]);
+                    rgb.set(left + 12, y, [70, 80, 170]);
+                }
+            }
+        }
+        rgb
+    }
+
+    #[test]
+    fn chromatic_fringes_on_black_text_do_not_make_a_page_color() {
+        let rgb = fringed_text_page();
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("fringed-black-text", recommendation);
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+        assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+    }
+
+    #[test]
+    fn a_red_stroke_beside_black_text_still_votes() {
+        let mut rgb = fringed_text_page();
+        for y in 816..819 {
+            for x in 40..240 {
+                rgb.set(x, y, [200, 30, 30]);
+            }
+        }
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("red-stroke-beside-fringed-text", recommendation);
+        assert!(
+            recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    /// An 850 x 1240 text leaf whose 4% edge band is 34 pixels wide.
+    fn edge_band_leaf() -> RgbImage {
+        let mut rgb = RgbImage::new(850, 1_240, [245; 3]);
+        for row in 0..30 {
+            for column in 0..30 {
+                let left = 100 + column * 22;
+                let top = 100 + row * 34;
+                for y in top..top + 14 {
+                    for x in left..left + 12 {
+                        if x < left + 2 || x >= left + 10 || y < top + 2 || y >= top + 12 {
+                            rgb.set(x, y, [35, 32, 28]);
+                        }
+                    }
+                }
+            }
+        }
+        rgb
+    }
+
+    fn fill(
+        rgb: &mut RgbImage,
+        xs: std::ops::Range<usize>,
+        ys: std::ops::Range<usize>,
+        value: [u8; 3],
+    ) {
+        for y in ys {
+            for x in xs.clone() {
+                rgb.set(x, y, value);
+            }
+        }
+    }
+
+    const WEAK_TINT: [u8; 3] = [230, 205, 196];
+    const VIVID_TINT: [u8; 3] = [230, 120, 92];
+
+    #[test]
+    fn weak_tint_inside_the_leaf_edge_band_is_not_page_color() {
+        let mut rgb = edge_band_leaf();
+        // A fore-edge line that crosses the band by two columns, and a
+        // gutter-shoulder blob too squat to count as an edge strip.
+        fill(&mut rgb, 14..36, 420..1_170, WEAK_TINT);
+        fill(&mut rgb, 3..21, 1_154..1_206, WEAK_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("weak-edge-band-tint", recommendation);
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    #[test]
+    fn a_vivid_mark_at_the_leaf_edge_keeps_its_color() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 3..21, 1_154..1_206, VIVID_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("vivid-edge-band-mark", recommendation);
+        assert!(
+            recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    #[test]
+    fn a_weak_tint_reaching_into_the_page_keeps_its_color() {
+        let mut rgb = edge_band_leaf();
+        fill(&mut rgb, 3..123, 1_154..1_206, WEAK_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("weak-tint-reaching-inward", recommendation);
+        assert!(
+            recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
+
+    /// A 1240 x 1755 text page with twelve separate 8 x 35 strokes between
+    /// its lines: 0.15% of the page, each far below the component arm.
+    fn glossed_text_page(gloss: [u8; 3]) -> RgbImage {
+        let mut rgb = RgbImage::new(1_240, 1_755, [245; 3]);
+        for row in 0..36 {
+            for column in 0..44 {
+                let left = 120 + column * 22;
+                let top = 120 + row * 42;
+                for y in top..top + 14 {
+                    for x in left..left + 12 {
+                        if x < left + 2 || x >= left + 10 || y < top + 2 || y >= top + 12 {
+                            rgb.set(x, y, [35, 32, 28]);
+                        }
+                    }
+                }
+            }
+        }
+        for gloss_index in 0..12 {
+            let left = 200 + (gloss_index % 4) * 220;
+            let top = 300 + (gloss_index / 4) * 420;
+            fill(&mut rgb, left..left + 35, top..top + 8, gloss);
+        }
+        rgb
+    }
+
+    #[test]
+    fn separated_red_pen_glosses_keep_a_text_page_in_color() {
+        let rgb = glossed_text_page([200, 90, 90]);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("separated-red-pen-glosses", recommendation);
+        assert_eq!(recommendation.mode, OutputMode::Color, "{recommendation:?}");
+        assert!(recommendation.diagnostics.significant_color);
+    }
+
+    #[test]
+    fn the_same_area_of_pale_tint_does_not() {
+        let rgb = glossed_text_page(WEAK_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("separated-pale-tint", recommendation);
+        assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+    }
+
     #[test]
     fn dark_text_matching_tinted_stock_is_bw_but_independent_color_survives() {
         let mut blue_stock = RgbImage::new(360, 260, [205, 225, 245]);
@@ -2650,7 +3127,7 @@ mod tests {
                 owned_picture_mask.set(x, y, true);
             }
         }
-        let (recommendation, _) = recommend_output_mode_with_tone(
+        let (recommendation, ..) = recommend_output_mode_with_tone(
             PreparedModeEvidence {
                 source_effectively_blank: is_blank_scan_candidate(&gray, None),
                 analysis: &gray,
@@ -2674,7 +3151,7 @@ mod tests {
         // line on plain text pages, and a promoted page would publish a
         // Mixed manifest that owns no tone at all.
         let empty_picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (unowned, _) = recommend_output_mode_with_tone(
+        let (unowned, ..) = recommend_output_mode_with_tone(
             PreparedModeEvidence {
                 source_effectively_blank: is_blank_scan_candidate(&gray, None),
                 analysis: &gray,
@@ -2701,7 +3178,7 @@ mod tests {
                 subfloor_picture_mask.set(x, y, true);
             }
         }
-        let (subfloor_unconfirmed, _) = recommend_output_mode_with_tone(
+        let (subfloor_unconfirmed, ..) = recommend_output_mode_with_tone(
             PreparedModeEvidence {
                 source_effectively_blank: is_blank_scan_candidate(&gray, None),
                 analysis: &gray,
@@ -3516,5 +3993,215 @@ mod tests {
             recommendation.reason,
             OutputModeRecommendationReason::UncertainTonal
         );
+    }
+
+    fn leaf(
+        mode: OutputMode,
+        confidence: f64,
+        significant_color: bool,
+        rule: OutputModeRule,
+    ) -> OutputModeRecommendation {
+        let blank = GrayImage::new(16, 16, 255);
+        let (mut leaf, _) = recommend_output_mode(PreparedModeEvidence {
+            analysis: &blank,
+            flattened: &blank,
+            analysis_rgb: None,
+            picture_mask: &BinaryImage::new(16, 16),
+            picture_tone_evidence: false,
+            text_line_count: 0,
+            source_effectively_blank: false,
+        });
+        leaf.mode = mode;
+        leaf.confidence = confidence;
+        leaf.reason = match mode {
+            OutputMode::Bw => OutputModeRecommendationReason::BimodalText,
+            OutputMode::Color => OutputModeRecommendationReason::ColorChroma,
+            OutputMode::Mixed => OutputModeRecommendationReason::TextWithPictures,
+            _ => OutputModeRecommendationReason::UncertainTonal,
+        };
+        leaf.diagnostics.significant_color = significant_color;
+        leaf.diagnostics.rule = rule;
+        leaf
+    }
+
+    #[test]
+    fn leaf_join_is_the_documented_lattice() {
+        use OutputMode::{Bw, Color, Grayscale, Mixed};
+        // Without significant color anywhere, two different non-B&W modes meet
+        // at Grayscale unless one of them is Color.
+        let table = [
+            (Bw, Bw, Bw),
+            (Bw, Grayscale, Grayscale),
+            (Bw, Color, Color),
+            (Bw, Mixed, Mixed),
+            (Grayscale, Grayscale, Grayscale),
+            (Grayscale, Color, Color),
+            (Grayscale, Mixed, Grayscale),
+            (Color, Color, Color),
+            (Color, Mixed, Color),
+            (Mixed, Mixed, Mixed),
+        ];
+        for (left, right, expected) in table {
+            for (first, second) in [(left, right), (right, left)] {
+                let joined = join_leaf_recommendations(&[
+                    leaf(first, 0.9, false, OutputModeRule::ConfidentText),
+                    leaf(second, 0.7, false, OutputModeRule::UncertainFallback),
+                ])
+                .expect("two leaves join");
+                assert_eq!(joined.mode, expected, "{first:?} with {second:?}");
+                assert_eq!(joined.confidence, 0.7, "{first:?} with {second:?}");
+                let source_rule = if first == expected {
+                    OutputModeRule::ConfidentText
+                } else {
+                    OutputModeRule::UncertainFallback
+                };
+                assert_eq!(
+                    joined.diagnostics.rule, source_rule,
+                    "{first:?} with {second:?}"
+                );
+            }
+        }
+        // Significant color on either leaf turns a Grayscale and Mixed pair Color.
+        for colored_leaf in [0, 1] {
+            let joined = join_leaf_recommendations(&[
+                leaf(
+                    Grayscale,
+                    0.6,
+                    colored_leaf == 0,
+                    OutputModeRule::UncertainFallback,
+                ),
+                leaf(
+                    Mixed,
+                    0.8,
+                    colored_leaf == 1,
+                    OutputModeRule::TextWithPictures,
+                ),
+            ])
+            .expect("two leaves join");
+            assert_eq!(joined.mode, Color);
+            assert_eq!(joined.reason, OutputModeRecommendationReason::ColorChroma);
+            assert_eq!(joined.confidence, 0.6);
+        }
+        // A single leaf is its own page recommendation, and no leaf is none.
+        let only = leaf(Mixed, 0.8, true, OutputModeRule::TextWithPictures);
+        assert_eq!(join_leaf_recommendations(&[only]), Some(only));
+        assert_eq!(join_leaf_recommendations(&[]), None);
+    }
+
+    #[test]
+    fn a_blank_leaf_does_not_vote() {
+        let mut blank = leaf(OutputMode::Bw, 0.95, false, OutputModeRule::Blank);
+        blank.reason = OutputModeRecommendationReason::Blank;
+        let text = leaf(OutputMode::Bw, 0.6, false, OutputModeRule::ConfidentText);
+        assert_eq!(join_leaf_recommendations(&[blank, text]), Some(text));
+        assert_eq!(join_leaf_recommendations(&[text, blank]), Some(text));
+        let tonal = leaf(
+            OutputMode::Grayscale,
+            0.55,
+            false,
+            OutputModeRule::UncertainFallback,
+        );
+        assert_eq!(join_leaf_recommendations(&[blank, tonal]), Some(tonal));
+        let mut other_blank = blank;
+        other_blank.confidence = 0.85;
+        let joined = join_leaf_recommendations(&[blank, other_blank]).expect("blank leaves join");
+        assert_eq!(joined.mode, OutputMode::Bw);
+        assert_eq!(joined.reason, OutputModeRecommendationReason::Blank);
+        assert_eq!(joined.confidence, 0.85);
+    }
+
+    #[test]
+    fn leaf_join_ignores_leaf_order() {
+        let leaves = [
+            leaf(OutputMode::Bw, 0.9, false, OutputModeRule::ConfidentText),
+            leaf(
+                OutputMode::Grayscale,
+                0.7,
+                false,
+                OutputModeRule::UncertainFallback,
+            ),
+            leaf(
+                OutputMode::Mixed,
+                0.8,
+                false,
+                OutputModeRule::TextWithPictures,
+            ),
+        ];
+        let expected = join_leaf_recommendations(&leaves).expect("three leaves join");
+        assert_eq!(expected.mode, OutputMode::Grayscale);
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let permuted = order.map(|index| leaves[index]);
+            assert_eq!(
+                join_leaf_recommendations(&permuted),
+                Some(expected),
+                "{order:?}"
+            );
+        }
+
+        // Equal confidence and equal area with distinct diagnostics must still
+        // yield the exact same diagnostics under leaf reversal.
+        let mut first = leaf(
+            OutputMode::Grayscale,
+            0.82,
+            false,
+            OutputModeRule::BilevelFidelity,
+        );
+        first.diagnostics.midtone_fraction = 0.14;
+        first.diagnostics.text_line_count = 12;
+        let mut second = leaf(
+            OutputMode::Grayscale,
+            0.82,
+            false,
+            OutputModeRule::BilevelFidelity,
+        );
+        second.diagnostics.midtone_fraction = 0.28;
+        second.diagnostics.text_line_count = 6;
+        assert_eq!(
+            join_leaf_recommendations(&[first, second]),
+            join_leaf_recommendations(&[second, first])
+        );
+
+        let mut third = first;
+        third
+            .diagnostics
+            .outside_tonal_largest_component_width_fraction = 0.05;
+        let mut fourth = first;
+        fourth
+            .diagnostics
+            .outside_tonal_largest_component_width_fraction = 0.22;
+        assert_eq!(
+            join_leaf_recommendations(&[third, fourth]),
+            join_leaf_recommendations(&[fourth, third])
+        );
+    }
+
+    #[test]
+    fn compact_pale_stamp_near_edge_still_vetoes_blank_page() {
+        for (stamp_w, stamp_h) in [(24usize, 24usize), (24, 48)] {
+            let (width, height) = (1_000usize, 1_000usize);
+            let mut rgb = RgbImage::new(width, height, [230, 230, 230]);
+            let mut gray = GrayImage::new(width, height, 230);
+            for y in 480..(480 + stamp_h) {
+                for x in 10..(10 + stamp_w) {
+                    rgb.set(x, y, [250, 207, 231]);
+                    gray.set(x, y, 223);
+                }
+            }
+            let recommendation = classify(&gray, Some(&rgb));
+            assert_ne!(
+                recommendation.reason,
+                OutputModeRecommendationReason::Blank,
+                "stamp {stamp_w}x{stamp_h}"
+            );
+            assert!(
+                recommendation.diagnostics.significant_color,
+                "stamp {stamp_w}x{stamp_h}"
+            );
+            assert_eq!(
+                recommendation.mode,
+                OutputMode::Color,
+                "stamp {stamp_w}x{stamp_h}"
+            );
+        }
     }
 }

@@ -1,22 +1,12 @@
 import {existsSync} from 'fs';
 import {join} from 'path';
-import {uniq} from 'es-toolkit/array';
 import {ensureRuntimeTessdataSeeded, ensureTessdataLanguages, getRuntimeTessdataDir} from '@electron/features/ocr/languageModels';
-import type {TOcrPdfPageSelection} from '@electron/features/ocr/pipeline/types';
 import {createLogger} from '@electron/utils/createLogger';
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 
 const log = createLogger('ocr-ipc');
 
-function getOcrJobLanguages(pages: TOcrPdfPageSelection) {
-    if (!Array.isArray(pages) && pages.kind !== 'pages') {
-        return uniq(pages.languages);
-    }
-    const pageRequests = Array.isArray(pages) ? pages : pages.pages;
-    return uniq(pageRequests.flatMap((page) => page.languages));
-}
-
-function logMissingLanguageModels(languages: string[]) {
+function logMissingLanguageModels(languages: readonly string[]) {
     const tessdataDir = getRuntimeTessdataDir();
     const missingLanguages = languages.filter((languageCode) => !existsSync(join(tessdataDir, `${languageCode}.traineddata`)));
     if (missingLanguages.length > 0) {
@@ -24,15 +14,15 @@ function logMissingLanguageModels(languages: string[]) {
     }
 }
 
+/** Installs the models of the languages an OCR job's selected pages are read in. */
 export async function prepareLanguageModelsForJob(
-    pages: TOcrPdfPageSelection,
+    languages: readonly string[],
     signal: AbortSignal,
     onProgress: (progress: IOcrModelDownloadProgress) => void,
 ) {
-    const languages = getOcrJobLanguages(pages);
     await ensureRuntimeTessdataSeeded({signal});
     logMissingLanguageModels(languages);
-    await ensureTessdataLanguages(languages, {
+    await ensureTessdataLanguages([...languages], {
         signal,
         onProgress,
     });

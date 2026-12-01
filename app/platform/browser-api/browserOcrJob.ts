@@ -38,7 +38,8 @@ import {assertOcrPageSelectionWithinDocument} from '@contracts/ocrRequestValidat
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {resolveOcrExtractionDpi} from '@ocr-core/ocrRenderDpi';
+import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
+import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import {
     buildOcrTextLayerInstructions,
     OcrFatalJobError,
@@ -265,11 +266,41 @@ async function readVisibility(source: Blob, pageNumbers: number[], signal: Abort
 }
 
 /**
- * One browser OCR job: model download, existing-text selection, then for each
- * page a PDF.js raster read by the WebAssembly Tesseract with the desktop's
- * arguments, and one Rust pass that appends the searchable layer to the
- * document as an incremental revision. The document is read once; the result
- * is rejected if the document changes meanwhile.
+ * A copy of a page raster for one engine request, which takes what it is
+ * sent: the page keeps its own raster for its next pass. A copy that fails
+ * closes every tile it already copied.
+ */
+async function copyBrowserOcrImage(image: TBrowserOcrImage): Promise<TBrowserOcrImage> {
+    if (image instanceof Uint8Array) {
+        return image.slice();
+    }
+    const copies = await Promise.allSettled(image.tiles.map((tile) => createImageBitmap(tile)));
+    const tiles = copies.flatMap((copy) => (copy.status === 'fulfilled' ? [copy.value] : []));
+    const failure = copies.find((copy) => copy.status === 'rejected');
+    if (failure) {
+        for (const tile of tiles) {
+            tile.close();
+        }
+        throw failure.reason;
+    }
+    return {...image, tiles};
+}
+
+function releaseBrowserOcrImage(image: TBrowserOcrImage) {
+    if (!(image instanceof Uint8Array)) {
+        for (const tile of image.tiles) {
+            tile.close();
+        }
+    }
+}
+
+/**
+ * One browser OCR job: existing-text selection, then the models of the pages
+ * that need recognition, then for each page a PDF.js raster read by the
+ * WebAssembly Tesseract with the desktop's arguments, and one Rust pass that
+ * appends the searchable layer to the document as an incremental revision. A
+ * job whose pages all keep their text downloads no model. The document is
+ * read once; the result is rejected if the document changes meanwhile.
  */
 export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBrowserOcrJobOutcome> {
     const {signal, emit} = input;
@@ -359,16 +390,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         // or any model downloads for it.
         assertOcrPageSelectionWithinDocument(input.selection, pdf.numPages);
         const pages = [...iterateOcrPageRequestBatches(input.selection)].flat();
-        const modelCodes = withOcrModelSublanguages(pages.flatMap((page) => page.languages) as TOcrModelCode[]);
-        try {
-            await ensureModelsBounded(modelCodes, signal);
-        } catch (error) {
-            throwIfAborted(signal);
-            throw new BrowserOcrJobError(
-                isBrowserOcrStorageFullError(error) ? 'OCR_STORAGE_QUOTA_EXCEEDED' : 'OCR_MODEL_DOWNLOAD_FAILED',
-                getErrorMessage(error),
-            );
-        }
 
         stage('pdf-prep');
         const visibility = await readVisibility(
@@ -384,7 +405,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         const sourceDpiByPage = new Map<number, number>();
         const queue: IOcrSearchablePdfPage[] = [];
         let finestSourceDpi: number | null = null;
-        let maxPageArea = 0;
+        const pageAreas = new Map<number, number>();
         if (renderDpi === undefined) {
             stage('dpi-inspection');
         }
@@ -434,7 +455,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             if (probed.selection.pages.length === 0) {
                 continue;
             }
-            maxPageArea = Math.max(maxPageArea, probed.pageArea);
+            pageAreas.set(probed.pageNumber, probed.pageArea);
             if (probed.sourceDpi !== undefined) {
                 sourceDpiByPage.set(probed.pageNumber, probed.sourceDpi);
                 finestSourceDpi = Math.max(finestSourceDpi ?? 0, probed.sourceDpi);
@@ -445,12 +466,35 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             totalPages = queue.length;
             stage(lastPhase);
         }
+        // Only the pages left to recognize need models; none, and nothing downloads.
+        const modelCodes = withOcrModelSublanguages(queue.flatMap((page) => page.languages) as TOcrModelCode[]);
+        try {
+            await ensureModelsBounded(modelCodes, signal);
+        } catch (error) {
+            throwIfAborted(signal);
+            throw new BrowserOcrJobError(
+                isBrowserOcrStorageFullError(error) ? 'OCR_STORAGE_QUOTA_EXCEEDED' : 'OCR_MODEL_DOWNLOAD_FAILED',
+                getErrorMessage(error),
+            );
+        }
         const extractionDpi = resolveOcrExtractionDpi(renderDpi ?? finestSourceDpi);
         const cleanupMode =
             input.options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(input.options.preprocessingMode);
+        // Each page renders at its own resolution, so the largest raster is the
+        // largest area times its own DPI squared, not the job's.
+        let maxPagePixels = 0;
+        for (const [pageNumber, area] of pageAreas) {
+            const pageDpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(pageNumber));
+            maxPagePixels = Math.max(maxPagePixels, area * (pageDpi / 72) ** 2);
+        }
+        // A lane may read an early-print page again with its rereading models,
+        // so they are booked before any page is admitted.
+        const laneModelCodes = queue.some((page) => canReadEarlyPrint(page.languages))
+            ? withOcrModelSublanguages([...modelCodes, ...EARLY_PRINT_MODEL_CODES])
+            : modelCodes;
         const {lanes, preprocessLanes} = resolveBrowserOcrLanes(
-            maxPageArea * (extractionDpi / 72) ** 2,
-            modelCodes.reduce((bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code], 0),
+            maxPagePixels,
+            laneModelCodes.reduce((bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code], 0),
             cleanupMode,
         );
         // Lanes share the preprocessing workers this job's memory affords. A
@@ -571,7 +615,11 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 lanes,
                 signal,
                 renderPage,
-                runEngine: endJobWhenStorageFull(runBrowserOcrEngine),
+                // The page owns its raster until it settles; each engine request takes a copy.
+                runEngine: endJobWhenStorageFull(async (request: TBrowserOcrRecognizeRequest['payload'], engineSignal: AbortSignal) =>
+                    runBrowserOcrEngine({...request, image: await copyBrowserOcrImage(request.image)}, engineSignal),
+                ),
+                releaseRaster: (_pageNumber, raster) => releaseBrowserOcrImage(raster.image),
                 prepareEarlyPrintModels: endJobWhenStorageFull(async (earlyPrintSignal: AbortSignal = signal) => {
                     // Only switch to `model-prep` if a model actually downloads; restore
                     // `processing` immediately once downloads settle (success or fallback)

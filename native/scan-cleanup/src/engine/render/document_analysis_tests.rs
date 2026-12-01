@@ -104,7 +104,7 @@ fn identical_analysis_planes_share_one_allocation() {
     .expect("synthetic raster dimensions must be valid");
     let analyze = |source: &GrayImage, dpi: f64, normalize_illumination: bool| {
         build_analysis_artifact(ArtifactInput {
-            analysis_key: None,
+            cache_key: None,
             source,
             color_source: None,
             options: &CleanupOptions {
@@ -114,6 +114,7 @@ fn identical_analysis_planes_share_one_allocation() {
             },
             prepare_quality_raster: true,
             render_policy: PageRenderPolicy::COMPLETE,
+            document_prior: None,
             calibration_config: CalibrationConfig::default(),
             cache: None,
             trusted_mrc_background: None,
@@ -153,4 +154,433 @@ fn identical_analysis_planes_share_one_allocation() {
     );
     assert_eq!(downscaled.canonical_routing_source.data(), page.data());
     assert!(downscaled.normalized.width() < 40);
+}
+
+fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn gray_digest(plane: Option<&GrayImage>) -> Option<u64> {
+    plane.map(|plane| fnv(plane.data().iter().copied()))
+}
+
+fn mask_digest(mask: Option<&BinaryImage>) -> Option<u64> {
+    mask.map(|mask| fnv(mask.words().iter().flat_map(|word| word.to_le_bytes())))
+}
+
+/// A textured single page: noisy tinted paper, twenty rows of word blocks and
+/// a tinted halftone photograph, so every evidence plane carries pixels.
+fn textured_single_page(photo: bool) -> (GrayImage, RgbImage) {
+    let (width, height) = (900usize, 1200usize);
+    let mut rgb = RgbImage::new(width, height, [240, 236, 226]);
+    for y in 0..height {
+        for x in 0..width {
+            let noise = ((x * 7919 + y * 104_729) % 13) as u8;
+            let mut pixel = [234 + noise / 2, 230 + noise / 2, 220 + noise / 2];
+            let photo = photo && (450..800).contains(&x) && (500..800).contains(&y);
+            if photo {
+                let level = 40 + ((x - 450) * 160 / 350) as u8;
+                let dot = ((x / 4 + y / 4) % 2 == 0) as u8;
+                pixel = [level + 30 * dot, level, level.saturating_sub(20)];
+            } else if (80..820).contains(&x) && (100..900).contains(&y) {
+                let row = (y - 100) % 40 < 14;
+                let word = ((x - 80) / 9 + (y - 100) / 40) % 11 < 8 && (x - 80) % 9 < 6;
+                if row && word {
+                    pixel = [28, 28, 30];
+                }
+            }
+            rgb.set(x, y, pixel);
+        }
+    }
+    let gray = GrayImage::from_vec(
+        width,
+        height,
+        width,
+        (0..height)
+            .flat_map(|y| {
+                let rgb = &rgb;
+                (0..width).map(move |x| {
+                    let [r, g, b] = rgb.get(x, y);
+                    ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8
+                })
+            })
+            .collect(),
+    )
+    .expect("synthetic raster dimensions must be valid");
+    (gray, rgb)
+}
+
+fn artifact_digest(artifact: &AnalysisArtifact) -> Vec<(&'static str, Option<u64>)> {
+    vec![
+        ("normalized", gray_digest(Some(&artifact.normalized))),
+        ("layout", gray_digest(Some(&artifact.layout_normalized))),
+        (
+            "routing",
+            gray_digest(Some(&artifact.canonical_routing_source)),
+        ),
+        ("picture", mask_digest(artifact.picture_mask.as_deref())),
+        (
+            "halftone",
+            mask_digest(artifact.halftone_zone_mask.as_deref()),
+        ),
+        (
+            "spatial",
+            mask_digest(artifact.spatial_tone_mask.as_deref()),
+        ),
+        (
+            "chroma",
+            mask_digest(artifact.chroma_picture_mask.as_deref()),
+        ),
+        (
+            "tonal",
+            mask_digest(artifact.tonal_protection_mask.as_deref()),
+        ),
+        (
+            "semantic",
+            gray_digest(artifact.semantic_preservation_alpha.as_deref()),
+        ),
+        (
+            "photo",
+            gray_digest(artifact.photo_preservation_alpha.as_deref()),
+        ),
+        (
+            "tone",
+            gray_digest(artifact.tone_preservation_alpha.as_deref()),
+        ),
+        ("text", mask_digest(artifact.text_mask.as_deref())),
+        (
+            "vicinity",
+            mask_digest(artifact.text_vicinity_mask.as_deref()),
+        ),
+        (
+            "content",
+            mask_digest(artifact.content_picture_mask.as_deref()),
+        ),
+        (
+            "faint0",
+            mask_digest(artifact.faint_stroke_masks[0].as_deref()),
+        ),
+        (
+            "faint1",
+            mask_digest(artifact.faint_stroke_masks[1].as_deref()),
+        ),
+        ("core", mask_digest(artifact.faint_core.as_deref())),
+        (
+            "recommendation",
+            Some(fnv(format!(
+                "{:?} {:?} {} {} {}",
+                artifact.output_mode_recommendation,
+                artifact.resolved_output_mode,
+                artifact.source_effectively_blank,
+                artifact.preserve_confirmed_photo_tones,
+                artifact.use_soft_alpha_foreground,
+            )
+            .into_bytes())),
+        ),
+    ]
+}
+
+/// Pinned from the analysis before evidence was read per output leaf: a
+/// single page is one domain that borrows the page planes, so every plane and
+/// the recommendation must stay bit-identical.
+#[test]
+fn a_single_page_artifact_is_unchanged() {
+    let expected: [Vec<(&str, Option<u64>)>; 3] = [
+        vec![
+            ("normalized", Some(0x33465466b376721e)),
+            ("layout", Some(0x466d3dc983370c7b)),
+            ("routing", Some(0xefdd14c9d7af7e68)),
+            ("picture", Some(0x3a5749eade93c249)),
+            ("halftone", Some(0x1bc8f5d86dd958b0)),
+            ("spatial", Some(0x12d19be4ceb2ff38)),
+            ("chroma", Some(0x7ccb499e6a8f3c25)),
+            ("tonal", Some(0xb4b3f003a9b06129)),
+            ("semantic", Some(0x7d2edb5ecce6d1e6)),
+            ("photo", Some(0x73453235aaa138c3)),
+            ("tone", Some(0x73453235aaa138c3)),
+            ("text", Some(0x80444e8b252dfc2b)),
+            ("vicinity", Some(0xfbc5dfb774910321)),
+            ("content", Some(0xe22babd628e9d7b9)),
+            ("faint0", None),
+            ("faint1", None),
+            ("core", None),
+            ("recommendation", Some(0xbc4a3f8dafaf51b7)),
+        ],
+        vec![
+            ("normalized", Some(0xefdd14c9d7af7e68)),
+            ("layout", Some(0xefdd14c9d7af7e68)),
+            ("routing", Some(0xefdd14c9d7af7e68)),
+            ("picture", Some(0x3a5749eade93c249)),
+            ("halftone", Some(0x1bc8f5d86dd958b0)),
+            ("spatial", Some(0x1676f33034557619)),
+            ("chroma", None),
+            ("tonal", Some(0x3a5749eade93c249)),
+            ("semantic", Some(0x5957779c2266217c)),
+            ("photo", Some(0x73453235aaa138c3)),
+            ("tone", Some(0x73453235aaa138c3)),
+            ("text", Some(0x4b318bce58c65d7d)),
+            ("vicinity", Some(0x79396f061430a921)),
+            ("content", Some(0xe22babd628e9d7b9)),
+            ("faint0", None),
+            ("faint1", None),
+            ("core", None),
+            ("recommendation", Some(0x9e71273a55f0c980)),
+        ],
+        vec![
+            ("normalized", Some(0x55aa80d08f2d83a6)),
+            ("layout", Some(0x162eb263e9b94964)),
+            ("routing", Some(0x8c65921150fe804e)),
+            ("picture", Some(0x8ec9b86e2bc6be25)),
+            ("halftone", None),
+            ("spatial", None),
+            ("chroma", None),
+            ("tonal", Some(0x8ec9b86e2bc6be25)),
+            ("semantic", None),
+            ("photo", None),
+            ("tone", None),
+            ("text", Some(0xca1057a25c3695f9)),
+            ("vicinity", Some(0x72e3315218b77c61)),
+            ("content", Some(0x8ec9b86e2bc6be25)),
+            ("faint0", None),
+            ("faint1", None),
+            ("core", None),
+            ("recommendation", Some(0x8e38b15af9ed8699)),
+        ],
+    ];
+    let cases = [
+        (true, OutputMode::Auto, true),
+        (true, OutputMode::Bw, false),
+        (false, OutputMode::Auto, true),
+    ];
+    for ((photo, output_mode, normalize_illumination), expected) in cases.into_iter().zip(expected)
+    {
+        let (gray, rgb) = textured_single_page(photo);
+        let options = CleanupOptions {
+            dpi: 150.0,
+            output_mode,
+            normalize_illumination,
+            crop_content: true,
+            ..CleanupOptions::default()
+        };
+        let artifact = build_analysis_artifact(ArtifactInput {
+            cache_key: None,
+            source: &gray,
+            color_source: Some(&rgb),
+            options: &options,
+            prepare_quality_raster: true,
+            render_policy: PageRenderPolicy::COMPLETE,
+            document_prior: None,
+            calibration_config: CalibrationConfig::default(),
+            cache: None,
+            trusted_mrc_background: None,
+            timings: &mut PageStageTimings::default(),
+        });
+        assert_eq!(
+            artifact_digest(&artifact),
+            expected,
+            "{output_mode:?} photo={photo}"
+        );
+    }
+}
+
+/// A 1600×1100 sheet at 150 DPI: neutral word rows on both leaves and a 40 px
+/// fold at x 780..820 whose pixels `fold` paints. `extra` paints last.
+fn text_spread(
+    fold: impl Fn(usize, usize) -> [u8; 3],
+    extra: impl Fn(usize, usize, [u8; 3]) -> [u8; 3],
+) -> (GrayImage, RgbImage) {
+    let (width, height) = (1600usize, 1100usize);
+    let mut rgb = RgbImage::new(width, height, [228; 3]);
+    for y in 0..height {
+        for x in 0..width {
+            let paper = 226 + ((x * 7919 + y * 104_729) % 5) as u8;
+            let mut pixel = [paper; 3];
+            let in_leaf = (90..720).contains(&x) || (880..1510).contains(&x);
+            if (780..820).contains(&x) {
+                pixel = fold(x, y);
+            } else if in_leaf && (120..980).contains(&y) {
+                let column = if x < 800 { x - 90 } else { x - 880 };
+                let row = (y - 120) % 36 < 12;
+                let word = (column / 9 + (y - 120) / 36) % 11 < 8 && column % 9 < 6;
+                if row && word {
+                    pixel = [26; 3];
+                }
+            }
+            rgb.set(x, y, extra(x, y, pixel));
+        }
+    }
+    let gray = GrayImage::from_vec(
+        width,
+        height,
+        width,
+        (0..height)
+            .flat_map(|y| {
+                let rgb = &rgb;
+                (0..width).map(move |x| {
+                    let [r, g, b] = rgb.get(x, y);
+                    ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8
+                })
+            })
+            .collect(),
+    )
+    .expect("synthetic raster dimensions must be valid");
+    (gray, rgb)
+}
+
+fn darker_fold(x: usize) -> u8 {
+    let distance = (x as f64 + 0.5 - 800.0).abs() / 20.0;
+    (226.0 - 130.0 * (1.0 - distance).max(0.0)) as u8
+}
+
+fn analyze_auto_spread(gray: &GrayImage, rgb: Option<&RgbImage>) -> PreparedAnalysis {
+    let options = CleanupOptions {
+        dpi: 150.0,
+        output_mode: OutputMode::Auto,
+        crop_content: true,
+        ..CleanupOptions::default()
+    };
+    let prepared = run(Input {
+        source: gray,
+        color_source: rgb,
+        options: &options,
+        prepare_quality_raster: true,
+        render_policy: PageRenderPolicy::COMPLETE,
+        document_prior: None,
+        calibration_config: CalibrationConfig::default(),
+        cache: None,
+        trusted_mrc_background: None,
+        timings: &mut PageStageTimings::default(),
+    })
+    .expect("synthetic spread analysis should succeed");
+    assert_eq!(
+        prepared.split.classification,
+        LayoutClassification::TwoPageSpread
+    );
+    prepared
+}
+
+#[test]
+fn a_gutter_strip_does_not_color_two_clean_text_leaves() {
+    let (gray, rgb) = text_spread(
+        |x, _| {
+            let base = darker_fold(x);
+            [base.saturating_add(40), base, base]
+        },
+        |_, _, pixel| pixel,
+    );
+    let prepared = analyze_auto_spread(&gray, Some(&rgb));
+    let recommendation = prepared
+        .output_mode_recommendation
+        .expect("Auto analysis recommends a mode");
+    assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+}
+
+#[test]
+fn a_smear_across_the_fold_does_not_make_both_leaves_tonal() {
+    let (gray, _) = text_spread(
+        |x, _| [darker_fold(x); 3],
+        |x, y, pixel| {
+            if (500..750).contains(&y) && (200..1400).contains(&x) {
+                let level = 160.0 + 20.0 * ((x as f64 / 180.0).sin() + (y as f64 / 70.0).cos());
+                [pixel[0].min(level as u8); 3]
+            } else {
+                pixel
+            }
+        },
+    );
+    let prepared = analyze_auto_spread(&gray, None);
+    let recommendation = prepared
+        .output_mode_recommendation
+        .expect("Auto analysis recommends a mode");
+    assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+    assert!(prepared
+        .picture_mask
+        .as_deref()
+        .is_none_or(|mask| mask.count_black() == 0));
+}
+
+#[test]
+fn a_photo_leaf_keeps_the_page_tonal() {
+    // A text leaf and a leaf carrying a halftone photograph, with a fold.
+    let (left, _) = textured_single_page(false);
+    let (right, _) = textured_single_page(true);
+    let gray = GrayImage::from_vec(
+        1840,
+        1200,
+        1840,
+        (0..1200)
+            .flat_map(|y| {
+                let (left, right) = (&left, &right);
+                (0..1840).map(move |x| match x {
+                    0..900 => left.get(x, y),
+                    900..940 => darker_fold(x - 120),
+                    _ => right.get(x - 940, y),
+                })
+            })
+            .collect(),
+    )
+    .expect("synthetic raster dimensions must be valid");
+    let prepared = analyze_auto_spread(&gray, None);
+    let recommendation = prepared
+        .output_mode_recommendation
+        .expect("Auto analysis recommends a mode");
+    assert_ne!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+    let picture = prepared
+        .picture_mask
+        .as_deref()
+        .expect("a photo leaf has a picture owner");
+    assert!(picture.count_black() > 0);
+    let right_leaf = output_regions(
+        prepared.full_width,
+        prepared.full_height,
+        &prepared.split,
+        crate::LayoutMode::Auto,
+    )[1]
+    .0;
+    let right_left = (right_leaf.x * prepared.scale_x).floor() as usize;
+    for y in 0..picture.height() {
+        for x in 0..right_left.min(picture.width()) {
+            assert!(
+                !picture.get(x, y),
+                "picture pixel outside the right leaf at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scale_analysis_region_matches_rounded_endpoints_without_overhang() {
+    let source_right = Rect::new(1001.0, 0.0, 999.0, 1200.0);
+    let scaled = super::scale_analysis_region(source_right, 0.5, 0.5, 1000, 600);
+    assert_eq!(scaled, Rect::new(501.0, 0.0, 499.0, 600.0));
+    let plane = GrayImage::new(1000, 600, 120);
+    let cropped = super::crop_gray(&plane, scaled);
+    assert_eq!((cropped.width(), cropped.height()), (499, 600));
+    assert_eq!(cropped.get(498, 300), 120);
+
+    let prepared = super::region_preparation::prepare(super::region_preparation::Input {
+        analysis_normalized: &plane,
+        analysis_scale_x: 0.5,
+        analysis_scale_y: 0.5,
+        analysis_picture_mask: None,
+        faint_stroke_masks: [None, None],
+        tone_picture_mask: None,
+        text_mask: None,
+        text_vicinity_mask: None,
+        options: &CleanupOptions::default(),
+        half: PageHalf::Right,
+        region: source_right,
+        working_width: 999,
+        working_height: 1200,
+    });
+    assert_eq!(
+        (
+            prepared.analysis_working.width(),
+            prepared.analysis_working.height()
+        ),
+        (499, 600)
+    );
+    assert_eq!(prepared.analysis_working.get(498, 300), 120);
 }

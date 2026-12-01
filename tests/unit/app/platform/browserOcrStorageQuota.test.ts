@@ -6,6 +6,7 @@ import {EARLY_PRINT_MODEL_CODES, getOcrModelDownloadUrl, type TOcrModelCode} fro
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import type {IStorePort} from '@document-store/storePort';
+import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 
 // Stand-ins for the models a job reads, so a test download is a few bytes.
 const TEST_MODEL_CODES = ['eng', ...EARLY_PRINT_MODEL_CODES] as const satisfies readonly TOcrModelCode[];
@@ -306,8 +307,8 @@ describe('browser OCR with full site storage', () => {
         vi.doMock('@ocr-core/tesseractEngine', () => ({
             createTesseractEngine: (source: {loadModel: (code: TOcrModelCode) => Promise<Uint8Array>}) =>
                 Object.assign(
-                    async (request: {models: TOcrModelCode[]}) => {
-                        await Promise.all(request.models.map((code) => source.loadModel(code)));
+                    async (request: {passes: Array<{models: TOcrModelCode[]}>}) => {
+                        await Promise.all(request.passes.flatMap((pass) => pass.models).map((code) => source.loadModel(code)));
                         throw new Error('The engine ran without its model');
                     },
                     {getWasmMemoryBytes: () => 0},
@@ -323,8 +324,7 @@ describe('browser OCR with full site storage', () => {
                     type: 'recognize',
                     payload: {
                         image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]),
-                        models: ['eng'],
-                        passes: [{args: ['/work/page.ppm', '/work/out'], outputs: ['/work/out.pdf']}],
+                        passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {pdf: true}})],
                     },
                 },
             }),

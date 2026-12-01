@@ -27,6 +27,28 @@ function validateRenderLimits(limits: IScanCleanupRasterRenderLimits | undefined
     }
 }
 
+/** What decides a page's pixels in a `pdftoppm` run, apart from the page itself. */
+export interface IPdftoppmRenderOptions {
+    dpi: number;
+    renderBox?: 'auto' | 'cropbox' | 'mediabox' | undefined;
+    annotations?: 'include' | 'exclude' | undefined;
+    limits?: Pick<IScanCleanupRasterRenderLimits, 'scaleToFitPx'> | undefined;
+}
+
+/**
+ * The `pdftoppm` switches for one render, single page or batch. Pages whose
+ * switches are equal render the same way alone or in one multi-page run.
+ */
+export function buildPdftoppmRenderArgs({dpi, renderBox, annotations, limits}: IPdftoppmRenderOptions) {
+    return [
+        ...(renderBox === 'mediabox' ? [] : ['-cropbox']),
+        ...(annotations === 'exclude' ? ['-hide-annotations'] : []),
+        ...(limits?.scaleToFitPx === undefined ? [] : ['-scale-to', String(limits.scaleToFitPx)]),
+        '-r',
+        String(dpi),
+    ];
+}
+
 /** Where Poppler writes the PPM a PNG render is encoded from. */
 function popplerPpmPath(pngPath: string) {
     return `${pngPath.replace(/\.png$/u, '')}.ppm`;
@@ -70,11 +92,7 @@ async function renderPage(
     // compression, which turns a smooth scanned page into tens of seconds of
     // deflate; a PNG caller gets the same pixels encoded at the fastest level.
     const commandArgs = [
-        ...(annotations === 'exclude' ? ['-hide-annotations'] : []),
-        ...(renderBox === 'mediabox' ? [] : ['-cropbox']),
-        ...(limits?.scaleToFitPx === undefined ? [] : ['-scale-to', String(limits.scaleToFitPx)]),
-        '-r',
-        String(dpi),
+        ...buildPdftoppmRenderArgs({dpi, renderBox, annotations, limits}),
         '-f',
         String(pageNumber),
         '-l',

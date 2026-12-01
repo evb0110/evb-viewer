@@ -1,4 +1,4 @@
-import {stat} from 'node:fs/promises';
+import {mkdtemp, open, readdir, rename, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {IOcrPageSizeInches} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
 import type {IOcrPipelinePaths, TWorkerLog} from '@electron/features/ocr/pipeline/types';
@@ -7,14 +7,24 @@ import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand'
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {chainJobBrokerRunContext, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
+import {chainJobBrokerRunContext, mainJobBroker, type IJobBrokerRunContext, type JobBroker} from '@electron/resources/jobBroker';
+import {
+    createScanCleanupRasterBatchRenderer,
+    type IScanCleanupRasterBatchTarget,
+} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import {buildPdftoppmRenderArgs, createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import type {IScanCleanupRasterRenderLimits, TScanCleanupRenderPage} from '@evb/scan-cleanup/core/types';
 export {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 
 const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
 const OCR_MAX_RASTER_PIXELS = 45_000_000;
 const OCR_MAX_RASTER_DIMENSION_PX = 40_000;
+const MIB = 1024 * 1024;
+/** Poppler's own working memory beside the page it is rasterizing. */
+const PDFTOPPM_BASE_RESIDENT_BYTES = 64 * MIB;
+const PPM_RGB_CHANNELS = 3;
+/** OCR reads every annotation's appearance, as the browser's PDF.js render does; Scan Cleanup does not. */
+const OCR_RASTER_ANNOTATIONS = 'include';
 
 export interface IPreparedPopplerPdf {
     pdfPath: string;
@@ -93,6 +103,91 @@ export function createOcrRasterRenderLimits(pageSize: IOcrPageSizeInches, dpi: n
         maxPixels: OCR_MAX_RASTER_PIXELS,
         maxDimensionPx: OCR_MAX_RASTER_DIMENSION_PX,
     };
+}
+
+/**
+ * How an OCR page renders, as `pdftoppm` switches; null when the page cannot
+ * share a batch (unknown or oversized geometry renders and fails alone).
+ * Pages with one key render the same pixels alone or in one batch.
+ */
+export function resolveOcrRasterRenderKey(limits: IScanCleanupRasterRenderLimits | undefined, dpi: number) {
+    if (
+        limits === undefined ||
+        limits.scaleToFitPx !== undefined ||
+        limits.expectedWidthPx > limits.maxDimensionPx ||
+        limits.expectedHeightPx > limits.maxDimensionPx ||
+        limits.expectedWidthPx * limits.expectedHeightPx > limits.maxPixels
+    ) {
+        return null;
+    }
+    return buildPdftoppmRenderArgs({dpi, annotations: OCR_RASTER_ANNOTATIONS}).join(' ');
+}
+
+/** The bytes of a page's Poppler PPM, for scratch and memory admission. */
+export function estimateOcrRasterBytes(limits: Pick<IScanCleanupRasterRenderLimits, 'expectedWidthPx' | 'expectedHeightPx'>) {
+    return limits.expectedWidthPx * limits.expectedHeightPx * PPM_RGB_CHANNELS + 64;
+}
+
+/**
+ * The scratch a page of unknown size may take: the renderer refuses any
+ * raster past `OCR_MAX_RASTER_PIXELS`, so no page's PPM is larger.
+ */
+export const OCR_UNMEASURED_RASTER_BYTES = estimateOcrRasterBytes({expectedWidthPx: OCR_MAX_RASTER_PIXELS, expectedHeightPx: 1});
+
+const renderRasterBatch = createScanCleanupRasterBatchRenderer(runNativeToolCommand, {
+    mkdtemp: (prefix) => mkdtemp(prefix),
+    open: (path, flags) => open(path, flags),
+    readdir: (path, options) => readdir(path, options),
+    rename: (oldPath, newPath) => rename(oldPath, newPath),
+    rm: (path, options) => rm(path, options),
+});
+
+/**
+ * Renders consecutive OCR pages in one `pdftoppm` run, with the switches a
+ * single-page OCR render uses (annotations included, crop box, no scaling),
+ * and checks each page against its own limits. The run holds one broker
+ * lease: memory for its largest page, since Poppler rasterizes one page at a
+ * time; the caller admits the batch's summed rasters against free scratch.
+ */
+export async function renderOcrPageBatchToPpm(input: {
+    paths: Pick<IOcrPipelinePaths, 'pdftoppmBinary'>;
+    log: TWorkerLog;
+    sourcePdfPath: string;
+    dpi: number;
+    popplerEnv: NodeJS.ProcessEnv | undefined;
+    targets: readonly IScanCleanupRasterBatchTarget[];
+    brokerOwnerId: string;
+    signal: AbortSignal;
+    broker?: JobBroker;
+}) {
+    const broker = input.broker ?? mainJobBroker;
+    const largestPageBytes = Math.max(...input.targets.map((target) => estimateOcrRasterBytes(target.limits)));
+    return broker.run(
+        {
+            ownerId: input.brokerOwnerId,
+            kind: 'ocr-raster-batch',
+            priority: 'user',
+            resources: {
+                cpuTokens: Math.min(1, broker.getSnapshot().capacity.cpuTokens),
+                estimatedResidentBytes: largestPageBytes + PDFTOPPM_BASE_RESIDENT_BYTES,
+                nativeProcesses: 1,
+                ioWeight: 1,
+            },
+            signal: input.signal,
+        },
+        (brokerRun) =>
+            renderRasterBatch({
+                dpi: input.dpi,
+                log: input.log,
+                pdftoppmBinary: input.paths.pdftoppmBinary,
+                signal: input.signal,
+                sourcePdfPath: input.sourcePdfPath,
+                targets: input.targets,
+                annotations: OCR_RASTER_ANNOTATIONS,
+                ...(input.popplerEnv === undefined ? {} : {popplerEnv: input.popplerEnv}),
+                brokerRun,
+            }),
+    );
 }
 
 export async function preparePdfForPoppler(

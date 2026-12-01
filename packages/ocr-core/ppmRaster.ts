@@ -64,3 +64,28 @@ export function readPnmSize(image: Uint8Array) {
         height: Number(match[2]),
     };
 }
+
+/**
+ * Whether a page raster is already bilevel: a PBM, or a PGM whose every
+ * sample is black or white, as the cleanup engine writes a binarized page.
+ * A color PPM, a gray scan or a raw render is not.
+ */
+export function isBilevelPnm(image: Uint8Array) {
+    const header = /^(P[456])\s+(\d+)\s+(\d+)\s(?:(\d+)\s)?/u.exec(new TextDecoder('latin1').decode(image.subarray(0, 64)));
+    if (!header) {
+        return false;
+    }
+    if (header[1] === 'P4') {
+        return true;
+    }
+    if (header[1] !== 'P5' || header[4] !== '255') {
+        return false;
+    }
+    for (let index = header[0].length; index < image.byteLength; index += 1) {
+        const sample = image[index]!;
+        if (sample !== 0 && sample !== 255) {
+            return false;
+        }
+    }
+    return true;
+}

@@ -1864,6 +1864,8 @@ fn threshold_with_mode(
                 .flatten();
             threshold_local_midpoint(
                 source,
+                (options.normalize_illumination && global_threshold_source.is_some())
+                    .then_some(normalized),
                 precomputed_smoothed,
                 None,
                 options.dpi,
@@ -1946,6 +1948,8 @@ fn threshold_with_mode_excluding(
             }
             threshold_local_midpoint(
                 source,
+                (options.normalize_illumination && global_threshold_source.is_some())
+                    .then_some(normalized),
                 None,
                 Some(picture_mask),
                 options.dpi,
@@ -2120,9 +2124,17 @@ fn paper_ink_midpoint_threshold(
 /// of the pixel's own depth where that keeps more. Where the nearby ink is
 /// shallower than `LOCAL_MARK_DEPTH_FRACTION` of the page's ink there is no
 /// stroke to measure, and the page-wide cut applies, as it did before.
+///
+/// When `source` is the raw plane, `illuminated` is the same leaf after
+/// illumination normalization, and a pixel that plane places within that
+/// mark depth of its paper stays paper. On raw paper, grain whose local
+/// extremes differ by more than the mark depth would otherwise pass for a
+/// stroke and put the cut inside the paper, and a gutter shadow wider than
+/// the paper window would fall under the page-wide cut.
 #[allow(clippy::too_many_arguments)]
 fn threshold_local_midpoint(
     source: &GrayImage,
+    illuminated: Option<&GrayImage>,
     precomputed_smoothed: Option<&GrayImage>,
     exclusion: Option<&BinaryImage>,
     dpi: f64,
@@ -2134,6 +2146,13 @@ fn threshold_local_midpoint(
     let page_depth = i16::from(page.paper) - i16::from(page.ink_core);
     let minimum_depth = ((f32::from(page_depth) * LOCAL_MARK_DEPTH_FRACTION).round() as i16)
         .max(LOCAL_MIDPOINT_MIN_DEPTH);
+    let illuminated_paper = illuminated.map(|plane| {
+        let paper = paper_ink_midpoint_threshold(plane, exclusion).paper;
+        (
+            plane,
+            (i16::from(paper) - minimum_depth + bias).clamp(0, 255),
+        )
+    });
     let smoothed = precomputed_smoothed.map_or_else(
         || Cow::Owned(smooth_for_binarization(source, dpi)),
         Cow::Borrowed,
@@ -2168,6 +2187,9 @@ fn threshold_local_midpoint(
     drop(ink_source);
     drop(smoothed);
     let output = BinaryImage::from_fn_parallel(source.width(), source.height(), |x, y| {
+        if illuminated_paper.is_some_and(|(plane, floor)| i16::from(plane.get(x, y)) >= floor) {
+            return false;
+        }
         let local_paper = i16::from(paper.get(x, y));
         let depth = |core: &GrayImage| f32::from(local_paper - i16::from(core.get(x, y)));
         let local_depth = depth(&ink);
@@ -5312,7 +5334,8 @@ mod tests {
         }
         let page = paper_ink_midpoint_threshold(&image, None);
 
-        let mask = threshold_local_midpoint(&image, None, None, 300.0, 36, page, page.threshold, 0);
+        let mask =
+            threshold_local_midpoint(&image, None, None, None, 300.0, 36, page, page.threshold, 0);
 
         let dash = (140..144)
             .flat_map(|y| (130..150).map(move |x| (x, y)))
@@ -5359,6 +5382,77 @@ mod tests {
         assert!(
             small_anchor < 150,
             "anchor was measured after destructive downscaling"
+        );
+    }
+
+    /// Whish's dictionary spread: blotchy paper grain whose local extremes
+    /// differ by more than the mark depth, and a gutter shadow wider than the
+    /// paper window. The raw-plane cut must keep both white and the print whole.
+    #[test]
+    fn raw_plane_cut_keeps_paper_grain_and_gutter_shade_white() {
+        let (width, height) = (720, 480);
+        let mut raw = GrayImage::new(width, height, 0);
+        let mut state = 0x2545_f491_u32;
+        for cell_y in (0..height).step_by(4) {
+            for cell_x in (0..width).step_by(4) {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let grain = 165 + ((state >> 24) % 48) as u8;
+                for y in cell_y..(cell_y + 4).min(height) {
+                    for x in cell_x..(cell_x + 4).min(width) {
+                        let shade = (80.0 + x as f64 * 0.8).min(255.0) as u8;
+                        raw.set(x, y, grain.min(shade));
+                    }
+                }
+            }
+        }
+        let is_stroke = |x: usize, y: usize| {
+            (200..700).contains(&x) && (40..60).contains(&(y % 60)) && (x % 40) < 30 && (x % 10) < 3
+        };
+        for y in 0..height {
+            for x in 0..width {
+                if is_stroke(x, y) {
+                    raw.set(x, y, 55);
+                }
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 300.0,
+            ..CleanupOptions::default()
+        };
+        let normalized = normalize_illumination(&raw, options.dpi);
+        let calibration =
+            PageCalibration::estimate(&normalized, options.dpi, CalibrationConfig::default());
+        let binary = threshold_with_mode(
+            None,
+            &normalized,
+            Some(&raw),
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            None,
+        );
+
+        let black_fraction = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            let total = xs.len() * ys.len();
+            let black = ys
+                .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                .filter(|&(x, y)| binary.get(x, y))
+                .count();
+            black as f64 / total as f64
+        };
+        let paper = black_fraction(200..700, 4..30);
+        let shade = black_fraction(8..120, 4..470);
+        let strokes = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_stroke(x, y));
+        let (kept, total) = strokes.fold((0usize, 0usize), |(kept, total), (x, y)| {
+            (kept + usize::from(binary.get(x, y)), total + 1)
+        });
+        assert!(paper < 0.005, "grainy paper filled {:.1}%", paper * 100.0);
+        assert!(shade < 0.005, "gutter shade filled {:.1}%", shade * 100.0);
+        assert!(
+            kept * 100 >= total * 98,
+            "print kept {kept} of {total} pixels"
         );
     }
 
@@ -6243,6 +6337,61 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unnormalized_otsu_keeps_faded_stroke_shoulders_in_both_paths() {
+        let (width, height) = (320usize, 240usize);
+        let mut raw = GrayImage::new(width, height, 240);
+        // Dark ink block anchors page_ink_core near 20.
+        for y in 20..50 {
+            for x in 20..120 {
+                raw.set(x, y, 20);
+            }
+        }
+        // Local faded stroke (core 170, shoulders 190) far from the dark block.
+        for y in 150..162 {
+            for x in 80..220 {
+                raw.set(x, y, if (154..158).contains(&y) { 170 } else { 190 });
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 150.0,
+            normalize_illumination: false,
+            ..CleanupOptions::default()
+        };
+        let calibration = PageCalibration::estimate(&raw, 150.0, CalibrationConfig::default());
+        let picture_mask = BinaryImage::new(width, height);
+
+        let regular = threshold_with_mode(
+            None,
+            &raw,
+            Some(&raw),
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            None,
+        );
+        let excluding = threshold_with_mode_excluding(
+            None,
+            &raw,
+            Some(&raw),
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            &picture_mask,
+            None,
+        );
+
+        for (label, mask) in [("regular", &regular), ("excluding", &excluding)] {
+            let shoulder_ink = (100..200)
+                .filter(|&x| mask.get(x, 151) && mask.get(x, 160))
+                .count();
+            assert!(
+                shoulder_ink >= 80,
+                "{label} Otsu with normalize_illumination=false dropped faded stroke shoulders ({shoulder_ink}/100)"
+            );
         }
     }
 }

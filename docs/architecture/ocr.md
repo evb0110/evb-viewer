@@ -7,10 +7,13 @@ models. The desktop app and the browser run the same OCR job code, so the same
 raster and options produce the same words, boxes and text-only PDF.
 
 `packages/ocr-core` holds the job: `recognizeOcrPages` renders each page
-through the host's raster port, sends it to the host's engine pool with the
-command line `tesseractRecipe` builds, rereads early print, and hands each
-recognized page to the host's text-layer writer; `createTesseractEngine` is
-the engine worker body, keeping one warm instance per identical command line.
+once through the host's raster port, sends it to the host's engine pool with
+the typed pass plans (`IOcrPassPlan`, `packages/contracts/browserOcrEngine.ts`)
+that `tesseractRecipe` builds, rereads early print from the same raster, releases
+the raster when the page settles, and hands each recognized page to the host's
+text-layer writer; `createTesseractEngine` is the engine worker body, which
+builds each pass's command line from its plan and keeps one warm instance per
+`initKey` (see [Engine](#engine)).
 It also holds TSV and hOCR parsing, the existing-text classifier, early-print
 reading and the dictionary decoder. A host supplies the ports:
 
@@ -39,12 +42,47 @@ while a pass runs. Its memory stays charged while it waits warm and is
 released once it has exited; work waiting for memory ends idle workers, and
 warm workers that are themselves waiting for more, whose pass then starts
 again on a fresh worker. A lane that does not fit waits for memory other work
-holds.
+holds. A pass goes to an idle worker whose warm instance has its `initKey`
+before any other idle worker, so pages in one recipe skip instantiation and
+model mounting. Workers report the linear memory their instance retains and
+the most any of their instances reached, and the pool charges the larger.
 Canceling, or a pass past three minutes, ends the busy
 worker from the utility process, since a worker inside Tesseract cannot read
 messages; idle workers end after a minute, and the utility process with the
 last of them. Every recognized page is checkpointed with its PDF's
-digest, so an interrupted job resumes after the pages it finished. One
+digest, so an interrupted job resumes after the pages it finished.
+
+Page selection runs before any model is installed: each checkpoint batch first
+classifies its pages and validates the checkpoints of an earlier run, then
+installs only the models of the languages that the pages left to recognize
+require (`prepareLanguageModels`), so a job whose pages all keep their text or restore
+from checkpoints downloads nothing. The renderer learns that the job started
+once those models are ready, or once the job ended without needing any; a job
+that fails or is canceled before then, in its text probe for instance, reports
+that failure and its error code as its start result.
+
+Poppler renders pages in batches. After selection, checkpoint validation and
+page-size probing, the pages left to render are grouped into runs of
+consecutive pages whose resolved `pdftoppm` switches are equal (resolution,
+crop box, annotations included, no crop window or scaling) and that share a
+language set, at most `OCR_RASTER_BATCH_CHUNK_SIZE` pages
+(`packages/ocr-core/ocrRasterBatches.ts`). Lanes take pages grouped by
+language set, so a run's pages are read one after another and none waits on
+disk while another language runs.
+A run renders in one `pdftoppm` process when a lane first needs one of its
+pages, with the switches single-page renders use
+(`buildPdftoppmRenderArgs`, shared with Scan Cleanup; OCR renders annotations,
+Scan Cleanup hides them), so each page's PPM is byte-identical to a single-page render.
+Each output is checked against its own page's limits. The run holds one broker
+lease, with memory for its largest page (`w * h * 3` plus 64 MiB). Its summed
+rasters, with those of every page raster still on disk (batched or rendered
+alone, from the start of its render until its file is deleted), must fit the
+free-scratch budget Scan Cleanup uses; otherwise its pages render one at a
+time. A page with unknown or oversized geometry renders alone; while its
+raster is on disk, an unknown-size page counts as the largest raster the
+renderer accepts (45 megapixels of RGB). A failed
+run removes the pages it already published and renders each of its pages
+alone, with the qpdf repair a single page may use. One
 `pdf-page-ops ocr-text-layer` call writes the searchable layer for the whole
 document. Saved PDFs, search, selection and DOCX export consume the resulting
 logical text.
@@ -70,7 +108,15 @@ stops browser work.
 
 Recognition runs in a pool of engine workers sized from the device's cores and
 memory (`browserOcrEngineClient.ts`); canceling ends a busy worker, since a
-worker inside Tesseract cannot read messages. Models download from the pinned
+worker inside Tesseract cannot read messages. Each lane is sized from the
+largest page the job recognizes at its own resolution (`area * dpi^2` per
+page, not the job's finest resolution over the largest page) and books its
+models, the early-print rereading models when a page may need them, and the
+raster its page keeps across passes. A page owns its raster from render until
+it settles: each engine request takes a copy, and the page's own raster is
+released (its tiles closed) when the page finishes, so an early-print reread
+reads the same pixels without rendering or cleaning the page again. Models
+download, after page selection and only for the pages left to recognize, from the pinned
 tessdata_best revision on GitHub into Cache Storage, are checked against the
 registry digests on arrival and when a worker loads them, and one download
 serves every caller in the tab and across tabs (`browserOcrModels.ts`). The
@@ -86,7 +132,7 @@ still matches; releasing an uncommitted receipt cuts the tail. No whole-PDF
 request budget limits recognition or this append.
 
 Early print reads as on desktop: a page with the long-s signature runs the
-selected models, `ita_old` and `fra` in one engine request on a fresh raster,
+selected models, `ita_old` and `fra` in one engine request on the page's own raster,
 with the same dictionary (`readEarlyPrintDictionary`), and the planned word
 edits travel with the page to the writer.
 
@@ -100,17 +146,22 @@ returns as PGM or PPM, which Leptonica decodes to the same image as desktop's
 of another size or with an unusable inverse transform is recognized from the
 rendered page with an `OCR_PREPROCESSING_FAILED` diagnostic, as is a cleanup
 that stops or exceeds the three-minute pass limit (desktop allows its
-multithreaded engine 30 seconds; this single-threaded one took up to 14
-seconds on a 300 DPI letter page). The inverse transform travels with the
+multithreaded engine 30 seconds). The preprocessing worker
+(`browserOcrEngineClient.ts`) runs the engine `scanCleanupEngineVariant.ts`
+picks: the threaded `evb-scan-cleanup-threads.wasm` on a cross-origin
+isolated page with `SharedArrayBuffer` in a 64-bit browser with at least two
+cores and no low-memory profile, otherwise the single-threaded engine, which took up to 14 seconds on
+a 300 DPI letter page. The inverse transform travels with the
 recognized page into the `ocrTextLayer` instructions as `preprocessInverse`,
-including when early print renders and cleans the page again. Lane admission
+including for an early-print reread of the same cleaned raster. Lane admission
 counts the cleanup engine's memory (16 bytes per pixel for polarity, 40 for
 clean) beside Tesseract's, since WASM memory never shrinks.
 
 ## Language models
 
 Select the languages present in the document. The searchable picker keeps every
-selected language and downloads missing models before recognition. Single-language
+selected language and downloads missing models once page selection has found
+pages that need recognition, only for those pages' languages. Single-language
 and multilingual recognition use the same pipeline and text-layer writer.
 
 English and Russian are bundled for offline use. Other languages in
@@ -254,7 +305,11 @@ and a cell keeps each column's text beside the column it faces in print.
   non-RTL recognition.
 - `accurate`, displayed as "Use dictionaries", preserves Tesseract dictionaries.
   RTL models retain their native dictionary configuration in either profile.
-- `poor-scan` selects clean preprocessing and adaptive thresholding.
+- `poor-scan` selects clean preprocessing and Sauvola adaptive thresholding.
+  The engine applies Sauvola only to a raster that is not already bilevel: a
+  page the cleanup binarized (a PGM of black and white only) is read as it is,
+  while a gray or color page, or a raw render after a cleanup fallback, is
+  thresholded.
 
 Text layout defaults to Tesseract's automatic page layout. The popup also offers
 single-block and sparse-text recognition. The shared agent contract rejects
@@ -273,9 +328,21 @@ The engine is Tesseract 5.5.3 and Leptonica 1.82.0 from checksum-pinned
 source, compiled to WebAssembly with SIMD128 (Tesseract's SSE4.1 path) and
 single-threaded; builds fetch it by digest (`scripts/wasm-artifacts.mjs`). The
 packaged desktop app carries it unpacked beside the application archive, so
-the OCR utility process's worker threads import and compile it by path. When Tesseract rejects a
-parameter it still exits successfully, so the job reports each rejected
-parameter as a per-page warning instead of silently recognizing without it.
+the OCR utility process's worker threads import and compile it by path.
+
+The build (`5.5.3-r3`) patches the command-line program so one instance serves
+many calls: its `TessBaseAPI` stays initialized, and every call sets a closed
+list of per-call parameters (resolution, page segmentation, thresholding, the
+PDF, TSV and hOCR switches) to that call's value or Tesseract's default, then
+clears the page, adaptive classifier and document dictionary. A call that
+cannot set one of them fails. Everything else is read once, by Init, and
+`SetVariable` would not reach a sub-language (`ell` reads `grc` too), so a pass
+plan separates them: `runtime` holds the per-call parameters and the
+languages, mounted models and Init variables (`lstm_choice_mode` for hOCR
+included) make its `initKey`. A worker keeps its instance across passes with
+one key and starts a fresh one for another. Alternating two recipes with one
+key on a warm instance writes byte-identical outputs to fresh instances, on
+English and on Greek with `grc` (`tests/unit/electron/tesseractEngineWasm.test.ts`).
 
 ## Quality evidence
 

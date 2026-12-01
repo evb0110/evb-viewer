@@ -3,7 +3,7 @@ import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {decode} from 'fast-png';
+import {decode, encode} from 'fast-png';
 import {PDFDict, PDFDocument, type PDFFont, PDFName, PDFNumber, type PDFPage, rgb, StandardFonts} from 'pdf-lib';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -123,6 +123,87 @@ async function createRuledSpreadPdf(path: string) {
         });
     }
     writeFileSync(path, await doc.save());
+}
+
+/**
+ * A 150 DPI scanned two-page text spread whose fold carries a warm tint.
+ * Whole-spread color analysis counts that gutter strip as page color; per-leaf
+ * analysis sees two monochrome text leaves.
+ */
+async function createTintedGutterSpreadPdf(path: string) {
+    const width = 1600;
+    const height = 1100;
+    const data = new Uint8Array(width * height * 3);
+    for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+            let r = 238;
+            let g = 238;
+            let b = 238;
+            if (x >= 780 && x < 820) {
+                const distance = Math.abs(x + 0.5 - 800) / 20;
+                const base = Math.floor(226 - 130 * Math.max(0, 1 - distance));
+                r = Math.min(255, base + 40);
+                g = base;
+                b = base;
+            } else if (((x >= 90 && x < 720) || (x >= 880 && x < 1510)) && y >= 120 && y < 980) {
+                const column = x < 800 ? x - 90 : x - 880;
+                const row = (y - 120) % 36 < 12;
+                const word = (Math.floor(column / 9) + Math.floor((y - 120) / 36)) % 11 < 8 && column % 9 < 6;
+                if (row && word) {
+                    r = 26;
+                    g = 26;
+                    b = 26;
+                }
+            }
+            const offset = (y * width + x) * 3;
+            data[offset] = r;
+            data[offset + 1] = g;
+            data[offset + 2] = b;
+        }
+    }
+    const pngBytes = encode({
+        width,
+        height,
+        data,
+        channels: 3,
+        depth: 8,
+    });
+    const doc = await PDFDocument.create();
+    const embedded = await doc.embedPng(pngBytes);
+    const pageWidthPt = (width / 150) * 72;
+    const pageHeightPt = (height / 150) * 72;
+    const page = doc.addPage([pageWidthPt, pageHeightPt]);
+    page.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: pageWidthPt,
+        height: pageHeightPt,
+    });
+    writeFileSync(path, await doc.save());
+}
+
+/** Lists image entries from `pdfimages -list` as `{page, color, bpc}`. */
+function listPdfImages(pdfPath: string) {
+    const {pdfimages} = getPdfNativeToolPaths();
+    if (!pdfimages) {
+        throw new Error('The bundled Poppler tools have no pdfimages.');
+    }
+    const stdout = execFileSync(pdfimages, ['-list', pdfPath], {encoding: 'utf8'});
+    return stdout
+        .split('\n')
+        .slice(2)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+        .map((line) => {
+            const columns = line.split(/\s+/);
+            return {
+                page: Number(columns[0]),
+                type: columns[2] ?? '',
+                color: columns[5] ?? '',
+                bpc: Number(columns[7]),
+            };
+        })
+        .filter((entry) => entry.type === 'image');
 }
 
 /**
@@ -390,5 +471,22 @@ describe('scan cleanup of a born-digital spread export', () => {
             versoShowsRectoRule: 0,
             rectoShowsVersoRule: 0,
         });
+    });
+
+    it('publishes both leaves as 1-bit B&W when only the spread gutter carries a warm tint', async () => {
+        const {session, sourcePath} = await openInScanCleanup(createTintedGutterSpreadPdf);
+        const {page} = session;
+        await clickAsUser(page, '[data-settings-tab="document"]');
+        await chooseOption(session, '[aria-label="Page layout"]', 'Detect automatically');
+        await chooseOption(session, '[data-document-output]', 'Auto — recommended per page');
+        await waitForFunctionInPage(page, scanCleanupIsReady, {timeout: 60_000});
+        const outputPath = await saveCleanedPdf(session, sourcePath);
+        const images = listPdfImages(outputPath);
+        expect(images.length).toBeGreaterThanOrEqual(2);
+        expect(images.map((entry) => entry.page)).toEqual([1, 2]);
+        expect(
+            images.every((entry) => entry.bpc === 1 && entry.color === 'gray'),
+            JSON.stringify(images),
+        ).toBe(true);
     });
 });

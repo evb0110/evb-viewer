@@ -437,7 +437,11 @@ fn analysis_publishes_progress_for_each_page() {
                         event["progress"]["classification"]
                     );
                     assert!(plan["outputs"].is_array());
-                    fs::write(&second_input, &encoded).unwrap();
+                    // A producer publishes a staged input by atomic rename; the
+                    // engine reads the page as soon as the path exists.
+                    let pending = scratch.path("analysis-gated-input-2.png.pending");
+                    fs::write(&pending, &encoded).unwrap();
+                    fs::rename(&pending, &second_input).unwrap();
                 }
                 events.push(event);
             }

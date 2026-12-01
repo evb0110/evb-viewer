@@ -9,6 +9,8 @@ import {parseDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import {OCR_COMPLETE_EVENT_CHANNEL, OCR_COMPLETE_RESULT_SCHEMA} from '@contracts/electronApiOcr';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
+import {buildOcrErrorEnvelope} from '@electron/features/ocr/contracts';
+import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import type * as ModelPreparation from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
 import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
 
@@ -23,6 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({BrowserWindow: {getAllWindows: () => [{webContents: {id: 7}}]}}));
 vi.mock('@electron/utils/sendPlatformEvent', () => ({sendPlatformEvent: mocks.sendPlatformEvent}));
+// The pipeline is a stand-in here; `ocrRunJob.test.ts` covers which pages its
+// selection keeps and which models it then installs.
 vi.mock('@electron/features/ocr/pipeline/runOcrJob', () => ({runOcrJob: mocks.runOcrJob}));
 vi.mock('@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep', () => ({
     prepareLanguageModelsForJob: mocks.prepareLanguageModelsForJob,
@@ -68,6 +72,20 @@ async function waitForCompletion(count = 1) {
     return completionEvents().at(-1)!;
 }
 
+/** The languages of the one page every job here asks to recognize. */
+const REQUESTED_LANGUAGES = ['eng'];
+
+/**
+ * A pipeline whose selection kept the requested page for recognition: as
+ * `runOcrJob` does, it installs that page's models before it reads it.
+ */
+function recognizeAfterModels(recognize: (job: IOcrJob) => Promise<TOcrJobResult> = () => new Promise<never>(() => undefined)) {
+    return async (job: IOcrJob) => {
+        await job.prepareLanguageModels(REQUESTED_LANGUAGES, job.signal);
+        return recognize(job);
+    };
+}
+
 function startJob(requestId: string) {
     return jobManager.handleOcrCreateSearchablePdfAsync(
         createContext() as never,
@@ -75,7 +93,7 @@ function startJob(requestId: string) {
         [
             {
                 pageNumber: requirePageNumber(1),
-                languages: ['eng'],
+                languages: REQUESTED_LANGUAGES,
             },
         ],
         requireRequestId(requestId),
@@ -95,7 +113,7 @@ async function stageResult(name: string): Promise<TOcrJobResult> {
     };
 }
 
-describe('OCR job manager on the main job registry', () => {
+describe('OCR job manager on the main job registry, over a stand-in pipeline', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         root = await mkdtemp(join(tmpdir(), 'evb-ocr-job-manager-'));
@@ -145,10 +163,12 @@ describe('OCR job manager on the main job registry', () => {
 
     it('reports a cancelled run as a cancelled completion', async () => {
         mocks.runOcrJob.mockImplementationOnce(
-            (job: IOcrJob) =>
-                new Promise((_resolve, reject) => {
-                    job.signal.addEventListener('abort', () => reject(job.signal.reason));
-                }),
+            recognizeAfterModels(
+                (job) =>
+                    new Promise((_resolve, reject) => {
+                        job.signal.addEventListener('abort', () => reject(job.signal.reason));
+                    }),
+            ),
         );
 
         await expect(startJob('ocr-2')).resolves.toMatchObject({started: true});
@@ -170,10 +190,12 @@ describe('OCR job manager on the main job registry', () => {
     it('removes a staged PDF when cancellation wins after the pipeline returns it', async () => {
         const result = await stageResult('ocr-late-merged.pdf');
         mocks.runOcrJob.mockImplementationOnce(
-            (job: IOcrJob) =>
-                new Promise((resolve) => {
-                    job.signal.addEventListener('abort', () => resolve(result), {once: true});
-                }),
+            recognizeAfterModels(
+                (job) =>
+                    new Promise((resolve) => {
+                        job.signal.addEventListener('abort', () => resolve(result), {once: true});
+                    }),
+            ),
         );
 
         await expect(startJob('ocr-late')).resolves.toMatchObject({started: true});
@@ -188,10 +210,12 @@ describe('OCR job manager on the main job registry', () => {
     });
 
     it('keeps every recognition error of a failed run and passes a no-pages outcome through', async () => {
-        mocks.runOcrJob.mockResolvedValueOnce({
-            success: false,
-            errors: ['Page 1: engine failed', 'Page 2: engine failed'],
-        });
+        mocks.runOcrJob.mockImplementationOnce(
+            recognizeAfterModels(async () => ({
+                success: false,
+                errors: ['Page 1: engine failed', 'Page 2: engine failed'],
+            })),
+        );
         await startJob('ocr-3');
         expect(await waitForCompletion()).toMatchObject({
             success: false,
@@ -253,8 +277,10 @@ describe('OCR job manager on the main job registry', () => {
             omittedCount: 3,
         });
 
-        // A failed run reaches the renderer through the job error, and keeps the count too.
-        mocks.runOcrJob.mockResolvedValueOnce({success: false, errors: ['Page 1: engine failed'], diagnostics: [noText], omittedCount: 9});
+        // A failed run that installed its models reaches the renderer through the job error, and keeps the count too.
+        mocks.runOcrJob.mockImplementationOnce(
+            recognizeAfterModels(async () => ({success: false, errors: ['Page 1: engine failed'], diagnostics: [noText], omittedCount: 9})),
+        );
         await startJob('ocr-omitted-failed');
         expect(v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion(2))).toMatchObject({
             requestId: 'ocr-omitted-failed',
@@ -267,13 +293,62 @@ describe('OCR job manager on the main job registry', () => {
 
     it('reports a language-model failure through the start result instead of a completion', async () => {
         mocks.prepareLanguageModelsForJob.mockRejectedValueOnce(new Error('model download failed'));
+        const recognize = vi.fn();
+        mocks.runOcrJob.mockImplementationOnce(recognizeAfterModels(recognize));
 
         await expect(startJob('ocr-5')).resolves.toMatchObject({
             started: false,
             error: 'model download failed',
         });
-        expect(mocks.runOcrJob).not.toHaveBeenCalled();
+        expect(mocks.runOcrJob).toHaveBeenCalledOnce();
+        expect(recognize).not.toHaveBeenCalled();
         expect(completionEvents()).toEqual([]);
+    });
+
+    it('fails the start of a run that returns an error before its models were ready, instead of starting it', async () => {
+        // `runOcrJob` returns a failed model download or preflight among its result's errors.
+        mocks.runOcrJob.mockResolvedValueOnce({success: false, errors: ['Critical error: model download failed']});
+
+        await expect(startJob('ocr-model-error')).resolves.toEqual({
+            started: false,
+            jobId: 'ocr-model-error',
+            error: 'Critical error: model download failed',
+            errorCode: 'OCR_INTERNAL_ERROR',
+        });
+        expect(completionEvents()).toEqual([]);
+    });
+
+    it('reports a text probe that fails before any model is needed as that failure, not as a cancellation', async () => {
+        const probeFailure = new Error('pdftotext did not exit');
+        markUnprovenNativeTermination(probeFailure, 'pdftotext did not confirm exit');
+        mocks.runOcrJob.mockRejectedValueOnce(probeFailure);
+
+        await expect(startJob('ocr-probe-unproven')).resolves.toEqual({
+            started: false,
+            jobId: 'ocr-probe-unproven',
+            error: 'pdftotext did not exit',
+            errorCode: 'OCR_INTERNAL_ERROR',
+        });
+
+        mocks.runOcrJob.mockRejectedValueOnce(buildOcrErrorEnvelope('OCR_INVALID_PAYLOAD', 'The page selection is out of range'));
+        await expect(startJob('ocr-probe-envelope')).resolves.toMatchObject({
+            started: false,
+            error: 'The page selection is out of range',
+            errorCode: 'OCR_INVALID_PAYLOAD',
+        });
+        expect(completionEvents()).toEqual([]);
+    });
+
+    it('downloads no model and still starts when every selected page keeps its own text', async () => {
+        mocks.runOcrJob.mockResolvedValueOnce({
+            success: false,
+            errors: [],
+            outcome: 'no-pages-to-process',
+        });
+
+        await expect(startJob('ocr-all-kept')).resolves.toMatchObject({started: true});
+        expect(await waitForCompletion()).toMatchObject({requestId: 'ocr-all-kept', outcome: 'no-pages-to-process'});
+        expect(mocks.prepareLanguageModelsForJob).not.toHaveBeenCalled();
     });
 
     it('starts after a bounded model retry takes longer than two minutes', async () => {
@@ -296,11 +371,13 @@ describe('OCR job manager on the main job registry', () => {
                 options.signal.addEventListener('abort', () => downloaded.reject(options.signal.reason), {once: true});
                 return downloaded.promise;
             });
-            mocks.runOcrJob.mockResolvedValueOnce({
-                success: false,
-                errors: [],
-                outcome: 'no-pages-to-process',
-            });
+            mocks.runOcrJob.mockImplementationOnce(
+                recognizeAfterModels(async () => ({
+                    success: false,
+                    errors: [],
+                    outcome: 'no-pages-to-process',
+                })),
+            );
             const started = startJob('ocr-model-retry');
             await preparing.promise;
             await vi.advanceTimersByTimeAsync(134_000);
@@ -324,6 +401,7 @@ describe('OCR job manager on the main job registry', () => {
             '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep',
         );
         mocks.prepareLanguageModelsForJob.mockImplementation(prepareLanguageModelsForJob);
+        mocks.runOcrJob.mockImplementationOnce(recognizeAfterModels());
         const preparing = Promise.withResolvers<undefined>();
         mocks.ensureTessdataLanguages.mockImplementation((_languages: string[], options: {signal: AbortSignal}) => {
             preparing.resolve(undefined);

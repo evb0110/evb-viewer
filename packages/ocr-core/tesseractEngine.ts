@@ -2,58 +2,19 @@ import {
     BROWSER_OCR_ENGINE_IMAGE_PATH,
     BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS,
     BROWSER_OCR_ENGINE_TESSDATA_PATH,
-    type IBrowserOcrEnginePass,
     type IBrowserOcrEngineResult,
+    type IOcrPassPlan,
 } from '@contracts/browserOcrEngine';
-import {OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
-
-const TESSERACT_VALUE_FLAGS = new Set(['--tessdata-dir', '--dpi', '-c', '--psm', '--oem', '--user-words', '--user-patterns']);
-
-function parsePassArgLanguages(args: readonly string[]): TOcrModelCode[] | null {
-    let lastLangArg: string | null = null;
-    for (let index = 2; index < args.length; index += 1) {
-        const arg = args[index]!;
-        if (arg === '-l' && index + 1 < args.length) {
-            // Tesseract 5.5.3 overwrites `lang` on repeated `-l` flags (last flag wins).
-            lastLangArg = args[index + 1]!;
-            index += 1;
-            continue;
-        }
-        if (TESSERACT_VALUE_FLAGS.has(arg)) {
-            index += 1;
-        }
-    }
-    if (lastLangArg === null) {
-        return null;
-    }
-    const tokens = lastLangArg.split('+').filter((token) => token.length > 0 && !token.startsWith('~'));
-    if (tokens.length === 0 || !tokens.every((token) => Object.hasOwn(OCR_LANGUAGE_MODEL_SHA256, token))) {
-        return null;
-    }
-    return tokens as TOcrModelCode[];
-}
+import type {TOcrModelCode} from '@contracts/ocrLanguages';
+import {isBilevelPnm} from '@ocr-core/ppmRaster';
+import {buildTesseractPassArgv, listTesseractPassOutputs} from '@ocr-core/tesseractRecipe';
 
 /**
- * Computes the exact sorted model set a single Tesseract pass needs mounted in
- * MEMFS, always expanding sub-language dependencies through `withOcrModelSublanguages`.
+ * The exact sorted union of models a request's passes mount, keeping worker
+ * loading and desktop pool admission on one source of truth.
  */
-export function resolveTesseractPassModels(
-    pass: Pick<IBrowserOcrEnginePass, 'args' | 'models'>,
-    fallbackModels: readonly TOcrModelCode[],
-): TOcrModelCode[] {
-    const passLanguages = pass.models && pass.models.length > 0 ? pass.models : (parsePassArgLanguages(pass.args) ?? fallbackModels);
-    return [...withOcrModelSublanguages(passLanguages)].sort();
-}
-
-/**
- * Computes the exact sorted union of models a request's passes will load and
- * mount, keeping worker loading and desktop pool admission on one source of truth.
- */
-export function resolveTesseractRequestModels(request: Pick<IOcrEngineRequest<unknown>, 'models' | 'passes'>): TOcrModelCode[] {
-    if (request.passes.length === 0) {
-        return [...withOcrModelSublanguages(request.models)].sort();
-    }
-    return [...new Set(request.passes.flatMap((pass) => resolveTesseractPassModels(pass, request.models)))].sort();
+export function resolveTesseractRequestModels(request: Pick<IOcrEngineRequest<unknown>, 'passes'>): TOcrModelCode[] {
+    return [...new Set(request.passes.flatMap((pass) => pass.models))].sort();
 }
 
 /** The part of the Emscripten module a pass uses (`scripts/build-tesseract-wasm.sh`). */
@@ -122,11 +83,10 @@ export type TTesseractModuleFactory = (options: {
     printErr: (line: string) => void;
 }) => Promise<ITesseractModule>;
 
-/** One page's Tesseract passes over a PNM raster, with the models they read. */
+/** One page's Tesseract passes over a PNM raster. */
 export interface IOcrEngineRequest<TImage = Uint8Array> {
     image: TImage;
-    models: TOcrModelCode[];
-    passes: IBrowserOcrEnginePass[];
+    passes: IOcrPassPlan[];
 }
 
 export type IOcrEngineResult = IBrowserOcrEngineResult;
@@ -143,8 +103,9 @@ export interface ITesseractEngineSource {
 /**
  * The OCR engine as each worker runs it, in the browser and on desktop: the
  * pinned Tesseract compiled to WebAssembly, run as its command-line program
- * with the arguments `tesseractRecipe` builds. A worker keeps one warm
- * instance; the host only decides where the engine and models come from.
+ * with the arguments `tesseractRecipe` builds from each pass's plan. A worker
+ * keeps one warm instance, keyed by the pass's `initKey`; the host only
+ * decides where the engine and models come from.
  */
 export function createTesseractEngine(source: ITesseractEngineSource): ITesseractEngine {
     let enginePromise: ReturnType<ITesseractEngineSource['loadEngine']> | null = null;
@@ -177,20 +138,23 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         return model;
     };
 
+    const readActiveMemoryBytes = () => (activeInstance ? readWasmMemoryBytes(activeInstance.memory, activeInstance.module) : 0);
+
     /**
-     * Retain model weights only for an identical command-line configuration.
-     * The WASM CLI clears page results, adaptive state and the document dictionary
-     * after each call. A changed recipe gets a fresh instance.
+     * Keeps the instance and its model weights across passes with one
+     * `initKey`; the `-r3` CLI sets every per-call parameter (dpi, page
+     * segmentation, thresholding, outputs) on each call and clears page
+     * results, adaptive state and the document dictionary after it. Another
+     * key gets a fresh instance.
      */
     const runPass = async (
         engine: Awaited<ReturnType<typeof loadEngine>>,
         image: Uint8Array,
+        bilevel: boolean,
         modelBytes: ReadonlyMap<TOcrModelCode, Uint8Array>,
-        pass: IBrowserOcrEnginePass,
-        mountedModels: readonly TOcrModelCode[],
+        pass: IOcrPassPlan,
     ) => {
-        const key = JSON.stringify([pass.args.slice(2), mountedModels]);
-        if (activeInstance?.key !== key) {
+        if (activeInstance?.key !== pass.initKey) {
             activeInstance = null;
             const log = {stderr: ''};
             let memory: WebAssembly.Memory | null = null;
@@ -222,11 +186,11 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 throw error;
             });
             module.FS.mkdirTree('/work');
-            for (const code of mountedModels) {
+            for (const code of pass.models) {
                 module.FS.writeFile(`${BROWSER_OCR_ENGINE_TESSDATA_PATH}/${code}.traineddata`, modelBytes.get(code)!, {canOwn: true});
             }
             activeInstance = {
-                key,
+                key: pass.initKey,
                 module,
                 memory,
                 log,
@@ -234,26 +198,21 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         }
         const {module: instance, log} = activeInstance;
         log.stderr = '';
+        const outputPaths = listTesseractPassOutputs(pass);
         // This input can serve several early-print passes, so MEMFS borrows it.
         instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, {canOwn: true});
-        const stackPointer = instance.stackSave();
-        let exitCode: number;
-        try {
-            exitCode = instance.callMain([...pass.args]);
-        } finally {
-            instance.stackRestore(stackPointer);
-        }
+        const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, {bilevel}));
         if (exitCode !== 0) {
             throw new Error(`Tesseract exited with code ${exitCode}: ${log.stderr.trim()}`);
         }
-        const outputs = pass.outputs.map((path) => {
+        const outputs = outputPaths.map((path) => {
             try {
                 return instance.FS.readFile(path);
             } catch {
                 throw new Error(`Tesseract did not write ${path}: ${log.stderr.trim()}`);
             }
         });
-        for (const path of [BROWSER_OCR_ENGINE_IMAGE_PATH, ...pass.outputs]) {
+        for (const path of [BROWSER_OCR_ENGINE_IMAGE_PATH, ...outputPaths]) {
             instance.FS.unlink(path);
         }
         return {
@@ -266,18 +225,16 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
     const recognize: ITesseractEngine = Object.assign(
         async function recognize(request: IOcrEngineRequest): Promise<IOcrEngineResult> {
             try {
-                // Scope each pass's MEMFS mounts to its own sub-language closure so
-                // e.g. early-print ita_old/fra passes do not mount unrelated 100+ MiB models.
-                const passPlans = request.passes.map((pass) => ({
-                    pass,
-                    mountedModels: resolveTesseractPassModels(pass, request.models),
-                }));
-                const codes = [...new Set(passPlans.flatMap((plan) => plan.mountedModels))];
+                // Each pass mounts only its own sub-language closure, so e.g.
+                // early-print ita_old/fra passes do not mount unrelated 100+ MiB models.
+                const codes = resolveTesseractRequestModels(request);
                 const [engine, ...loaded] = await Promise.all([loadEngine(), ...codes.map(loadModel)]);
                 const modelBytes = new Map(codes.map((code, index) => [code, loaded[index]!]));
+                // Sauvola thresholding is for gray and color pages; the raster's own samples decide.
+                const bilevel = request.passes.some((pass) => pass.runtime.thresholdingMethod === 'sauvola') && isBilevelPnm(request.image);
                 const passes: IOcrEngineResult['passes'] = [];
-                for (const {pass, mountedModels} of passPlans) {
-                    passes.push(await runPass(engine, request.image, modelBytes, pass, mountedModels));
+                for (const pass of request.passes) {
+                    passes.push(await runPass(engine, request.image, bilevel, modelBytes, pass));
                 }
                 return {passes};
             } catch (error) {
@@ -285,9 +242,20 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 throw error;
             }
         },
-        {
-            getWasmMemoryBytes: () => (activeInstance ? readWasmMemoryBytes(activeInstance.memory, activeInstance.module) : 0),
-        },
+        {getWasmMemoryBytes: readActiveMemoryBytes},
     );
     return recognize;
+}
+
+/**
+ * Runs the program's main once. `callMain` copies argv onto the stack and
+ * never pops it, so each call restores the stack pointer.
+ */
+export function callTesseractMain(module: Pick<ITesseractModule, 'callMain' | 'stackSave' | 'stackRestore'>, args: readonly string[]) {
+    const stackPointer = module.stackSave();
+    try {
+        return module.callMain([...args]);
+    } finally {
+        module.stackRestore(stackPointer);
+    }
 }
