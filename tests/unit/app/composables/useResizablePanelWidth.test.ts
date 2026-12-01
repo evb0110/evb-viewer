@@ -114,4 +114,20 @@ describe('useResizablePanelWidth', () => {
 
         expect(width.value).toBe(349);
     });
+
+    it('ignores pointermove and pointerup from a second pointer during an active drag', () => {
+        const {api, width} = mountPanelWidth('start');
+
+        api.startDrag(new PointerEvent('pointerdown', {clientX: 1000, pointerId: 1}));
+        expect(api.isDragging.value).toBe(true);
+
+        window.dispatchEvent(new PointerEvent('pointermove', {clientX: 600, pointerId: 2}));
+        window.dispatchEvent(new PointerEvent('pointerup', {clientX: 600, pointerId: 2}));
+        expect(api.isDragging.value).toBe(true);
+        expect(width.value).toBe(320);
+
+        window.dispatchEvent(new PointerEvent('pointerup', {clientX: 960, pointerId: 1}));
+        expect(api.isDragging.value).toBe(false);
+        expect(width.value).toBe(360);
+    });
 });

@@ -343,9 +343,11 @@
                     <!-- One radio group with two kinds of answer: follow the ink,
                     or pin the content to one of nine anchors on a page. -->
                     <div
+                        ref="placementGroup"
                         class="scan-cleanup-placement"
                         role="radiogroup"
                         :aria-label="t('scanCleanup.settings.contentPlacement')"
+                        @keydown="handlePlacementKeydown"
                     >
                         <button
                             v-if="inkAlignment"
@@ -355,6 +357,8 @@
                             role="radio"
                             :aria-checked="inkAlignment.selected"
                             :aria-label="inkAlignment.label"
+                            :tabindex="placementTabIndex(inkAlignment.value)"
+                            :data-placement-option="inkAlignment.value"
                             @click="emit('update-placement', inkAlignment.value)"
                         >
                             <UIcon
@@ -381,6 +385,8 @@
                                     role="radio"
                                     :aria-checked="item.selected"
                                     :aria-label="item.label"
+                                    :tabindex="placementTabIndex(item.value)"
+                                    :data-placement-option="item.value"
                                     :data-placement-anchor="item.value"
                                     @click="emit('update-placement', item.value)"
                                 >
@@ -822,6 +828,59 @@ const alignmentChoices = computed(() =>
 const inkAlignment = computed(() => alignmentChoices.value.find((item) => item.value === 'ink'));
 const anchorAlignments = computed(() => alignmentChoices.value.filter((item) => item.value !== 'ink'));
 const selectedAnchorLabel = computed(() => anchorAlignments.value.find((item) => item.selected)?.label ?? '');
+const placementGroup = useTemplateRef<HTMLElement>('placementGroup');
+const orderedPlacementValues = computed(() => [
+    ...(inkAlignment.value ? [inkAlignment.value.value] : []),
+    ...anchorAlignments.value.map((item) => item.value),
+]);
+const activePlacementTabValue = computed(
+    () => alignmentChoices.value.find((item) => item.selected)?.value ?? orderedPlacementValues.value[0],
+);
+
+function placementTabIndex(value: TScanCleanupPageAlignment) {
+    return value === activePlacementTabValue.value ? 0 : -1;
+}
+
+function handlePlacementKeydown(event: KeyboardEvent) {
+    const values = orderedPlacementValues.value;
+    if (values.length === 0) {
+        return;
+    }
+    const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-placement-option]') : null;
+    const currentValue = target?.dataset.placementOption as TScanCleanupPageAlignment | undefined;
+    const currentIndex = currentValue === undefined ? -1 : values.indexOf(currentValue);
+    if (currentIndex < 0) {
+        return;
+    }
+    let nextIndex = -1;
+    switch (event.key) {
+        case 'ArrowRight':
+        case 'ArrowDown':
+            nextIndex = (currentIndex + 1) % values.length;
+            break;
+        case 'ArrowLeft':
+        case 'ArrowUp':
+            nextIndex = (currentIndex - 1 + values.length) % values.length;
+            break;
+        case 'Home':
+            nextIndex = 0;
+            break;
+        case 'End':
+            nextIndex = values.length - 1;
+            break;
+        default:
+            return;
+    }
+    event.preventDefault();
+    const nextValue = values[nextIndex]!;
+    const alreadySelected = alignmentChoices.value.some((choice) => choice.value === nextValue && choice.selected);
+    if (!alreadySelected) {
+        emit('update-placement', nextValue);
+    }
+    void nextTick(() => {
+        placementGroup.value?.querySelector<HTMLElement>(`[data-placement-option="${nextValue}"]`)?.focus();
+    });
+}
 const marginSideFields = computed(() =>
     SCAN_CLEANUP_MARGIN_SIDES.map((side) => ({
         key: side.key,

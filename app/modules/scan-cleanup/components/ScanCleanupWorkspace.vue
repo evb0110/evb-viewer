@@ -27,13 +27,13 @@
         />
     </Teleport>
     <section
+        ref="workspaceSurface"
         class="scan-cleanup-surface"
         :aria-label="t('scanCleanup.workspaceTitle')"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
         <div
-            ref="workspaceGrid"
-            class="scan-cleanup-workspace app-scrollbar app-scroll-region--balanced"
+            class="scan-cleanup-workspace app-scrollbar"
             :style="{'--scan-cleanup-settings-width': `${String(settingsPresentedWidth)}px`}"
             :aria-busy="isRunning"
         >
@@ -261,7 +261,7 @@ const {
     bounds: SCAN_CLEANUP_SETTINGS_BOUNDS,
     edge: 'start',
 });
-useResizeObserver(useTemplateRef<HTMLElement>('workspaceGrid'), (entries) => {
+useResizeObserver(useTemplateRef<HTMLElement>('workspaceSurface'), (entries) => {
     const width = entries[0]?.contentRect.width;
     if (width !== undefined) {
         setSettingsContainerWidth(width);

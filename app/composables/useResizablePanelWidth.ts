@@ -83,15 +83,31 @@ export function useResizablePanelWidth(options: {
 
     const drag = createRafCoalescedCallback(handleDrag);
     let detachDragListeners: (() => void) | null = null;
+    let activePointerId: number | null = null;
+    let capturedTarget: {element: HTMLElement; pointerId: number} | null = null;
 
     function releaseDrag() {
         drag.cancel();
         detachDragListeners?.();
         detachDragListeners = null;
+        if (capturedTarget !== null) {
+            try {
+                if (capturedTarget.element.hasPointerCapture?.(capturedTarget.pointerId)) {
+                    capturedTarget.element.releasePointerCapture(capturedTarget.pointerId);
+                }
+            } catch {
+                // Ignore if the element detached or capture was already released.
+            }
+            capturedTarget = null;
+        }
+        activePointerId = null;
     }
 
     function stopDrag(event?: PointerEvent) {
         if (!isDragging.value) {
+            return;
+        }
+        if (event !== undefined && activePointerId !== null && event.pointerId !== activePointerId) {
             return;
         }
         if (event) {
@@ -103,19 +119,43 @@ export function useResizablePanelWidth(options: {
         releaseDrag();
     }
 
+    function handlePointerMove(event: PointerEvent) {
+        if (activePointerId !== null && event.pointerId !== activePointerId) {
+            return;
+        }
+        drag.schedule(event);
+    }
+
     // Window-level pointer listeners exist only for the duration of a drag so
     // idle mouse movement does not schedule a frame callback per pointermove.
     function startDrag(event: PointerEvent) {
+        if (isDragging.value) {
+            return;
+        }
         event.preventDefault();
+        releaseDrag();
         isDragging.value = true;
+        activePointerId = event.pointerId;
         dragStartX = event.clientX;
         dragStartWidth = presentedWidth.value;
-        releaseDrag();
+        const captureEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+        if (captureEl !== null && typeof captureEl.setPointerCapture === 'function') {
+            try {
+                captureEl.setPointerCapture(event.pointerId);
+                capturedTarget = {
+                    element: captureEl,
+                    pointerId: event.pointerId,
+                };
+            } catch {
+                // Synthetic pointer events in tests or unsupported browsers may reject capture.
+            }
+        }
         const target = typeof window !== 'undefined' ? window : undefined;
         const stops = [
-            useEventListener(target, 'pointermove', drag.schedule),
+            useEventListener(target, 'pointermove', handlePointerMove),
             useEventListener(target, 'pointerup', stopDrag),
             useEventListener(target, 'pointercancel', stopDrag),
+            ...(captureEl === null ? [] : [useEventListener(captureEl, 'lostpointercapture', stopDrag)]),
         ];
         detachDragListeners = () => {
             for (const stop of stops) {
