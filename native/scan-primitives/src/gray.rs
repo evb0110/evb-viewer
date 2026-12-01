@@ -90,6 +90,32 @@ impl GrayImage {
         &mut self.data[range]
     }
 
+    /// 256-bin histogram over visible pixels (ignoring stride padding), unrolled
+    /// four ways to break store-to-load forwarding stalls on uniform paper runs.
+    pub(crate) fn histogram(&self) -> [u64; 256] {
+        let mut h0 = [0u64; 256];
+        let mut h1 = [0u64; 256];
+        let mut h2 = [0u64; 256];
+        let mut h3 = [0u64; 256];
+        for y in 0..self.height {
+            let row = self.row(y);
+            let mut chunks = row.chunks_exact(4);
+            for chunk in &mut chunks {
+                h0[usize::from(chunk[0])] += 1;
+                h1[usize::from(chunk[1])] += 1;
+                h2[usize::from(chunk[2])] += 1;
+                h3[usize::from(chunk[3])] += 1;
+            }
+            for &value in chunks.remainder() {
+                h0[usize::from(value)] += 1;
+            }
+        }
+        for i in 0..256 {
+            h0[i] += h1[i] + h2[i] + h3[i];
+        }
+        h0
+    }
+
     fn row_range(&self, y: usize) -> Range<usize> {
         let start = y * self.stride;
         start..start + self.width
@@ -409,6 +435,23 @@ mod tests {
                 image.downscale_to_fit(max_width, max_height),
                 reference_downscale(&image, max_width, max_height)
             );
+        }
+    }
+
+    #[test]
+    fn histogram_ignores_stride_padding_and_matches_scalar_count() {
+        for (width, height, stride_pad) in [(0, 0, 0), (1, 1, 3), (3, 5, 2), (17, 9, 5), (32, 4, 0)]
+        {
+            let mut image = GrayImage::with_stride(width, height, width + stride_pad, 255);
+            let mut expected = [0u64; 256];
+            for y in 0..height {
+                for x in 0..width {
+                    let v = ((x * 37 + y * 53) & 0xff) as u8;
+                    image.set(x, y, v);
+                    expected[usize::from(v)] += 1;
+                }
+            }
+            assert_eq!(image.histogram(), expected);
         }
     }
 }
