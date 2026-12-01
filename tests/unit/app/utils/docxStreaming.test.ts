@@ -11,6 +11,9 @@ import {
     makeCentralHeader,
     makeEndOfCentralDirectory,
 } from '@app/utils/docxStreaming';
+import {decodeDocumentTextCatalogWindow, type IDocumentTextPageLayout} from '@contracts/documentTextCatalog';
+import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
+import {MIXED_COLUMN_PAGE, MIXED_COLUMN_PARAGRAPHS, RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
 
 async function collectDocxBytes(pages: Parameters<typeof createDocxFromTextChunks>[0]) {
     const chunks: Uint8Array[] = [];
@@ -85,6 +88,40 @@ function documentEntry(zip: Buffer) {
 async function collectDocumentXml(pages: Parameters<typeof createDocxFromTextChunks>[0]) {
     return inflateRawSync(documentEntry(await collectDocxBytes(pages)).compressed).toString('utf8');
 }
+
+/** Each table cell's paragraphs, in document order, as the text of their runs. */
+function tableCells(xml: string) {
+    return [...xml.matchAll(/<w:tc>(.*?)<\/w:tc>/gsu)].map(([, cell]) =>
+        [...cell!.matchAll(/<w:p>(.*?)<\/w:p>/gsu)].map(([, paragraph]) =>
+            [...paragraph!.matchAll(/<w:t xml:space="preserve">([^<]*)<\/w:t>/gu)].map(([, text]) => text).join(''),
+        ),
+    );
+}
+
+/**
+ * A page's layout as each platform hands it to the DOCX writer: the browser
+ * reads it from the layer in the renderer, desktop reads it in the main
+ * process and sends it through IPC, where the catalog decoder reads it back.
+ */
+const LAYOUT_PATHS: Record<string, (layout: IDocumentTextPageLayout) => IDocumentTextPageLayout> = {
+    browser: (layout) => layout,
+    'desktop IPC': (layout) => {
+        const window = decodeDocumentTextCatalogWindow(
+            JSON.parse(
+                JSON.stringify({
+                    documentRevision: 'drt1:docx-layout-test',
+                    pageCount: 1,
+                    firstPage: 1,
+                    lastPage: 1,
+                    pages: [{pageNumber: 1, text: 'page', source: 'evb-ocr', contentDigest: 'digest', layout}],
+                    contentDigest: 'digest',
+                }),
+            ),
+        );
+        expect(window?.pages[0]?.layout).toEqual(layout);
+        return window!.pages[0]!.layout!;
+    },
+};
 
 describe('createDocxFromTextChunks', () => {
     it('gives every central directory entry the general-purpose flags of its local header', async () => {
@@ -171,7 +208,12 @@ describe('createDocxFromTextChunks', () => {
             'preface',
             {
                 text: 'Title\nleft one\nright one',
-                layout: {regions: [{columns: [['Title']]}, {columns: [['left one', 'left two'], ['right one']]}]},
+                layout: {
+                    regions: [
+                        {columns: [['Title']], direction: 'ltr'},
+                        {columns: [['left one', 'left two'], ['right one']], direction: 'ltr'},
+                    ],
+                },
             },
             'appendix',
         ]);
@@ -202,15 +244,103 @@ describe('createDocxFromTextChunks', () => {
         expect(xml).toContain('<w:tblBorders><w:top w:val="nil"/>');
     });
 
-    it("puts a right-to-left page's right column first and shows it on the right", async () => {
+    it("keeps a right-to-left region's reading order and shows its first column on the right", async () => {
         const xml = await collectDocumentXml([
             {
-                text: 'שמאל\nימין',
-                layout: {regions: [{columns: [['שמאל'], ['ימין']]}]},
+                text: 'ימין\nשמאל',
+                layout: {regions: [{columns: [['ימין'], ['שמאל']], direction: 'rtl'}]},
             },
         ]);
         expect(xml).toContain('<w:tblPr><w:bidiVisual/>');
-        expect(xml.indexOf('ימין')).toBeLessThan(xml.indexOf('שמאל'));
+        expect(tableCells(xml)).toEqual([['ימין'], ['שמאל']]);
+    });
+
+    it('sets a left-to-right region of right-to-left paragraphs without a bidi table', async () => {
+        const xml = await collectDocumentXml([
+            {
+                text: 'ראשון\nשני',
+                layout: {regions: [{columns: [['ראשון'], ['שני']], direction: 'ltr'}]},
+            },
+        ]);
+        expect(xml).not.toContain('<w:bidiVisual/>');
+        expect(tableCells(xml)).toEqual([['ראשון'], ['שני']]);
+        expect(xml).toContain('<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">ראשון</w:t>');
+    });
+
+    it.each(Object.entries(LAYOUT_PATHS))(
+        'sets a two-column Hebrew OCR page read on the %s path once, right column first',
+        async (_, deliver) => {
+            const layout = deliver(readOcrLayerLayout(RTL_TWO_COLUMN_PAGE));
+            const xml = await collectDocumentXml([{text: RTL_TWO_COLUMN_PAGE.map((line) => line.text).join('\n'), layout}]);
+
+            // The title is a right-to-left paragraph before the columns.
+            expect(
+                xml.indexOf(
+                    `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">${RTL_TWO_COLUMN_PARAGRAPHS.title}</w:t>`,
+                ),
+            ).toBeGreaterThan(-1);
+            expect(xml.indexOf(RTL_TWO_COLUMN_PARAGRAPHS.title)).toBeLessThan(xml.indexOf('<w:tbl>'));
+            // One bidi table whose first cell, shown on the right, is the right column.
+            expect(xml.match(/<w:tbl>/gu)).toHaveLength(1);
+            expect(xml).toContain('<w:tblPr><w:bidiVisual/>');
+            expect(tableCells(xml)).toEqual([RTL_TWO_COLUMN_PARAGRAPHS.right, RTL_TWO_COLUMN_PARAGRAPHS.left]);
+            // The Latin code in a right-to-left paragraph is its own left-to-right run.
+            expect(xml).toContain(
+                '<w:p><w:pPr><w:bidi/></w:pPr>' +
+                    '<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">שורה ראשונה של הפסקה הפסקה ממשיכה (</w:t></w:r>' +
+                    '<w:r><w:t xml:space="preserve">ABC-123</w:t></w:r>' +
+                    '<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">) כאן וגומרת</w:t></w:r></w:p>',
+            );
+            expect(xml).not.toMatch(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">[^<]*ABC/u);
+        },
+    );
+
+    it.each(Object.entries(LAYOUT_PATHS))('sets an English and Hebrew page read on the %s path left to right', async (_, deliver) => {
+        const layout = deliver(readOcrLayerLayout(MIXED_COLUMN_PAGE));
+        const xml = await collectDocumentXml([{text: MIXED_COLUMN_PAGE.map((line) => line.text).join('\n'), layout}]);
+
+        expect(xml).not.toContain('<w:bidiVisual/>');
+        expect(tableCells(xml)).toEqual([MIXED_COLUMN_PARAGRAPHS.english, MIXED_COLUMN_PARAGRAPHS.hebrew]);
+        // Each paragraph keeps its own direction.
+        expect(xml).toContain(`<w:p><w:r><w:t xml:space="preserve">${MIXED_COLUMN_PARAGRAPHS.english[0]}</w:t>`);
+        expect(xml).toContain(
+            `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">${MIXED_COLUMN_PARAGRAPHS.hebrew[0]}</w:t>`,
+        );
+    });
+
+    it('splits runs where text changes strong direction, in either paragraph direction', async () => {
+        const xml = await collectDocumentXml(['מספר (ABC-123) ושם John Smith 2024 סוף\nSee ספר בראשית 3 here']);
+        const runs = [...xml.matchAll(/<w:r>(<w:rPr><w:rtl\/><\/w:rPr>)?<w:t xml:space="preserve">([^<]*)<\/w:t><\/w:r>/gu)].map(
+            ([, rtl, text]) => [text, rtl === undefined ? 'ltr' : 'rtl'],
+        );
+        expect(runs).toEqual([
+            ['מספר (', 'rtl'],
+            ['ABC-123', 'ltr'],
+            [') ושם ', 'rtl'],
+            ['John Smith 2024', 'ltr'],
+            [' סוף', 'rtl'],
+            ['See ', 'ltr'],
+            ['ספר בראשית 3', 'rtl'],
+            [' here', 'ltr'],
+        ]);
+    });
+
+    it('keeps combining marks with their letter and a bracket pair with the span inside it', async () => {
+        const xml = await collectDocumentXml(['מספר ABC (123) כאן\nSee שָׁמַרְתָּ here\nSee שָׁמַרְתָּ (עוד) here']);
+        const runs = [...xml.matchAll(/<w:r>(<w:rPr><w:rtl\/><\/w:rPr>)?<w:t xml:space="preserve">([^<]*)<\/w:t><\/w:r>/gu)].map(
+            ([, rtl, text]) => [text, rtl === undefined ? 'ltr' : 'rtl'],
+        );
+        expect(runs).toEqual([
+            ['מספר ', 'rtl'],
+            ['ABC (123)', 'ltr'],
+            [' כאן', 'rtl'],
+            ['See ', 'ltr'],
+            ['שָׁמַרְתָּ', 'rtl'],
+            [' here', 'ltr'],
+            ['See ', 'ltr'],
+            ['שָׁמַרְתָּ (עוד)', 'rtl'],
+            [' here', 'ltr'],
+        ]);
     });
 
     it('uses an RTL language hint only when text has no detected strong direction', () => {

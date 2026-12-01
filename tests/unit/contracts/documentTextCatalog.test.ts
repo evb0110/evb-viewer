@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {
     decodeDocumentOcrAvailability,
     decodeDocumentOcrPageSnapshot,
+    decodeDocumentTextCatalogWindow,
     MAX_DOCUMENT_TEXT_CATALOG_PAGE_WORDS,
 } from '@contracts/documentTextCatalog';
 
@@ -107,5 +108,25 @@ describe('document text catalog page-scoped decoders', () => {
                 page: createPage(Array.from({length: MAX_DOCUMENT_TEXT_CATALOG_PAGE_WORDS + 1}, () => word)),
             }),
         ).toBeNull();
+    });
+
+    it('keeps the reading direction of each layout region and rejects regions without one', () => {
+        const window = (regions: unknown[]) =>
+            decodeDocumentTextCatalogWindow({
+                documentRevision: DOCUMENT_REVISION,
+                pageCount: 1,
+                firstPage: 1,
+                lastPage: 1,
+                pages: [{...createPage([]), layout: {regions}}],
+                contentDigest: 'window-digest',
+            });
+        const regions = [
+            {columns: [['כותרת']], direction: 'rtl'},
+            {columns: [['ימין'], ['שמאל']], direction: 'rtl'},
+            {columns: [['English']], direction: 'ltr'},
+        ];
+        expect(window(regions)?.pages[0]?.layout?.regions).toEqual(regions);
+        expect(window([{columns: [['text']]}])).toBeNull();
+        expect(window([{columns: [['text']], direction: 'ttb'}])).toBeNull();
     });
 });

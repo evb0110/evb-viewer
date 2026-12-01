@@ -1,10 +1,36 @@
-import type {IDocumentTextPageLayout, IDocumentTextRegion} from '@contracts/documentTextCatalog';
+import type {IDocumentTextPageLayout, IDocumentTextRegion, TDocumentTextDirection} from '@contracts/documentTextCatalog';
 import type {IPdfOcrLayerLine} from '@contracts/pdfOcrTextVisibility';
 
+// Letters of the scripts written right to left, and of the left-to-right
+// scripts OCR reads beside them. Other letters, digits and marks are neutral.
+export const RTL_STRONG_CHARACTER_RE = /(?=\p{L})[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
+export const LTR_STRONG_CHARACTER_RE = /(?=\p{L})[A-Za-z\u00C0-\u02AF\u0370-\u052F\u1E00-\u1EFF]/u;
+
+/** The direction of the first strongly directional letter of `text`, or null when it has none. */
+export function strongTextDirection(text: string): TDocumentTextDirection | null {
+    const firstRtl = text.search(RTL_STRONG_CHARACTER_RE);
+    const firstLtr = text.search(LTR_STRONG_CHARACTER_RE);
+    if (firstRtl === -1 && firstLtr === -1) {
+        return null;
+    }
+    return firstLtr === -1 || (firstRtl !== -1 && firstRtl < firstLtr) ? 'rtl' : 'ltr';
+}
+
+/** A layer line with its extent across the page, whichever way it reads. */
+interface ILine {
+    readonly block: number;
+    readonly text: string;
+    readonly low: number;
+    readonly high: number;
+    readonly baseline: number;
+    readonly size: number;
+    readonly direction: TDocumentTextDirection;
+}
+
 interface IBlock {
-    lines: IPdfOcrLayerLine[];
-    left: number;
-    right: number;
+    lines: ILine[];
+    low: number;
+    high: number;
     top: number;
     bottom: number;
 }
@@ -28,21 +54,38 @@ const SHORT_LINE_SHARE = 2.5;
 // Scans are skewed, so a line is measured against this many lines around it.
 const NEIGHBOURHOOD = 4;
 
+/**
+ * The writer mirrors the text matrix of a right-to-left word and puts its
+ * origin at the word's right edge, so a line set right to left starts right
+ * of where it ends. A one-word line has no extent and reads as its letters do.
+ */
+function lineOf(line: IPdfOcrLayerLine): ILine {
+    return {
+        block: line.block,
+        text: line.text,
+        low: Math.min(line.left, line.right),
+        high: Math.max(line.left, line.right),
+        baseline: line.baseline,
+        size: line.size,
+        direction: line.left === line.right ? (strongTextDirection(line.text) ?? 'ltr') : line.left > line.right ? 'rtl' : 'ltr',
+    };
+}
+
 function blocksOf(lines: readonly IPdfOcrLayerLine[]) {
     const blocks: IBlock[] = [];
-    for (const line of lines) {
+    for (const line of lines.map(lineOf)) {
         const last = blocks.at(-1);
         if (last && last.lines[0]!.block === line.block) {
             last.lines.push(line);
-            last.left = Math.min(last.left, line.left);
-            last.right = Math.max(last.right, line.right);
+            last.low = Math.min(last.low, line.low);
+            last.high = Math.max(last.high, line.high);
             last.top = Math.max(last.top, line.baseline);
             last.bottom = Math.min(last.bottom, line.baseline);
         } else {
             blocks.push({
                 lines: [line],
-                left: line.left,
-                right: line.right,
+                low: line.low,
+                high: line.high,
                 top: line.baseline,
                 bottom: line.baseline,
             });
@@ -51,8 +94,20 @@ function blocksOf(lines: readonly IPdfOcrLayerLine[]) {
     return blocks;
 }
 
+function lettersOf(text: string) {
+    return text.match(/\p{L}/gu)?.length ?? 0;
+}
+
 function letterCount(block: IBlock) {
-    return block.lines.reduce((count, line) => count + (line.text.match(/\p{L}/gu)?.length ?? 0), 0);
+    return block.lines.reduce((count, line) => count + lettersOf(line.text), 0);
+}
+
+/** How most of the blocks' letters read. */
+function directionOf(blocks: readonly IBlock[]): TDocumentTextDirection {
+    const balance = blocks
+        .flatMap((block) => block.lines)
+        .reduce((sum, line) => sum + (line.direction === 'rtl' ? 1 : -1) * lettersOf(line.text), 0);
+    return balance > 0 ? 'rtl' : 'ltr';
 }
 
 function median(values: number[]) {
@@ -64,9 +119,10 @@ function median(values: number[]) {
  * A column's paragraphs: a block starts one unless it continues a sentence
  * (a hyphenated word, a small letter), and so does a line indented past its
  * neighbours and the line before, or one after a line that stops short. A
- * line-end hyphen joins the word it splits.
+ * right-to-left column is indented from the right and stops short on the
+ * left. A line-end hyphen joins the word it splits.
  */
-function paragraphsOf(blocks: readonly IBlock[]) {
+function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirection) {
     const lines = blocks
         .flatMap((block) =>
             block.lines.map((line, index) => ({
@@ -75,7 +131,10 @@ function paragraphsOf(blocks: readonly IBlock[]) {
             })),
         )
         .filter(({line}) => line.text.trim() !== '');
-    const near = (index: number, edge: (line: IPdfOcrLayerLine) => number) =>
+    // Edges as distances into the column from the side its lines start on.
+    const start = (line: ILine) => (direction === 'rtl' ? -line.high : line.low);
+    const end = (line: ILine) => (direction === 'rtl' ? -line.low : line.high);
+    const near = (index: number, edge: (line: ILine) => number) =>
         median(lines.slice(Math.max(0, index - NEIGHBOURHOOD), index + NEIGHBOURHOOD + 1).map(({line}) => edge(line)));
     const paragraphs: string[] = [];
     lines.forEach(({line, startsBlock}, index) => {
@@ -83,10 +142,9 @@ function paragraphsOf(blocks: readonly IBlock[]) {
         const previous = paragraphs.at(-1);
         // Beside a drop cap the second line is as indented as the first.
         const indented =
-            line.left > near(index, (entry) => entry.left) + INDENT_SHARE * line.size &&
-            (index === 0 || line.left > lines[index - 1]!.line.left + INDENT_SHARE * line.size);
-        const afterShort =
-            index > 0 && lines[index - 1]!.line.right < near(index - 1, (entry) => entry.right) - SHORT_LINE_SHARE * line.size;
+            start(line) > near(index, start) + INDENT_SHARE * line.size &&
+            (index === 0 || start(line) > start(lines[index - 1]!.line) + INDENT_SHARE * line.size);
+        const afterShort = index > 0 && end(lines[index - 1]!.line) < near(index - 1, end) - SHORT_LINE_SHARE * line.size;
         const continues = previous !== undefined && (/\p{L}-$/u.test(previous) || /^\p{Ll}/u.test(text));
         if (previous === undefined || indented || afterShort || (startsBlock && !continues)) {
             paragraphs.push(text);
@@ -99,18 +157,35 @@ function paragraphsOf(blocks: readonly IBlock[]) {
     return paragraphs;
 }
 
+/** A region of columns given left to right, listed in the order the region reads them. */
+function regionOf(columns: readonly (readonly IBlock[])[]): IDocumentTextRegion {
+    const direction = directionOf(columns.flat());
+    const ordered = direction === 'rtl' ? [...columns].reverse() : columns;
+    return {
+        columns: ordered.map((blocks) => paragraphsOf(blocks, directionOf(blocks))),
+        direction,
+    };
+}
+
 /**
  * How an EVB OCR layer sets its page: blocks that span the gutter run across
  * the page, and blocks on either side of it, read in the same stretch, form
- * columns, left to right.
+ * columns, in reading order: right to left where most of their letters read
+ * that way.
  */
 export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumentTextPageLayout {
     const blocks = blocksOf(lines);
     if (blocks.length === 0) {
         return {regions: []};
     }
-    const pageWidth = Math.max(...blocks.map((block) => block.right)) - Math.min(...blocks.map((block) => block.left));
-    const isAside = (block: IBlock) => block.right - block.left < ASIDE_MAX_WIDTH_SHARE * pageWidth;
+    const pageWidth = Math.max(...blocks.map((block) => block.high)) - Math.min(...blocks.map((block) => block.low));
+    const isNarrow = (block: IBlock) => block.high - block.low < ASIDE_MAX_WIDTH_SHARE * pageWidth;
+    // A one-word line has no measured width, so a centered heading is narrow
+    // too; only narrow text beside the band the wider blocks span is an aside.
+    const wide = blocks.filter((block) => !isNarrow(block));
+    const bandLow = Math.min(...wide.map((block) => block.low));
+    const bandHigh = Math.max(...wide.map((block) => block.high));
+    const isAside = (block: IBlock) => isNarrow(block) && (block.low < bandLow || block.high > bandHigh);
     const body = blocks.filter((block) => !isAside(block));
     const regions: IDocumentTextRegion[] = [];
     const aside = blocks.filter(isAside);
@@ -119,12 +194,12 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
         // edges Tesseract read as one line would move the gutter.
         const columns = body.filter((block) => block.lines.length >= EXTENT_MIN_LINES);
         const extent = columns.length > 0 ? columns : body;
-        const left = Math.min(...extent.map((block) => block.left));
-        const right = Math.max(...extent.map((block) => block.right));
+        const left = Math.min(...extent.map((block) => block.low));
+        const right = Math.max(...extent.map((block) => block.high));
         const gutter = (left + right) / 2;
         const slack = GUTTER_SLACK_SHARE * (right - left);
         const sideOf = (block: IBlock): TSide | null =>
-            block.right <= gutter + slack ? 'left' : block.left >= gutter - slack ? 'right' : null;
+            block.high <= gutter + slack ? 'left' : block.low >= gutter - slack ? 'right' : null;
         let open: Map<TSide, IBlock[]> | null = null;
         const close = () => {
             const current = open;
@@ -136,9 +211,7 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
                 sides.length === 2 &&
                 Math.min(...sides.map((side) => Math.max(...side.map((block) => block.top)))) >
                     Math.max(...sides.map((side) => Math.min(...side.map((block) => block.bottom))));
-            regions.push(
-                overlap ? {columns: sides.map(paragraphsOf)} : {columns: [paragraphsOf(sides.flat().sort((a, b) => b.top - a.top))]},
-            );
+            regions.push(overlap ? regionOf(sides) : regionOf([sides.flat().sort((a, b) => b.top - a.top)]));
             open = null;
         };
         for (const block of body) {
@@ -149,7 +222,7 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
             }
             if (side === null) {
                 close();
-                regions.push({columns: [paragraphsOf([block])]});
+                regions.push(regionOf([[block]]));
                 continue;
             }
             open ??= new Map();
@@ -158,14 +231,17 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
         close();
     }
     if (aside.length > 0) {
-        regions.push({columns: [paragraphsOf(aside)]});
+        regions.push(regionOf([aside]));
     }
-    // Consecutive single-column regions read as one run.
+    // Consecutive single-column regions that read the same way read as one run.
     const merged: IDocumentTextRegion[] = [];
     for (const region of regions.filter((entry) => entry.columns.some((column) => column.length > 0))) {
         const previous = merged.at(-1);
-        if (previous && previous.columns.length === 1 && region.columns.length === 1) {
-            merged[merged.length - 1] = {columns: [[...previous.columns[0]!, ...region.columns[0]!]]};
+        if (previous && previous.columns.length === 1 && region.columns.length === 1 && previous.direction === region.direction) {
+            merged[merged.length - 1] = {
+                columns: [[...previous.columns[0]!, ...region.columns[0]!]],
+                direction: region.direction,
+            };
         } else {
             merged.push(region);
         }

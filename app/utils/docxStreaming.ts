@@ -1,4 +1,5 @@
 import type {IDocumentTextPageLayout} from '@contracts/documentTextCatalog';
+import {LTR_STRONG_CHARACTER_RE, RTL_STRONG_CHARACTER_RE, strongTextDirection} from '@ocr-core/readOcrLayerLayout';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 
 function throwIfAborted(signal?: AbortSignal) {
@@ -24,23 +25,10 @@ export const DOCX_MAX_TEXT_RUN_CHARACTERS = 64 * 1024;
 
 export type TDocxParagraphDirection = boolean | ((text: string) => boolean);
 
-const RTL_STRONG_CHARACTER_RE = /(?=\p{L})[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
-const LTR_STRONG_CHARACTER_RE = /(?=\p{L})[A-Za-z\u00C0-\u02AF\u0370-\u052F\u1E00-\u1EFF]/u;
-
 /** Resolve each paragraph independently so one RTL paragraph does not relabel a mixed document. */
 export function resolveDocxParagraphDirection(text: string, fallbackRtl = false) {
-    const firstRtl = text.search(RTL_STRONG_CHARACTER_RE);
-    const firstLtr = text.search(LTR_STRONG_CHARACTER_RE);
-    if (firstRtl === -1 && firstLtr === -1) {
-        return fallbackRtl && /\p{L}/u.test(text);
-    }
-    if (firstRtl === -1) {
-        return false;
-    }
-    if (firstLtr === -1) {
-        return true;
-    }
-    return firstRtl < firstLtr;
+    const direction = strongTextDirection(text);
+    return direction === null ? fallbackRtl && /\p{L}/u.test(text) : direction === 'rtl';
 }
 
 const ZIP32_MAX_VALUE = 0xffffffff;
@@ -240,15 +228,86 @@ function* iterateLines(text: string): Generator<string> {
     yield text.slice(start);
 }
 
-function takeTextRun(text: string, start: number) {
-    let end = Math.min(start + DOCX_MAX_TEXT_RUN_CHARACTERS, text.length);
-    if (end < text.length) {
+const RTL_STRONG_GLOBAL_RE = new RegExp(RTL_STRONG_CHARACTER_RE.source, 'gu');
+const LTR_STRONG_GLOBAL_RE = new RegExp(LTR_STRONG_CHARACTER_RE.source, 'gu');
+// A span set against its paragraph's direction runs through these: its own
+// letters and the digits after them (Unicode bidi rules W7 and N1), each with
+// the combining marks on it (W1).
+const RTL_SPAN_CHARACTER_GLOBAL_RE = new RegExp(`(?:${RTL_STRONG_CHARACTER_RE.source}|\\p{Nd})\\p{M}*`, 'gu');
+const LTR_SPAN_CHARACTER_GLOBAL_RE = new RegExp(`(?:${LTR_STRONG_CHARACTER_RE.source}|\\p{Nd})\\p{M}*`, 'gu');
+const OPENING_BRACKETS = '([{';
+const CLOSING_BRACKETS = ')]}';
+
+function indexIn(pattern: RegExp, text: string) {
+    pattern.lastIndex = 0;
+    return pattern.exec(text)?.index ?? text.length;
+}
+
+/**
+ * Where a span of `text` that ends at `length` ends once the brackets it opens
+ * close, if they close before `limit`: a bracket pair takes the direction of
+ * the span inside it (Unicode bidi rule N0), so both brackets go in one run.
+ */
+function closeOpenedBrackets(text: string, length: number, limit: number) {
+    const expected: string[] = [];
+    // How many brackets the span leaves open, once the scan passes its end.
+    let open = 0;
+    let end = length;
+    for (let index = 0; index < limit; index += 1) {
+        if (index === length) {
+            open = expected.length;
+        }
+        if (index >= length && open === 0) {
+            break;
+        }
+        const character = text[index]!;
+        const opening = OPENING_BRACKETS.indexOf(character);
+        if (opening !== -1) {
+            expected.push(CLOSING_BRACKETS[opening]!);
+        } else if (character === expected.at(-1)) {
+            expected.pop();
+            if (expected.length < open) {
+                open = expected.length;
+                end = index + 1;
+            }
+        }
+    }
+    return end;
+}
+
+/**
+ * Where the run of `text` from `start` ends, and whether it reads right to
+ * left. Runs split where the text changes strong direction, so a Latin code
+ * such as `(ABC-123)` in a right-to-left paragraph is not marked right to
+ * left; the neutral characters at the edges of such a span stay with the
+ * paragraph unless a bracket the span opens closes after it. Direction is
+ * read within the longest run, so a huge line is scanned once.
+ */
+function takeTextRun(text: string, start: number, paragraphRtl: boolean) {
+    const window = text.slice(start, start + DOCX_MAX_TEXT_RUN_CHARACTERS);
+    let length = indexIn(paragraphRtl ? LTR_STRONG_GLOBAL_RE : RTL_STRONG_GLOBAL_RE, window);
+    const opposed = length === 0 && window.length > 0;
+    if (opposed) {
+        // The span ends with its last letter or digit before the paragraph's own direction resumes.
+        const resumes = indexIn(paragraphRtl ? RTL_STRONG_GLOBAL_RE : LTR_STRONG_GLOBAL_RE, window);
+        const span = paragraphRtl ? LTR_SPAN_CHARACTER_GLOBAL_RE : RTL_SPAN_CHARACTER_GLOBAL_RE;
+        span.lastIndex = 0;
+        for (let match = span.exec(window); match !== null && match.index < resumes; match = span.exec(window)) {
+            length = span.lastIndex;
+        }
+        length = closeOpenedBrackets(window, length, resumes);
+    }
+    let end = start + length;
+    if (end < text.length && length === window.length) {
         const previous = text.charCodeAt(end - 1);
         if (previous >= 0xd800 && previous <= 0xdbff) {
             end -= 1;
         }
     }
-    return end > start ? end : Math.min(start + 1, text.length);
+    return {
+        end: end > start ? end : Math.min(start + 1, text.length),
+        rtl: opposed !== paragraphRtl,
+    };
 }
 
 function paragraphPrefix(isRtl: boolean) {
@@ -352,16 +411,14 @@ export class DocxBodyWriter {
                 yield* this.paragraphs(region.columns[0]!);
                 continue;
             }
-            // Columns come left to right; a right-to-left page reads its right
-            // column first, and a bidi table shows that first cell on the right.
-            const first = region.columns.flat()[0];
-            const rtl = first !== undefined && this.isRtl(first);
+            // Columns come in reading order; a bidi table shows the first cell
+            // of a right-to-left region on the right.
             yield {
                 kind: 'markup',
-                xml: columnsTableStart(region.columns.length, rtl),
+                xml: columnsTableStart(region.columns.length, region.direction === 'rtl'),
             };
             const cellWidth = Math.floor(FULL_WIDTH_PERCENT_FIFTIETHS / region.columns.length);
-            for (const column of rtl ? [...region.columns].reverse() : region.columns) {
+            for (const column of region.columns) {
                 yield {
                     kind: 'markup',
                     xml: `<w:tc><w:tcPr><w:tcW w:w="${cellWidth}" w:type="pct"/></w:tcPr>`,
@@ -604,8 +661,8 @@ export async function* createDocxFromTextChunks(
         let start = 0;
         while (start < line.length) {
             throwIfAborted(signal);
-            const end = takeTextRun(line, start);
-            yield* emitDocumentText(runPrefix(isRtl));
+            const {end, rtl} = takeTextRun(line, start, isRtl);
+            yield* emitDocumentText(runPrefix(rtl));
             yield* emitDocumentText(escapeXml(line.slice(start, end)));
             yield* emitDocumentText('</w:t></w:r>');
             start = end;
