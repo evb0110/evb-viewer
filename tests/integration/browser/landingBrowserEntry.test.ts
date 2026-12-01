@@ -1,19 +1,107 @@
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {resolve} from 'node:path';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {createServer, type Server as HttpsServer} from 'node:https';
+import type {AddressInfo} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import {afterAll, beforeAll, expect, it, vi} from 'vitest';
 import type {Browser} from 'playwright';
 import {CHROME_WEB_STORE_URL} from '@landing/app/constants/chromeWebStoreUrl';
+import {CLIENT_PROFILE_COOKIE_KEY} from '@landing/shared/clientProfileCookie';
 import {buildNuxtDevServerEnv} from '@scripts/electron-run/electronRunLaunchConfig';
 import {findFreePort, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
 
+const MOCK_GITHUB_RELEASE = {
+    tag_name: 'v0.1.534',
+    name: 'EVB Viewer v0.1.534',
+    published_at: '2026-12-01T00:00:00Z',
+    html_url: 'https://github.com/evb0110/evb-viewer/releases/tag/v0.1.534',
+    draft: false,
+    prerelease: false,
+    assets: [
+        {
+            id: 1,
+            name: 'EVB-Viewer-0.1.534-arm64.dmg',
+            browser_download_url: 'https://github.com/evb0110/evb-viewer/releases/download/v0.1.534/EVB-Viewer-0.1.534-arm64.dmg',
+            size: 100_000_000,
+            updated_at: '2026-12-01T00:00:00Z',
+            content_type: 'application/octet-stream',
+        },
+        {
+            id: 2,
+            name: 'EVB-Viewer-Setup-0.1.534-x64.exe',
+            browser_download_url: 'https://github.com/evb0110/evb-viewer/releases/download/v0.1.534/EVB-Viewer-Setup-0.1.534-x64.exe',
+            size: 110_000_000,
+            updated_at: '2026-12-01T00:00:00Z',
+            content_type: 'application/octet-stream',
+        },
+        {
+            id: 3,
+            name: 'EVB-Viewer-Setup-0.1.534-arm64.exe',
+            browser_download_url: 'https://github.com/evb0110/evb-viewer/releases/download/v0.1.534/EVB-Viewer-Setup-0.1.534-arm64.exe',
+            size: 108_000_000,
+            updated_at: '2026-12-01T00:00:00Z',
+            content_type: 'application/octet-stream',
+        },
+        {
+            id: 4,
+            name: 'EVB-Viewer-0.1.534-amd64.deb',
+            browser_download_url: 'https://github.com/evb0110/evb-viewer/releases/download/v0.1.534/EVB-Viewer-0.1.534-amd64.deb',
+            size: 95_000_000,
+            updated_at: '2026-12-01T00:00:00Z',
+            content_type: 'application/octet-stream',
+        },
+    ],
+};
+
 let server: ReturnType<typeof spawn>;
+let mockGithubServer: HttpsServer;
+let mockCertDir: string;
 let browser: Browser;
 let origin: string;
 let output = '';
 
 beforeAll(async () => {
+    mockCertDir = await mkdtemp(join(tmpdir(), 'evb-landing-github-tls-'));
+    const keyPath = join(mockCertDir, 'key.pem');
+    const certPath = join(mockCertDir, 'cert.pem');
+    execFileSync(
+        'openssl',
+        [
+            'req',
+            '-x509',
+            '-newkey',
+            'rsa:2048',
+            '-nodes',
+            '-keyout',
+            keyPath,
+            '-out',
+            certPath,
+            '-days',
+            '1',
+            '-subj',
+            '/CN=127.0.0.1',
+            '-addext',
+            'subjectAltName=IP:127.0.0.1',
+        ],
+        {stdio: 'ignore'},
+    );
+    const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
+    mockGithubServer = createServer({key, cert}, (req, res) => {
+        if (req.url?.startsWith('/repos/evb0110/evb-viewer/releases')) {
+            res.writeHead(200, {'content-type': 'application/json'});
+            res.end(JSON.stringify([MOCK_GITHUB_RELEASE]));
+            return;
+        }
+        res.writeHead(404, {'content-type': 'application/json'});
+        res.end('{"message":"Not Found"}');
+    });
+    mockGithubServer.listen(0, '127.0.0.1');
+    await once(mockGithubServer, 'listening');
+    const mockGithubPort = (mockGithubServer.address() as AddressInfo).port;
+
     const port = await findFreePort();
     origin = `http://127.0.0.1:${port}`;
     const env = buildNuxtDevServerEnv(process.env, port, `landing-entry-${process.pid}`);
@@ -38,6 +126,9 @@ beforeAll(async () => {
             ...env,
             NITRO_HOST: '127.0.0.1',
             NITRO_PORT: String(port),
+            NODE_EXTRA_CA_CERTS: certPath,
+            NUXT_GITHUB_API_BASE: `https://127.0.0.1:${mockGithubPort}`,
+            NUXT_RELEASE_MIRROR_BASE_URL: 'off',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -65,6 +156,12 @@ afterAll(async () => {
     } finally {
         if (server?.pid) {
             await killProcessTree(server.pid);
+        }
+        if (mockGithubServer) {
+            await new Promise<void>((resolveClose) => mockGithubServer.close(() => resolveClose()));
+        }
+        if (mockCertDir) {
+            await rm(mockCertDir, {recursive: true, force: true});
         }
     }
 });
@@ -137,49 +234,6 @@ it('keeps browser entry links on the matching primary or Vercel host', async () 
 it('exposes Chrome Web Store links on the installer switcher, features, and docs pages', async () => {
     const context = await browser.newContext();
     try {
-        await context.route('**/api/releases/latest', (route) =>
-            route.fulfill({
-                status: 200,
-                contentType: 'application/json',
-                body: JSON.stringify({
-                    release: {
-                        tag: 'v0.1.534',
-                        name: 'EVB Viewer v0.1.534',
-                        publishedAt: '2026-12-01T00:00:00Z',
-                        htmlUrl: 'https://github.com/evb0110/evb-viewer/releases/tag/v0.1.534',
-                    },
-                    assets: [
-                        {
-                            id: 'mac-arm64',
-                            name: 'EVB-Viewer-0.1.534-arm64.dmg',
-                            platform: 'macos',
-                            arch: 'arm64',
-                            extension: 'dmg',
-                            size: 100_000_000,
-                            downloadUrl: 'https://example.invalid/evb-arm64.dmg',
-                        },
-                        {
-                            id: 'win-x64',
-                            name: 'EVB-Viewer-Setup-0.1.534-x64.exe',
-                            platform: 'windows',
-                            arch: 'x64',
-                            extension: 'exe',
-                            size: 110_000_000,
-                            downloadUrl: 'https://example.invalid/evb-x64.exe',
-                        },
-                        {
-                            id: 'linux-x64',
-                            name: 'EVB-Viewer-0.1.534-amd64.deb',
-                            platform: 'linux',
-                            arch: 'x64',
-                            extension: 'deb',
-                            size: 95_000_000,
-                            downloadUrl: 'https://example.invalid/evb-amd64.deb',
-                        },
-                    ],
-                }),
-            }),
-        );
         const page = await context.newPage();
 
         for (const [localePrefix, buttonLabel, storeAriaLabel] of [
@@ -213,7 +267,109 @@ it('exposes Chrome Web Store links on the installer switcher, features, and docs
             expect(await storeCard.getAttribute('href'), `${localePrefix}/`).toBe(CHROME_WEB_STORE_URL);
         }
     } finally {
-        await context.unrouteAll({behavior: 'wait'});
+        await context.close();
+    }
+});
+
+it('renders release, platform installer, and theme poster on SSR with zero hydration layout shift', async () => {
+    const macUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+    const ssrResponse = await fetch(`${origin}/`, {
+        headers: {
+            'user-agent': macUa,
+            'sec-ch-ua-platform': '"macOS"',
+            'sec-ch-ua-arch': '"arm"',
+        },
+    });
+    expect(ssrResponse.status).toBe(200);
+    expect(ssrResponse.headers.get('cache-control')).toBe('private, no-store, max-age=0');
+    expect(ssrResponse.headers.get('accept-ch')).toContain('Sec-CH-UA-Platform');
+    expect(ssrResponse.headers.get('accept-ch')).toContain('Sec-CH-Prefers-Color-Scheme');
+    const setCookies = ssrResponse.headers.getSetCookie?.() ?? [];
+    expect(setCookies.some((cookie) => cookie.includes('evb_release_cohort=') && cookie.includes('Path=/'))).toBe(true);
+
+    const ssrHtml = await ssrResponse.text();
+    expect(ssrHtml).toContain('v0.1.534');
+    expect(ssrHtml).toContain('Apple Silicon');
+    expect(ssrHtml).toContain('Recommended');
+    expect(ssrHtml).toContain('/films/viewer/en-light-poster.jpg');
+    expect(ssrHtml).not.toContain('Loading latest release links...');
+
+    const darkSsrResponse = await fetch(`${origin}/`, {
+        headers: {
+            'user-agent': macUa,
+            cookie: `nuxt-color-mode=dark; ${CLIENT_PROFILE_COOKIE_KEY}=macos-arm64`,
+        },
+    });
+    expect(darkSsrResponse.status).toBe(200);
+    const darkSsrHtml = await darkSsrResponse.text();
+    expect(darkSsrHtml).toContain('/films/viewer/en-dark-poster.jpg');
+    expect(darkSsrHtml).toContain('Apple Silicon');
+
+    const fontResponse = await fetch(`${origin}/fonts/space-grotesk-latin.woff2`);
+    expect(fontResponse.status).toBe(200);
+    expect(fontResponse.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+
+    const context = await browser.newContext({
+        viewport: {width: 1440, height: 900},
+    });
+    try {
+        await context.addInitScript(() => {
+            (window as Window & {__clsTotal?: number}).__clsTotal = 0;
+            new PerformanceObserver((list) => {
+                for (const entry of list.getEntries() as Array<PerformanceEntry & {hadRecentInput?: boolean; value?: number}>) {
+                    if (!entry.hadRecentInput && typeof entry.value === 'number') {
+                        (window as Window & {__clsTotal?: number}).__clsTotal =
+                            ((window as Window & {__clsTotal?: number}).__clsTotal ?? 0) + entry.value;
+                    }
+                }
+            }).observe({type: 'layout-shift', buffered: true});
+        });
+
+        const page = await context.newPage();
+        const hydrationMessages: string[] = [];
+        page.on('console', (message) => {
+            const text = message.text();
+            if (/hydration/iu.test(text)) {
+                hydrationMessages.push(text);
+            }
+        });
+
+        await page.goto(`${origin}/`, {waitUntil: 'load'});
+        await page.evaluate(async () => {
+            await document.fonts.ready;
+            await new Promise((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(resolveFrame)));
+        });
+
+        await expect
+            .poll(async () => {
+                const cookies = await context.cookies(origin);
+                return cookies.find((cookie) => cookie.name === CLIENT_PROFILE_COOKIE_KEY)?.value ?? '';
+            })
+            .toMatch(/^(macos|windows|linux)-(arm64|x64|universal|unknown)$/u);
+
+        const initialCls = await page.evaluate(() => (window as Window & {__clsTotal?: number}).__clsTotal ?? -1);
+        expect(initialCls).toBe(0);
+        expect(hydrationMessages).toEqual([]);
+
+        // Reloading with persisted cookies (including dark theme) keeps CLS at 0 and renders dark immediately.
+        await context.addCookies([
+            {
+                name: 'nuxt-color-mode',
+                value: 'dark',
+                url: origin,
+            },
+        ]);
+        await page.goto(`${origin}/`, {waitUntil: 'load'});
+        await page.evaluate(async () => {
+            await document.fonts.ready;
+            await new Promise((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(resolveFrame)));
+        });
+
+        const darkCls = await page.evaluate(() => (window as Window & {__clsTotal?: number}).__clsTotal ?? -1);
+        expect(darkCls).toBe(0);
+        expect(await page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(true);
+        expect(hydrationMessages).toEqual([]);
+    } finally {
         await context.close();
     }
 });

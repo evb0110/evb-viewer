@@ -1,6 +1,6 @@
 <template>
   <figure
-    v-if="variant"
+    v-if="hasPosterVariant"
     class="film"
   >
     <div class="film-window">
@@ -18,7 +18,7 @@
         :style="{aspectRatio: `${film.width} / ${film.height}`}"
       >
         <video
-          v-if="mounted"
+          v-if="mounted && variant"
           :key="variant"
           ref="video"
           class="film-video"
@@ -34,13 +34,27 @@
           @play="playing = true"
           @pause="playing = false"
         />
-        <!-- The first frame, or the reduced-motion still, until the video shows it. CSS picks the
-             theme already set on the html element, so the server render matches. -->
-        <div
-          v-if="showPoster"
-          class="film-poster"
-          :style="posterStyle"
-        />
+        <!-- The first frame, or the reduced-motion still, until the video starts painting frames. -->
+        <picture
+          v-if="showPoster && posterUrl"
+          class="film-poster-picture"
+        >
+          <source
+            v-if="theme === 'system' && darkPosterUrl"
+            media="(prefers-color-scheme: dark)"
+            :srcset="darkPosterUrl"
+          />
+          <img
+            class="film-poster"
+            :src="posterUrl"
+            :width="film.width"
+            :height="film.height"
+            alt=""
+            aria-hidden="true"
+            fetchpriority="high"
+            decoding="sync"
+          />
+        </picture>
       </div>
     </div>
     <figcaption class="film-controls">
@@ -80,7 +94,8 @@
 import {useIntersectionObserver, usePreferredReducedMotion, useRafFn} from '@vueuse/core';
 import viewerFilm from '~/films/viewer.json';
 
-type TFilmTheme = 'light' | 'dark';
+type TFilmTheme = 'light' | 'dark' | 'system';
+type TResolvedFilmTheme = 'light' | 'dark';
 
 interface IFilmIndex {
   fps: number;
@@ -120,25 +135,69 @@ const time = ref(0);
 const duration = ref(0);
 
 /** The recording for this locale and theme, else English in the same theme, else any English one. */
-function resolveVariant(variantTheme: TFilmTheme) {
+function resolveVariant(variantTheme: TResolvedFilmTheme) {
   return [`${locale}-${variantTheme}`, `en-${variantTheme}`, 'en-dark', 'en-light'].find((candidate) => candidate in film.variants) ?? null;
 }
 
-const variant = computed(() => resolveVariant(theme));
-const still = computed(() => reducedMotion.value === 'reduce');
-const posterStyle = computed(() => {
-  const posterFor = (posterTheme: TFilmTheme) => {
-    const name = resolveVariant(posterTheme);
-    return name ? `url(${FILM_BASE}/${name}-${still.value ? 'still' : 'poster'}.jpg)` : 'none';
-  };
+const lightVariant = computed(() => resolveVariant('light'));
+const darkVariant = computed(() => resolveVariant('dark'));
+const hasPosterVariant = computed(() => Boolean(lightVariant.value || darkVariant.value));
+const variant = computed(() => resolveVariant(theme === 'dark' ? 'dark' : 'light'));
+const still = computed(() => mounted.value && reducedMotion.value === 'reduce');
+const posterSuffix = computed(() => (still.value ? 'still' : 'poster'));
+const lightPosterUrl = computed(() => (lightVariant.value ? `${FILM_BASE}/${lightVariant.value}-${posterSuffix.value}.jpg` : ''));
+const darkPosterUrl = computed(() => (darkVariant.value ? `${FILM_BASE}/${darkVariant.value}-${posterSuffix.value}.jpg` : ''));
+const posterUrl = computed(() => (theme === 'dark' ? darkPosterUrl.value : lightPosterUrl.value));
+
+useHead(() => {
+  if (theme === 'system') {
+    const links: Array<{
+      key: string;
+      rel: 'preload';
+      as: 'image';
+      href: string;
+      media: string;
+      fetchpriority: 'high';
+    }> = [];
+    if (lightPosterUrl.value) {
+      links.push({
+        key: 'film-poster-preload-light',
+        rel: 'preload',
+        as: 'image',
+        href: lightPosterUrl.value,
+        media: '(prefers-color-scheme: light)',
+        fetchpriority: 'high',
+      });
+    }
+    if (darkPosterUrl.value) {
+      links.push({
+        key: 'film-poster-preload-dark',
+        rel: 'preload',
+        as: 'image',
+        href: darkPosterUrl.value,
+        media: '(prefers-color-scheme: dark)',
+        fetchpriority: 'high',
+      });
+    }
+    return {link: links};
+  }
+
   return {
-    '--poster-light': posterFor('light'),
-    '--poster-dark': posterFor('dark'),
+    link: posterUrl.value
+      ? [
+          {
+            key: 'film-poster-preload',
+            rel: 'preload',
+            as: 'image',
+            href: posterUrl.value,
+            fetchpriority: 'high' as const,
+          },
+        ]
+      : [],
   };
 });
 
 function play() {
-  showPoster.value = false;
   void video.value?.play().catch(() => {});
 }
 
@@ -314,7 +373,7 @@ onMounted(() => {
 }
 
 .film-video,
-.film-poster {
+.film-poster-picture {
   position: absolute;
   inset: 0;
   display: block;
@@ -323,11 +382,10 @@ onMounted(() => {
 }
 
 .film-poster {
-  background: var(--poster-light) center / cover no-repeat;
-}
-
-:global(html.dark .film-poster) {
-  background-image: var(--poster-dark);
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .film-controls {

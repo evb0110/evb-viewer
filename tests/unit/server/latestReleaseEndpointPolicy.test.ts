@@ -86,7 +86,7 @@ describe('latest release endpoint policy', () => {
             expect.objectContaining({
                 httpOnly: true,
                 maxAge: 7_776_000,
-                path: '/api/releases/latest',
+                path: '/',
                 sameSite: 'lax',
                 secure: true,
             }),

@@ -130,7 +130,7 @@ function getReleaseCohortKey(event: Parameters<typeof getCookie>[0]) {
     setCookie(event, RELEASE_COHORT_COOKIE, cohortKey, {
         httpOnly: true,
         maxAge: RELEASE_COHORT_MAX_AGE_SECONDS,
-        path: '/api/releases/latest',
+        path: '/',
         sameSite: 'lax',
         secure: process.env.NODE_ENV === 'production',
     });
