@@ -108,9 +108,14 @@ export interface IBrowserOcrLanes {
     preprocessLanes: number;
 }
 
+/** A page's own raster, which it keeps (RGBA tiles at most) while its engine reads a copy. */
+const PAGE_OWNED_RASTER_BYTES_PER_PIXEL = 4;
+
 /**
  * Reserve a core for interaction, a second when pages are preprocessed, and at
- * most half of reported memory for OCR. A lane holds its Tesseract engine, models and raster scratch; each
+ * most half of reported memory for OCR. A lane holds its Tesseract engine,
+ * models (early-print rereading models included when a page may need them)
+ * and raster scratch, plus the raster its page owns across passes; each
  * preprocessing worker holds a cleanup heap. Of the splits that fit, the one
  * recognizing the most pages at once wins, counting a preprocessing worker
  * for as many lanes as it can feed.
@@ -128,7 +133,7 @@ export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?:
     }
     const effectiveMemoryGb = memoryGb ?? resolveBrowserEstimatedMemoryGiB();
     const totalBudget = (effectiveMemoryGb * 1024 ** 3) / 2;
-    const perLane = 192 * 1024 * 1024 + pagePixels * 12 + modelBytes * 3;
+    const perLane = 192 * 1024 * 1024 + pagePixels * (12 + PAGE_OWNED_RASTER_BYTES_PER_PIXEL) + modelBytes * 3;
     if (!cleanup) {
         return {
             lanes: Math.max(1, Math.min(cores - 1, Math.floor(totalBudget / perLane))),

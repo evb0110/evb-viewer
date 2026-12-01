@@ -58,8 +58,8 @@ describe('resolveTesseractLanguageConfig', () => {
 
         expect(config.orderedLanguages).toEqual(['eng', 'fra', 'deu']);
         expect(config.hasRtl).toBe(false);
-        expect(config.extraConfigArgs).toContain('preserve_interword_spaces=1');
-        expect(config.extraConfigArgs).toContain('load_system_dawg=0');
+        expect(config.initVariables).toContainEqual(['preserve_interword_spaces', '1']);
+        expect(config.initVariables).toContainEqual(['load_system_dawg', '0']);
     });
 
     it('recognizes Serbian Cyrillic without loading an unselected Latin model', () => {
@@ -70,9 +70,9 @@ describe('resolveTesseractLanguageConfig', () => {
         const config = resolveTesseractLanguageConfig(['eng'], {preserveDictionaries: true});
 
         expect(config.orderedLanguages).toEqual(['eng']);
-        expect(config.extraConfigArgs).toContain('preserve_interword_spaces=1');
-        expect(config.extraConfigArgs).not.toContain('load_system_dawg=0');
-        expect(config.extraConfigArgs).not.toContain('load_freq_dawg=0');
+        expect(config.initVariables).toContainEqual(['preserve_interword_spaces', '1']);
+        expect(config.initVariables).not.toContainEqual(['load_system_dawg', '0']);
+        expect(config.initVariables).not.toContainEqual(['load_freq_dawg', '0']);
     });
 
     it('moves rtl languages before latin languages and skips latin config', () => {
@@ -80,14 +80,14 @@ describe('resolveTesseractLanguageConfig', () => {
 
         expect(config.orderedLanguages).toEqual(['heb', 'syr', 'eng', 'fra']);
         expect(config.hasRtl).toBe(true);
-        expect(config.extraConfigArgs).toEqual([]);
+        expect(config.initVariables).toEqual([]);
     });
 
     it('uses empty config for rtl-only languages', () => {
         const config = resolveTesseractLanguageConfig(['heb']);
 
         expect(config.hasRtl).toBe(true);
-        expect(config.extraConfigArgs).toEqual([]);
+        expect(config.initVariables).toEqual([]);
     });
 
     it('deduplicates languages while preserving relative order within groups', () => {

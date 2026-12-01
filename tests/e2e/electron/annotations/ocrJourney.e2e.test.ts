@@ -185,14 +185,22 @@ async function waitForTextLayerWord(page: Page) {
     );
 }
 
-/** A scanned document long enough that its OCR run is still going when the user moves on. */
-async function createScannedPagesFixturePdf(filename: string, pageCount: number) {
+/**
+ * A scanned document long enough that its OCR run is still going when the
+ * user moves on. With `finerLastPage` the last page is scanned at 216 DPI
+ * rather than 144: OCR reads it at its own resolution, so Poppler renders it
+ * in a run of its own (`-f N -l N`) instead of in one batch with the pages
+ * before it, and a test can hold it while those pages finish.
+ */
+async function createScannedPagesFixturePdf(filename: string, pageCount: number, {finerLastPage = false} = {}) {
     const doc = await PDFDocument.create();
     doc.setCreationDate(new Date('2020-01-01T00:00:00Z'));
     doc.setModificationDate(new Date('2020-01-01T00:00:00Z'));
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-        const canvas = createCanvas(1224, 1584);
+        const scale = finerLastPage && pageNumber === pageCount ? 1.5 : 1;
+        const canvas = createCanvas(1224 * scale, 1584 * scale);
         const context = canvas.getContext('2d');
+        context.scale(scale, scale);
         context.fillStyle = '#ffffff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.fillStyle = '#111111';
@@ -1635,7 +1643,8 @@ if (process.versions.electron && process.type === 'browser') {
                 extraEnv: heldPage.extraEnv,
             });
             const {page} = session;
-            const sourcePath = await createScannedPagesFixturePdf('ocr-closed-view-scan.pdf', pageCount);
+            // The held last page renders in a Poppler run of its own, so page 1 can finish meanwhile.
+            const sourcePath = await createScannedPagesFixturePdf('ocr-closed-view-scan.pdf', pageCount, {finerLastPage: true});
             await openPdfInApp(page, sourcePath, 90_000);
             await waitForViewerInteractive(page, 90_000);
             await session.command('windowResize', [width, height]);

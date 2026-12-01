@@ -1418,7 +1418,8 @@ describe('runNativeCommand broker admission', () => {
         });
         const {mainJobBroker, runNativeCommand} = await loadConfigured();
         const {runScanCleanupSidecar} = await import('@electron/features/scan-cleanup/worker/runScanCleanupSidecar');
-        const {createScanCleanupRasterBatchRenderer} = await import('@electron/features/scan-cleanup/createScanCleanupRasterBatchRenderer');
+        const {createScanCleanupRasterBatchRenderer} =
+            await import('@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer');
         const {mkdtemp: fsMkdtemp, open: fsOpen, readdir: fsReaddir, rename: fsRename, rm: fsRm} = await import('node:fs/promises');
         const capacity = {
             cpuTokens: 2,

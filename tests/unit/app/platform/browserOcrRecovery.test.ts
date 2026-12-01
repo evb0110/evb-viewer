@@ -36,7 +36,8 @@ interface IFakePage {
     pageNumber: number;
     getTextContent(): Promise<{items: never[]}>;
     getViewport(): {width: number; height: number; userUnit: number};
-    getOperatorList(): Promise<{fnArray: never[]; argsArray: never[]}>;
+    /** `sourceDpi` stands for the scan the page's operators draw. */
+    getOperatorList(): Promise<{fnArray: never[]; argsArray: never[]; sourceDpi?: number}>;
     cleanup(): void;
 }
 
@@ -45,26 +46,36 @@ interface IFakePage {
  * that records each page's DPI, an engine that reads one word, and a store
  * that records the appended page numbers.
  */
-function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePage>) {
-    const rendered: Array<{pageNumber: number; dpi: number}> = [];
+function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePage>, renderImage?: () => unknown) {
+    const rendered: Array<{pageNumber: number; dpi: number; image: unknown}> = [];
     const appended: number[][] = [];
+    const engineImages: unknown[] = [];
+    const laneRequests: Array<[number?, number?, unknown?]> = [];
+    const ensureModel = vi.fn(async (_code: string) => undefined);
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-        resolveBrowserOcrLanes: () => ({lanes: 1, preprocessLanes: 0}),
+        resolveBrowserOcrLanes: (...args: [number?, number?, unknown?]) => {
+            laneRequests.push(args);
+            return {lanes: 1, preprocessLanes: 0};
+        },
         preprocessBrowserOcrRaster: vi.fn(),
-        runBrowserOcrEngine: vi.fn(async () => TESSERACT_PAGE),
+        runBrowserOcrEngine: vi.fn(async (payload: {image: unknown}) => {
+            engineImages.push(payload.image);
+            return TESSERACT_PAGE;
+        }),
     }));
     vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
-        ensureBrowserOcrModel: vi.fn(async () => undefined),
+        ensureBrowserOcrModel: ensureModel,
         readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
     }));
     vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
         BROWSER_OCR_ANNOTATION_MODE: 1,
         getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-        // Every page that lists its operators holds a 200 DPI scan.
-        readPageSourceDpi: () => 200,
+        // Every page that lists its operators holds a 200 DPI scan, unless it says otherwise.
+        readPageSourceDpi: (operators: {sourceDpi?: number}) => operators.sourceDpi ?? 200,
         renderBrowserOcrRaster: vi.fn(async (page: IFakePage, dpi: number) => {
-            rendered.push({pageNumber: page.pageNumber, dpi});
-            return {image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])};
+            const image = renderImage?.() ?? new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]);
+            rendered.push({pageNumber: page.pageNumber, dpi, image});
+            return {image};
         }),
     }));
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
@@ -91,7 +102,7 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
             },
         ),
     }));
-    return {rendered, appended};
+    return {rendered, appended, engineImages, laneRequests, ensureModel};
 }
 
 function fakePage(pageNumber: number, overrides: Partial<IFakePage> = {}): IFakePage {
@@ -146,7 +157,7 @@ describe('browser OCR job recovery', () => {
         expect(outcome.kind).toBe('written');
         expect(appended).toEqual([[1, 2, 3]]);
         // Page 2, whose scan is unknown, renders at the job's resolution, set by its siblings' 200 DPI scans.
-        expect(rendered).toEqual([
+        expect(rendered.map(({pageNumber, dpi}) => ({pageNumber, dpi}))).toEqual([
             {pageNumber: 1, dpi: 200},
             {pageNumber: 2, dpi: 200},
             {pageNumber: 3, dpi: 200},
@@ -186,9 +197,9 @@ describe('browser OCR job recovery', () => {
         late.resolve(latePage);
         await vi.waitFor(() => expect(latePage.cleanup).toHaveBeenCalledOnce());
     });
-    it('reports zero pages to recognize when every selected page keeps its own text', async () => {
+    it('reports zero pages to recognize when every selected page keeps its own text, and downloads no model', async () => {
         const text = 'This page already carries a readable text layer that OCR keeps as it is.';
-        mockBrowserOcrJobPorts(async (pageNumber) =>
+        const {ensureModel} = mockBrowserOcrJobPorts(async (pageNumber) =>
             fakePage(pageNumber, {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})}),
         );
         const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
@@ -206,6 +217,119 @@ describe('browser OCR job recovery', () => {
         expect(totals[0]).toBe(3);
         // The capability ends the run with the last counts it saw.
         expect(totals.at(-1)).toBe(0);
+        expect(ensureModel).not.toHaveBeenCalled();
+    });
+
+    it('downloads only the models of the pages left to recognize, after selection', async () => {
+        const text = 'This page already carries a readable text layer that OCR keeps as it is.';
+        const {ensureModel, appended} = mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(pageNumber, pageNumber === 1 ? {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})} : {}),
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/one-kept.pdf'),
+            pages: [
+                {pageNumber: requirePageNumber(1), languages: ['rus']},
+                {pageNumber: requirePageNumber(2), languages: ['ell']},
+            ],
+            options: {},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        expect(appended).toEqual([[2]]);
+        // Greek reads with its Ancient Greek sub-language; the kept Russian page needs nothing.
+        expect(ensureModel.mock.calls.map(([code]) => code).sort()).toEqual(['ell', 'grc']);
+    });
+
+    it('sizes lanes by the largest page at its own resolution and books the rereading models', async () => {
+        const {laneRequests} = mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(pageNumber, {
+                // A large page scanned coarsely, then a letter page scanned finely.
+                getViewport: () => (pageNumber === 1 ? {width: 1224, height: 1584, userUnit: 1} : {width: 612, height: 792, userUnit: 1}),
+                getOperatorList: async () => ({fnArray: [], argsArray: [], sourceDpi: pageNumber === 1 ? 100 : 300}),
+            }),
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/mixed-dpi.pdf'),
+            pages: jobPages(2),
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        const [pagePixels, modelBytes] = laneRequests[0]!;
+        // The job renders at 300 DPI, but the large page renders at its own 100 DPI.
+        expect(pagePixels).toBeCloseTo(612 * 792 * (300 / 72) ** 2, 0);
+        expect(pagePixels).toBeLessThan(1224 * 1584 * (300 / 72) ** 2);
+        // An English page may be reread as early print, so those models are booked with its own.
+        expect(modelBytes).toBe(
+            OCR_LANGUAGE_MODEL_BYTES.eng +
+                OCR_LANGUAGE_MODEL_BYTES.ita_old +
+                OCR_LANGUAGE_MODEL_BYTES.fra +
+                OCR_LANGUAGE_MODEL_BYTES.lat_dictionary,
+        );
+    });
+
+    it('keeps each page raster for the page and sends the engine a copy', async () => {
+        const {rendered, engineImages} = mockBrowserOcrJobPorts(async (pageNumber) => fakePage(pageNumber));
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/owned-raster.pdf'),
+            pages: jobPages(2),
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(rendered.map((render) => render.pageNumber)).toEqual([1, 2]);
+        expect(engineImages).toHaveLength(2);
+        engineImages.forEach((image, index) => {
+            // The engine takes what it is sent; the page's own raster stays whole for its next pass.
+            expect(image).not.toBe(rendered[index]!.image);
+            expect(image).toEqual(rendered[index]!.image);
+        });
+    });
+
+    it('closes the tiles it already copied when copying another tile of the page fails', async () => {
+        const lateCopy = {close: vi.fn()};
+        // The good tile's copy settles after the bad tile's copy has failed.
+        vi.stubGlobal(
+            'createImageBitmap',
+            vi.fn((tile: {name: string}) =>
+                tile.name === 'bad'
+                    ? Promise.reject(new Error('tile copy failed'))
+                    : new Promise((resolve) => setTimeout(() => resolve(lateCopy), 20)),
+            ),
+        );
+        const pageTiles = [
+            {name: 'good', close: vi.fn()},
+            {name: 'bad', close: vi.fn()},
+        ];
+        const {engineImages} = mockBrowserOcrJobPorts(
+            async (pageNumber) => fakePage(pageNumber),
+            () => ({width: 100, height: 100, tiles: pageTiles}),
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/tile-copy.pdf'),
+            pages: jobPages(1),
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        }).catch(() => undefined);
+
+        expect(engineImages).toEqual([]);
+        await vi.waitFor(() => expect(lateCopy.close).toHaveBeenCalledOnce());
+        // The page still releases its own raster once it settles.
+        expect(pageTiles[0]!.close).toHaveBeenCalledOnce();
+        expect(pageTiles[1]!.close).toHaveBeenCalledOnce();
     });
 });
 

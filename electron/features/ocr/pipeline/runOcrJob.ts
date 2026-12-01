@@ -1,9 +1,10 @@
 /**
- * One desktop OCR job: select the pages that need recognition, run the shared
- * page job (`recognizeOcrPages`) with Poppler rasters and the engine pool,
- * checkpoint every recognized page, write the searchable PDF in one
- * pdf-page-ops pass, and stage the result. The job runs in the main process
- * inside a job-registry record; recognition runs in worker threads.
+ * One desktop OCR job: select the pages that need recognition, install only
+ * their languages' models, run the shared page job (`recognizeOcrPages`) with
+ * batched Poppler rasters and the engine pool, checkpoint every recognized
+ * page, write the searchable PDF in one pdf-page-ops pass, and stage the
+ * result. The job runs in the main process inside a job-registry record;
+ * recognition runs in worker threads.
  */
 
 import {randomUUID} from 'node:crypto';
@@ -14,9 +15,11 @@ import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrProgressPhase} from '@contracts/electronApiOcr';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
 import {getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
+import {uniq} from 'es-toolkit/array';
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
+import {planOcrRasterBatches} from '@ocr-core/ocrRasterBatches';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
-import {OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
+import {OcrJobMessages, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractLanguageConfig} from '@ocr-core/resolveTesseractLanguageConfig';
 import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {getOcrEngineLaneExitPromise} from '@electron/features/ocr/main/ocrEnginePool';
@@ -32,10 +35,14 @@ import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchabl
 import {
     buildPopplerEnv,
     createOcrRasterRenderLimits,
+    estimateOcrRasterBytes,
     preparePdfForPoppler,
+    renderOcrPageBatchToPpm,
     renderOcrPageToPpm,
+    resolveOcrRasterRenderKey,
     type IPreparedPopplerPdf,
 } from '@electron/features/ocr/pipeline/popplerStage';
+import {readAvailableScratchBytes, resolveRasterBudgetBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
@@ -47,6 +54,7 @@ import {
     claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
     iterateOcrPageCheckpoints,
+    listOcrPageCheckpointPages,
     persistOcrPageCheckpoint,
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
@@ -86,6 +94,12 @@ export interface IOcrJob {
      * pool does; otherwise the job charges each page's passes.
      */
     engineChargesBroker?: boolean;
+    /**
+     * Installs these languages' models into `paths.tessdataPath`. Called once
+     * selection has found pages that need them, so a job whose pages all keep
+     * their text downloads nothing.
+     */
+    prepareLanguageModels: (languages: readonly string[], signal: AbortSignal) => Promise<void>;
     /** Installs the early-print models into `paths.tessdataPath`; called once, when a page first needs them. */
     prepareEarlyPrintModels: (signal: AbortSignal) => Promise<void>;
 }
@@ -96,26 +110,29 @@ function throwIfAborted(signal: AbortSignal) {
     }
 }
 
+/** A page's normalized Tesseract language order, which decides its passes' `initKey`. */
+function getOcrEngineLanguageKey(languages: readonly string[]) {
+    return resolveTesseractLanguageConfig([...languages]).orderedLanguages.join('+');
+}
+
 /**
- * Stably groups pages strictly within one OCR checkpoint batch by effective
- * render DPI and normalized Tesseract language order so warm WASM engine
- * instances stay hot instead of re-instantiating on alternating-DPI/language
- * pages. Uniform batches keep exact document order; checkpoints and merged PDF
+ * Stably groups pages strictly within one OCR checkpoint batch by normalized
+ * Tesseract language order, so warm WASM engine instances stay hot instead
+ * of re-instantiating on alternating languages. Resolution is a per-call
+ * parameter and does not split them, so pages keep document order within a
+ * language set. Poppler batches never span two language sets, so the pages
+ * a batch renders are read one after another. Checkpoints and merged PDF
  * output remain keyed and ordered by original `pageNumber`.
  */
 function orderOcrBatchPagesByEngineRecipe<TPage extends {pageNumber: number; languages: readonly string[]}>(
     pages: readonly TPage[],
-    extractionDpi: number,
-    sourceDpiByPage: ReadonlyMap<number, number>,
 ): readonly TPage[] {
     if (pages.length <= 1) {
         return pages;
     }
     const groups = new Map<string, TPage[]>();
     for (const page of pages) {
-        const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
-        const languageKey = resolveTesseractLanguageConfig([...page.languages]).orderedLanguages.join('+');
-        const key = `${dpi}:${languageKey}`;
+        const key = getOcrEngineLanguageKey(page.languages);
         let group = groups.get(key);
         if (!group) {
             group = [];
@@ -228,6 +245,7 @@ async function recognizeOcrJobPages(stage: {
     const popplerEnv = buildPopplerEnv(paths);
     const cleanupMode = options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(options.preprocessingMode);
     let earlyPrintModels: Promise<void> | undefined;
+    const preparedLanguages = new Set<string>();
     let processedPageCount = 0;
     /** The pages this run restored or recognized and checkpointed: exactly the pages it writes. */
     const acceptedPages = new Set<number>();
@@ -259,6 +277,27 @@ async function recognizeOcrJobPages(stage: {
             }
             hadTargetPages = true;
             const pageNumbers = targetPages.map((page) => page.pageNumber);
+            // Pages an earlier run recognized restore from their checkpoints,
+            // read before models are installed: they need neither a model nor
+            // a raster, so a resume that only restores works offline.
+            const targetPageNumbers = new Set(pageNumbers);
+            const restorablePages = new Set<number>();
+            for (const pageNumber of await listOcrPageCheckpointPages(checkpointDir)) {
+                if (targetPageNumbers.has(pageNumber) && (await restoreOcrPageCheckpoint(checkpointDir, pageNumber)) !== null) {
+                    restorablePages.add(pageNumber);
+                }
+            }
+            const pagesToRecognize = targetPages.filter((page) => !restorablePages.has(page.pageNumber));
+            const missingLanguages = uniq(pagesToRecognize.flatMap((page) => page.languages)).filter(
+                (language) => !preparedLanguages.has(language),
+            );
+            if (missingLanguages.length > 0) {
+                publish(batchFirstPage, batchOffset, {phase: 'model-prep'});
+                await job.prepareLanguageModels(missingLanguages, jobSignal);
+                for (const language of missingLanguages) {
+                    preparedLanguages.add(language);
+                }
+            }
 
             publish(batchFirstPage, batchOffset, {phase: 'dpi-inspection'});
             const sourceDpi =
@@ -300,13 +339,7 @@ async function recognizeOcrJobPages(stage: {
             }
             const {pageSizes} = pageSizeProbe;
             const {lanes, cleanupThreads} = getOcrPageConcurrency(targetPages.length, paths, options);
-            const ownedPageRasters = new Map<
-                number,
-                {
-                    dpi: number;
-                    raster: IOcrPageRaster<IOcrEngineImageFile>;
-                }
-            >();
+            const extractionDpi = resolveOcrExtractionDpi(sourceDpi?.documentDpi ?? options.renderDpi);
             const retainedUnprovenRasterPaths = new Set<string>();
             const pendingRasterRemovals = new Set<Promise<void>>();
 
@@ -322,49 +355,137 @@ async function recognizeOcrJobPages(stage: {
                 pendingRasterRemovals.add(removal);
             };
 
-            const releasePageRaster = (pageNumber: number) => {
-                const owned = ownedPageRasters.get(pageNumber);
-                if (!owned) {
-                    return;
+            // Batches form from the pages left to render. A batch holds one
+            // language set, which the schedule reads in document order, so its
+            // pages are taken one after another rather than waiting on disk
+            // while other languages run.
+            const renderPlans = pagesToRecognize.map((page) => {
+                const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
+                const pageSize = pageSizes.get(page.pageNumber);
+                const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
+                const renderKey = resolveOcrRasterRenderKey(limits, dpi);
+                return {
+                    pageNumber: page.pageNumber,
+                    dpi,
+                    limits,
+                    renderKey: renderKey === null ? null : `${renderKey} ${getOcrEngineLanguageKey(page.languages)}`,
+                    rasterBytes: limits === undefined || renderKey === null ? 0 : estimateOcrRasterBytes(limits),
+                };
+            });
+            const scratchBudgetBytes = resolveRasterBudgetBytes(await readAvailableScratchBytes(paths.tempDir));
+            const rasterBatchByPage = new Map<number, (typeof renderPlans)[number][]>();
+            for (const rasterBatch of planOcrRasterBatches(renderPlans, scratchBudgetBytes)) {
+                if (rasterBatch.length > 1) {
+                    for (const plan of rasterBatch) {
+                        rasterBatchByPage.set(plan.pageNumber, rasterBatch);
+                    }
                 }
-                ownedPageRasters.delete(pageNumber);
-                removeRasterFile(owned.raster.image.path);
+            }
+            /** Each batch renders once, when a lane first asks for one of its pages; false when it fell back. */
+            const rasterBatchRuns = new Map<readonly unknown[], Promise<boolean>>();
+            /** Rendered batch pages no lane has taken yet. */
+            const prefetchedRasters = new Map<number, {path: string; bytes: number}>();
+            /**
+             * Scratch held by batch pages no lane has taken yet, from the
+             * moment their batch starts rendering; a batch that would take
+             * it past the budget renders its pages one at a time.
+             */
+            let unconsumedRasterBytes = 0;
+            const takePrefetchedRaster = (pageNumber: number) => {
+                const raster = prefetchedRasters.get(pageNumber);
+                if (raster) {
+                    prefetchedRasters.delete(pageNumber);
+                    unconsumedRasterBytes -= raster.bytes;
+                }
+                return raster?.path;
+            };
+            const renderRasterBatch = (rasterBatch: (typeof renderPlans)[number][], pageSignal: AbortSignal) => {
+                let run = rasterBatchRuns.get(rasterBatch);
+                const batchBytes = rasterBatch.reduce((sum, plan) => sum + plan.rasterBytes, 0);
+                if (!run && unconsumedRasterBytes + batchBytes > scratchBudgetBytes) {
+                    log('debug', 'OCR page batch would exceed scratch space; rendering its pages one at a time', {
+                        firstPage: rasterBatch[0]!.pageNumber,
+                        lastPage: rasterBatch.at(-1)!.pageNumber,
+                    });
+                    run = Promise.resolve(false);
+                    rasterBatchRuns.set(rasterBatch, run);
+                }
+                if (!run) {
+                    unconsumedRasterBytes += batchBytes;
+                    const targets = rasterBatch.map((plan) => ({
+                        pageNumber: plan.pageNumber,
+                        limits: plan.limits!,
+                        outputPath: join(paths.tempDir, `${sessionId}-page-${plan.pageNumber}-${randomUUID()}.ppm`),
+                    }));
+                    run = renderOcrPageBatchToPpm({
+                        paths,
+                        log,
+                        sourcePdfPath: popplerSourcePdfPath,
+                        dpi: rasterBatch[0]!.dpi,
+                        popplerEnv,
+                        targets,
+                        brokerOwnerId: `ocr:${job.jobId}`,
+                        signal: pageSignal,
+                    }).then(
+                        () => {
+                            for (const [index, target] of targets.entries()) {
+                                prefetchedRasters.set(target.pageNumber, {path: target.outputPath, bytes: rasterBatch[index]!.rasterBytes});
+                            }
+                            return true;
+                        },
+                        (error: unknown) => {
+                            unconsumedRasterBytes -= batchBytes;
+                            if (pageSignal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+                                throw error;
+                            }
+                            // Each page renders on its own, with the qpdf repair a single page may use.
+                            log('warn', 'Batched OCR page render failed; rendering its pages one at a time', {
+                                firstPage: targets[0]!.pageNumber,
+                                lastPage: targets.at(-1)!.pageNumber,
+                                error: getErrorMessage(error),
+                            });
+                            return false;
+                        },
+                    );
+                    rasterBatchRuns.set(rasterBatch, run);
+                }
+                return run;
             };
 
             /**
-             * Renders the page with Poppler and, when the run sets a
-             * preprocessing mode, cleans it as the browser does: 'off' still
-             * normalizes polarity. Ownership is scoped to the page so Early
-             * Print reread passes reuse the prepared raster file instead of
-             * re-rendering and re-preprocessing it.
+             * Renders the page with Poppler, in its batch when it has one,
+             * and, when the run sets a preprocessing mode, cleans it as the
+             * browser does: 'off' still normalizes polarity. The shared page
+             * job renders each page once and releases its raster file when
+             * the page settles, so early-print rereads reuse it.
              */
             const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal) => {
-                const cached = ownedPageRasters.get(pageNumber);
-                if (cached && cached.dpi === dpi) {
-                    return cached.raster;
-                }
-                if (cached) {
-                    releasePageRaster(pageNumber);
-                }
-                const renderedPath = join(paths.tempDir, `${sessionId}-page-${pageNumber}-${randomUUID()}.ppm`);
+                let renderedPath: string | undefined;
                 try {
-                    const pageSize = pageSizes.get(pageNumber);
-                    await renderOcrPageToPpm(
-                        [
-                            paths,
-                            log,
-                            pageNumber,
-                            popplerSourcePdfPath,
-                            renderedPath,
-                            dpi,
-                            popplerEnv,
-                            pageSignal,
-                            undefined,
-                            pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi),
-                        ],
-                        preparePopplerFallback,
-                    );
-                    const raster = await prepareOcrPageRasterFile({
+                    const rasterBatch = rasterBatchByPage.get(pageNumber);
+                    if (rasterBatch && rasterBatch[0]!.dpi === dpi && (await renderRasterBatch(rasterBatch, pageSignal))) {
+                        renderedPath = takePrefetchedRaster(pageNumber);
+                    }
+                    if (renderedPath === undefined) {
+                        renderedPath = join(paths.tempDir, `${sessionId}-page-${pageNumber}-${randomUUID()}.ppm`);
+                        const pageSize = pageSizes.get(pageNumber);
+                        await renderOcrPageToPpm(
+                            [
+                                paths,
+                                log,
+                                pageNumber,
+                                popplerSourcePdfPath,
+                                renderedPath,
+                                dpi,
+                                popplerEnv,
+                                pageSignal,
+                                undefined,
+                                pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi),
+                            ],
+                            preparePopplerFallback,
+                        );
+                    }
+                    return await prepareOcrPageRasterFile({
                         renderedPath,
                         pageNumber,
                         dpi,
@@ -375,16 +496,16 @@ async function recognizeOcrJobPages(stage: {
                         log,
                         signal: pageSignal,
                     });
-                    ownedPageRasters.set(pageNumber, {dpi, raster});
-                    return raster;
                 } catch (error) {
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                        retainedUnprovenRasterPaths.add(renderedPath);
+                        if (renderedPath !== undefined) {
+                            retainedUnprovenRasterPaths.add(renderedPath);
+                        }
                         recordUnprovenTermination(error);
                         // Abort siblings with an unmarked AbortError so they never
                         // mistake this page's termination proof for their own.
                         jobAbort.abort(createAbortError('OCR job stopped after unproven native termination'));
-                    } else {
+                    } else if (renderedPath !== undefined) {
                         await rm(renderedPath, {force: true}).catch(() => undefined);
                     }
                     throw error;
@@ -412,8 +533,7 @@ async function recognizeOcrJobPages(stage: {
             };
 
             publish(batchFirstPage, batchOffset, {phase: 'processing'});
-            const extractionDpi = resolveOcrExtractionDpi(sourceDpi?.documentDpi ?? options.renderDpi);
-            const scheduledPages = orderOcrBatchPagesByEngineRecipe(targetPages, extractionDpi, sourceDpiByPage);
+            const scheduledPages = orderOcrBatchPagesByEngineRecipe(targetPages);
             let batch: Awaited<ReturnType<typeof recognizeOcrPages<IOcrEngineImageFile>>>;
             try {
                 batch = await recognizeOcrPages({
@@ -424,13 +544,14 @@ async function recognizeOcrJobPages(stage: {
                     lanes,
                     signal: jobSignal,
                     renderPage,
+                    releaseRaster: (_pageNumber, raster) => removeRasterFile(raster.image.path),
                     runEngine: runPageEngine,
                     prepareEarlyPrintModels: () => (earlyPrintModels ??= job.prepareEarlyPrintModels(jobSignal)),
                     readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
-                    restorePage: (pageNumber) => restoreOcrPageCheckpoint(checkpointDir, pageNumber),
+                    restorePage: async (pageNumber) =>
+                        restorablePages.has(pageNumber) ? await restoreOcrPageCheckpoint(checkpointDir, pageNumber) : null,
                     acceptPage: (page) => persistOcrPageCheckpoint(checkpointDir, page),
                     onPageDone: (pageNumber, activePages, processed) => {
-                        releasePageRaster(pageNumber);
                         publish(pageNumber, batchOffset + processed, {
                             phase: 'processing',
                             activePages: [...activePages],
@@ -438,8 +559,10 @@ async function recognizeOcrJobPages(stage: {
                     },
                 });
             } finally {
-                for (const pageNumber of [...ownedPageRasters.keys()]) {
-                    releasePageRaster(pageNumber);
+                // A batch whose pages a failed or canceled run never took.
+                await Promise.allSettled(rasterBatchRuns.values());
+                for (const pageNumber of [...prefetchedRasters.keys()]) {
+                    removeRasterFile(takePrefetchedRaster(pageNumber)!);
                 }
                 await Promise.all(pendingRasterRemovals);
             }

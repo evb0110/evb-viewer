@@ -16,6 +16,7 @@ import type {
     IRenderBrowserScanCleanupPreviewInput,
 } from '@app/platform/browser-api/browserScanCleanupJob';
 import {cast} from '@tests/helpers/cast';
+import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 
 const browserPlatformWiringTimeoutMs = 8_000;
 
@@ -993,7 +994,8 @@ describe('browser OCR lanes', () => {
         ).toBe(11);
     });
 
-    // A 300 DPI letter page with two 15 MB models: ~374 MiB a Tesseract lane, ~353 MiB a cleaning worker.
+    // A 300 DPI letter page with two 15 MB models: ~406 MiB a Tesseract lane (the page's own raster
+    // included), ~353 MiB a cleaning worker.
     const letter = [2_550 * 3_300, 30_000_000] as const;
 
     it('gives cleaning as many workers as its lanes need, within the same memory', async () => {
@@ -1009,7 +1011,7 @@ describe('browser OCR lanes', () => {
             ),
         ).toEqual({
             lanes: 7,
-            preprocessLanes: 4,
+            preprocessLanes: 3,
         });
         expect(
             await resolveLanes(
@@ -1152,13 +1154,7 @@ describe('browser OCR worker WASM split', () => {
         const recognized = await runBrowserOcrEngine(
             {
                 image: new Uint8Array([80, 53, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0]),
-                models: ['eng'],
-                passes: [
-                    {
-                        args: ['tesseract', '/work/page.ppm', '/work/out'],
-                        outputs: ['/work/out.pdf'],
-                    },
-                ],
+                passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 150, outputs: {pdf: true}})],
             },
             new AbortController().signal,
         );
@@ -2242,7 +2238,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 signal: new AbortController().signal,
                 renderPage: async () => ({image: new Uint8Array([1]), width: 10, height: 10}),
                 runEngine: async (req) => ({
-                    passes: [{stderr: '', outputs: [makePagePdf(64), req.models.includes('lat') ? longSTsv : tsvBytes]}],
+                    passes: [{stderr: '', outputs: [makePagePdf(64), req.passes[0]!.models.includes('lat') ? longSTsv : tsvBytes]}],
                 }),
                 prepareEarlyPrintModels: async (earlySignal) => {
                     earlyPrintStarted.resolve();
@@ -2461,8 +2457,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
             const makePayload = () => ({
                 image: new Uint8Array([80, 53, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0]),
-                models: ['eng' as const],
-                passes: [{models: ['eng' as const], args: ['/work/page.ppm', '/work/out', '-l', 'eng'], outputs: ['/work/out.pdf']}],
+                passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {pdf: true}})],
             });
 
             // Page 1 (256 MiB <= 384 MiB cap): succeeds and keeps worker 1 warm.

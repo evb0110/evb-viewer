@@ -52,6 +52,8 @@ interface IEngineWorker {
     memoryLeases: IJobBrokerLease[];
     /** The installed bytes of every model the worker's engine has read and keeps. */
     cachedModels: Map<TOcrModelCode, number>;
+    /** The `initKey` of the instance the worker's engine keeps warm, or null when it keeps none. */
+    warmInitKey: string | null;
     /**
      * The pass request this worker waits on. While the broker still queues it
      * the worker runs nothing, so work short of memory may end it like an idle
@@ -256,14 +258,20 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
     };
     const unregisterReclaimer = broker.registerMemoryReclaimer(reclaimIdleWorkers);
 
-    const acquire = async (signal: AbortSignal): Promise<IEngineWorker> => {
+    /**
+     * An idle worker for a pass, preferring one whose warm instance has the
+     * pass's `initKey`, so it skips instantiation and model mounting; else
+     * any idle worker, else a new one while the pool has room.
+     */
+    const acquire = async (signal: AbortSignal, initKey: string | undefined): Promise<IEngineWorker> => {
         for (;;) {
             signal.throwIfAborted();
             if (closed) {
                 throw new Error('The OCR engine pool was shut down');
             }
             if (underchargedExiting.size === 0) {
-                const idle = [...workers].find((entry) => !entry.busy && !entry.ending);
+                const idleWorkers = [...workers].filter((entry) => !entry.busy && !entry.ending);
+                const idle = idleWorkers.find((entry) => initKey !== undefined && entry.warmInitKey === initKey) ?? idleWorkers[0];
                 if (idle) {
                     clearTimeout(idle.idleTimer);
                     idle.busy = true;
@@ -280,6 +288,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                         retainedWasmBytes: 0,
                         memoryLeases: [],
                         cachedModels: new Map(),
+                        warmInitKey: null,
                         admission: null,
                     };
                     workers.add(entry);
@@ -383,9 +392,10 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         ownerId: string,
         modelSizes: ReadonlyMap<TOcrModelCode, number>,
         workingBytes: number,
+        initKey: string | undefined,
     ) => {
         for (;;) {
-            const entry = await acquire(signal);
+            const entry = await acquire(signal, initKey);
             const growth = Math.max(0, resolvePassBytes(entry, modelSizes, workingBytes) - entry.residentBytes);
             const admission = new AbortController();
             const request: IJobBrokerRequest = {
@@ -473,7 +483,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         const {capacity} = broker.getSnapshot();
         const modelSizes = await readModelBytes(resolveTesseractRequestModels(request));
         const workingBytes = resolveOcrLaneResources(sumOcrModelBytes(modelSizes), request.image, capacity).estimatedResidentBytes;
-        const {entry, growth, passLease} = await admitPass(signal, ownerId, modelSizes, workingBytes);
+        const {entry, growth, passLease} = await admitPass(signal, ownerId, modelSizes, workingBytes, request.passes[0]?.initKey);
         entry.residentBytes += growth;
         // The worker keeps what the pass added and the models it read; the
         // core goes back. Actual retained WASM linear memory is charged to
@@ -611,7 +621,13 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                 }
                 settling = true;
                 detach();
-                keepWorker(message.wasmMemoryBytes, () => {
+                // A failed page drops its engine's instance; a finished one keeps its last pass's.
+                entry.warmInitKey = message.ok ? (request.passes.at(-1)?.initKey ?? null) : null;
+                const reportedWasmBytes =
+                    message.wasmMemoryBytes === undefined && message.peakWasmMemoryBytes === undefined
+                        ? undefined
+                        : Math.max(message.wasmMemoryBytes ?? 0, message.peakWasmMemoryBytes ?? 0);
+                keepWorker(reportedWasmBytes, () => {
                     if (message.ok) {
                         resolve(message.result);
                     } else {

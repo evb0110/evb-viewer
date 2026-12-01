@@ -5,6 +5,10 @@ import {
     type IOcrEngineLaneReply,
     type TOcrEngineHostEvent,
 } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
+import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+
+const ENGLISH_PASS = createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {tsv: true}});
 
 describe('ocrEngineHostProtocol', () => {
     it('decodes success and error lane replies as a discriminated union', () => {
@@ -94,6 +98,22 @@ describe('ocrEngineHostProtocol', () => {
         expect(decodeOcrEngineHostEvent(frame)).toBeNull();
     });
 
+    it('accepts a pass of sixteen languages whose Greek also mounts Ancient Greek', () => {
+        const others = AVAILABLE_OCR_LANGUAGES.map((language) => language.code)
+            .filter((code) => code !== 'ell' && code !== 'grc')
+            .slice(0, 15);
+        const pass = createTesseractPassPlan({outputBase: '/work/out', languages: ['ell', ...others], dpi: 300, outputs: {tsv: true}});
+        expect(pass.models).toHaveLength(17);
+        expect(pass.models).toContain('grc');
+        expect(
+            decodeOcrEngineHostRequest({
+                type: 'run',
+                lane: 0,
+                message: {id: 1, request: {image: new Uint8Array([0]), passes: [pass]}},
+            })?.type,
+        ).toBe('run');
+    });
+
     it('decodes valid host requests and rejects invalid image descriptors', () => {
         expect(decodeOcrEngineHostRequest({type: 'shutdown'})).toEqual({type: 'shutdown'});
         expect(
@@ -109,12 +129,25 @@ describe('ocrEngineHostProtocol', () => {
                             width: 100,
                             height: 200,
                         },
-                        models: ['eng'],
-                        passes: [],
+                        passes: [ENGLISH_PASS],
                     },
                 },
             })?.type,
         ).toBe('run');
+        // A pass whose key does not name its Init values could share another recipe's warm instance.
+        expect(
+            decodeOcrEngineHostRequest({
+                type: 'run',
+                lane: 0,
+                message: {
+                    id: 3,
+                    request: {
+                        image: new Uint8Array([0]),
+                        passes: [{...ENGLISH_PASS, languages: ['fra'], models: ['fra']}],
+                    },
+                },
+            }),
+        ).toBeNull();
         expect(
             decodeOcrEngineHostRequest({
                 type: 'run',

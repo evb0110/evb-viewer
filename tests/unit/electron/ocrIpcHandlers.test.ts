@@ -5,7 +5,12 @@ import {join} from 'node:path';
 import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
 import {createOcrEngineHost, OcrEngineHostExitError} from '@electron/features/ocr/main/ocrEngineHostClient';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {createTesseractEngine} from '@ocr-core/tesseractEngine';
+import * as v from 'valibot';
+import {createOcrPassInitKey, OCR_PASS_PLANS_SCHEMA} from '@contracts/browserOcrEngine';
+import {encodePnm, isBilevelPnm} from '@ocr-core/ppmRaster';
+import {recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
+import {createTesseractEngine, resolveTesseractRequestModels} from '@ocr-core/tesseractEngine';
+import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 import {OCR_ENGINE_SERVICE_NAME} from '@electron/processDeathRecovery';
 import {
     decodeOcrEngineHostEvent,
@@ -681,15 +686,18 @@ const boundary = vi.hoisted(() => ({
 class FakeLane extends EventEmitter {
     dead = false;
     terminatedAfterDeath = false;
+    /** The initKey of each pass this lane was sent, in order. */
+    readonly initKeys: string[] = [];
     constructor() {
         super();
         boundary.workers.push(this);
     }
-    postMessage({id}: {id: number}) {
+    postMessage({id, request}: {id: number; request?: {passes?: Array<{initKey: string}>}}) {
         // As in Node, a message to an exited worker is dropped without an error.
         if (this.dead) {
             return;
         }
+        this.initKeys.push(...(request?.passes ?? []).map((pass) => pass.initKey));
         const wasmMemoryBytes = boundary.wasmMemoryBytes?.();
         void Promise.resolve(boundary.replyGate).then(() =>
             this.emit('message', {
@@ -728,7 +736,10 @@ const POOL_CAPACITY = {
 };
 // A one-byte page without a PNM header counts as one pixel.
 const PAGE_HEAP_BYTES = 192 * MIB + 12;
-const ENGINE_PASSES = [{args: ['page.ppm', 'out'], outputs: ['/work/out.txt']}];
+/** One page's pass in these languages, as the shared page job plans it. */
+function enginePasses(...languages: string[]) {
+    return [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, outputs: {tsv: true}})];
+}
 
 describe('OCR engine pool idle shutdown', () => {
     afterEach(() => {
@@ -753,8 +764,7 @@ describe('OCR engine pool idle shutdown', () => {
             pool.run(
                 {
                     image: new Uint8Array([0]),
-                    models: ['eng'],
-                    passes: [{args: ['page.ppm', 'out'], outputs: ['/work/out.txt']}],
+                    passes: enginePasses('eng'),
                 },
                 new AbortController().signal,
             ),
@@ -806,7 +816,7 @@ describe('OCR engine pool idle shutdown', () => {
         });
         const largest = 2.5 * 40 * MIB + PAGE_HEAP_BYTES;
 
-        await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+        await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
         // Idle and warm: its memory stays charged, its core does not.
         expect(broker.getSnapshot()).toMatchObject({
             active: 1,
@@ -816,7 +826,7 @@ describe('OCR engine pool idle shutdown', () => {
         // A pass loading fewer models still runs in the memory the worker holds.
         const reply = Promise.withResolvers<void>();
         boundary.replyGate = reply.promise;
-        const smaller = pool.run({image: new Uint8Array([0]), models: ['fra'], passes: ENGINE_PASSES}, new AbortController().signal);
+        const smaller = pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal);
         await vi.waitFor(() =>
             expect(broker.getSnapshot().used).toMatchObject({
                 cpuTokens: 1,
@@ -851,8 +861,8 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         try {
-            await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
-            await pool.run({image: new Uint8Array([0]), models: ['fra'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal);
 
             // French in use, and the English model's bytes the engine still keeps.
             expect(broker.getSnapshot().used.estimatedResidentBytes).toBe(2.5 * 30 * MIB + PAGE_HEAP_BYTES + 40 * MIB);
@@ -877,8 +887,8 @@ describe('OCR engine pool idle shutdown', () => {
             const reply = Promise.withResolvers<void>();
             boundary.replyGate = reply.promise;
             const warmUps = [
-                pool.run({image: new Uint8Array([0]), models: ['fra'], passes: ENGINE_PASSES}, new AbortController().signal),
-                pool.run({image: new Uint8Array([0]), models: ['fra'], passes: ENGINE_PASSES}, new AbortController().signal),
+                pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal),
+                pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal),
             ];
             await vi.waitFor(() => expect(boundary.workers).toHaveLength(2));
             reply.resolve();
@@ -889,8 +899,8 @@ describe('OCR engine pool idle shutdown', () => {
             // Each now needs 150 MiB more; together they do not fit.
             await expect(
                 Promise.all([
-                    pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal),
-                    pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal),
+                    pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
+                    pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
                 ]),
             ).resolves.toHaveLength(2);
             expect(broker.getSnapshot().queued).toBe(0);
@@ -912,7 +922,7 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         try {
-            await pool.run({image: new Uint8Array([0]), models: ['fra'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal);
             const cpuBlocker = await broker.acquire({
                 ownerId: 'cpu-blocker',
                 kind: 'render',
@@ -926,7 +936,7 @@ describe('OCR engine pool idle shutdown', () => {
             });
             const reply = Promise.withResolvers<void>();
             boundary.replyGate = reply.promise;
-            const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
 
             // Sol's probe: the release grants the pass, and work short of
@@ -972,7 +982,7 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         try {
-            await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             const cpuBlocker = await broker.acquire({
                 ownerId: 'cpu-blocker',
                 kind: 'render',
@@ -984,7 +994,7 @@ describe('OCR engine pool idle shutdown', () => {
                     ioWeight: 0,
                 },
             });
-            const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
 
             // Sol's probe: the warm worker dies while its pass waits for a core.
@@ -1023,10 +1033,10 @@ describe('OCR engine pool idle shutdown', () => {
         });
         const reply = Promise.withResolvers<void>();
         boundary.replyGate = reply.promise;
-        const running = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+        const running = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
         void running.catch(() => undefined);
         await vi.waitFor(() => expect(boundary.workers).toHaveLength(1));
-        const waiting = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+        const waiting = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
 
         pool.terminate();
 
@@ -1048,7 +1058,7 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         const largest = 2.5 * 40 * MIB + PAGE_HEAP_BYTES;
-        await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+        await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
         const cpuBlocker = await broker.acquire({
             ownerId: 'cpu-blocker',
             kind: 'render',
@@ -1060,7 +1070,7 @@ describe('OCR engine pool idle shutdown', () => {
                 ioWeight: 0,
             },
         });
-        const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+        const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
         await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
 
         // Sol's probe: the warm worker's thread does not stop yet.
@@ -1091,7 +1101,7 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         try {
-            await pool.run({image: new Uint8Array([0]), models: ['fra'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal);
             const cpuBlocker = await broker.acquire({
                 ownerId: 'cpu-blocker',
                 kind: 'render',
@@ -1104,7 +1114,7 @@ describe('OCR engine pool idle shutdown', () => {
                 },
             });
             const passAbort = new AbortController();
-            const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, passAbort.signal);
+            const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, passAbort.signal);
             void pass.catch(() => undefined);
             await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
 
@@ -1150,7 +1160,7 @@ describe('OCR engine pool idle shutdown', () => {
         try {
             const reply = Promise.withResolvers<void>();
             boundary.replyGate = reply.promise;
-            const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.waitFor(() => expect(broker.getSnapshot().used.cpuTokens).toBe(1));
             let granted = false;
             const waiting = broker
@@ -1196,7 +1206,7 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         try {
-            await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             expect(broker.getSnapshot().used.estimatedResidentBytes).toBe(2.5 * 40 * MIB + PAGE_HEAP_BYTES);
 
             const started = performance.now();
@@ -1245,7 +1255,7 @@ describe('OCR engine pool idle shutdown', () => {
             broker,
         });
         try {
-            const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
             expect(boundary.workers).toHaveLength(0);
 
@@ -1275,8 +1285,7 @@ describe('OCR engine pool idle shutdown', () => {
                 pool.run(
                     {
                         image: new Uint8Array([0]),
-                        models: ['eng'],
-                        passes: ENGINE_PASSES,
+                        passes: enginePasses('eng'),
                     },
                     new AbortController().signal,
                 ),
@@ -1323,8 +1332,7 @@ describe('OCR engine pool idle shutdown', () => {
             const pass = pool.run(
                 {
                     image: new Uint8Array([0]),
-                    models: ['eng'],
-                    passes: ENGINE_PASSES,
+                    passes: enginePasses('eng'),
                 },
                 controller.signal,
             );
@@ -1360,7 +1368,7 @@ describe('OCR engine pool idle shutdown', () => {
             const reportedHeap = 360 * MIB;
             boundary.wasmMemoryBytes = () => reportedHeap;
 
-            await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
 
             // Actual retained bytes = 360 MiB WASM heap + 40 MiB cached model > 292 MiB estimate.
             expect(boundary.workers).toHaveLength(1);
@@ -1372,7 +1380,7 @@ describe('OCR engine pool idle shutdown', () => {
 
             // Subsequent small page reuses the warm worker and keeps the high-water broker charge.
             boundary.wasmMemoryBytes = () => 360 * MIB;
-            await pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            await pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             expect(boundary.workers).toHaveLength(1);
             expect(broker.getSnapshot().used).toMatchObject({
                 cpuTokens: 0,
@@ -1411,7 +1419,7 @@ describe('OCR engine pool idle shutdown', () => {
 
             // Active foldout page resolves cleanly without interruption.
             await expect(
-                pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal),
+                pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
             ).resolves.toEqual({passes: []});
 
             // CPU is released immediately; memory stays charged until the bloated worker finishes exiting.
@@ -1422,7 +1430,7 @@ describe('OCR engine pool idle shutdown', () => {
 
             // Next normal page submitted while the foldout worker is retiring starts on a fresh worker, never the retiring one.
             boundary.wasmMemoryBytes = () => 200 * MIB;
-            const nextPage = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            const nextPage = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             exitGate.resolve();
             boundary.terminateGate = undefined;
             await expect(nextPage).resolves.toEqual({passes: []});
@@ -1474,7 +1482,7 @@ describe('OCR engine pool idle shutdown', () => {
                 boundary.terminateGate = exitGate.promise;
                 boundary.wasmMemoryBytes = () => 420 * MIB;
                 await expect(
-                    pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal),
+                    pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
                 ).resolves.toEqual({passes: []});
 
                 let admittedBeforeExit = false;
@@ -1526,12 +1534,12 @@ describe('OCR engine pool idle shutdown', () => {
                     boundary.wasmMemoryBytes = () => 1100 * MIB;
                     const workersBefore = boundary.workers.length;
                     await expect(
-                        sparePool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal),
+                        sparePool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
                     ).resolves.toEqual({passes: []});
 
                     boundary.wasmMemoryBytes = () => 200 * MIB;
                     const replacement = sparePool.run(
-                        {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                        {image: new Uint8Array([0]), passes: enginePasses('eng')},
                         new AbortController().signal,
                     );
                     await new Promise((resolve) => setImmediate(resolve));
@@ -1572,7 +1580,7 @@ describe('OCR engine pool idle shutdown', () => {
             // Pre-pass estimate clamps to 512 MiB, while actual retained total is 500 MiB + 200 MiB = 700 MiB > 512 MiB.
             boundary.wasmMemoryBytes = () => 500 * MIB;
             await expect(
-                pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal),
+                pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
             ).resolves.toEqual({passes: []});
 
             await vi.waitFor(() => {
@@ -1625,7 +1633,7 @@ describe('OCR engine pool idle shutdown', () => {
         try {
             boundary.replyGate = reply.promise;
             boundary.wasmMemoryBytes = () => 360 * MIB;
-            const pass = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, new AbortController().signal);
+            const pass = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.waitFor(() => expect(broker.getSnapshot().used.cpuTokens).toBe(1));
 
             // Queue a 120 MiB waiter that does not fit yet (240 + 292 + 120 = 652 > 640)
@@ -1701,10 +1709,7 @@ describe('OCR engine pool idle shutdown', () => {
             boundary.replyGate = reply2.promise;
             boundary.terminateGate = exit2.promise;
             boundary.wasmMemoryBytes = () => 360 * MIB;
-            const pass2 = fullQueuePool.run(
-                {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
-                new AbortController().signal,
-            );
+            const pass2 = fullQueuePool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.waitFor(() => expect(fullQueueBroker.getSnapshot().used.cpuTokens).toBe(1));
 
             // Fill the 1-slot broker queue so top-up acquire rejects with "queue is full".
@@ -1729,10 +1734,7 @@ describe('OCR engine pool idle shutdown', () => {
             // With the broker queue free, a next pass waits at the pool gate alone.
             queueFillerAbort.abort();
             boundary.replyGate = reply3.promise;
-            const pass3 = fullQueuePool.run(
-                {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
-                new AbortController().signal,
-            );
+            const pass3 = fullQueuePool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal);
             await vi.advanceTimersByTimeAsync(400);
             expect(fullQueueBroker.getSnapshot()).toMatchObject({active: 1, used: {cpuTokens: 1}});
 
@@ -1783,12 +1785,10 @@ describe('OCR engine pool idle shutdown', () => {
             boundary.terminateGate = exit1.promise;
             const abort1 = new AbortController();
             let settled1 = false;
-            const pass1 = pool
-                .run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, abort1.signal)
-                .catch((error: unknown) => {
-                    settled1 = true;
-                    return error;
-                });
+            const pass1 = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, abort1.signal).catch((error: unknown) => {
+                settled1 = true;
+                return error;
+            });
             await vi.waitFor(() => expect(boundary.workers).toHaveLength(1));
 
             abort1.abort(new Error('canceled-1'));
@@ -1806,7 +1806,7 @@ describe('OCR engine pool idle shutdown', () => {
             // Wedged exit past exitProofTimeoutMs: rejects with unproven termination and keeps memory charged until exit.
             boundary.terminateGate = exit2.promise;
             const abort2 = new AbortController();
-            const pass2Error = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, abort2.signal).then(
+            const pass2Error = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, abort2.signal).then(
                 () => null,
                 (caught: unknown) => caught,
             );
@@ -1827,6 +1827,48 @@ describe('OCR engine pool idle shutdown', () => {
             exit2.resolve();
             pool.terminate();
             vi.useRealTimers();
+        }
+    });
+});
+
+describe('OCR engine pool initKey affinity', () => {
+    afterEach(() => {
+        boundary.workers.length = 0;
+        boundary.replyGate = undefined;
+    });
+
+    it('gives a pass the idle worker whose warm instance has its initKey before any other idle worker', async () => {
+        const pool = createOcrEnginePool({
+            size: () => 2,
+            tessdataDir: '/unused/models',
+            startLane: startFakeLane,
+            broker: new JobBroker(POOL_CAPACITY),
+        });
+        try {
+            const [english] = enginePasses('eng');
+            const [french] = enginePasses('fra');
+            // Two pages at once warm two workers, one per language.
+            const held = Promise.withResolvers<void>();
+            boundary.replyGate = held.promise;
+            const first = pool.run({image: new Uint8Array([0]), passes: [english!]}, new AbortController().signal);
+            const second = pool.run({image: new Uint8Array([0]), passes: [french!]}, new AbortController().signal);
+            await vi.waitFor(() => expect(boundary.workers.flatMap((worker) => worker.initKeys)).toHaveLength(2));
+            held.resolve();
+            await Promise.all([first, second]);
+            boundary.replyGate = undefined;
+            const englishWorker = boundary.workers.find((worker) => worker.initKeys[0] === english!.initKey)!;
+            const frenchWorker = boundary.workers.find((worker) => worker.initKeys[0] === french!.initKey)!;
+            expect(englishWorker).not.toBe(frenchWorker);
+
+            // Both idle: each language goes back to the worker that keeps it warm, whichever idles first.
+            for (const pass of [french!, english!, french!, french!, english!]) {
+                await pool.run({image: new Uint8Array([0]), passes: [pass]}, new AbortController().signal);
+            }
+            expect(frenchWorker.initKeys).toEqual(Array.from({length: 4}, () => french!.initKey));
+            expect(englishWorker.initKeys).toEqual(Array.from({length: 3}, () => english!.initKey));
+            expect(boundary.workers).toHaveLength(2);
+        } finally {
+            pool.terminate();
         }
     });
 });
@@ -1856,113 +1898,34 @@ describe('createTesseractEngine WASM memory introspection', () => {
         0x00, // export section: "m" -> memory 0
     ]);
 
-    it('reports live WebAssembly linear memory across growth and resets to zero after a failure', async () => {
+    /** A fake engine instance on the minimal module: it writes every output its argv asks for and records its calls. */
+    function createFakeEngine(options: {onCall?: (args: string[], memory: WebAssembly.Memory) => number} = {}) {
         const wasmModule = new WebAssembly.Module(MINIMAL_MEMORY_WASM);
-        let nextGrowPages = 0;
-        let nextExitCode = 0;
-        const files = new Map<string, Uint8Array>();
-
+        const instances: Array<{mounted: string[]; calls: string[][]}> = [];
+        const loadedModels: string[] = [];
         const recognize = createTesseractEngine({
             loadEngine: async () => ({
                 module: wasmModule,
                 factory: async ({instantiateWasm}) => {
-                    let instance!: WebAssembly.Instance;
+                    let created!: WebAssembly.Instance;
                     await new Promise<void>((resolve) => {
-                        instantiateWasm({}, (created) => {
-                            instance = created;
+                        instantiateWasm({}, (instance) => {
+                            created = instance;
                             resolve();
                         });
                     });
-                    const exportedMemory = instance.exports.m as WebAssembly.Memory;
-                    return {
-                        stackSave: () => 0,
-                        stackRestore: () => undefined,
-                        callMain: () => {
-                            if (nextGrowPages > 0) {
-                                exportedMemory.grow(nextGrowPages);
-                                nextGrowPages = 0;
-                            }
-                            if (nextExitCode !== 0) {
-                                return nextExitCode;
-                            }
-                            files.set('/work/out.txt', new Uint8Array([65]));
-                            return 0;
-                        },
-                        FS: {
-                            mkdirTree: () => undefined,
-                            writeFile: (path, data) => {
-                                files.set(path, data);
-                            },
-                            readFile: (path) => {
-                                const data = files.get(path);
-                                if (!data) {
-                                    throw new Error(`missing ${path}`);
-                                }
-                                return data;
-                            },
-                            unlink: (path) => {
-                                files.delete(path);
-                            },
-                        },
-                    };
-                },
-            }),
-            loadModel: async () => new Uint8Array([1, 2, 3]),
-        });
-
-        expect(recognize.getWasmMemoryBytes()).toBe(0);
-
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['eng'],
-            passes: [{args: ['page.ppm', '/work/out'], outputs: ['/work/out.txt']}],
-        });
-        expect(recognize.getWasmMemoryBytes()).toBe(64 * 1024);
-
-        // Simulate a foldout growing WASM linear memory by 4 pages (+256 KiB) on the reused instance.
-        nextGrowPages = 4;
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['eng'],
-            passes: [{args: ['page.ppm', '/work/out'], outputs: ['/work/out.txt']}],
-        });
-        expect(recognize.getWasmMemoryBytes()).toBe(5 * 64 * 1024);
-
-        // A failed pass drops the active instance so reported retained WASM memory returns to 0.
-        nextExitCode = 1;
-        await expect(
-            recognize({
-                image: new Uint8Array([0]),
-                models: ['eng'],
-                passes: [{args: ['page.ppm', '/work/out'], outputs: ['/work/out.txt']}],
-            }),
-        ).rejects.toThrow(/Tesseract exited with code 1/u);
-        expect(recognize.getWasmMemoryBytes()).toBe(0);
-    });
-
-    it('O-7: scopes MEMFS model mounts per pass via withOcrModelSublanguages and keys instances on args plus sorted mounted models', async () => {
-        const {resolveTesseractPassModels} = await import('@ocr-core/tesseractEngine');
-        const {buildTesseractArgs} = await import('@ocr-core/tesseractRecipe');
-        const {recognizeOcrPages} = await import('@ocr-core/recognizeOcrPages');
-
-        const wasmModule = new WebAssembly.Module(MINIMAL_MEMORY_WASM);
-        const mountedByInstance: string[][] = [];
-        const loadedModels: string[] = [];
-
-        const recognize = createTesseractEngine({
-            loadEngine: async () => ({
-                module: wasmModule,
-                factory: async ({instantiateWasm}) => {
-                    await new Promise<void>((resolve) => {
-                        instantiateWasm({}, () => resolve());
-                    });
-                    const mounted: string[] = [];
-                    mountedByInstance.push(mounted);
+                    const record = {mounted: [] as string[], calls: [] as string[][]};
+                    instances.push(record);
                     const files = new Map<string, Uint8Array>();
                     return {
                         stackSave: () => 0,
                         stackRestore: () => undefined,
                         callMain: (args: string[]) => {
+                            record.calls.push(args);
+                            const exitCode = options.onCall?.(args, created.exports.m as WebAssembly.Memory) ?? 0;
+                            if (exitCode !== 0) {
+                                return exitCode;
+                            }
                             const outputBase = args[1]!;
                             files.set(`${outputBase}.pdf`, new TextEncoder().encode('%PDF-1.5\n%%EOF\n'));
                             files.set(
@@ -1983,7 +1946,7 @@ describe('createTesseractEngine WASM memory introspection', () => {
                             mkdirTree: () => undefined,
                             writeFile: (path, data) => {
                                 if (path.startsWith('/tessdata/')) {
-                                    mounted.push(path);
+                                    record.mounted.push(path);
                                 }
                                 files.set(path, data);
                             },
@@ -2006,156 +1969,166 @@ describe('createTesseractEngine WASM memory introspection', () => {
                 return new Uint8Array([1, 2, 3]);
             },
         });
+        return {recognize, instances, loadedModels};
+    }
 
-        // Early Print passes on a Latin page: ita_old and fra must NOT mount unrelated 101.4 MiB lat (script/Latin).
-        const latArgs = buildTesseractArgs({
-            imagePath: '/work/page.ppm',
-            outputBase: '/work/out',
-            languages: ['lat'],
-            tessdataPath: '/tessdata',
-            dpi: 300,
-            outputs: {pdf: true, tsv: true, hocr: true},
-        });
-        const itaOldArgs = buildTesseractArgs({
-            imagePath: '/work/page.ppm',
-            outputBase: '/work/ita_old',
-            languages: ['ita_old'],
-            tessdataPath: '/tessdata',
-            dpi: 300,
-            outputs: {hocr: true},
-        });
-        const fraArgs = buildTesseractArgs({
-            imagePath: '/work/page.ppm',
-            outputBase: '/work/fra',
-            languages: ['fra'],
-            tessdataPath: '/tessdata',
-            dpi: 300,
-            outputs: {hocr: true},
+    // A gray page: Tesseract binarizes it, with Sauvola when the profile asks for it.
+    const GRAY_PAGE = encodePnm(2, 1, 1, new Uint8Array([0, 128]));
+
+    it('reports live and peak WebAssembly linear memory across growth, and drops the live figure after a failure', async () => {
+        let nextGrowPages = 0;
+        let nextExitCode = 0;
+        const {recognize} = createFakeEngine({
+            onCall: (_args, memory) => {
+                if (nextGrowPages > 0) {
+                    memory.grow(nextGrowPages);
+                    nextGrowPages = 0;
+                }
+                return nextExitCode;
+            },
         });
 
+        expect(recognize.getWasmMemoryBytes()).toBe(0);
+        expect(recognize.getPeakWasmMemoryBytes()).toBe(0);
+
+        await recognize({image: GRAY_PAGE, passes: enginePasses('eng')});
+        expect(recognize.getWasmMemoryBytes()).toBe(64 * 1024);
+
+        // A foldout grows WASM linear memory by 4 pages (+256 KiB) on the reused instance.
+        nextGrowPages = 4;
+        await recognize({image: GRAY_PAGE, passes: enginePasses('eng')});
+        expect(recognize.getWasmMemoryBytes()).toBe(5 * 64 * 1024);
+
+        // A failed pass drops the active instance: nothing is retained, but the peak it reached stays reported.
+        nextExitCode = 1;
+        await expect(recognize({image: GRAY_PAGE, passes: enginePasses('eng')})).rejects.toThrow(/Tesseract exited with code 1/u);
+        expect(recognize.getWasmMemoryBytes()).toBe(0);
+        expect(recognize.getPeakWasmMemoryBytes()).toBe(5 * 64 * 1024);
+    });
+
+    it('keys warm instances by initKey: per-call parameters reuse one, languages and Init variables split them', () => {
+        const plan = (overrides: Partial<Parameters<typeof createTesseractPassPlan>[0]> = {}) =>
+            createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {pdf: true, tsv: true}, ...overrides});
+        const base = plan();
+
+        // dpi, page segmentation, Sauvola thresholding and the output switches are set on every call of the -r3 CLI.
+        for (const runtimeVariant of [
+            plan({dpi: 150}),
+            plan({options: {pageSegmentationMode: 6}}),
+            plan({options: {qualityProfile: 'poor-scan'}}),
+            plan({outputs: {tsv: true}}),
+            plan({outputs: {pdf: true}}),
+            plan({outputBase: '/work/other'}),
+        ]) {
+            expect(runtimeVariant.initKey).toBe(base.initKey);
+        }
+        // Languages, dictionaries and hOCR alternatives (lstm_choice_mode, which SetVariable would not pass on to sub-languages) are Init's.
+        expect(plan({languages: ['fra']}).initKey).not.toBe(base.initKey);
+        expect(plan({languages: ['eng', 'fra']}).initKey).not.toBe(plan({languages: ['fra', 'eng']}).initKey);
+        expect(plan({options: {qualityProfile: 'accurate'}}).initKey).not.toBe(base.initKey);
+        const hocr = plan({outputs: {hocr: true}});
+        expect(hocr.initKey).not.toBe(base.initKey);
+        expect(hocr.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        expect(plan({languages: ['ell']}).models).toEqual(['ell', 'grc']);
+        expect(plan({languages: ['srp']})).toMatchObject({languages: ['srp', '~srp_latn'], models: ['srp']});
+        // The contract refuses a plan whose key does not name its Init values, or that sets a per-call variable at Init.
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [base])).toBe(true);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...base, initKey: plan({languages: ['fra']}).initKey}])).toBe(false);
+        const smuggled = {...base, initVariables: [...base.initVariables, ['thresholding_method', '2'] as [string, string]]};
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...smuggled, initKey: createOcrPassInitKey(smuggled)}])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...base, models: ['eng', 'fra']}])).toBe(false);
+    });
+
+    it('mounts each pass its own sub-language closure and keeps one warm instance per initKey', async () => {
+        const {recognize, instances, loadedModels} = createFakeEngine();
+        const plan = (
+            languages: string[],
+            outputBase: string,
+            outputs: Parameters<typeof createTesseractPassPlan>[0]['outputs'],
+            extra = {},
+        ) => createTesseractPassPlan({outputBase, languages, dpi: 300, outputs, ...extra});
+
+        // Early Print passes on a Latin page: ita_old and fra must NOT mount the unrelated 101.4 MiB lat.
         await recognize({
-            image: new Uint8Array([0]),
-            models: ['lat', 'ita_old', 'fra'],
+            image: GRAY_PAGE,
             passes: [
-                {models: ['lat'], args: latArgs, outputs: ['/work/out.pdf', '/work/out.tsv', '/work/out.hocr']},
-                {models: ['ita_old'], args: itaOldArgs, outputs: ['/work/ita_old.hocr']},
-                {models: ['fra'], args: fraArgs, outputs: ['/work/fra.hocr']},
+                plan(['lat'], '/work/out', {pdf: true, tsv: true, hocr: true}),
+                plan(['ita_old'], '/work/ita_old', {hocr: true}),
+                plan(['fra'], '/work/fra', {hocr: true}),
             ],
         });
-
-        expect(mountedByInstance).toEqual([
+        expect(instances.map((instance) => instance.mounted)).toEqual([
             ['/tessdata/lat.traineddata'],
             ['/tessdata/ita_old.traineddata'],
             ['/tessdata/fra.traineddata'],
         ]);
 
-        // Re-running fra with the same args & mounted model set reuses the warm instance (no 4th instantiation).
+        // Another fra hOCR pass at another resolution, page segmentation and thresholding reuses the warm instance.
         await recognize({
-            image: new Uint8Array([0]),
-            models: ['fra'],
-            passes: [{models: ['fra'], args: fraArgs, outputs: ['/work/fra.hocr']}],
+            image: GRAY_PAGE,
+            passes: [plan(['fra'], '/work/fra', {hocr: true}, {dpi: 150, options: {pageSegmentationMode: 6, qualityProfile: 'poor-scan'}})],
         });
-        expect(mountedByInstance).toHaveLength(3);
+        expect(instances).toHaveLength(3);
+        const reusedCall = instances[2]!.calls.at(-1)!;
+        expect(reusedCall.join(' ')).toContain('--dpi 150 --psm 6');
+        expect(reusedCall).toContain('thresholding_method=2');
 
-        // Changing init args with the same model set must create a fresh instance.
-        const fraPoorScanArgs = buildTesseractArgs({
-            imagePath: '/work/page.ppm',
-            outputBase: '/work/fra',
-            languages: ['fra'],
-            tessdataPath: '/tessdata',
-            dpi: 300,
-            options: {qualityProfile: 'poor-scan'},
-            outputs: {hocr: true},
-        });
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['fra'],
-            passes: [{models: ['fra'], args: fraPoorScanArgs, outputs: ['/work/fra.hocr']}],
-        });
-        expect(mountedByInstance).toHaveLength(4);
-        expect(mountedByInstance[3]).toEqual(['/tessdata/fra.traineddata']);
+        // Without hOCR the pass has other Init variables (no lstm_choice_mode): a fresh instance.
+        await recognize({image: GRAY_PAGE, passes: [plan(['fra'], '/work/out', {tsv: true})]});
+        expect(instances).toHaveLength(4);
+        expect(instances[3]!.mounted).toEqual(['/tessdata/fra.traineddata']);
 
-        // Sub-language dependency closure: `ell` must mount both `ell` and `grc` (sorted), without unrelated `lat`.
-        const ellArgs = buildTesseractArgs({
-            imagePath: '/work/page.ppm',
-            outputBase: '/work/out',
-            languages: ['ell'],
-            tessdataPath: '/tessdata',
-            dpi: 300,
-            outputs: {tsv: true},
-        });
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['lat', 'ell'],
-            passes: [{models: ['ell'], args: ellArgs, outputs: ['/work/out.tsv']}],
-        });
-        expect(mountedByInstance[4]).toEqual(['/tessdata/ell.traineddata', '/tessdata/grc.traineddata']);
+        // `ell` mounts its `grc` sub-language too; Serbian excludes `~srp_latn` and mounts only `srp`.
+        await recognize({image: GRAY_PAGE, passes: [plan(['ell'], '/work/out', {tsv: true})]});
+        expect(instances[4]!.mounted).toEqual(['/tessdata/ell.traineddata', '/tessdata/grc.traineddata']);
+        await recognize({image: GRAY_PAGE, passes: [plan(['srp'], '/work/out', {tsv: true})]});
+        expect(instances[5]!.mounted).toEqual(['/tessdata/srp.traineddata']);
+        expect(instances[5]!.calls[0]).toEqual(expect.arrayContaining(['-l', 'srp+~srp_latn']));
+        expect(loadedModels).toContain('grc');
 
-        // Serbian excludes `~srp_latn` via withOcrModelSublanguages and mounts only `srp`.
-        expect(
-            resolveTesseractPassModels({args: ['/work/page.ppm', '/work/out', '-l', 'srp+~srp_latn'], models: ['srp']}, ['srp']),
-        ).toEqual(['srp']);
-        // When `pass.models` is omitted, `-l` in `pass.args` still scopes mounts without unrelated request models.
-        expect(resolveTesseractPassModels({args: itaOldArgs}, ['lat', 'ita_old', 'fra'])).toEqual(['ita_old']);
-        // Repeated `-l` flags follow Tesseract 5.5.3 semantics (last `-l` wins).
-        expect(resolveTesseractPassModels({args: ['/work/page.ppm', '/work/out', '-l', 'eng', '-l', 'fra']}, ['eng', 'fra'])).toEqual([
-            'fra',
-        ]);
-        // Request-level resolution matches the exact union of pass-resolved models for desktop admission charging.
-        const {resolveTesseractRequestModels} = await import('@ocr-core/tesseractEngine');
+        // Desktop admission charges exactly the union of the passes' mounts.
         expect(
             resolveTesseractRequestModels({
-                models: ['eng'],
-                passes: [{models: ['lat'], args: latArgs, outputs: ['/work/out.pdf']}],
-            }),
-        ).toEqual(['lat']);
-        expect(
-            resolveTesseractRequestModels({
-                models: ['lat', 'ita_old', 'fra'],
                 passes: [
-                    {models: ['lat'], args: latArgs, outputs: ['/work/out.pdf']},
-                    {models: ['ita_old'], args: itaOldArgs, outputs: ['/work/ita_old.hocr']},
-                    {models: ['fra'], args: fraArgs, outputs: ['/work/fra.hocr']},
+                    plan(['lat'], '/work/out', {pdf: true}),
+                    plan(['ita_old'], '/work/ita_old', {hocr: true}),
+                    plan(['ell'], '/work/x', {hocr: true}),
                 ],
             }),
-        ).toEqual(['fra', 'ita_old', 'lat']);
-        // Same args (no -l) but different mounted model sets must produce distinct instances.
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['eng'],
-            passes: [{models: ['eng'], args: ['/work/page.ppm', '/work/out'], outputs: ['/work/out.tsv']}],
-        });
-        const countAfterEng = mountedByInstance.length;
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['fra'],
-            passes: [{models: ['fra'], args: ['/work/page.ppm', '/work/out'], outputs: ['/work/out.tsv']}],
-        });
-        expect(mountedByInstance.length).toBe(countAfterEng + 1);
-        expect(mountedByInstance.at(-1)).toEqual(['/tessdata/fra.traineddata']);
+        ).toEqual(['ell', 'grc', 'ita_old', 'lat']);
+    });
 
-        // Reversing pass model order with identical args produces the same sorted mounted set and reuses the instance.
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['fra', 'eng'],
-            passes: [{models: ['fra', 'eng'], args: ['/work/page.ppm', '/work/out'], outputs: ['/work/out.tsv']}],
+    it.each([
+        ['a page the cleanup binarized (PGM of black and white)', encodePnm(3, 1, 1, new Uint8Array([0, 255, 255])), false],
+        ['a gray page (PGM)', encodePnm(3, 1, 1, new Uint8Array([0, 128, 255])), true],
+        ['a color render (PPM)', encodePnm(1, 1, 3, new Uint8Array([0, 0, 0])), true],
+    ])('reads %s with Sauvola thresholding only when it is not already bilevel', async (_label, image, sauvola) => {
+        const {recognize, instances} = createFakeEngine();
+        const poorScan = createTesseractPassPlan({
+            outputBase: '/work/out',
+            languages: ['eng'],
+            dpi: 300,
+            options: {qualityProfile: 'poor-scan'},
+            outputs: {tsv: true},
         });
-        const countAfterPair = mountedByInstance.length;
-        expect(mountedByInstance.at(-1)).toEqual(['/tessdata/eng.traineddata', '/tessdata/fra.traineddata']);
-        await recognize({
-            image: new Uint8Array([0]),
-            models: ['eng', 'fra'],
-            passes: [{models: ['eng', 'fra'], args: ['/work/page.ppm', '/work/out'], outputs: ['/work/out.tsv']}],
-        });
-        expect(mountedByInstance.length).toBe(countAfterPair);
+        await recognize({image, passes: [poorScan]});
+        expect(instances[0]!.calls[0]!.includes('thresholding_method=2')).toBe(sauvola);
+        // A balanced pass never asks for Sauvola, whatever the page.
+        await recognize({image, passes: enginePasses('eng')});
+        expect(instances[0]!.calls[1]).not.toContain('thresholding_method=2');
+        expect(isBilevelPnm(image)).toBe(!sauvola);
+    });
 
-        // Verify recognizeOcrPages emits pass-scoped `models` on Early Print reread passes.
+    it('reads a page once for all its passes, early-print rereads included', async () => {
+        const {recognize} = createFakeEngine();
         const longSTsv = new TextEncoder().encode(
             'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n' +
                 Array.from({length: 20}, (_, i) => `5\t1\t1\t1\t1\t${i + 1}\t${10 + i * 30}\t10\t20\t12\t95\tfeftum`).join('\n') +
                 '\n',
         );
-        const recordedPassModels: Array<Array<string[] | undefined>> = [];
+        const recordedPassModels: string[][][] = [];
+        const rendered: number[] = [];
+        const released: number[] = [];
         await recognizeOcrPages({
             pages: [{pageNumber: 1, languages: ['lat']}],
             extractionDpi: 300,
@@ -2163,7 +2136,11 @@ describe('createTesseractEngine WASM memory introspection', () => {
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: new Uint8Array([1]), width: 100, height: 100}),
+            renderPage: async (pageNumber) => {
+                rendered.push(pageNumber);
+                return {image: GRAY_PAGE, width: 100, height: 100};
+            },
+            releaseRaster: (pageNumber) => released.push(pageNumber),
             runEngine: async (req) => {
                 recordedPassModels.push(req.passes.map((pass) => pass.models));
                 if (req.passes.length === 1) {
@@ -2176,7 +2153,8 @@ describe('createTesseractEngine WASM memory introspection', () => {
             acceptPage: async () => undefined,
         });
         expect(recordedPassModels).toEqual([[['lat']], [['lat'], ['ita_old'], ['fra']]]);
-        expect(loadedModels).toContain('grc');
+        expect(rendered).toEqual([1]);
+        expect(released).toEqual([1]);
     });
 });
 
@@ -2340,7 +2318,7 @@ describe('OCR engine utility process', () => {
     }
 
     function runPage(pool: ReturnType<typeof createOcrEnginePool>, signal = new AbortController().signal) {
-        return pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, signal);
+        return pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, signal);
     }
 
     it('runs every lane in one utility process and exits it once the last lane has ended', async () => {
@@ -2669,7 +2647,7 @@ describe('OCR engine utility process', () => {
         // Starts a page whose reply the process holds, and returns its lane.
         async function startHeldPage(pool: ReturnType<typeof createOcrEnginePool>, ownerId: string, signal = new AbortController().signal) {
             const before = new Set(stuck.at(-1)?.heldReplies.keys() ?? []);
-            const page = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, signal, ownerId);
+            const page = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, signal, ownerId);
             void page.catch(() => undefined);
             await vi.waitFor(() => expect(stuck.at(-1)?.heldReplies.size).toBe(before.size + 1));
             const lane = [...stuck.at(-1)!.heldReplies.keys()].find((candidate) => !before.has(candidate))!;
@@ -2733,7 +2711,7 @@ describe('OCR engine utility process', () => {
                 const canceled = new AbortController();
                 const canceledPage = await startHeldPage(pool, 'ocr:job-a', canceled.signal);
                 const waiting = pool.run(
-                    {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                    {image: new Uint8Array([0]), passes: enginePasses('eng')},
                     new AbortController().signal,
                     'ocr:job-b',
                 );
@@ -2770,7 +2748,7 @@ describe('OCR engine utility process', () => {
                 stuck[0]!.refuseRuns = true;
 
                 const refused = pool.run(
-                    {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                    {image: new Uint8Array([0]), passes: enginePasses('eng')},
                     new AbortController().signal,
                     'ocr:job-c',
                 );
@@ -2804,7 +2782,7 @@ describe('OCR engine utility process', () => {
                 process.holdExitOnKill = true;
 
                 const refused = pool.run(
-                    {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                    {image: new Uint8Array([0]), passes: enginePasses('eng')},
                     new AbortController().signal,
                     'ocr:job-b',
                 );
@@ -2874,7 +2852,7 @@ describe('OCR engine utility process entry', () => {
         await writeFile(rasterPath, new Uint8Array([9, 8, 7]));
         post({type: 'start', lane: 7, workerPath, workerData});
         post({type: 'start', lane: 8, workerPath, workerData});
-        post({type: 'run', lane: 7, message: {id: 3, request: {image: new Uint8Array([1, 2, 3]), models: ['eng'], passes: ENGINE_PASSES}}});
+        post({type: 'run', lane: 7, message: {id: 3, request: {image: new Uint8Array([1, 2, 3]), passes: enginePasses('eng')}}});
         await vi.waitFor(() =>
             expect(events).toContainEqual({
                 type: 'reply',
@@ -2887,7 +2865,7 @@ describe('OCR engine utility process entry', () => {
             lane: 7,
             message: {
                 id: 6,
-                request: {image: {kind: 'file', path: rasterPath, width: 100, height: 100}, models: ['eng'], passes: ENGINE_PASSES},
+                request: {image: {kind: 'file', path: rasterPath, width: 100, height: 100}, passes: enginePasses('eng')},
             },
         });
         await vi.waitFor(() =>
@@ -2900,8 +2878,18 @@ describe('OCR engine utility process entry', () => {
         // Main reads what the utility process sent with the engine's result contract.
         expect(events.map(decodeOcrEngineHostEvent)).not.toContain(null);
 
-        // A malformed request is ignored rather than ending the process.
+        // A malformed request is answered at once rather than ending the
+        // process or leaving its page to wait for its time limit: a page it
+        // names fails alone, and otherwise its lane fails.
+        port.emit('message', {data: {type: 'run', lane: 7, message: {id: 11, request: {image: 'not a raster', passes: []}}}});
+        expect(events.at(-1)).toEqual({
+            type: 'reply',
+            lane: 7,
+            reply: {id: 11, ok: false, error: 'The OCR engine process rejected a malformed request'},
+        });
         port.emit('message', {data: {type: 'run', lane: 7}});
+        expect(events.at(-1)).toEqual({type: 'error', lane: 7, message: 'The OCR engine process rejected a malformed request'});
+        expect(events.map(decodeOcrEngineHostEvent)).not.toContain(null);
         post({type: 'end', lane: 7});
         await vi.waitFor(() => expect(events).toContainEqual({type: 'exit', lane: 7, code: 1}));
         expect(events.filter((event) => (event as {type: string}).type === 'exit')).toHaveLength(1);
@@ -2918,13 +2906,13 @@ describe('OCR engine utility process entry', () => {
                 id: 4,
                 request: {
                     image: new Uint8Array([4]),
-                    models: ['eng'],
-                    passes: [{args: [], outputs: [], notCloneable: () => undefined}] as unknown as typeof ENGINE_PASSES,
+                    // A valid plan that structured clone cannot copy.
+                    passes: [Object.assign(enginePasses('eng')[0]!, {notCloneable: () => undefined})],
                 },
             },
         });
         expect(events.at(-1)).toMatchObject({type: 'error', lane: 8});
-        post({type: 'run', lane: 8, message: {id: 5, request: {image: new Uint8Array([5]), models: ['eng'], passes: ENGINE_PASSES}}});
+        post({type: 'run', lane: 8, message: {id: 5, request: {image: new Uint8Array([5]), passes: enginePasses('eng')}}});
         await vi.waitFor(() =>
             expect(events).toContainEqual(expect.objectContaining({type: 'reply', lane: 8, reply: expect.objectContaining({id: 5})})),
         );

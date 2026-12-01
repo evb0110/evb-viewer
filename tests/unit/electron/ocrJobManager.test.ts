@@ -9,11 +9,15 @@ import {parseDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import {OCR_COMPLETE_EVENT_CHANNEL, OCR_COMPLETE_RESULT_SCHEMA} from '@contracts/electronApiOcr';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
+import {buildOcrErrorEnvelope} from '@electron/features/ocr/contracts';
+import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import type * as ModelPreparation from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
 import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
 
 const mocks = vi.hoisted(() => ({
     runOcrJob: vi.fn(),
+    /** The languages the pipeline's page selection finds pages to recognize in. */
+    selectedLanguages: ['eng'] as string[],
     prepareLanguageModelsForJob: vi.fn(),
     ensureRuntimeTessdataSeeded: vi.fn(),
     ensureTessdataLanguages: vi.fn(),
@@ -23,7 +27,15 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({BrowserWindow: {getAllWindows: () => [{webContents: {id: 7}}]}}));
 vi.mock('@electron/utils/sendPlatformEvent', () => ({sendPlatformEvent: mocks.sendPlatformEvent}));
-vi.mock('@electron/features/ocr/pipeline/runOcrJob', () => ({runOcrJob: mocks.runOcrJob}));
+// As the real pipeline does, the job asks for its models once selection has found pages that need them.
+vi.mock('@electron/features/ocr/pipeline/runOcrJob', () => ({
+    runOcrJob: async (job: IOcrJob) => {
+        if (mocks.selectedLanguages.length > 0) {
+            await job.prepareLanguageModels(mocks.selectedLanguages, job.signal);
+        }
+        return mocks.runOcrJob(job);
+    },
+}));
 vi.mock('@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep', () => ({
     prepareLanguageModelsForJob: mocks.prepareLanguageModelsForJob,
 }));
@@ -102,6 +114,7 @@ describe('OCR job manager on the main job registry', () => {
         documentPath = join(root, 'document.pdf');
         await writeFile(documentPath, '%PDF-1.7');
         mocks.prepareLanguageModelsForJob.mockResolvedValue(undefined);
+        mocks.selectedLanguages = ['eng'];
         mocks.ensureRuntimeTessdataSeeded.mockResolvedValue(undefined);
         mocks.getWorkingCopyRevision.mockImplementation(async (path: string) => ({
             version: 1,
@@ -245,6 +258,41 @@ describe('OCR job manager on the main job registry', () => {
         });
         expect(mocks.runOcrJob).not.toHaveBeenCalled();
         expect(completionEvents()).toEqual([]);
+    });
+
+    it('reports a text probe that fails before any model is needed as that failure, not as a cancellation', async () => {
+        mocks.selectedLanguages = [];
+        const probeFailure = new Error('pdftotext did not exit');
+        markUnprovenNativeTermination(probeFailure, 'pdftotext did not confirm exit');
+        mocks.runOcrJob.mockRejectedValueOnce(probeFailure);
+
+        await expect(startJob('ocr-probe-unproven')).resolves.toEqual({
+            started: false,
+            jobId: 'ocr-probe-unproven',
+            error: 'pdftotext did not exit',
+            errorCode: 'OCR_INTERNAL_ERROR',
+        });
+
+        mocks.runOcrJob.mockRejectedValueOnce(buildOcrErrorEnvelope('OCR_INVALID_PAYLOAD', 'The page selection is out of range'));
+        await expect(startJob('ocr-probe-envelope')).resolves.toMatchObject({
+            started: false,
+            error: 'The page selection is out of range',
+            errorCode: 'OCR_INVALID_PAYLOAD',
+        });
+        expect(completionEvents()).toEqual([]);
+    });
+
+    it('downloads no model and still starts when every selected page keeps its own text', async () => {
+        mocks.selectedLanguages = [];
+        mocks.runOcrJob.mockResolvedValueOnce({
+            success: false,
+            errors: [],
+            outcome: 'no-pages-to-process',
+        });
+
+        await expect(startJob('ocr-all-kept')).resolves.toMatchObject({started: true});
+        expect(await waitForCompletion()).toMatchObject({requestId: 'ocr-all-kept', outcome: 'no-pages-to-process'});
+        expect(mocks.prepareLanguageModelsForJob).not.toHaveBeenCalled();
     });
 
     it('starts after a bounded model retry takes longer than two minutes', async () => {

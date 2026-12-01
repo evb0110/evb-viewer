@@ -1,30 +1,27 @@
 import {compact, partition, uniq} from 'es-toolkit/array';
 import {isRtlOcrLanguage, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode} from '@contracts/ocrLanguages';
 
+/** A Tesseract variable Init reads, as `-c name=value`. */
+export type TTesseractVariable = readonly [name: string, value: string];
+
 const LATIN_WORD_BOUNDARY_CONFIG = [
-    '-c',
-    'preserve_interword_spaces=1',
-    '-c',
-    'textord_words_default_minspace=0.3',
-    '-c',
-    'textord_words_min_minspace=0.2',
-    '-c',
-    'tosp_fuzzy_space_factor=0.5',
-    '-c',
-    'tosp_min_sane_kn_sp=1.2',
-    '-c',
-    'tosp_kern_gap_factor1=1.5',
-    '-c',
-    'tosp_kern_gap_factor2=1.0',
-] as const satisfies readonly string[];
+    ['preserve_interword_spaces', '1'],
+    ['textord_words_default_minspace', '0.3'],
+    ['textord_words_min_minspace', '0.2'],
+    ['tosp_fuzzy_space_factor', '0.5'],
+    ['tosp_min_sane_kn_sp', '1.2'],
+    ['tosp_kern_gap_factor1', '1.5'],
+    ['tosp_kern_gap_factor2', '1.0'],
+] as const satisfies readonly TTesseractVariable[];
 
-const LATIN_DICTIONARY_DISABLED_CONFIG = ['-c', 'load_system_dawg=0', '-c', 'load_freq_dawg=0'] as const satisfies readonly string[];
-
-const RTL_CONFIG = [] as const satisfies readonly string[];
+const LATIN_DICTIONARY_DISABLED_CONFIG = [
+    ['load_system_dawg', '0'],
+    ['load_freq_dawg', '0'],
+] as const satisfies readonly TTesseractVariable[];
 
 interface ITesseractLanguageConfig {
     orderedLanguages: string[];
-    extraConfigArgs: string[];
+    initVariables: TTesseractVariable[];
     hasRtl: boolean;
 }
 
@@ -46,7 +43,7 @@ export function resolveTesseractLanguageConfig(
     if (!hasRtl) {
         return {
             orderedLanguages: deduped,
-            extraConfigArgs: [...LATIN_WORD_BOUNDARY_CONFIG, ...(options.preserveDictionaries ? [] : LATIN_DICTIONARY_DISABLED_CONFIG)],
+            initVariables: [...LATIN_WORD_BOUNDARY_CONFIG, ...(options.preserveDictionaries ? [] : LATIN_DICTIONARY_DISABLED_CONFIG)],
             hasRtl: false,
         };
     }
@@ -56,7 +53,7 @@ export function resolveTesseractLanguageConfig(
 
     return {
         orderedLanguages: rtlFirst,
-        extraConfigArgs: [...RTL_CONFIG],
+        initVariables: [],
         hasRtl: true,
     };
 }

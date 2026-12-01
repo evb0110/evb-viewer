@@ -7,7 +7,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     createScanCleanupRasterBatchRenderer,
     type IScanCleanupRasterBatchFileSystem,
-} from '@electron/features/scan-cleanup/createScanCleanupRasterBatchRenderer';
+} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {readPreviewBytes, readPreviewMetadata} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
 import {encodePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import type {IScanCleanupRasterDependencies} from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
@@ -349,6 +349,44 @@ describe('scan cleanup raster batch renderer', () => {
         ]);
         expect(await readPublishedPixels(outputPath)).toEqual(PUBLISHED_PIXEL);
         expect(log).toHaveBeenCalledWith('warn', 'Scan cleanup could not remove raster batch scratch directory: scratch cleanup failed');
+    });
+
+    it('takes back the pages it already published when a later page of the batch fails its limits', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-raster-batch-test-'));
+        roots.push(root);
+        const oversized = Buffer.concat([Buffer.from('P6\n2 2\n255\n', 'ascii'), Buffer.alloc(12)]);
+        const runCommand = vi.fn(async (_binary: string, args: string[]) => {
+            const prefix = args.at(-1)!;
+            await Promise.all([writeFile(`${prefix}-1.ppm`, PPM), writeFile(`${prefix}-2.ppm`, oversized)]);
+            return {
+                exitCode: 0,
+                stderr: '',
+                stdout: '',
+            };
+        });
+        const fileSystem = createFileSystem();
+        const renderBatch = createScanCleanupRasterBatchRenderer(runCommand, fileSystem);
+        const limits = {
+            expectedHeightPx: 1,
+            expectedWidthPx: 1,
+            maxDimensionPx: 100,
+            maxPixels: 1,
+        };
+
+        await expect(
+            renderBatch({
+                dpi: 150,
+                log: vi.fn(),
+                pdftoppmBinary: '/pdftoppm',
+                signal: new AbortController().signal,
+                sourcePdfPath: '/source.pdf',
+                targets: [1, 2].map((pageNumber) => ({limits, outputPath: join(root, `page-${String(pageNumber)}.ppm`), pageNumber})),
+            }),
+        ).rejects.toThrow('PPM raster 2x2 exceeds limits');
+        // Page 1 was published before page 2 failed; the caller renders both
+        // again on their own, so nothing of this batch stays in scratch.
+        expect(fileSystem.rename).toHaveBeenCalledOnce();
+        expect(await readdir(root)).toEqual([]);
     });
 
     it('does not report pages after Poppler fails', async () => {

@@ -1,5 +1,9 @@
 import * as v from 'valibot';
-import {BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS, BROWSER_OCR_ENGINE_RESULT_SCHEMA} from '@contracts/browserOcrEngine';
+import {
+    BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS,
+    BROWSER_OCR_ENGINE_RESULT_SCHEMA,
+    OCR_PASS_PLANS_SCHEMA,
+} from '@contracts/browserOcrEngine';
 import type {IOcrEngineRequest} from '@ocr-core/tesseractEngine';
 import type {IOcrEngineWorkerData} from '@electron/features/ocr/main/ocrEngineWorker';
 
@@ -71,12 +75,14 @@ const laneReplySchema = v.union([
         ok: v.literal(true),
         result: BROWSER_OCR_ENGINE_RESULT_SCHEMA,
         wasmMemoryBytes: v.optional(nonNegativeBytesSchema),
+        peakWasmMemoryBytes: v.optional(nonNegativeBytesSchema),
     }),
     v.object({
         id: laneSchema,
         ok: v.literal(false),
         error: messageTextSchema,
         wasmMemoryBytes: v.optional(nonNegativeBytesSchema),
+        peakWasmMemoryBytes: v.optional(nonNegativeBytesSchema),
     }),
 ]);
 
@@ -99,8 +105,8 @@ const hostRequestSchema = v.variant('type', [
                 if (typeof value !== 'object' || value === null) {
                     return false;
                 }
-                const image = (value as {image?: unknown}).image;
-                return image instanceof Uint8Array || isOcrEngineImageFile(image);
+                const {image, passes} = value as {image?: unknown; passes?: unknown};
+                return (image instanceof Uint8Array || isOcrEngineImageFile(image)) && v.is(OCR_PASS_PLANS_SCHEMA, passes);
             }),
         }),
     }),

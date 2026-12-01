@@ -15,7 +15,7 @@ import {
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {buildTesseractArgs} from '@ocr-core/tesseractRecipe';
+import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 import {afterEach, describe, expect, it} from 'vitest';
 
 const tempDirs: string[] = [];
@@ -181,43 +181,31 @@ describe('createOcrCheckpointFingerprint', () => {
 });
 
 describe('describeOcrRecipePlan', () => {
-    const engineArgs = (languages: readonly string[], options: IOcrSearchablePdfOptions) =>
-        buildTesseractArgs({
-            imagePath: 'page.ppm',
-            outputBase: 'page',
-            languages,
-            tessdataPath: 'tessdata',
-            dpi: 300,
-            options,
-            outputs: {},
-        });
+    /** What the engine's plan for a pass recognizes with, apart from its files, resolution and outputs. */
+    const engineRecipe = (languages: readonly string[], options: IOcrSearchablePdfOptions) => {
+        const plan = createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, options, outputs: {tsv: true}});
+        return {
+            languages: plan.languages,
+            initVariables: plan.initVariables,
+            ...(plan.runtime.psm === undefined ? {} : {psm: plan.runtime.psm}),
+            ...(plan.runtime.thresholdingMethod === undefined ? {} : {thresholdingMethod: plan.runtime.thresholdingMethod}),
+        };
+    };
 
     it.each([
         ['Latin accurate, which keeps the dictionaries', ['eng'], {qualityProfile: 'accurate'}, [['eng'], ['ita_old'], ['fra']]],
         ['Latin balanced', ['eng', 'deu'], {qualityProfile: 'balanced'}, [['eng', 'deu'], ['ita_old'], ['fra']]],
         ['a poor Hebrew scan in a fixed layout', ['heb', 'eng'], {qualityProfile: 'poor-scan', pageSegmentationMode: 6}, [['heb', 'eng']]],
-    ] as const)('records the arguments the engine runs for %s', (_label, languages, options, passLanguages) => {
+    ] as const)('records the recipe the engine runs for %s', (_label, languages, options, passLanguages) => {
         const [plan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: [...languages]}], options);
-        expect(
-            plan!.passes.map((pass) => [
-                'page.ppm',
-                'page',
-                '-l',
-                pass.languages,
-                '--tessdata-dir',
-                'tessdata',
-                '--dpi',
-                '300',
-                ...pass.configArgs,
-            ]),
-        ).toEqual(passLanguages.map((pass) => engineArgs(pass, options)));
+        expect(plan!.passes).toEqual(passLanguages.map((pass) => engineRecipe(pass, options)));
     });
 
     it('records the dictionaries as off only when the engine turns them off', () => {
         const recordedConfig = (options: IOcrSearchablePdfOptions) =>
-            describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['eng']}], options)[0]!.passes[0]!.configArgs;
-        expect(recordedConfig({qualityProfile: 'accurate'})).not.toContain('load_system_dawg=0');
-        expect(recordedConfig({qualityProfile: 'balanced'})).toContain('load_system_dawg=0');
+            describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['eng']}], options)[0]!.passes[0]!.initVariables;
+        expect(recordedConfig({qualityProfile: 'accurate'})).not.toContainEqual(['load_system_dawg', '0']);
+        expect(recordedConfig({qualityProfile: 'balanced'})).toContainEqual(['load_system_dawg', '0']);
     });
 });
 

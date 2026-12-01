@@ -15,7 +15,7 @@ import {atomicReplace} from '@electron/utils/atomicReplace';
 import {renderPdfPageToPng, renderPdfPageToPpm} from '@electron/features/ocr/publicNative';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {runScanCleanupSidecar} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
-import {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/createScanCleanupRasterBatchRenderer';
+import {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {ensureWorkingCopyMaterialized, getWorkingCopyBackingEntry, isWorkingCopyDocumentPath} from '@electron/file-access/documentStore';
