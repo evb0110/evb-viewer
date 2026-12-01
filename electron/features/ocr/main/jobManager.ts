@@ -333,7 +333,9 @@ export async function handleOcrCreateSearchablePdfAsync(
                             projection,
                         }),
                 });
-                if (!result.success && result.outcome === undefined) {
+                // A run that wrote nothing without an error, such as one that read
+                // every page without words, completes; its diagnostics say why.
+                if (!result.success && result.outcome === undefined && (result.errors.length > 0 || result.errorEnvelope !== undefined)) {
                     throw new OcrJobFailure(
                         createOcrJobError(
                             result.errorEnvelope ??

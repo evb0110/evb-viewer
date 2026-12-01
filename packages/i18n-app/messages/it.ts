@@ -1098,6 +1098,7 @@ export default {
                 'Pagina {page}: la pulizia della scansione ha modificato la geometria della pagina; è stata usata l’immagine originale.',
             sourceDpiLimited: 'Pagina {page}: la risoluzione di origine ha limitato i DPI OCR effettivi.',
             existingTextSkipped: 'Pagina {page}: il testo esistente è stato mantenuto.',
+            noTextRecognized: 'Pagina {page}: nessun testo riconosciuto; la pagina non è stata modificata.',
         },
         preparing: 'Preparazione OCR...',
         modelDownload: {

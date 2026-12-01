@@ -746,6 +746,33 @@ fn ocr_text_layer_without_recognized_text_leaves_the_page_painting_as_it_did() {
 }
 
 #[test]
+fn ocr_text_layer_without_recognized_text_keeps_the_earlier_layer() {
+    let scanned = image_pdf(&[(1, 1, 50, SCAN)]);
+    let words = image_pdf(&[(1, 1, 50, WORDS)]);
+    let first = ocr_text_layer_bytes(&scanned, OCR_PAGE_ONE, &[&words]).unwrap();
+    let layered = first_page_content(&first);
+    assert!(String::from_utf8_lossy(&layered).contains("(Words) Tj"));
+    // A blank reading, or text objects that show nothing, is not a reading.
+    for blank in [
+        "",
+        "BT /F1 9 Tf 10 10 Td ET\n",
+        "BT /F1 9 Tf 10 10 Td () Tj ET\n",
+        "BT /F1 9 Tf 10 10 Td [-120 40] TJ ET\n",
+        "BT /F1 9 Tf 10 10 Td [() -120 ()] TJ ET\n",
+    ] {
+        let blank = image_pdf(&[(1, 1, 50, blank)]);
+        let rerun = ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&blank]).unwrap();
+        assert_eq!(first_page_content(&rerun), layered);
+    }
+    // A reading that shows text still replaces the earlier layer.
+    let replacement = image_pdf(&[(1, 1, 50, "BT /F1 9 Tf 10 10 Td (Fresh) Tj ET\n")]);
+    let replaced = ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&replacement]).unwrap();
+    let replaced = String::from_utf8_lossy(&first_page_content(&replaced)).into_owned();
+    assert!(replaced.contains("(Fresh) Tj"), "{replaced}");
+    assert!(!replaced.contains("(Words) Tj"), "{replaced}");
+}
+
+#[test]
 fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
     let replacement = image_pdf(&[(1, 1, 50, SCAN)]);
     let source = image_pdf(&[(1, 1, 50, WORDS)]);

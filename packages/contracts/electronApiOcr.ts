@@ -78,6 +78,7 @@ export const OCR_DIAGNOSTIC_CODES = [
     'OCR_EXISTING_TEXT_SKIPPED',
     'OCR_ENGINE_OPTION_UNSUPPORTED',
     'OCR_EARLY_PRINT_UNAVAILABLE',
+    'OCR_NO_TEXT_RECOGNIZED',
 ] as const;
 
 export type TOcrDiagnosticCode = (typeof OCR_DIAGNOSTIC_CODES)[number];

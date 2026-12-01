@@ -1108,6 +1108,7 @@ export default {
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
             sourceDpiLimited: 'Seite {page}: Die Quellauflösung hat die effektive OCR-DPI begrenzt.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
+            noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },
         preparing: 'OCR wird vorbereitet...',
         modelDownload: {

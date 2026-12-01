@@ -1254,8 +1254,9 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         const store = await createBrowserOcrCheckpointStore(port, 'job-active');
         expect(store.storageKind).toBe('opfs');
 
+        // The store's own sweep may still hold the stale directory, so this one skips it.
         await sweepStaleBrowserOcrCheckpoints(port);
-        expect(port.files.has('ocr-checkpoints/stale-job/page-1.pdf')).toBe(false);
+        await vi.waitFor(() => expect(port.files.has('ocr-checkpoints/stale-job/page-1.pdf')).toBe(false));
         expect(port.files.has('ocr-checkpoints/job-active/meta.json')).toBe(true);
 
         // Stage pages out of order and verify sorted bounded chunk iteration.
@@ -1298,6 +1299,97 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
         await store.cleanup();
         expect([...port.files.keys()]).toEqual([]);
+    });
+
+    it('keeps a checkpoint directory another tab holds past the TTL and reaps a free one only once its age is witnessed', async () => {
+        const {sweepStaleBrowserOcrCheckpoints} = await import('@app/platform/browser-api/browserOcrCheckpoints');
+        const port = createFakeOpfsPort();
+        const day = 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        // Another tab's job has run for two days and still holds its directory.
+        await port.writeAtomic(
+            'ocr-checkpoints/other-tab-job/meta.json',
+            new TextEncoder().encode(JSON.stringify({createdAt: now - 2 * day})),
+        );
+        await port.writeAtomic('ocr-checkpoints/other-tab-job/page-1.pdf', new Uint8Array([1]));
+        // A crash left this one without its meta.json, so nothing records its age.
+        await port.writeAtomic('ocr-checkpoints/malformed-job/page-1.pdf', new Uint8Array([2]));
+        const otherTabDone = Promise.withResolvers<void>();
+        const otherTabHolds = Promise.withResolvers<void>();
+        const otherTabLock = navigator.locks.request('evb-ocr-checkpoint:ocr-checkpoints/other-tab-job', () => {
+            otherTabHolds.resolve();
+            return otherTabDone.promise;
+        });
+        await otherTabHolds.promise;
+        try {
+            await sweepStaleBrowserOcrCheckpoints(port, now);
+            expect(port.files.has('ocr-checkpoints/other-tab-job/page-1.pdf')).toBe(true);
+            expect(port.files.has('ocr-checkpoints/malformed-job/page-1.pdf')).toBe(true);
+
+            await sweepStaleBrowserOcrCheckpoints(port, now + 2 * day);
+            expect(port.files.has('ocr-checkpoints/other-tab-job/page-1.pdf')).toBe(true);
+            expect(port.files.has('ocr-checkpoints/malformed-job/page-1.pdf')).toBe(false);
+        } finally {
+            otherTabDone.resolve();
+            await otherTabLock;
+        }
+
+        // Once the other tab is gone, its stale directory goes too.
+        await sweepStaleBrowserOcrCheckpoints(port, now + 2 * day);
+        expect(port.files.has('ocr-checkpoints/other-tab-job/page-1.pdf')).toBe(false);
+    });
+
+    it('never recreates a checkpoint directory an overlapping sweep removed first', async () => {
+        const {sweepStaleBrowserOcrCheckpoints} = await import('@app/platform/browser-api/browserOcrCheckpoints');
+        const port = createFakeOpfsPort();
+        const day = 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        await port.writeAtomic(
+            'ocr-checkpoints/abandoned-job/meta.json',
+            new TextEncoder().encode(JSON.stringify({createdAt: now - 2 * day})),
+        );
+        await port.writeAtomic('ocr-checkpoints/abandoned-job/page-1.pdf', new Uint8Array([1]));
+        // A second tab's sweep lists the directory, then waits while this tab's sweep removes it.
+        const firstSweepDone = Promise.withResolvers<void>();
+        let listed = false;
+        const slowPort = {
+            ...port,
+            async list(dir: string) {
+                const names = await port.list(dir);
+                if (!listed) {
+                    listed = true;
+                    await firstSweepDone.promise;
+                }
+                return names;
+            },
+        };
+        const slowSweep = sweepStaleBrowserOcrCheckpoints(slowPort, now);
+        await vi.waitFor(() => expect(listed).toBe(true));
+
+        await sweepStaleBrowserOcrCheckpoints(port, now);
+        expect([...port.files.keys()]).toEqual([]);
+        firstSweepDone.resolve();
+        await slowSweep;
+
+        expect([...port.files.keys()]).toEqual([]);
+    });
+
+    it('reaps a directory stamped by a clock that ran ahead once its recorded witness is past the TTL', async () => {
+        const {sweepStaleBrowserOcrCheckpoints} = await import('@app/platform/browser-api/browserOcrCheckpoints');
+        const port = createFakeOpfsPort();
+        const day = 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        // The tab that wrote this stamped it two days ahead of the clock the sweeps read.
+        await port.writeAtomic('ocr-checkpoints/ahead-job/meta.json', new TextEncoder().encode(JSON.stringify({createdAt: now + 2 * day})));
+        await port.writeAtomic('ocr-checkpoints/ahead-job/page-1.pdf', new Uint8Array([1]));
+
+        await sweepStaleBrowserOcrCheckpoints(port, now);
+        expect(port.files.has('ocr-checkpoints/ahead-job/page-1.pdf')).toBe(true);
+        expect(JSON.parse(new TextDecoder().decode(port.files.get('ocr-checkpoints/ahead-job/unowned-since.json')))).toEqual({since: now});
+
+        // The stamp is now in the past and half a day old, but the directory has been free for longer than the TTL.
+        await sweepStaleBrowserOcrCheckpoints(port, now + 2.5 * day);
+        expect(port.files.has('ocr-checkpoints/ahead-job/page-1.pdf')).toBe(false);
     });
 
     it('latches to memory after OPFS hits QuotaExceededError, reads mixed OPFS + memory checkpoints, and aborts chunk iteration on signal', async () => {
@@ -1938,7 +2030,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             readModel: async () => new Uint8Array([1]),
             acceptPage: (page) => noOpfsStore.stagePage(page),
         });
-        expect(ordinaryResult.recognizedCount).toBe(2);
+        expect([...ordinaryResult.acceptedPages].sort()).toEqual([1, 2]);
         expect(ordinaryResult.errors.items).toEqual([]);
         expect(noOpfsStore.getPageCount()).toBe(2);
         await noOpfsStore.cleanup();

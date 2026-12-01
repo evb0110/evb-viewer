@@ -584,6 +584,7 @@ export default {
             preprocessingGeometryChanged: 'Страница {page}: очистка изменила геометрию; использовано исходное изображение.',
             sourceDpiLimited: 'Страница {page}: разрешение источника ограничило DPI распознавания.',
             existingTextSkipped: 'Страница {page}: существующий текст сохранён.',
+            noTextRecognized: 'Страница {page}: текст не распознан; страница оставлена без изменений.',
         },
         preparing: 'Подготовка OCR...',
         modelDownload: {

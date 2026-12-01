@@ -1101,6 +1101,7 @@ export default {
                 'Page {page} : le nettoyage du scan a modifié la géométrie de la page ; l’image originale a été utilisée.',
             sourceDpiLimited: 'Page {page} : la résolution source a limité les DPI OCR effectifs.',
             existingTextSkipped: 'Page {page} : le texte existant a été conservé.',
+            noTextRecognized: 'Page {page} : aucun texte n’a été reconnu ; la page n’a pas été modifiée.',
         },
         preparing: 'Préparation de l’OCR...',
         modelDownload: {

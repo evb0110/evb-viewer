@@ -14,6 +14,19 @@ fn is_text_show(operator: &str) -> bool {
     matches!(operator, "Tj" | "TJ" | "'" | "\"")
 }
 
+/// A text-show operation that shows at least one byte. `() Tj` or a `TJ`
+/// array of spacing numbers alone draws nothing a reader could select.
+fn shows_text(operation: &ContentOperation) -> bool {
+    fn has_bytes(object: &Object) -> bool {
+        match object {
+            Object::String(bytes, _) => !bytes.is_empty(),
+            Object::Array(values) => values.iter().any(has_bytes),
+            _ => false,
+        }
+    }
+    is_text_show(&operation.operator) && operation.operands.iter().any(has_bytes)
+}
+
 fn unsupported_replacement(detail: &str) -> Box<dyn Error> {
     domain_error(
         NativeErrorCode::InvalidRequest,
@@ -420,7 +433,9 @@ pub(crate) fn strip_previous_ocr_text(
 /// stream. The layer's coordinates assume the default graphics state, and the
 /// page may leave a cm, clip or text state open, so a layer appended after the
 /// page's content would be drawn through it. Placed first, the layer starts in
-/// the default state; the page's own streams keep their painting.
+/// the default state; the page's own streams keep their painting. A
+/// replacement that shows no text is not a reading of the page, so the page
+/// keeps its earlier layer rather than losing it to a blank recognition.
 pub(crate) fn replace_page_ocr_text(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
@@ -431,6 +446,10 @@ pub(crate) fn replace_page_ocr_text(
     normalize_greek_micro_sign: bool,
     font_cache: &mut OcrFontCache,
 ) -> Result<()> {
+    let (operations, _) = text_operations(source, source_page_id, None)?;
+    if !operations.iter().any(shows_text) {
+        return Ok(());
+    }
     strip_previous_ocr_text(incremental, structural, page_id)?;
     let streams = incremental.new_document.get_page_contents(page_id).len();
     append_text_layer_with_font_cache(
