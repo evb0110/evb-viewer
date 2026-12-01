@@ -8,6 +8,7 @@ import {isRecord} from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 import {toJsonSchema} from '@valibot/to-json-schema';
 import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
+import {AGENT_INPUT_JSON_SCHEMA_CONFIG} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
 import type {GenericSchema} from 'valibot';
 
 const WINDOW_ID_SCHEMA = v.pipe(v.number(), v.description('Optional Electron window id. Defaults to the focused window or main window.'));
@@ -57,7 +58,7 @@ const CAPABILITY_DETAIL_SCHEMA = v.pipe(
 const CAPABILITY_DOMAIN_SCHEMA = v.pipe(v.picklist(AGENT_CAPABILITY_DOMAINS), v.description('Optional capability domain filter.'));
 
 function toMcpJsonSchema(schema: GenericSchema): Record<string, unknown> {
-    const jsonSchema = toJsonSchema(schema);
+    const jsonSchema = toJsonSchema(schema, AGENT_INPUT_JSON_SCHEMA_CONFIG);
     delete jsonSchema.$schema;
     const removeEmptyRequired = (value: unknown): void => {
         if (Array.isArray(value)) {

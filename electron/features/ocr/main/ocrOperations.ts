@@ -3,14 +3,15 @@ import {extname} from 'path';
 import type {IOcrCancelResult, IOcrJobStartResult} from '@contracts/electronApiOcr';
 import {createJobId, parseJobId, requireJobId, type IOcrLanguage} from '@contracts/shared';
 import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
-import {AVAILABLE_OCR_LANGUAGES} from '@electron/features/ocr/availableLanguages';
+import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
 import {
     buildOcrErrorEnvelope,
-    OcrPayloadValidationError,
     toOcrErrorEnvelope,
     validateCancelRequestId,
     validateCreateSearchablePdfPayload,
 } from '@electron/features/ocr/contracts';
+import {assertOcrPageSelectionWithinDocument, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
+import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {handleOcrAcknowledgeResultFile, handleOcrCancel, handleOcrCreateSearchablePdfAsync} from '@electron/features/ocr/main/jobManager';
 import {createLogger} from '@electron/utils/createLogger';
 import {readDocumentTextSnapshot, readDocumentTextWindow} from '@electron/features/ocr/main/documentText';
@@ -94,7 +95,7 @@ export async function handleResolveDocumentTextCatalog(
     try {
         const logicalPath = await validateOcrSourcePdfPath(workingCopyPath, context.senderId);
         request?.controller.signal.throwIfAborted();
-        return await runCancellableTextRead(
+        return await runCancellableDocumentRead(
             context,
             logicalPath,
             (signal) =>
@@ -123,7 +124,7 @@ export async function handleResolveDocumentTextCatalogWindow(
     try {
         const logicalPath = await validateOcrSourcePdfPath(workingCopyPath, context.senderId);
         request?.controller.signal.throwIfAborted();
-        return await runCancellableTextRead(
+        return await runCancellableDocumentRead(
             context,
             logicalPath,
             (signal) =>
@@ -180,10 +181,11 @@ export async function handleResolveDocumentOcrPage(
     };
 }
 
-// Text reads join the main operation lifecycle so a working-copy close or
-// shutdown aborts them instead of racing the file deletion. The signal carries
-// the cancellation; the hook only makes the read eligible for close cancellation.
-async function runCancellableTextRead<T>(
+// Reads of a working copy join the main operation lifecycle so a working-copy
+// close or shutdown aborts them instead of racing the file deletion. The signal
+// carries the cancellation; the hook only makes the read eligible for close
+// cancellation.
+async function runCancellableDocumentRead<T>(
     context: TOcrOperationContext,
     logicalPath: string,
     read: (signal: AbortSignal) => Promise<T>,
@@ -193,7 +195,7 @@ async function runCancellableTextRead<T>(
         kind: 'abortable-work',
         ownerWebContentsId: context.senderId,
         workingCopyPath: logicalPath,
-        cancel: (reason) => log.debug(`Document text read cancelled: ${reason}`),
+        cancel: (reason) => log.debug(`Document read cancelled: ${reason}`),
     });
     try {
         return await read(request ? AbortSignal.any([operation.signal, request.controller.signal]) : operation.signal);
@@ -224,17 +226,19 @@ async function validateOcrSourcePdfPath(sourcePdfPath: string, senderWebContents
     return managedSourcePdfPath;
 }
 
-/** The file holding the document's bytes, which the OCR job reads; the document is validated by its ref. */
+/**
+ * The document's ref and the file holding its bytes, which the OCR job reads;
+ * the document is validated by its ref.
+ */
 async function validateOcrPersistenceSourcePdfPath(sourcePdfPath: string, senderWebContentsId: number, signal: AbortSignal) {
     const documentRef = await validateOcrSourcePdfPath(sourcePdfPath, senderWebContentsId);
     try {
-        return (
-            await ensureWorkingCopyMaterialized(documentRef, {
-                ownerWebContentsId: senderWebContentsId,
-                reason: 'ocr-persist',
-                signal,
-            })
-        ).physicalWorkingCopyPath;
+        const {physicalWorkingCopyPath} = await ensureWorkingCopyMaterialized(documentRef, {
+            ownerWebContentsId: senderWebContentsId,
+            reason: 'ocr-persist',
+            signal,
+        });
+        return {documentRef, physicalWorkingCopyPath};
     } catch (error) {
         if (error instanceof WorkingCopyMaterializationError) {
             throw error;
@@ -260,11 +264,20 @@ export async function handleOcrCreateSearchablePdf(
         // Registered before the working copy is prepared, so a cancel during
         // that wait stops it; the job itself exists only after preparation.
         request = beginOcrRequest(context, payload.requestId);
-        const validatedSourcePdfPath = await validateOcrPersistenceSourcePdfPath(
+        const {documentRef, physicalWorkingCopyPath: validatedSourcePdfPath} = await validateOcrPersistenceSourcePdfPath(
             payload.sourcePdfPath,
             context.senderId,
             request.controller.signal,
         );
+        // A page past the document's end is refused before any model is prepared
+        // for it. No job guards the document yet, so the count is a read a close cancels.
+        const documentPageCount = await runCancellableDocumentRead(
+            context,
+            documentRef,
+            (signal) => getPdfPageCount(validatedSourcePdfPath, {signal}),
+            request,
+        );
+        assertOcrPageSelectionWithinDocument(payload.pages, documentPageCount);
         const result = await handleOcrCreateSearchablePdfAsync(
             context,
             validatedSourcePdfPath,

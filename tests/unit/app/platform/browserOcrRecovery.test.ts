@@ -16,6 +16,7 @@ const MOCKED_MODULES = [
     '@app/platform/browserDocumentStore',
     '@app/platform/browser/browserStorePort',
     '@app/platform/browser/browserStagedArtifact',
+    '@ocr-core/recognizeOcrPages',
 ] as const;
 
 const TESSERACT_PAGE = {
@@ -148,7 +149,7 @@ describe('browser OCR job recovery', () => {
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/operators.pdf'),
-            pages: jobPages(3),
+            selection: jobPages(3),
             options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             signal: new AbortController().signal,
             emit: () => undefined,
@@ -183,7 +184,7 @@ describe('browser OCR job recovery', () => {
 
         const job = runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/late-page.pdf'),
-            pages: jobPages(1),
+            selection: jobPages(1),
             options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             signal: controller.signal,
             emit: () => undefined,
@@ -207,7 +208,7 @@ describe('browser OCR job recovery', () => {
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/all-kept.pdf'),
-            pages: jobPages(3),
+            selection: jobPages(3),
             options: {},
             signal: new AbortController().signal,
             emit: (progress) => totals.push(progress.totalPages),
@@ -229,7 +230,7 @@ describe('browser OCR job recovery', () => {
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/one-kept.pdf'),
-            pages: [
+            selection: [
                 {pageNumber: requirePageNumber(1), languages: ['rus']},
                 {pageNumber: requirePageNumber(2), languages: ['ell']},
             ],
@@ -256,7 +257,7 @@ describe('browser OCR job recovery', () => {
 
         await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/mixed-dpi.pdf'),
-            pages: jobPages(2),
+            selection: jobPages(2),
             options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             signal: new AbortController().signal,
             emit: () => undefined,
@@ -281,7 +282,7 @@ describe('browser OCR job recovery', () => {
 
         await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/owned-raster.pdf'),
-            pages: jobPages(2),
+            selection: jobPages(2),
             options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             signal: new AbortController().signal,
             emit: () => undefined,
@@ -319,7 +320,7 @@ describe('browser OCR job recovery', () => {
 
         await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/tile-copy.pdf'),
-            pages: jobPages(1),
+            selection: jobPages(1),
             options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             signal: new AbortController().signal,
             emit: () => undefined,
@@ -331,6 +332,43 @@ describe('browser OCR job recovery', () => {
         expect(pageTiles[0]!.close).toHaveBeenCalledOnce();
         expect(pageTiles[1]!.close).toHaveBeenCalledOnce();
     });
+
+    it.each(['written', 'nothing-written'] as const)(
+        'counts the messages recognition itself dropped when the job ends %s',
+        async (ending) => {
+            const text = 'This page already carries a readable text layer that OCR keeps as it is.';
+            mockBrowserOcrJobPorts(async (pageNumber) =>
+                ending === 'written'
+                    ? fakePage(pageNumber)
+                    : fakePage(pageNumber, {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})}),
+            );
+            // Recognition's bounded collectors report three errors and two diagnostics past their bound.
+            vi.doMock('@ocr-core/recognizeOcrPages', async (importOriginal) => {
+                const actual = await importOriginal<typeof import('@ocr-core/recognizeOcrPages')>();
+                return {
+                    ...actual,
+                    recognizeOcrPages: async (...args: Parameters<typeof actual.recognizeOcrPages>) => {
+                        const result = await actual.recognizeOcrPages(...args);
+                        result.errors.omitted += 3;
+                        result.diagnostics.omitted += 2;
+                        return result;
+                    },
+                };
+            });
+            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+            const outcome = await runBrowserOcrJob({
+                sourceRef: requireDocumentRef(`browser://documents/recovery/omitted-${ending}.pdf`),
+                selection: jobPages(2),
+                options: {},
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            });
+
+            expect(outcome.kind).toBe(ending);
+            expect(outcome.omittedCount).toBe(5);
+        },
+    );
 });
 
 describe('browser OCR terminal progress', () => {

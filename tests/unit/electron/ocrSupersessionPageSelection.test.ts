@@ -151,7 +151,7 @@ describe('OCR supersession page selection', () => {
                 },
                 'multiple-languages',
             ),
-        ).toThrow('OCR recognition accepts one language per request');
+        ).toThrow('OCR recognition accepts at most 1 language per request');
 
         expect(() =>
             validateCreateSearchablePdfPayload(
@@ -168,7 +168,7 @@ describe('OCR supersession page selection', () => {
                 ],
                 'per-page-languages',
             ),
-        ).toThrow('OCR recognition accepts one language per request');
+        ).toThrow('OCR recognition accepts at most 1 language per request');
     });
 
     it('keeps million-page selections scalar and expands only bounded worker batches', () => {

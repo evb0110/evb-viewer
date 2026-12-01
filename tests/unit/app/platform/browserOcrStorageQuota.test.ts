@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
-import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
+import type {IOcrCompleteResult, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, getOcrModelDownloadUrl, type TOcrModelCode} from '@contracts/ocrLanguages';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
@@ -136,6 +136,7 @@ function mockOcrJobPorts(options: {
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
         loadBrowserPdfjsDocument: vi.fn(async () => ({
+            numPages: 1,
             getPage: vi.fn(async () => ({
                 getTextContent: async () => ({items: []}),
                 getViewport: () => ({width: 612, height: 792, userUnit: 1}),
@@ -147,15 +148,18 @@ function mockOcrJobPorts(options: {
     }));
 }
 
-/** Runs English OCR over page 1 through the browser capability and returns how the job ended. */
-async function runEnglishOcrJob(requestId: string) {
+/** Runs English OCR over `pageNumber` (page 1 by default) through the browser capability and returns how the job ended. */
+async function runEnglishOcrJob(
+    requestId: string,
+    selection: TOcrSearchablePdfPages = [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+) {
     const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
     const completed = Promise.withResolvers<IOcrCompleteResult>();
     const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
     try {
         const started = await browserOcrCapability.createSearchablePdf(
             requireDocumentRef(`browser://documents/${requestId}/in.pdf`),
-            [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            selection,
             requireRequestId(requestId),
             {renderDpi: 150},
         );
@@ -191,6 +195,45 @@ afterEach(() => {
         vi.doUnmock(path);
     }
     vi.resetModules();
+});
+
+describe('browser OCR admission against the document', () => {
+    it('refuses a page past the end of a one-page document before preparing any model', async () => {
+        pinModelsToTestBytes();
+        const {fetchModel} = stubModelCache();
+        mockOcrJobPorts({});
+
+        const terminal = await runEnglishOcrJob('ocr-page-past-end', [{pageNumber: requirePageNumber(2), languages: ['eng']}]);
+
+        expect(terminal).toMatchObject({
+            success: false,
+            errors: ['pages: page 2 is outside the document, which has 1 page'],
+            errorEnvelope: {code: 'OCR_INVALID_PAYLOAD', retryable: false},
+        });
+        expect(fetchModel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        {kind: 'all', pageCount: 100_000_000, languages: ['eng']},
+        {kind: 'range', firstPage: 1, lastPage: 100_000_000, languages: ['eng']},
+    ] satisfies TOcrSearchablePdfPages[])(
+        'refuses a $kind selection of a hundred million pages against the document before listing its pages',
+        async (selection) => {
+            pinModelsToTestBytes();
+            const {fetchModel} = stubModelCache();
+            mockOcrJobPorts({});
+
+            // Listing every page first would exhaust the heap; the document's bound refuses the selection whole.
+            const terminal = await runEnglishOcrJob(`ocr-huge-${selection.kind}`, selection);
+
+            expect(terminal).toMatchObject({
+                success: false,
+                errors: ['pages: page 100000000 is outside the document, which has 1 page'],
+                errorEnvelope: {code: 'OCR_INVALID_PAYLOAD', retryable: false},
+            });
+            expect(fetchModel).not.toHaveBeenCalled();
+        },
+    );
 });
 
 describe('browser OCR with full site storage', () => {

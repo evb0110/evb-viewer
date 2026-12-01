@@ -59,7 +59,7 @@ import {
     persistOcrPageCheckpoint,
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
-import {getLastOcrSelectionPage, normalizeOcrPageSelection} from '@electron/features/ocr/pipeline/ocrPageSelectionStream';
+import {getLastOcrSelectionPage} from '@contracts/ocrRequestValidation';
 import {
     createOcrModelBytesReader,
     getOcrRuntimePolicy,
@@ -593,7 +593,8 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
     // A native process whose end is unproven stops the job and keeps its files.
     const jobAbort = new AbortController();
     const jobSignal = AbortSignal.any([signal, jobAbort.signal]);
-    const requestedSelection = normalizeOcrPageSelection(job.pages);
+    // Admission normalized the selection: explicit pages ascend and appear once.
+    const requestedSelection = job.pages;
     const requestedPageCount = getOcrPageSelectionCount(requestedSelection);
     const firstPage = iterateOcrPageRequestBatches(requestedSelection, 1).next().value?.[0]?.pageNumber ?? 0;
     const publish: TPublishOcrProgress = (currentPage, processedCount, extra) =>
@@ -607,6 +608,9 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
     let unprovenTerminationFailure: unknown;
     let jobFailure: unknown;
     let resultPath: string | undefined;
+    // What the bounded collectors dropped, so the run's report can still count it,
+    // even when the job fails after recognition.
+    let omittedCount = 0;
     const recordUnprovenTermination = (error: unknown) => {
         unprovenTerminationFailure ??= error;
     };
@@ -648,6 +652,8 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         });
 
         const omitted = warnings.omitted + errors.omitted;
+        omittedCount = omitted + diagnostics.omitted;
+        const omittedReport = omittedCount > 0 ? {omittedCount} : {};
         const completionMessages = [
             ...warnings.items,
             ...errors.items,
@@ -669,6 +675,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                     errors: [],
                     outcome: 'no-pages-to-process',
                     ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
+                    ...omittedReport,
                 };
             }
             // No page failed: every target page was read without words and keeps
@@ -680,13 +687,14 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                 diagnostics.items.some((diagnostic) => diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED')
             ) {
                 log('warn', 'OCR recognized no text; existing text layers were kept', {warnings: completionMessages});
-                return {success: false, errors: [], diagnostics: diagnostics.items};
+                return {success: false, errors: [], diagnostics: diagnostics.items, ...omittedReport};
             }
             log('error', 'OCR failed to produce searchable output', {errors: completionMessages});
             return {
                 success: false,
                 errors: completionMessages.length > 0 ? completionMessages : ['No page was recognized'],
                 ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
+                ...omittedReport,
             };
         }
 
@@ -722,6 +730,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             return {
                 success: false,
                 errors: [...completionMessages, `Failed to merge OCR'd pages with original PDF: ${getErrorMessage(mergeError)}`],
+                ...omittedReport,
             };
         }
         const resultSha256 = await hashFileSha256(resultPath, jobSignal);
@@ -734,6 +743,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             requiresCleanupAck: true,
             errors: completionMessages,
             diagnostics: diagnostics.items,
+            ...omittedReport,
         };
     } catch (caughtError) {
         resultPath = undefined;
@@ -744,7 +754,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         }
         const errMsg = getErrorMessage(error);
         log('error', 'Critical OCR job failure', {jobId: job.jobId, error: errMsg});
-        return {success: false, errors: [`Critical error: ${errMsg}`]};
+        return {success: false, errors: [`Critical error: ${errMsg}`], ...(omittedCount > 0 ? {omittedCount} : {})};
     } finally {
         releaseCheckpointDir?.();
         if (getUnprovenNativeTerminationDetail(jobFailure) === undefined) {

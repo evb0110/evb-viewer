@@ -260,6 +260,37 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
         });
     });
 
+    it('carries the count of errors and diagnostics the job dropped through the completion contract', async () => {
+        const noText = {
+            code: 'OCR_NO_TEXT_RECOGNIZED',
+            severity: 'warning',
+            pageNumber: requirePageNumber(1),
+            message: 'No text was recognized on the page; it keeps its existing text layer',
+        } as const;
+        mocks.runOcrJob.mockResolvedValueOnce({success: false, errors: [], diagnostics: [noText], omittedCount: 3});
+        await startJob('ocr-omitted-completed');
+        expect(v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion())).toEqual({
+            requestId: 'ocr-omitted-completed',
+            success: false,
+            errors: [],
+            diagnostics: [noText],
+            omittedCount: 3,
+        });
+
+        // A failed run that installed its models reaches the renderer through the job error, and keeps the count too.
+        mocks.runOcrJob.mockImplementationOnce(
+            recognizeAfterModels(async () => ({success: false, errors: ['Page 1: engine failed'], diagnostics: [noText], omittedCount: 9})),
+        );
+        await startJob('ocr-omitted-failed');
+        expect(v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion(2))).toMatchObject({
+            requestId: 'ocr-omitted-failed',
+            success: false,
+            errors: ['Page 1: engine failed'],
+            diagnostics: [noText],
+            omittedCount: 9,
+        });
+    });
+
     it('reports a language-model failure through the start result instead of a completion', async () => {
         mocks.prepareLanguageModelsForJob.mockRejectedValueOnce(new Error('model download failed'));
         const recognize = vi.fn();

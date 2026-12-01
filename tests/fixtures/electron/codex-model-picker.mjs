@@ -130,6 +130,7 @@ if (process.argv.includes('--version')) {
                                 open: false,
                                 qualityProfile: 'poor-scan',
                                 preprocessingMode: 'off',
+                                supersessionPolicy: 'replace-evb',
                             },
                         }, `${turnId}-ocr`);
                         finishTurn(emit, turnId, `ocr:${ocr}`);

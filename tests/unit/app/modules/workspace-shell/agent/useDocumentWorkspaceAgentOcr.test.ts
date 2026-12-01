@@ -204,14 +204,19 @@ describe('createDocumentWorkspaceAgent', () => {
         await agent.runAgentAction('ocr.start', {
             qualityProfile: 'stock',
             preprocessingMode: 'maybe',
-            pageSegmentationMode: 42,
             selectedLanguages: ['rus'],
         });
 
         expect(runOcrForAgent.mock.lastCall?.[0]).toEqual({open: true});
     });
 
-    it('passes a multi-language OCR request to the popup', async () => {
+    it.each([
+        {input: {languages: ['hebx']}, reason: 'Unsupported OCR language: hebx'},
+        {input: {languages: ['hebx', 'eng']}, reason: 'Unsupported OCR language: hebx'},
+        {input: {languages: ['eng', 'rus']}, reason: 'OCR recognition accepts at most 1 language per request'},
+        {input: {pageSegmentationMode: 42}, reason: 'pageSegmentationMode must be one of the output-capable Tesseract modes'},
+        {input: {supersessionPolicy: 'replace-all'}, reason: 'replace-all OCR requires replaceAllAcknowledged=true'},
+    ])('refuses an OCR request desktop and browser OCR would refuse: $reason', async ({input, reason}) => {
         const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ok: true}));
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({
@@ -223,14 +228,8 @@ describe('createDocumentWorkspaceAgent', () => {
             }),
         );
 
-        await expect(agent.runAgentAction('ocr.start', {languages: ['eng', 'rus']})).resolves.toMatchObject({
-            ok: true,
-            actionId: 'ocr.start',
-        });
-        expect(runOcrForAgent.mock.lastCall?.[0]).toEqual({
-            languages: ['eng', 'rus'],
-            open: true,
-        });
+        await expect(agent.runAgentAction('ocr.start', input)).rejects.toThrow(reason);
+        expect(runOcrForAgent).not.toHaveBeenCalled();
     });
 
     it('awaits OCR cancel results from the popup', async () => {

@@ -1,37 +1,18 @@
 import type {IAgentOcrRunOptions} from '@contracts/agentOcr';
-import {parseAgentOcrRunOptions} from '@contracts/agentOcr';
 import type {TOcrQualityProfile} from '@contracts/electronApiOcr';
-import {DEFAULT_OCR_RECOGNITION_OPTIONS, POOR_SCAN_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
+import {
+    DEFAULT_OCR_RECOGNITION_OPTIONS,
+    isOcrSupersessionAcknowledged,
+    OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM,
+    POOR_SCAN_OCR_RECOGNITION_OPTIONS,
+} from '@contracts/electronApiOcr';
 import type {IOcrSettings} from '@app/utils/ocr/ocrTypes';
+import {findOcrCustomRangeProblem} from '@app/utils/ocr/parsePageRange';
 
 export const OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE = '__automatic_page_segmentation__';
 
 function isOcrPageSegmentationMode(value: unknown): value is number {
     return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 13;
-}
-
-function normalizeSelectedOcrLanguages(selectedLanguages: string[]) {
-    return Array.from(new Set(selectedLanguages));
-}
-
-function normalizeAgentLanguages(value: unknown, availableLanguageCodes: ReadonlySet<string>) {
-    if (!Array.isArray(value)) {
-        return null;
-    }
-
-    const languages: string[] = [];
-    for (const language of value) {
-        if (typeof language !== 'string') {
-            continue;
-        }
-
-        const trimmedLanguage = language.trim();
-        if (trimmedLanguage && availableLanguageCodes.has(trimmedLanguage)) {
-            languages.push(trimmedLanguage);
-        }
-    }
-
-    return normalizeSelectedOcrLanguages(languages);
 }
 
 export function cloneOcrSettingsSnapshot(value: IOcrSettings | null | undefined) {
@@ -48,50 +29,56 @@ export function cloneOcrSettingsSnapshot(value: IOcrSettings | null | undefined)
         : null;
 }
 
-export function applyAgentOcrOptionsToSettings(
-    currentSettings: IOcrSettings,
-    options: IAgentOcrRunOptions,
-    availableLanguageCodes: ReadonlySet<string>,
-) {
-    const parsedOptions = parseAgentOcrRunOptions(options);
+/** The popup settings an assistant's options give, from options `parseAgentOcrRunOptions` accepted. */
+export function applyAgentOcrOptionsToSettings(currentSettings: IOcrSettings, options: IAgentOcrRunOptions) {
     // A profile supplies defaults before the agent's explicit options override them.
     const profileSettings =
-        parsedOptions.qualityProfile !== undefined && parsedOptions.qualityProfile !== currentSettings.qualityProfile
-            ? resolveQualityProfileSettings(currentSettings, parsedOptions.qualityProfile, currentSettings.qualityProfile)
+        options.qualityProfile !== undefined && options.qualityProfile !== currentSettings.qualityProfile
+            ? resolveQualityProfileSettings(currentSettings, options.qualityProfile, currentSettings.qualityProfile)
             : currentSettings;
     const nextSettings = {
         ...profileSettings,
-        selectedLanguages: [...currentSettings.selectedLanguages],
+        selectedLanguages: [...(options.languages ?? currentSettings.selectedLanguages)],
     };
 
-    if (parsedOptions.pageRange !== undefined) {
-        nextSettings.pageRange = parsedOptions.pageRange;
+    if (options.pageRange !== undefined) {
+        nextSettings.pageRange = options.pageRange;
     }
-    if (parsedOptions.customRange !== undefined) {
-        nextSettings.customRange = parsedOptions.customRange;
+    if (options.customRange !== undefined) {
+        nextSettings.customRange = options.customRange;
     }
-    if (parsedOptions.qualityProfile !== undefined) {
-        nextSettings.qualityProfile = parsedOptions.qualityProfile;
+    if (options.qualityProfile !== undefined) {
+        nextSettings.qualityProfile = options.qualityProfile;
     }
-    if (parsedOptions.preprocessingMode !== undefined) {
-        nextSettings.preprocessingMode = parsedOptions.preprocessingMode;
+    if (options.preprocessingMode !== undefined) {
+        nextSettings.preprocessingMode = options.preprocessingMode;
     }
-    if (parsedOptions.pageSegmentationMode !== undefined) {
-        nextSettings.pageSegmentationMode = parsedOptions.pageSegmentationMode;
+    if (options.pageSegmentationMode !== undefined) {
+        nextSettings.pageSegmentationMode = options.pageSegmentationMode;
     }
-    // An agent replaces other apps' hidden OCR only when it acknowledges that
-    // explicitly; asked for it, or inheriting it from the dialog, without
-    // acknowledging, it still repairs EVB's own recognition.
-    const supersessionPolicy = parsedOptions.supersessionPolicy ?? currentSettings.supersessionPolicy;
-    nextSettings.supersessionPolicy =
-        supersessionPolicy === 'replace-all' && parsedOptions.replaceAllAcknowledged !== true ? 'replace-evb' : supersessionPolicy;
-
-    const languages = normalizeAgentLanguages(parsedOptions.languages, availableLanguageCodes);
-    if (languages !== null) {
-        nextSettings.selectedLanguages = languages;
+    if (options.supersessionPolicy !== undefined) {
+        nextSettings.supersessionPolicy = options.supersessionPolicy;
     }
 
     return nextSettings;
+}
+
+/**
+ * Why options `parseAgentOcrRunOptions` accepted still cannot run with this
+ * draft on this document, or null. It judges the run the options would start:
+ * replace-all inherited from the popup needs the same acknowledgement as an
+ * explicit one, and a custom range, the agent's or the popup's, must name
+ * pages of the document.
+ */
+export function findAgentOcrRunProblem(currentSettings: IOcrSettings, options: IAgentOcrRunOptions, totalPages: number) {
+    const supersessionPolicy = options.supersessionPolicy ?? currentSettings.supersessionPolicy;
+    if (!isOcrSupersessionAcknowledged(supersessionPolicy, options.replaceAllAcknowledged)) {
+        return OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM;
+    }
+    if ((options.pageRange ?? currentSettings.pageRange) === 'custom') {
+        return findOcrCustomRangeProblem(options.customRange ?? currentSettings.customRange, totalPages);
+    }
+    return null;
 }
 
 export function resolveOcrPageSegmentationSelectValue(pageSegmentationMode: number | null) {

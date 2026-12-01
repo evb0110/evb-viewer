@@ -6,12 +6,18 @@ import type {
     TAgentCapabilityDomain,
 } from '@contracts/agent';
 import type {TTabId} from '@contracts/windowTabs';
-import {toJsonSchema} from '@valibot/to-json-schema';
+import {toJsonSchema, type ConversionConfig} from '@valibot/to-json-schema';
 import {AGENT_CAPABILITY_DOMAINS} from '@contracts/agent';
 import {isOneOf} from '@contracts/runtimeGuards';
 import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
 import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitionTypes';
 import {getOptionalTabId, getOptionalWindowId, getParamsObject} from '@electron/features/agent/mcp/mcpRequestParams';
+
+/**
+ * How an agent input schema is advertised: a check is a runtime rule whose
+ * shape the schema's own metadata advertises, as `@contracts/agentOcr` does.
+ */
+export const AGENT_INPUT_JSON_SCHEMA_CONFIG: ConversionConfig = {ignoreActions: ['check']};
 
 const AGENT_CAPABILITY_ALIASES: Record<string, string> = {
     'document.screenshot_page': 'document.capture_page_image',
@@ -136,7 +142,7 @@ function createCapabilityAvailability(template: IAgentCapabilityTemplate, tab: I
 }
 
 function createCapabilityDescriptor(template: IAgentCapabilityTemplate, tab: IAgentTabSnapshot | null): IAgentCapabilityDescriptor {
-    const inputSchema = toJsonSchema(template.inputSchema);
+    const inputSchema = toJsonSchema(template.inputSchema, AGENT_INPUT_JSON_SCHEMA_CONFIG);
     delete inputSchema.$schema;
     return {
         id: template.id,

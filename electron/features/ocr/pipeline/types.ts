@@ -33,11 +33,14 @@ export type TOcrJobResult =
           requiresCleanupAck: boolean;
           errors: string[];
           diagnostics?: IOcrDiagnostic[];
+          /** Errors and diagnostics dropped past the job's collector bound. */
+          omittedCount?: number;
       }
     | {
           success: false;
           errors: string[];
           outcome?: TOcrCompletionOutcome;
           diagnostics?: IOcrDiagnostic[];
+          omittedCount?: number;
           errorEnvelope?: IOcrErrorEnvelope;
       };

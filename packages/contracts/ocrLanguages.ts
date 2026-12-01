@@ -322,6 +322,72 @@ export function isAvailableOcrLanguageCode(value: unknown): value is TOcrLanguag
     return typeof value === 'string' && AVAILABLE_OCR_LANGUAGE_CODES.has(value);
 }
 
+/**
+ * How many languages one OCR request reads each page with. Desktop IPC, the
+ * browser engine and the assistant all check selections against this one
+ * bound through `validateOcrLanguageSelection`.
+ */
+export const OCR_MAX_LANGUAGES_PER_PAGE = 1;
+
+export type TOcrLanguageSelection =
+    | {
+          ok: true;
+          languages: TOcrLanguageCode[];
+      }
+    | {
+          ok: false;
+          problem: string;
+      };
+
+/**
+ * The one check every OCR entry point applies to a requested language list,
+ * the assistant's advertised schema included: a non-empty array of exact
+ * registry codes, each at most once, with at most `OCR_MAX_LANGUAGES_PER_PAGE`
+ * languages. Nothing is trimmed or merged, so every entry point accepts and
+ * refuses the same lists for the same reasons.
+ */
+export function validateOcrLanguageSelection(value: unknown): TOcrLanguageSelection {
+    if (!Array.isArray(value) || value.length === 0) {
+        return {
+            ok: false,
+            problem: 'Choose an OCR language to recognize',
+        };
+    }
+    if (value.length > OCR_LANGUAGE_MAX_COUNT) {
+        return {
+            ok: false,
+            problem: `OCR languages exceed maximum size (${OCR_LANGUAGE_MAX_COUNT})`,
+        };
+    }
+    const languages: TOcrLanguageCode[] = [];
+    for (const candidate of value) {
+        if (!isAvailableOcrLanguageCode(candidate)) {
+            return {
+                ok: false,
+                problem: `Unsupported OCR language: ${typeof candidate === 'string' ? candidate.slice(0, OCR_LANGUAGE_CODE_MAX_LENGTH) : typeof candidate}`,
+            };
+        }
+        languages.push(candidate);
+    }
+    if (languages.length > OCR_MAX_LANGUAGES_PER_PAGE) {
+        return {
+            ok: false,
+            problem: `OCR recognition accepts at most ${OCR_MAX_LANGUAGES_PER_PAGE} ${OCR_MAX_LANGUAGES_PER_PAGE === 1 ? 'language' : 'languages'} per request`,
+        };
+    }
+    const duplicate = languages.find((code, index) => languages.indexOf(code) !== index);
+    if (duplicate !== undefined) {
+        return {
+            ok: false,
+            problem: `Duplicate OCR language: ${duplicate}`,
+        };
+    }
+    return {
+        ok: true,
+        languages,
+    };
+}
+
 const OCR_LANGUAGE_BY_CODE: ReadonlyMap<string, (typeof AVAILABLE_OCR_LANGUAGES)[number]> = new Map(
     AVAILABLE_OCR_LANGUAGES.map((language) => [language.code, language]),
 );
