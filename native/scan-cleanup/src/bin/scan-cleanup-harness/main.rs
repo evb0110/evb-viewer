@@ -163,7 +163,11 @@ mod tests {
                             };
                             let working_extent = |pixels: usize| {
                                 let points = pixels as f64 / output.metadata.render_dpi * 72.0;
-                                points / 72.0 * options.dpi
+                                // Recover the integer working-plane extent before projecting to
+                                // canonical coordinates so sub-pixel integer-raster rounding on
+                                // the shorter axis does not compound with the 298/299/300 DPI
+                                // resampling quantization.
+                                (points / 72.0 * options.dpi).round()
                             };
                             (
                                 output.metadata.half,

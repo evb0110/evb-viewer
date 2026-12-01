@@ -157,6 +157,10 @@ pub(crate) fn analyze_page(
             .content_picture_mask
             .as_ref()
             .map(|mask| crop_binary(mask, analysis_region));
+        let acquisition_edge_mask = prepared
+            .acquisition_edge_mask
+            .as_ref()
+            .map(|mask| crop_binary(mask, analysis_region));
         let faint_stroke_masks = prepared
             .faint_stroke_masks
             .each_ref()
@@ -178,6 +182,7 @@ pub(crate) fn analyze_page(
                 content_picture_mask.as_ref(),
                 manual_picture_crop_authority.as_ref(),
                 faint_stroke_masks.each_ref().map(Option::as_ref),
+                acquisition_edge_mask.as_ref(),
                 prepared.calibration.effective_dpi,
                 None,
                 Some([0.0; 4]),
@@ -193,6 +198,10 @@ pub(crate) fn analyze_page(
                     SourceContentSupport::Rectilinear {
                         image: &support_source,
                         to_source: Affine::translation(region.x, region.y),
+                        acquisition_excluded: prepared
+                            .acquisition_edge_mask
+                            .as_deref()
+                            .map(|mask| (mask, prepared.scale_x, prepared.scale_y)),
                     },
                 )
             });
@@ -372,6 +381,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         candidate_cutter_ratio,
         whitespace_score,
         text_axis: analysis.text_axis,
+        acquisition_edge_mask: analysis.acquisition_edge_mask.clone(),
         content_picture_mask: analysis.content_picture_mask.clone(),
         faint_stroke_masks: analysis.faint_stroke_masks.clone(),
         faint_core: analysis.faint_core.clone(),
@@ -604,6 +614,7 @@ struct LeafEvidenceInput<'a, 'p> {
     layout_plane: &'a GrayImage,
     analysis_rgb: Option<&'a RgbImage>,
     trusted_mrc_tone_mask: Option<&'a BinaryImage>,
+    acquisition_edge_mask: Option<&'a BinaryImage>,
     effective_dpi: f64,
     calibration: PageCalibration,
     compute_picture_mask: bool,
@@ -632,12 +643,28 @@ struct LeafEvidence {
     chroma_mask: Option<BinaryImage>,
 }
 
+fn resolve_bed_mask<'a>(
+    bed: &'a OnceCell<BinaryImage>,
+    rotated: &GrayImage,
+    calibration: PageCalibration,
+    acquisition_edge_mask: Option<&BinaryImage>,
+) -> &'a BinaryImage {
+    bed.get_or_init(|| {
+        let base = scanner_bed_mask(rotated, calibration.nominal_text_height());
+        match acquisition_edge_mask {
+            Some(mask) => base.or(mask),
+            None => base,
+        }
+    })
+}
+
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
         rotated,
         layout_plane,
         analysis_rgb,
         trusted_mrc_tone_mask,
+        acquisition_edge_mask,
         effective_dpi,
         calibration,
         compute_picture_mask,
@@ -746,6 +773,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         permissive_tone_mask: permissive_tone_mask.as_ref(),
         picture_mask,
         bed: &bed,
+        acquisition_edge_mask,
         options,
         effective_dpi,
         calibration,
@@ -769,6 +797,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         layout_normalized: layout_plane,
         text_vicinity_mask: text_vicinity_mask.as_deref(),
         bed: &bed,
+        acquisition_edge_mask,
         permissive_tone_mask,
         picture_mask,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
@@ -917,6 +946,7 @@ struct FinalPictureOwnershipInput<'a> {
     permissive_tone_mask: Option<&'a BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
     bed: &'a OnceCell<BinaryImage>,
+    acquisition_edge_mask: Option<&'a BinaryImage>,
     options: &'a CleanupOptions,
     effective_dpi: f64,
     calibration: PageCalibration,
@@ -926,6 +956,40 @@ struct FinalPictureOwnershipInput<'a> {
 struct FinalPictureOwnershipOutput {
     picture_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
+}
+
+fn drop_acquisition_owned_components(
+    mask: &BinaryImage,
+    raw: &GrayImage,
+    acq_dilated: &BinaryImage,
+) -> BinaryImage {
+    let components = ComponentMap::from_binary(mask);
+    let acq_counts = components.mask_counts_by_component(acq_dilated);
+    if !acq_counts.iter().any(|&count| count > 0) {
+        return mask.clone();
+    }
+    let threshold = otsu_threshold(raw);
+    let mut dark_total = vec![0usize; components.components().len() + 1];
+    let mut dark_in_acq = vec![0usize; components.components().len() + 1];
+    for y in 0..mask.height() {
+        for x in 0..mask.width() {
+            let label = components.label_at(x, y) as usize;
+            if label != 0 && acq_counts[label] > 0 && raw.get(x, y) < threshold {
+                dark_total[label] += 1;
+                if acq_dilated.get(x, y) {
+                    dark_in_acq[label] += 1;
+                }
+            }
+        }
+    }
+    components.retain(|component| {
+        let label = component.label as usize;
+        if acq_counts[label] == 0 {
+            return true;
+        }
+        let total = dark_total[label];
+        total > 0 && dark_in_acq[label].saturating_mul(100) < total.saturating_mul(75)
+    })
 }
 
 fn finalize_picture_ownership(
@@ -940,6 +1004,7 @@ fn finalize_picture_ownership(
         permissive_tone_mask,
         mut picture_mask,
         bed,
+        acquisition_edge_mask,
         options,
         effective_dpi,
         calibration,
@@ -992,8 +1057,7 @@ fn finalize_picture_ownership(
     // until the manual zones above have been applied.
     let content_picture_mask = if options.crop_content && !content_evidence_complete {
         picture_mask.as_deref().map(|mask| {
-            let bed =
-                bed.get_or_init(|| scanner_bed_mask(rotated, calibration.nominal_text_height()));
+            let bed = resolve_bed_mask(bed, rotated, calibration, acquisition_edge_mask);
             Arc::new(extend_picture_mask_for_content(
                 rotated,
                 mask,
@@ -1016,6 +1080,7 @@ struct TonalEvidenceInput<'a> {
     layout_normalized: &'a GrayImage,
     text_vicinity_mask: Option<&'a BinaryImage>,
     bed: &'a OnceCell<BinaryImage>,
+    acquisition_edge_mask: Option<&'a BinaryImage>,
     permissive_tone_mask: Option<BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
     automatic_picture_mask: Option<&'a BinaryImage>,
@@ -1050,6 +1115,7 @@ struct TonalCandidateInput<'a> {
     layout_normalized: &'a GrayImage,
     text_vicinity_mask: Option<&'a BinaryImage>,
     bed: &'a OnceCell<BinaryImage>,
+    acquisition_edge_mask: Option<&'a BinaryImage>,
     options: &'a CleanupOptions,
     calibration: PageCalibration,
     content_evidence_complete: bool,
@@ -1071,6 +1137,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         layout_normalized,
         text_vicinity_mask,
         bed,
+        acquisition_edge_mask,
         options,
         calibration,
         content_evidence_complete,
@@ -1115,7 +1182,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     // silently publishing a bilevel page and destroying the very map fill
     // or shaded region that caused the veto.
     let destructive_tone_mask = outside_tone.vetoes_destructive_mode().then(|| {
-        let bed = bed.get_or_init(|| scanner_bed_mask(rotated, calibration.nominal_text_height()));
+        let bed = resolve_bed_mask(bed, rotated, calibration, acquisition_edge_mask);
         Arc::new(extend_picture_mask_for_content(
             layout_normalized,
             &tonal_seed_mask,
@@ -1132,8 +1199,14 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     // a render partition. Raw outside-text tone is deliberately not
     // promoted here: without vetted geometry it must not become a Mixed
     // stencil owner or a second source of the UI's picture label.
+    let acq_dilated = acquisition_edge_mask
+        .filter(|mask| mask.count_black() > 0)
+        .map(|mask| dilate(mask, 1, 1));
     let spatial_tone_mask = flat_graphic_picture_mask.as_deref().and_then(|candidate| {
-        let qualified = qualify_picture_owner(rotated, candidate, None);
+        let mut qualified = qualify_picture_owner(rotated, candidate, None);
+        if let Some(acq) = acq_dilated.as_ref() {
+            qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+        }
         (qualified.count_black() > 0).then(|| Arc::new(qualified))
     });
     if options.crop_content && !content_evidence_complete {
@@ -1150,7 +1223,10 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         // other automatic owner crosses. A flat-shaded plate is a dense,
         // page-interior component and clears it unchanged.
         let qualified_tone_mask = structural_tone_mask.as_deref().and_then(|tone| {
-            let qualified = qualify_picture_owner(rotated, tone, None);
+            let mut qualified = qualify_picture_owner(rotated, tone, None);
+            if let Some(acq) = acq_dilated.as_ref() {
+                qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+            }
             (qualified.count_black() > 0).then(|| Arc::new(qualified))
         });
         content_picture_mask =
@@ -1171,6 +1247,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         layout_normalized,
         text_vicinity_mask,
         bed,
+        acquisition_edge_mask,
         permissive_tone_mask,
         picture_mask,
         automatic_picture_mask,
@@ -1195,6 +1272,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         layout_normalized,
         text_vicinity_mask,
         bed,
+        acquisition_edge_mask,
         options,
         calibration,
         content_evidence_complete,
@@ -1726,23 +1804,88 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     // page-normalized, so an operator-edited page keeps the full-page domain.
     let size = (rotated.width(), rotated.height());
     let page = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
-    let domains: Vec<Rect> = if options.manual_zones.picture.is_empty()
+    let leaf_regions = output_regions(full_width, full_height, &split, options.layout);
+    let domain_specs: Vec<(Rect, PageHalf)> = if options.manual_zones.picture.is_empty()
         && options.manual_zones.fill.is_empty()
         && size.0 > 0
         && size.1 > 0
     {
-        output_regions(full_width, full_height, &split, options.layout)
-            .into_iter()
-            .map(|(region, _)| scale_analysis_region(region, scale_x, scale_y, size.0, size.1))
+        leaf_regions
+            .iter()
+            .map(|&(region, half)| {
+                (
+                    scale_analysis_region(region, scale_x, scale_y, size.0, size.1),
+                    half,
+                )
+            })
             .collect()
     } else {
-        vec![page]
+        vec![(page, PageHalf::Full)]
     };
+    let domains: Vec<Rect> = domain_specs.iter().map(|&(domain, _)| domain).collect();
+    let page_manual_protected = {
+        let mut protected = manual_picture_crop_authority(options, size.0, size.1);
+        for &(region, half) in &leaf_regions {
+            if let Some(manual) = options.resolved_manual_content_for(half, full_width, full_height)
+            {
+                let mask = protected.get_or_insert_with(|| BinaryImage::new(size.0, size.1));
+                let left = ((region.x + manual.x.clamp(0.0, region.width)) * scale_x)
+                    .floor()
+                    .clamp(0.0, size.0.saturating_sub(1) as f64)
+                    as usize;
+                let top = ((region.y + manual.y.clamp(0.0, region.height)) * scale_y)
+                    .floor()
+                    .clamp(0.0, size.1.saturating_sub(1) as f64) as usize;
+                let right = ((region.x + manual.right().clamp(0.0, region.width)) * scale_x)
+                    .ceil()
+                    .clamp(0.0, size.0 as f64) as usize;
+                let bottom = ((region.y + manual.bottom().clamp(0.0, region.height)) * scale_y)
+                    .ceil()
+                    .clamp(0.0, size.1 as f64) as usize;
+                for y in top..bottom {
+                    for x in left..right {
+                        mask.set(x, y, true);
+                    }
+                }
+            }
+        }
+        protected
+    };
+    // Keep acquisition-edge detection leaf-local even when manual picture or
+    // fill zones keep the rest of analysis on the full-page domain, so editing
+    // one leaf never alters the other leaf's scanner-bar verdict.
+    let acquisition_edge_mask = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
+        .then(|| {
+            let acq_domains: Vec<Rect> = leaf_regions
+                .iter()
+                .map(|&(region, _)| scale_analysis_region(region, scale_x, scale_y, size.0, size.1))
+                .collect();
+            let leaf_masks: Vec<Option<Arc<BinaryImage>>> = acq_domains
+                .iter()
+                .zip(&leaf_regions)
+                .map(|(&domain, &(_, half))| {
+                    let crop = (domain != page).then_some(domain);
+                    let leaf_rotated = domain_plane(&rotated, crop, crop_gray);
+                    let leaf_manual = page_manual_protected
+                        .as_ref()
+                        .map(|mask| domain_plane(mask, crop, crop_binary));
+                    let verdict = detect_acquisition_edge_bars(
+                        &leaf_rotated,
+                        effective_dpi,
+                        allowed_acquisition_sides(half),
+                        leaf_manual.as_deref(),
+                    );
+                    (!verdict.is_empty()).then(|| Arc::new(verdict.mask))
+                })
+                .collect();
+            paste_domains(&acq_domains, size, &leaf_masks, |mask| mask.as_ref())
+        })
+        .flatten();
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
-    let leaf_planes: Vec<_> = domains
+    let leaf_planes: Vec<_> = domain_specs
         .iter()
-        .map(|&domain| {
+        .map(|&(domain, _)| {
             let crop = (domain != page).then_some(domain);
             (
                 domain_plane(&rotated, crop, crop_gray),
@@ -1755,17 +1898,21 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 trusted_mrc_tone_mask
                     .as_ref()
                     .map(|mask| domain_plane(mask, crop, crop_binary)),
+                acquisition_edge_mask
+                    .as_deref()
+                    .map(|mask| domain_plane(mask, crop, crop_binary)),
             )
         })
         .collect();
     let mut leaves: Vec<LeafEvidence> = leaf_planes
         .iter()
-        .map(|(rotated, layout, rgb, trusted)| {
+        .map(|(rotated, layout, rgb, trusted, acq)| {
             prepare_leaf_evidence(LeafEvidenceInput {
                 rotated,
                 layout_plane: layout.as_deref().unwrap_or(rotated),
                 analysis_rgb: rgb.as_deref(),
                 trusted_mrc_tone_mask: trusted.as_deref(),
+                acquisition_edge_mask: acq.as_deref(),
                 effective_dpi,
                 calibration,
                 compute_picture_mask,
@@ -1794,7 +1941,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let modes: Vec<_> = leaves
         .iter_mut()
         .zip(&leaf_planes)
-        .map(|(leaf, (rotated, layout, rgb, _))| {
+        .map(|(leaf, (rotated, layout, rgb, _, _))| {
             let mode = resolve_mode_and_preservation(ModePreservationInput {
                 rotated,
                 layout_normalized: layout.as_deref().unwrap_or(rotated),
@@ -1915,6 +2062,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         }),
         text_mask: leaf(|leaf| leaf.text_mask.as_ref()),
         text_vicinity_mask,
+        acquisition_edge_mask,
         content_picture_mask: leaf(|leaf| leaf.content_picture_mask.as_ref()),
         faint_stroke_masks,
         faint_core,

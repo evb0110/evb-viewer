@@ -122,6 +122,8 @@ fn filter_fold_edge_fragments(
         picture_mask,
         text_mask,
         text_vicinity_mask,
+        acquisition_edge_mask: None,
+        manual_protected_mask: None,
         half,
         split,
         region,
@@ -129,6 +131,7 @@ fn filter_fold_edge_fragments(
         source_content_box,
         blank_leaf,
         dpi,
+        canonical_dpi: dpi,
     })
     .kept
 }
@@ -152,6 +155,8 @@ fn filter_fold_edge_fragments_with_removed(
         picture_mask,
         text_mask,
         text_vicinity_mask,
+        acquisition_edge_mask: None,
+        manual_protected_mask: None,
         half,
         split,
         region,
@@ -159,6 +164,7 @@ fn filter_fold_edge_fragments_with_removed(
         source_content_box,
         blank_leaf,
         dpi,
+        canonical_dpi: dpi,
     });
     (output.kept, output.removed)
 }

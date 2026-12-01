@@ -46,7 +46,10 @@ use crate::{
     dewarp::{
         rasterize_inverse_area_rgb_with, rasterize_inverse_area_with, DewarpModel, DEWARP_GRID_SIZE,
     },
-    edge_artifacts::scanner_bed_mask,
+    edge_artifacts::{
+        allowed_acquisition_sides, detect_acquisition_edge_bars, remove_acquisition_edge_bars,
+        scanner_bed_mask,
+    },
     ink_consistency::{stabilize_trusted_stroke_mass, InkConsistencyDiagnostics},
     io::png::RgbImage,
     mrc::derive_halftone_zones,
@@ -1201,6 +1204,7 @@ struct PreparedPage<'a> {
     analysis_scale_y: f64,
     calibration: PageCalibration,
     rotated_color: Option<RgbImage>,
+    acquisition_edge_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     faint_core: Option<Arc<BinaryImage>>,
@@ -1235,6 +1239,7 @@ struct PreparedAnalysis {
     candidate_cutter_ratio: Option<f64>,
     whitespace_score: f64,
     text_axis: Option<TextAxisHint>,
+    acquisition_edge_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     faint_core: Option<Arc<BinaryImage>>,
@@ -1276,6 +1281,7 @@ struct AnalysisArtifact {
     tone_preservation_alpha: Option<Arc<GrayImage>>,
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
+    acquisition_edge_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
     faint_core: Option<Arc<BinaryImage>>,
@@ -2355,6 +2361,7 @@ fn prepare_page<'a>(
         scale_y,
         calibration,
         canonical_routing_dpi,
+        acquisition_edge_mask: analysis_acquisition_edge_mask,
         content_picture_mask: analysis_content_picture_mask,
         faint_stroke_masks,
         faint_core,
@@ -2439,6 +2446,7 @@ fn prepare_page<'a>(
         analysis_scale_y: scale_y,
         calibration,
         rotated_color,
+        acquisition_edge_mask: analysis_acquisition_edge_mask,
         content_picture_mask: analysis_content_picture_mask,
         faint_stroke_masks,
         faint_core,
@@ -2485,6 +2493,7 @@ fn analysis_artifact_bytes(artifact: &AnalysisArtifact) -> usize {
         &artifact.tonal_protection_mask,
         &artifact.text_mask,
         &artifact.text_vicinity_mask,
+        &artifact.acquisition_edge_mask,
         &artifact.content_picture_mask,
         &artifact.faint_stroke_masks[0],
         &artifact.faint_stroke_masks[1],
@@ -3117,16 +3126,30 @@ fn restore_genuine_horizontal_rules_with_protected(
                         || text_vicinity_mask.is_some_and(|mask| mask.get(x, y))
                 })
             });
-        let raw_row_above = if text_mask.is_none() && text_vicinity_mask.is_none() {
-            (component.top.saturating_sub(maximum_text_gap)..component.top).any(|y| {
+        // When layout masks are present, a short running head or folio line above
+        // a genuine header rule can sit outside the body-line text mask. Fall back
+        // to direct raw-ink row support above the component only when no layout
+        // mask exists at all, or when the component itself has unmistakable
+        // continuous horizontal-rule geometry (>= 16:1 aspect and >= 85% unbridged
+        // column coverage) so isolated text words outside `text_mask` are never
+        // emboldened as rules.
+        let allow_raw_row_fallback = if text_mask.is_none() && text_vicinity_mask.is_none() {
+            true
+        } else if !text_row_above && width >= height.saturating_mul(16) {
+            let inked_cols = (component.left..=component.right)
+                .filter(|&x| (component.top..=component.bottom).any(|y| raw_candidates.get(x, y)))
+                .count();
+            inked_cols.saturating_mul(20) >= width.saturating_mul(17)
+        } else {
+            false
+        };
+        let raw_row_above = allow_raw_row_fallback
+            && (component.top.saturating_sub(maximum_text_gap)..component.top).any(|y| {
                 (component.left..=component.right)
                     .filter(|&x| raw_candidates.get(x, y))
                     .count()
                     >= minimum_row_support
-            })
-        } else {
-            false
-        };
+            });
         rule_components[label] = text_row_above || raw_row_above;
     }
 
@@ -3824,6 +3847,7 @@ fn suppress_scanner_edge_bands(
     let mut picture_owned_pixels = vec![0usize; components.components().len() + 1];
     let mut boundary_pixels = vec![0usize; components.components().len() + 1];
     let mut luminance_sum = vec![0usize; components.components().len() + 1];
+    let mut dark_core_pixels = vec![0usize; components.components().len() + 1];
     let boundary_depth = (dpi * 32.0 / 25.4).round().max(8.0) as usize;
     for y in 0..cleaned.height() {
         for x in 0..cleaned.width() {
@@ -3834,7 +3858,11 @@ fn suppress_scanner_edge_bands(
             if label == 0 {
                 continue;
             }
-            luminance_sum[label] += usize::from(gray.get(x, y));
+            let sample = gray.get(x, y);
+            luminance_sum[label] += usize::from(sample);
+            if sample <= 96 {
+                dark_core_pixels[label] += 1;
+            }
             if x < boundary_depth
                 || y < boundary_depth
                 || source.width().saturating_sub(x) <= boundary_depth
@@ -3857,9 +3885,26 @@ fn suppress_scanner_edge_bands(
     let boundary_contact = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
     let minimum_boundary_span = (dpi * 3.0 / 25.4).round().max(3.0) as usize;
     let minimum_boundary_area = ((dpi / 25.4).powi(2) * 12.0).round().max(16.0) as usize;
+    let rule_minimum_span = (dpi * 15.0 / 25.4).round().max(24.0) as usize;
+    let rule_maximum_thickness = (dpi * 2.5 / 25.4).round().max(3.0) as usize;
+    let rule_maximum_mean_stroke = (dpi * 1.0 / 25.4).max(2.5);
     let remove_component = |component: &scan_primitives::Component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
+        let major = width.max(height);
+        let minor = width.min(height);
+        // Tight content crops bring printed header rules and table borders
+        // inside the 32 mm boundary-shadow depth. Keep crisp, thin, dark-core
+        // printed rules out of the shadow remover so Mixed output never wipes
+        // table or header rules when outer scanner bars are cropped away.
+        let printed_rule = major >= rule_minimum_span
+            && minor <= rule_maximum_thickness
+            && major >= minor.saturating_mul(8)
+            && (component.area as f64) <= (major as f64) * rule_maximum_mean_stroke
+            && dark_core_pixels[component.label as usize].saturating_mul(4) >= component.area;
+        if printed_rule {
+            return false;
+        }
         let left_boundary = component.left <= boundary_contact
             && component.right <= boundary_depth
             && height >= minimum_boundary_span
@@ -4279,6 +4324,11 @@ enum SourceContentSupport<'a> {
     Rectilinear {
         image: &'a GrayImage,
         to_source: Affine,
+        /// Optional shared acquisition-edge verdict mask in analysis space
+        /// paired with `(scale_x, scale_y)` mapping source pixels to the mask.
+        /// Raw pixels falling on an accepted acquisition rail cannot pull a
+        /// crop edge outward.
+        acquisition_excluded: Option<(&'a BinaryImage, f64, f64)>,
     },
     DewarpWithoutRectilinearPlane,
 }
@@ -4302,13 +4352,19 @@ fn map_analysis_rect_to_source_support(
     // One full-source histogram serves every edge of the box.
     let ink_threshold = std::cell::OnceCell::new();
     let has_support = |bounds: Rect| {
-        let SourceContentSupport::Rectilinear { image, to_source } = source_support else {
+        let SourceContentSupport::Rectilinear {
+            image,
+            to_source,
+            acquisition_excluded,
+        } = source_support
+        else {
             return true;
         };
         source_rect_has_ink_support(
             image,
             transform_rect_bounds(bounds, to_source),
             *ink_threshold.get_or_init(|| paper_reference(image).saturating_sub(16)),
+            acquisition_excluded,
         )
     };
     let unconditional_dewarp_x = matches!(
@@ -4367,7 +4423,12 @@ fn map_analysis_rect_to_source_support(
     Rect::new(left, top, right - left, bottom - top)
 }
 
-fn source_rect_has_ink_support(source: &GrayImage, bounds: Rect, threshold: u8) -> bool {
+fn source_rect_has_ink_support(
+    source: &GrayImage,
+    bounds: Rect,
+    threshold: u8,
+    acquisition_excluded: Option<(&BinaryImage, f64, f64)>,
+) -> bool {
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         return false;
     }
@@ -4375,7 +4436,23 @@ fn source_rect_has_ink_support(source: &GrayImage, bounds: Rect, threshold: u8) 
     let top = bounds.y.floor().max(0.0) as usize;
     let right = bounds.right().ceil().min(source.width() as f64) as usize;
     let bottom = bounds.bottom().ceil().min(source.height() as f64) as usize;
-    (top..bottom).any(|y| (left..right).any(|x| source.get(x, y) <= threshold))
+    (top..bottom).any(|y| {
+        (left..right).any(|x| {
+            if source.get(x, y) > threshold {
+                return false;
+            }
+            if let Some((mask, scale_x, scale_y)) = acquisition_excluded {
+                if mask.width() > 0 && mask.height() > 0 {
+                    let ax = ((x as f64 * scale_x).floor() as usize).min(mask.width() - 1);
+                    let ay = ((y as f64 * scale_y).floor() as usize).min(mask.height() - 1);
+                    if mask.get(ax, ay) {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+    })
 }
 
 fn transform_rect_bounds(rect: Rect, transform: Affine) -> Rect {

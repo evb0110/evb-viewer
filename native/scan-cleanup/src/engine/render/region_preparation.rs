@@ -4,6 +4,7 @@ pub(crate) struct Input<'a> {
     pub analysis_normalized: &'a GrayImage,
     pub analysis_scale_x: f64,
     pub analysis_scale_y: f64,
+    pub analysis_acquisition_mask: Option<&'a BinaryImage>,
     pub analysis_picture_mask: Option<&'a BinaryImage>,
     pub faint_stroke_masks: [Option<&'a BinaryImage>; 2],
     pub tone_picture_mask: Option<&'a BinaryImage>,
@@ -18,6 +19,7 @@ pub(crate) struct Input<'a> {
 
 pub(crate) struct Output {
     pub analysis_working: GrayImage,
+    pub analysis_acquisition_working: Option<BinaryImage>,
     pub analysis_picture_working: Option<BinaryImage>,
     pub manual_picture_crop_authority: Option<BinaryImage>,
     pub faint_stroke_masks: [Option<BinaryImage>; 2],
@@ -35,6 +37,9 @@ pub(crate) fn prepare(input: Input<'_>) -> Output {
         input.analysis_normalized.height(),
     );
     let analysis_working = crop_gray(input.analysis_normalized, analysis_region);
+    let analysis_acquisition_working = input
+        .analysis_acquisition_mask
+        .map(|mask| crop_binary(mask, analysis_region));
     let analysis_picture_working = input
         .analysis_picture_mask
         .map(|mask| crop_binary(mask, analysis_region));
@@ -91,6 +96,7 @@ pub(crate) fn prepare(input: Input<'_>) -> Output {
         local_scale_x: analysis_working.width() as f64 / input.working_width.max(1) as f64,
         local_scale_y: analysis_working.height() as f64 / input.working_height.max(1) as f64,
         analysis_working,
+        analysis_acquisition_working,
         analysis_picture_working,
         manual_picture_crop_authority,
         faint_stroke_masks: input

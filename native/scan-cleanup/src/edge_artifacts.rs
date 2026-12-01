@@ -3,8 +3,9 @@
 //! leaves down a leaf's sides. Content crops, picture qualification and text
 //! tone all exclude these; none of them is page content.
 
+use crate::engine::render::PageHalf;
 use scan_primitives::{
-    morphology::{open, reconstruct_binary},
+    morphology::{dilate, open, reconstruct_binary},
     threshold::{otsu_threshold, threshold_global, threshold_local, LocalThreshold},
     BinaryImage, Component, ComponentMap, GrayImage, Rect,
 };
@@ -336,6 +337,592 @@ fn scanner_bed_depth(
     zone.max(fringe_end)
 }
 
+/// Shared acquisition-edge scanner-bar verdict for a single page or spread leaf.
+///
+/// Computed once from the raw (pre-normalization, pre-deskew) source leaf using
+/// independent physical-sheet boundary evidence, after honoring manual
+/// protection authority. Every downstream consumer (crop classification,
+/// picture/faint unions, full-resolution crop support, B&W finalization, and
+/// Mixed background suppression) reads from this single verdict.
+#[derive(Clone, Debug)]
+pub(crate) struct AcquisitionEdgeVerdict {
+    pub mask: BinaryImage,
+}
+
+impl AcquisitionEdgeVerdict {
+    pub(crate) fn empty(width: usize, height: usize) -> Self {
+        Self {
+            mask: BinaryImage::new(width, height),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.mask.count_black() == 0
+    }
+}
+
+/// Physical outer acquisition sides `[left, top, right, bottom]` for a leaf.
+/// Spread halves exclude their fold side, which belongs to `fold_edge_filtering`.
+pub(crate) fn allowed_acquisition_sides(half: PageHalf) -> [bool; 4] {
+    match half {
+        PageHalf::Full => [true, true, true, true],
+        PageHalf::Left => [true, true, false, true],
+        PageHalf::Right => [false, true, true, true],
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AcceptedBarEndpoint {
+    u: usize,
+    d0: usize,
+    d1: usize,
+}
+
+#[derive(Clone, Copy)]
+struct AcceptedSideBar {
+    side: usize,
+    near: AcceptedBarEndpoint,
+    far: AcceptedBarEndpoint,
+}
+
+fn percentile_u8(samples: &mut [u8], numerator: usize, denominator: usize) -> u8 {
+    if samples.is_empty() {
+        return 255;
+    }
+    let idx = (samples.len().saturating_sub(1) * numerator) / denominator.max(1);
+    let (_, nth, _) = samples.select_nth_unstable(idx);
+    *nth
+}
+
+fn percentile_usize(samples: &mut [usize], numerator: usize, denominator: usize) -> usize {
+    if samples.is_empty() {
+        return 0;
+    }
+    let idx = (samples.len().saturating_sub(1) * numerator) / denominator.max(1);
+    let (_, nth, _) = samples.select_nth_unstable(idx);
+    *nth
+}
+
+fn sample_strip_pixel(raw: &GrayImage, side: usize, u: usize, d: usize) -> u8 {
+    let (w, h) = (raw.width(), raw.height());
+    match side {
+        0 => raw.get(d, u),
+        1 => raw.get(u, d),
+        2 => raw.get(w - 1 - d, u),
+        _ => raw.get(u, h - 1 - d),
+    }
+}
+
+fn set_strip_pixel(mask: &mut BinaryImage, side: usize, u: usize, d: usize) {
+    let (w, h) = (mask.width(), mask.height());
+    match side {
+        0 => mask.set(d, u, true),
+        1 => mask.set(u, d, true),
+        2 => mask.set(w - 1 - d, u, true),
+        _ => mask.set(u, h - 1 - d, true),
+    }
+}
+
+/// Detects acquisition-edge scanner/backing bars along `allowed_sides`
+/// (`[left, top, right, bottom]`) of a raw pre-normalization leaf.
+///
+/// Requires independent physical-sheet boundary evidence (continuous-tone scan
+/// with either a flat bright outer surround + corner/sheet-boundary step, or a
+/// flush continuous-tone backing bed with shaded penumbra), and vetoes inward-
+/// turning authored frames/tabs as well as any pixel protected by
+/// `manual_protected`.
+pub(crate) fn detect_acquisition_edge_bars(
+    raw: &GrayImage,
+    dpi: f64,
+    allowed_sides: [bool; 4],
+    manual_protected: Option<&BinaryImage>,
+) -> AcquisitionEdgeVerdict {
+    let (w, h) = (raw.width(), raw.height());
+    if w < 32 || h < 32 || !allowed_sides.iter().any(|&allowed| allowed) {
+        return AcquisitionEdgeVerdict::empty(w, h);
+    }
+
+    // Measure continuous-tone midtone density and interior paper reference.
+    // Bilevel / near-binary edge-frame scans (such as 06-arabic-edge-frame)
+    // lack continuous-tone paper shading and are excluded from this path.
+    let mut midtones = 0usize;
+    let mut interior_hist = [0usize; 256];
+    let mut interior_count = 0usize;
+    let (pad_x, pad_y) = (w / 20, h / 20);
+    for y in 0..h {
+        let in_y = y >= pad_y && y < h - pad_y;
+        for x in 0..w {
+            let v = raw.get(x, y);
+            if (21..=234).contains(&v) {
+                midtones += 1;
+            }
+            if in_y && x >= pad_x && x < w - pad_x {
+                interior_hist[usize::from(v)] += 1;
+                interior_count += 1;
+            }
+        }
+    }
+    let mid_frac = midtones as f64 / w.saturating_mul(h).max(1) as f64;
+    if mid_frac < 0.035 {
+        return AcquisitionEdgeVerdict::empty(w, h);
+    }
+    let paper = {
+        let target = interior_count.saturating_mul(85) / 100;
+        let mut acc = 0usize;
+        let mut ref_val = 250u8;
+        for (value, &count) in interior_hist.iter().enumerate() {
+            acc += count;
+            if acc >= target {
+                ref_val = value as u8;
+                break;
+            }
+        }
+        ref_val
+    };
+
+    let core_cut = (i32::from(paper) - 65).clamp(90, 185) as u8;
+    let support_cut = (i32::from(paper) - 26).clamp(120, 222) as u8;
+    let surround_floor = (i32::from(paper) - 30).clamp(210, 240) as u8;
+
+    let px_per_mm = dpi.max(72.0) / 25.4;
+    let min_thick_px = (0.35 * px_per_mm).round().max(2.0) as usize;
+    let min_strong_thick_px = (0.45 * px_per_mm).round().max(3.0) as usize;
+    let min_clear_gap = (0.8 * px_per_mm).round().max(3.0) as usize;
+    let corner_tol = (3.0 * px_per_mm).round().max(6.0) as usize;
+    let inward_turn_depth = (2.5 * px_per_mm).round().max(8.0) as usize;
+
+    // Measure flat bright raster-surround depth on all four sides (even fold
+    // sides, because orthogonal surround depth locates physical sheet corners).
+    let mut sur_depth = [0usize; 4];
+    for (side, depth_slot) in sur_depth.iter_mut().enumerate() {
+        let is_horiz = side == 1 || side == 3;
+        let extent = if is_horiz { h } else { w };
+        let span = if is_horiz { w } else { h };
+        let limit = (extent / 15).max(2);
+        let mut d = 0usize;
+        while d < limit {
+            let bright = (0..span)
+                .filter(|&u| sample_strip_pixel(raw, side, u, d) >= 242)
+                .count();
+            if bright.saturating_mul(1000) >= span.saturating_mul(980) {
+                d += 1;
+            } else {
+                break;
+            }
+        }
+        *depth_slot = d;
+    }
+
+    let mut mask = BinaryImage::new(w, h);
+    let mut accepted_bars: Vec<AcceptedSideBar> = Vec::new();
+
+    for (side, &allowed) in allowed_sides.iter().enumerate() {
+        if !allowed {
+            continue;
+        }
+        let is_horiz = side == 1 || side == 3;
+        let extent = if is_horiz { h } else { w };
+        let span = if is_horiz { w } else { h };
+        let inset_max = (extent / if is_horiz { 25 } else { 18 }).max(4);
+        let depth_max = (extent / if is_horiz { 18 } else { 12 }).max(8);
+        let max_bar_thick = (5.0 * px_per_mm).round().max(6.0) as usize;
+        let min_span = (span / if is_horiz { 5 } else { 6 }).max(24);
+        let probe_d = extent.min(depth_max + min_clear_gap + 28);
+
+        let mut d0_arr = vec![None::<usize>; span];
+        let mut d1_arr = vec![0usize; span];
+        let mut min_val = vec![255u8; span];
+
+        for u in 0..span {
+            let search_end = inset_max.min(probe_d);
+            let Some(core_idx) =
+                (0..search_end).find(|&d| sample_strip_pixel(raw, side, u, d) <= core_cut)
+            else {
+                continue;
+            };
+            let mut a = core_idx;
+            while a > 0 && sample_strip_pixel(raw, side, u, a - 1) <= support_cut {
+                a -= 1;
+            }
+            let check_end = a.saturating_sub(2);
+            if (0..check_end).any(|d| sample_strip_pixel(raw, side, u, d) < surround_floor) {
+                continue;
+            }
+            let mut b = core_idx;
+            let expand_limit = depth_max.min(probe_d);
+            while b + 1 < expand_limit && sample_strip_pixel(raw, side, u, b + 1) <= support_cut {
+                b += 1;
+            }
+            let thick = b - a + 1;
+            if thick > max_bar_thick {
+                continue;
+            }
+            let gap_end = (b + 1 + min_clear_gap).min(probe_d);
+            if (b + 1..gap_end).any(|d| sample_strip_pixel(raw, side, u, d) <= core_cut) {
+                continue;
+            }
+            let mut darkest = 255u8;
+            for d in a..=b {
+                darkest = darkest.min(sample_strip_pixel(raw, side, u, d));
+            }
+            d0_arr[u] = Some(a);
+            d1_arr[u] = b;
+            min_val[u] = darkest;
+        }
+
+        let max_gap_u = (2.0 * px_per_mm).round().max(4.0) as usize;
+        let mut u = 0usize;
+        while u < span {
+            let Some(first_d0) = d0_arr[u] else {
+                u += 1;
+                continue;
+            };
+            let mut run_u = vec![u];
+            let mut last_u = u;
+            let mut last_d0 = first_d0;
+            let mut v = u + 1;
+            while v < span && v - last_u <= max_gap_u {
+                if let Some(next_d0) = d0_arr[v] {
+                    if next_d0.abs_diff(last_d0) <= (v - last_u + 2).max(3) {
+                        run_u.push(v);
+                        last_u = v;
+                        last_d0 = next_d0;
+                    }
+                }
+                v += 1;
+            }
+            u = last_u + 1;
+
+            let u_start = run_u[0];
+            let u_end = *run_u.last().expect("run is non-empty");
+            let u_span = u_end - u_start + 1;
+            if u_span < min_span || run_u.len().saturating_mul(100) < u_span.saturating_mul(72) {
+                continue;
+            }
+
+            let mut d0s: Vec<usize> = run_u.iter().filter_map(|&uu| d0_arr[uu]).collect();
+            let mut thicks: Vec<usize> = run_u
+                .iter()
+                .filter_map(|&uu| d0_arr[uu].map(|a| d1_arr[uu] - a + 1))
+                .collect();
+            let mut mins: Vec<u8> = run_u.iter().map(|&uu| min_val[uu]).collect();
+            let med_d0 = percentile_usize(&mut d0s, 50, 100);
+            let p90_thick = percentile_usize(&mut thicks, 90, 100);
+            let p10_min = percentile_u8(&mut mins, 10, 100);
+
+            let max_bar_p10_min = core_cut
+                .saturating_sub(10)
+                .min(paper.saturating_sub(115))
+                .min(136);
+            if p90_thick < min_thick_px || p10_min > max_bar_p10_min {
+                continue;
+            }
+
+            let orth_near_sur = sur_depth[if is_horiz { 0 } else { 1 }];
+            let orth_far_sur = sur_depth[if is_horiz { 2 } else { 3 }];
+            let near_corner = u_start <= orth_near_sur + corner_tol;
+            let far_corner = u_end + 1 + orth_far_sur + corner_tol >= span;
+            let anchors_corner = near_corner || far_corner;
+            let on_near_sheet_corner = u_start <= orth_near_sur + 2;
+            let on_far_sheet_corner = u_end + 1 + orth_far_sur + 2 >= span;
+
+            // Authored-box / marginal-tab veto: if an endpoint turns inward
+            // into the page as a crisp perpendicular stroke that does NOT
+            // continue outward to the orthogonal physical sheet boundary (as
+            // an L-corner scanner bar does), reject it.
+            let turns_inward = |endpoint_u: usize, d1_val: usize, is_near: bool| -> bool {
+                let u_lo = endpoint_u.saturating_sub(4);
+                let u_hi = (endpoint_u + 5).min(span);
+                let d_lo = (d1_val + 1).min(probe_d);
+                let d_hi = (d1_val + 1 + inward_turn_depth).min(probe_d);
+                if d_hi <= d_lo + 4 {
+                    return false;
+                }
+                let hit_cols = (d_lo..d_hi)
+                    .filter(|&d| {
+                        (u_lo..u_hi).any(|uu| sample_strip_pixel(raw, side, uu, d) <= core_cut)
+                    })
+                    .count();
+                if hit_cols.saturating_mul(10) < (d_hi - d_lo).saturating_mul(7) {
+                    return false;
+                }
+                // Distinguish an L-corner scanner bar (whose perpendicular arm
+                // extends to the orthogonal sheet surround) from an inset
+                // authored border leg (backed by paper on its outer side).
+                let d_mid = (d_lo + d_hi) / 2;
+                let reaches_orth_edge = if is_near {
+                    let mut u_cur = (u_lo..u_hi)
+                        .find(|&uu| sample_strip_pixel(raw, side, uu, d_mid) <= core_cut)
+                        .unwrap_or(endpoint_u);
+                    while u_cur > orth_near_sur
+                        && sample_strip_pixel(raw, side, u_cur - 1, d_mid) <= core_cut
+                    {
+                        u_cur -= 1;
+                    }
+                    u_cur <= orth_near_sur + 2
+                } else {
+                    let far_limit = span.saturating_sub(1 + orth_far_sur);
+                    let mut u_cur = (u_lo..u_hi)
+                        .rev()
+                        .find(|&uu| sample_strip_pixel(raw, side, uu, d_mid) <= core_cut)
+                        .unwrap_or(endpoint_u);
+                    while u_cur < far_limit
+                        && sample_strip_pixel(raw, side, u_cur + 1, d_mid) <= core_cut
+                    {
+                        u_cur += 1;
+                    }
+                    u_cur + 2 >= far_limit
+                };
+                !reaches_orth_edge
+            };
+            if (!on_near_sheet_corner && turns_inward(u_start, d1_arr[u_start], true))
+                || (!on_far_sheet_corner && turns_inward(u_end, d1_arr[u_end], false))
+            {
+                continue;
+            }
+
+            let stride = (run_u.len() / 60).max(1);
+            let mut out_vals = Vec::new();
+            let mut adj_out_vals = Vec::new();
+            let mut in_vals = Vec::new();
+            let mut penumbra_vals = Vec::new();
+            for &uu in run_u.iter().step_by(stride) {
+                let a = d0_arr[uu].unwrap_or(0);
+                let b = d1_arr[uu];
+                if a >= 3 {
+                    for d in 0..a - 2 {
+                        out_vals.push(sample_strip_pixel(raw, side, uu, d));
+                    }
+                    adj_out_vals.push(sample_strip_pixel(raw, side, uu, a - 3));
+                }
+                if a >= 2 {
+                    adj_out_vals.push(sample_strip_pixel(raw, side, uu, a - 2));
+                }
+                let in_s = (b + min_clear_gap + 2).min(probe_d);
+                let in_e = (in_s + 20).min(probe_d);
+                for d in in_s..in_e {
+                    in_vals.push(sample_strip_pixel(raw, side, uu, d));
+                }
+                let pen_e = (b + 6).min(probe_d);
+                for d in (b + 1).min(probe_d)..pen_e {
+                    penumbra_vals.push(sample_strip_pixel(raw, side, uu, d));
+                }
+            }
+
+            let out_med = if out_vals.is_empty() {
+                0
+            } else {
+                percentile_u8(&mut out_vals, 50, 100)
+            };
+            let out_p10 = if out_vals.is_empty() {
+                0
+            } else {
+                percentile_u8(&mut out_vals, 10, 100)
+            };
+            let adj_out_med = if adj_out_vals.is_empty() {
+                0
+            } else {
+                percentile_u8(&mut adj_out_vals, 50, 100)
+            };
+            let in_med = if in_vals.is_empty() {
+                paper
+            } else {
+                percentile_u8(&mut in_vals, 50, 100)
+            };
+            let pen_p10 = if penumbra_vals.is_empty() {
+                255
+            } else {
+                percentile_u8(&mut penumbra_vals, 10, 100)
+            };
+
+            // Require the flat white surround to extend right up to the bar's
+            // outer ramp so a detached printed rule sitting inside toned paper
+            // cannot inherit the sheet's outer surround step.
+            let has_flat_surround =
+                med_d0 >= 2 && out_med >= 248 && out_p10 >= 242 && adj_out_med >= 248;
+            let at_sheet_surround =
+                sur_depth[side] >= 2 && med_d0.abs_diff(sur_depth[side]) <= 4 && has_flat_surround;
+            let cross_edge_step = has_flat_surround && i32::from(out_med) - i32::from(in_med) >= 4;
+            let has_penumbra = i32::from(pen_p10) <= i32::from(paper) - 14;
+
+            let flush_continuous_bed = med_d0 < 2
+                && mid_frac >= 0.04
+                && has_penumbra
+                && (anchors_corner || u_span.saturating_mul(2) >= span);
+            let inset_sheet_rail = has_flat_surround
+                && ((at_sheet_surround
+                    && (anchors_corner || (cross_edge_step && u_span.saturating_mul(2) >= span)))
+                    || (cross_edge_step && anchors_corner))
+                && (has_penumbra || p90_thick >= min_strong_thick_px || p10_min <= 60);
+
+            if !inset_sheet_rail && !flush_continuous_bed {
+                continue;
+            }
+
+            accepted_bars.push(AcceptedSideBar {
+                side,
+                near: AcceptedBarEndpoint {
+                    u: u_start,
+                    d0: d0_arr[u_start].unwrap_or(0),
+                    d1: d1_arr[u_start],
+                },
+                far: AcceptedBarEndpoint {
+                    u: u_end,
+                    d0: d0_arr[u_end].unwrap_or(0),
+                    d1: d1_arr[u_end],
+                },
+            });
+
+            // Mark every accepted scanline and also bridge internal dark gaps
+            // within the accepted span so micro-breaks inside the bar do not
+            // leak dots.
+            let mut prev_a = d0_arr[u_start].unwrap_or(0);
+            let mut prev_b = d1_arr[u_start];
+            for uu in u_start..=u_end {
+                let (a, b) = if let Some(cur_a) = d0_arr[uu] {
+                    prev_a = cur_a;
+                    prev_b = d1_arr[uu];
+                    (cur_a, d1_arr[uu])
+                } else {
+                    (prev_a, prev_b)
+                };
+                for d in a..=b {
+                    if sample_strip_pixel(raw, side, uu, d) <= support_cut {
+                        set_strip_pixel(&mut mask, side, uu, d);
+                    }
+                }
+            }
+        }
+    }
+
+    // Close L-corner junctions where two adjacent orthogonal accepted rails meet
+    // at a shared physical sheet corner.
+    let corner_bridge = corner_tol.saturating_mul(2);
+    for first in &accepted_bars {
+        for second in &accepted_bars {
+            let (left_right, top_bottom) = match (first.side, second.side) {
+                (0 | 2, 1 | 3) => (first, second),
+                _ => continue,
+            };
+            let vert_end = if top_bottom.side == 1 {
+                left_right.near
+            } else {
+                left_right.far
+            };
+            let horiz_end = if left_right.side == 0 {
+                top_bottom.near
+            } else {
+                top_bottom.far
+            };
+            let vert_x_range = if left_right.side == 0 {
+                vert_end.d0..=vert_end.d1
+            } else {
+                w.saturating_sub(1 + vert_end.d1)..=w.saturating_sub(1 + vert_end.d0)
+            };
+            let horiz_y_range = if top_bottom.side == 1 {
+                horiz_end.d0..=horiz_end.d1
+            } else {
+                h.saturating_sub(1 + horiz_end.d1)..=h.saturating_sub(1 + horiz_end.d0)
+            };
+            let x_min = (*vert_x_range.start()).min(horiz_end.u);
+            let x_max = (*vert_x_range.end()).max(horiz_end.u);
+            let y_min = (*horiz_y_range.start()).min(vert_end.u);
+            let y_max = (*horiz_y_range.end()).max(vert_end.u);
+            if x_max.saturating_sub(x_min) <= corner_bridge
+                && y_max.saturating_sub(y_min) <= corner_bridge
+            {
+                for y in y_min..=y_max.min(h - 1) {
+                    for x in x_min..=x_max.min(w - 1) {
+                        if raw.get(x, y) <= support_cut {
+                            mask.set(x, y, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(protected) = manual_protected {
+        debug_assert_eq!((protected.width(), protected.height()), (w, h));
+        mask = mask.subtract(protected);
+    }
+
+    AcquisitionEdgeVerdict { mask }
+}
+
+/// Applies the rendered shared acquisition-edge verdict to a final binary
+/// foreground raster. Removes accepted bar pixels plus compact edge-corridor
+/// components whose majority area belongs to the verdict, without crossing into
+/// interior authored print or `manual_protected`.
+///
+/// Returns `(binary_removed, background_suppression)` where `binary_removed`
+/// holds the foreground pixels cleared from `binary` and
+/// `background_suppression` holds the full dilated acquisition footprint (for
+/// Mixed background whitening so the continuous-tone background cannot repaint
+/// a removed scanner bar).
+pub(crate) fn remove_acquisition_edge_bars(
+    binary: &BinaryImage,
+    acquisition_mask: &BinaryImage,
+    manual_protected: Option<&BinaryImage>,
+    dpi: f64,
+    canonical_dpi: f64,
+) -> (BinaryImage, BinaryImage) {
+    let (w, h) = (binary.width(), binary.height());
+    debug_assert_eq!(
+        (acquisition_mask.width(), acquisition_mask.height()),
+        (w, h)
+    );
+    if acquisition_mask.count_black() == 0 {
+        return (BinaryImage::new(w, h), BinaryImage::new(w, h));
+    }
+    // Cover the half-sample resampling halo when mapping canonical analysis
+    // pixels onto a higher-DPI rendered grid (e.g. 150 -> 600 DPI).
+    let sample_margin = ((dpi / canonical_dpi.max(1.0)).ceil() as usize).clamp(1, 4);
+    let mut footprint = dilate(acquisition_mask, sample_margin, sample_margin);
+    if let Some(protected) = manual_protected {
+        debug_assert_eq!((protected.width(), protected.height()), (w, h));
+        footprint = footprint.subtract(protected);
+    }
+    let components = ComponentMap::from_binary(binary);
+    let overlap = components.mask_counts_by_component(&footprint);
+    let protected_overlap = manual_protected.map(|mask| components.mask_counts_by_component(mask));
+    let corridor_x = (w / 10).max(16);
+    let corridor_y = (h / 10).max(16);
+    let mut interior_pixels = vec![0usize; components.components().len() + 1];
+    for y in corridor_y..h.saturating_sub(corridor_y) {
+        for x in corridor_x..w.saturating_sub(corridor_x) {
+            let label = components.label_at(x, y) as usize;
+            if label != 0 {
+                interior_pixels[label] += 1;
+            }
+        }
+    }
+    let whole_component: Vec<bool> = std::iter::once(false)
+        .chain(components.components().iter().map(|component| {
+            let label = component.label as usize;
+            let in_manual = protected_overlap
+                .as_ref()
+                .is_some_and(|counts| counts[label] > 0);
+            if in_manual || overlap[label] == 0 {
+                return false;
+            }
+            interior_pixels[label] == 0 && overlap[label].saturating_mul(2) >= component.area
+        }))
+        .collect();
+    let binary_removed = BinaryImage::from_fn_parallel(w, h, |x, y| {
+        if !binary.get(x, y) {
+            return false;
+        }
+        if footprint.get(x, y) {
+            return true;
+        }
+        let label = components.label_at(x, y) as usize;
+        label != 0 && whole_component[label]
+    });
+    let background_suppression = footprint.or(&binary_removed);
+    (binary_removed, background_suppression)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +954,261 @@ mod tests {
         assert_eq!(reach, [None, Some(785)]);
         assert!(rails.get(787, 500), "the strip is not a rail");
         assert!(!rails.get(105, 105), "a glyph became a rail");
+    }
+
+    /// Builds a continuous-tone synthetic leaf (`w x h`) with an outer pure-white
+    /// scanner surround (`sur_l, sur_t, sur_r, sur_b`) and warm textured paper
+    /// inside, plus a folio/running-head/horizontal-rule block well inside.
+    fn continuous_tone_leaf(w: usize, h: usize, sur: [usize; 4], paper: u8) -> GrayImage {
+        let mut img = GrayImage::new(w, h, 255);
+        for y in sur[1]..h.saturating_sub(sur[3]) {
+            for x in sur[0]..w.saturating_sub(sur[2]) {
+                // Continuous-tone paper variation + subtle grain so midtone
+                // statistics match real scans.
+                let grain = ((x.wrapping_mul(17) ^ y.wrapping_mul(31)) % 14) as u8;
+                let value = paper.saturating_sub(grain);
+                img.set(x, y, value);
+            }
+        }
+        // Authored folio, running head, and header rule.
+        for y in 95..112 {
+            for x in 120..132 {
+                img.set(x, y, 22);
+            }
+        }
+        for word in 0..5 {
+            let x0 = 260 + word * 44;
+            for y in 94..108 {
+                for x in x0..x0 + 28 {
+                    img.set(x, y, 24);
+                }
+            }
+        }
+        for y in 122..124 {
+            for x in 120..w.saturating_sub(80) {
+                img.set(x, y, 26);
+            }
+        }
+        // Body text lines so interior paper has normal print contrast.
+        for line in 0..16 {
+            let y0 = 170 + line * 48;
+            if y0 + 12 >= h.saturating_sub(sur[3] + 40) {
+                break;
+            }
+            for glyph in 0..24 {
+                let x0 = 120 + glyph * 24;
+                if x0 + 14 >= w.saturating_sub(sur[2] + 40) {
+                    break;
+                }
+                for y in y0..y0 + 12 {
+                    for x in x0..x0 + 12 {
+                        img.set(x, y, 28);
+                    }
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn inset_tapered_l_wedge_is_detected_while_authored_header_survives() {
+        let mut leaf = continuous_tone_leaf(860, 1200, [14, 12, 12, 12], 246);
+        // Tapered L-shaped scanner bar along left and top physical sheet edges.
+        for y in 12..1188 {
+            let x0 = 14 + (y / 300);
+            for x in x0..x0 + 6 {
+                leaf.set(x, y, 24);
+            }
+            leaf.set(x0 + 6, y, 180);
+            leaf.set(x0 + 7, y, 212);
+        }
+        for x in 14..380 {
+            let thick = 6usize.saturating_sub(x / 100).max(3);
+            for y in 12..12 + thick {
+                leaf.set(x, y, 20);
+            }
+            leaf.set(x, 12 + thick, 185);
+            leaf.set(x, 12 + thick + 1, 215);
+        }
+
+        let verdict = detect_acquisition_edge_bars(
+            &leaf,
+            150.0,
+            allowed_acquisition_sides(PageHalf::Left),
+            None,
+        );
+
+        // Both arms and the L-corner junction are flagged.
+        assert!(
+            verdict.mask.get(16, 14),
+            "L-corner junction must be detected"
+        );
+        assert!(
+            verdict.mask.get(17, 600),
+            "left vertical bar must be detected"
+        );
+        assert!(
+            verdict.mask.get(220, 14),
+            "top horizontal bar must be detected"
+        );
+        // Detached authored folio, running head, and header rule are untouched.
+        assert!(!verdict.mask.get(124, 102), "folio must never be flagged");
+        assert!(
+            !verdict.mask.get(270, 100),
+            "running head must never be flagged"
+        );
+        assert!(
+            !verdict.mask.get(300, 123),
+            "header rule must never be flagged"
+        );
+    }
+
+    #[test]
+    fn slanted_partial_head_bar_is_detected_on_right_leaf() {
+        let mut leaf = continuous_tone_leaf(820, 1200, [0, 12, 12, 12], 248);
+        // Slanted top-right head bar tapering into the right physical corner.
+        for x in 320..808 {
+            let thick = 3 + ((x - 320) * 6) / 488;
+            for y in 12..12 + thick {
+                leaf.set(x, y, 18);
+            }
+            leaf.set(x, 12 + thick, 195);
+        }
+
+        let verdict = detect_acquisition_edge_bars(
+            &leaf,
+            150.0,
+            allowed_acquisition_sides(PageHalf::Right),
+            None,
+        );
+
+        assert!(
+            verdict.mask.get(600, 14),
+            "slanted head bar must be detected"
+        );
+        assert!(!verdict.mask.get(124, 102), "folio must remain intact");
+        assert!(
+            !verdict.mask.get(300, 123),
+            "header rule must remain intact"
+        );
+    }
+
+    #[test]
+    fn binary_edge_frame_and_authored_box_tab_and_pale_shadow_are_not_detected() {
+        // 1. Binary edge-frame scan (06-arabic-edge-frame archetype): flush 0/255.
+        let mut binary_frame = GrayImage::new(800, 1100, 255);
+        for y in 0..14 {
+            for x in 0..700 {
+                binary_frame.set(x, y, 0);
+            }
+        }
+        for y in 0..1100 {
+            for x in 0..14 {
+                binary_frame.set(x, y, 0);
+            }
+        }
+        assert!(
+            detect_acquisition_edge_bars(&binary_frame, 150.0, [true; 4], None).is_empty(),
+            "binary flush edge frame must remain untouched"
+        );
+
+        // 2. Authored marginal tab box turning 90 deg inward (r09 archetype).
+        let mut tab_page = continuous_tone_leaf(800, 1100, [0, 0, 24, 0], 254);
+        for y in 80..380 {
+            for x in 770..774 {
+                tab_page.set(x, y, 25);
+            }
+        }
+        for x in 720..774 {
+            for y in 80..84 {
+                tab_page.set(x, y, 25);
+            }
+            for y in 376..380 {
+                tab_page.set(x, y, 25);
+            }
+        }
+        assert!(
+            detect_acquisition_edge_bars(&tab_page, 150.0, [true; 4], None).is_empty(),
+            "authored inward-turning marginal tab box must remain untouched"
+        );
+
+        // 3. Pale gray sheet-edge shading (r12 archetype, luminance ~155).
+        let mut pale_shadow = continuous_tone_leaf(800, 1100, [0, 12, 12, 12], 248);
+        for x in 10..788 {
+            for y in 12..22 {
+                pale_shadow.set(x, y, 155);
+            }
+        }
+        assert!(
+            detect_acquisition_edge_bars(&pale_shadow, 150.0, [true; 4], None).is_empty(),
+            "pale gray shadow must not trigger dark scanner-bar removal"
+        );
+
+        // 4. Manual protection strictly preserves user-protected region.
+        let mut with_bar = continuous_tone_leaf(820, 1200, [0, 12, 12, 12], 248);
+        for x in 320..808 {
+            for y in 12..18 {
+                with_bar.set(x, y, 18);
+            }
+            with_bar.set(x, 18, 195);
+        }
+        let mut manual_protected = BinaryImage::new(820, 1200);
+        for x in 500..700 {
+            for y in 0..40 {
+                manual_protected.set(x, y, true);
+            }
+        }
+        let verdict = detect_acquisition_edge_bars(
+            &with_bar,
+            150.0,
+            allowed_acquisition_sides(PageHalf::Right),
+            Some(&manual_protected),
+        );
+        assert!(
+            !verdict.mask.get(600, 14),
+            "manually protected region must stay out of acquisition-bar verdict"
+        );
+        assert!(
+            verdict.mask.get(400, 14),
+            "unprotected bar segment outside manual zone is still detected"
+        );
+    }
+
+    #[test]
+    fn detached_printed_rule_and_corner_inset_box_stay_intact() {
+        // 1. Detached 3 px black printed rule sitting 3 px inside 230-tone
+        // paper behind a 12 px white surround (columns 24..776 on an 800 px
+        // leaf at 150 DPI). Must NOT inherit the sheet's outer surround step.
+        let mut rule_page = continuous_tone_leaf(800, 1100, [12, 12, 12, 12], 230);
+        for y in 15..18 {
+            for x in 24..776 {
+                rule_page.set(x, y, 0);
+            }
+        }
+        assert!(
+            detect_acquisition_edge_bars(&rule_page, 150.0, [true; 4], None).is_empty(),
+            "detached printed rule inside toned paper must not be removed as a scanner bar"
+        );
+
+        // 2. Authored border box inset past the physical sheet corner (x=24
+        // when left surround is 12 px) turning inward at both ends.
+        let mut box_page = continuous_tone_leaf(800, 1100, [12, 12, 12, 12], 235);
+        for y in 12..16 {
+            for x in 24..776 {
+                box_page.set(x, y, 10);
+            }
+        }
+        for y in 16..80 {
+            for x in 24..28 {
+                box_page.set(x, y, 10);
+            }
+            for x in 772..776 {
+                box_page.set(x, y, 10);
+            }
+        }
+        assert!(
+            detect_acquisition_edge_bars(&box_page, 150.0, [true; 4], None).is_empty(),
+            "inward-turning authored border box inset from sheet corner must remain intact"
+        );
     }
 }
