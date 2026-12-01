@@ -1254,8 +1254,9 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         const store = await createBrowserOcrCheckpointStore(port, 'job-active');
         expect(store.storageKind).toBe('opfs');
 
+        // The store's own sweep may still hold the stale directory, so this one skips it.
         await sweepStaleBrowserOcrCheckpoints(port);
-        expect(port.files.has('ocr-checkpoints/stale-job/page-1.pdf')).toBe(false);
+        await vi.waitFor(() => expect(port.files.has('ocr-checkpoints/stale-job/page-1.pdf')).toBe(false));
         expect(port.files.has('ocr-checkpoints/job-active/meta.json')).toBe(true);
 
         // Stage pages out of order and verify sorted bounded chunk iteration.
@@ -1371,6 +1372,24 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         await slowSweep;
 
         expect([...port.files.keys()]).toEqual([]);
+    });
+
+    it('reaps a directory stamped by a clock that ran ahead once its recorded witness is past the TTL', async () => {
+        const {sweepStaleBrowserOcrCheckpoints} = await import('@app/platform/browser-api/browserOcrCheckpoints');
+        const port = createFakeOpfsPort();
+        const day = 24 * 60 * 60 * 1000;
+        const now = Date.now();
+        // The tab that wrote this stamped it two days ahead of the clock the sweeps read.
+        await port.writeAtomic('ocr-checkpoints/ahead-job/meta.json', new TextEncoder().encode(JSON.stringify({createdAt: now + 2 * day})));
+        await port.writeAtomic('ocr-checkpoints/ahead-job/page-1.pdf', new Uint8Array([1]));
+
+        await sweepStaleBrowserOcrCheckpoints(port, now);
+        expect(port.files.has('ocr-checkpoints/ahead-job/page-1.pdf')).toBe(true);
+        expect(JSON.parse(new TextDecoder().decode(port.files.get('ocr-checkpoints/ahead-job/unowned-since.json')))).toEqual({since: now});
+
+        // The stamp is now in the past and half a day old, but the directory has been free for longer than the TTL.
+        await sweepStaleBrowserOcrCheckpoints(port, now + 2.5 * day);
+        expect(port.files.has('ocr-checkpoints/ahead-job/page-1.pdf')).toBe(false);
     });
 
     it('latches to memory after OPFS hits QuotaExceededError, reads mixed OPFS + memory checkpoints, and aborts chunk iteration on signal', async () => {

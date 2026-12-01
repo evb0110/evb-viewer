@@ -95,8 +95,8 @@ async function readTimestamp(port: Pick<IStorePort, 'read'>, path: string, key: 
  * holds its directory's Web Lock from before its first write until its cleanup,
  * and the browser releases it when the tab goes away, so a locked directory
  * belongs to a live job however old it is. A free one goes once its age witness
- * is past the TTL: its job's `meta.json` timestamp, or, for a directory without
- * one, the time a sweep first found it unowned. Without Web Locks nobody can
+ * is past the TTL: when a sweep first found it unowned, else its `meta.json`
+ * time (a clock that ran ahead may set that late). Without Web Locks nobody can
  * tell an owner, and nothing is removed.
  */
 export async function sweepStaleBrowserOcrCheckpoints(
@@ -124,8 +124,8 @@ export async function sweepStaleBrowserOcrCheckpoints(
                     return;
                 }
                 const witnessedAt =
-                    (await readTimestamp(port, `${dir}/meta.json`, 'createdAt', now)) ??
-                    (await readTimestamp(port, `${dir}/${UNOWNED_SINCE_FILE}`, 'since', now));
+                    (await readTimestamp(port, `${dir}/${UNOWNED_SINCE_FILE}`, 'since', now)) ??
+                    (await readTimestamp(port, `${dir}/meta.json`, 'createdAt', now));
                 if (witnessedAt === null) {
                     await port
                         .writeAtomic(`${dir}/${UNOWNED_SINCE_FILE}`, encoder.encode(JSON.stringify({since: now})))

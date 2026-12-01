@@ -267,6 +267,24 @@ describe('runOcrJob', () => {
         ]);
     });
 
+    it('says no text was recognized when blank pages come with a non-fatal warning', async () => {
+        mocks.selectOcrPagesForSupersession.mockImplementationOnce(async ({pages}: {pages: unknown[]}) => ({
+            pages,
+            warnings: ['Page 2 text inspection was partial'],
+            diagnostics: [],
+        }));
+
+        const result = await runOcrJob(
+            createJob({
+                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), BLANK_TSV.slice()]}]})),
+            }),
+        );
+
+        expect(mocks.writeSearchablePdf).not.toHaveBeenCalled();
+        expect(result).toMatchObject({success: false, errors: []});
+        expect(result.diagnostics?.map((diagnostic) => diagnostic.code)).toEqual(['OCR_NO_TEXT_RECOGNIZED', 'OCR_NO_TEXT_RECOGNIZED']);
+    });
+
     it('reads a page again on the next run when its checkpoint came from a fallback', async () => {
         const rendered: number[] = [];
         mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {

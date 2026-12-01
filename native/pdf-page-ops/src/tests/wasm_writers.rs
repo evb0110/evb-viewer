@@ -753,7 +753,13 @@ fn ocr_text_layer_without_recognized_text_keeps_the_earlier_layer() {
     let layered = first_page_content(&first);
     assert!(String::from_utf8_lossy(&layered).contains("(Words) Tj"));
     // A blank reading, or text objects that show nothing, is not a reading.
-    for blank in ["", "BT /F1 9 Tf 10 10 Td ET\n"] {
+    for blank in [
+        "",
+        "BT /F1 9 Tf 10 10 Td ET\n",
+        "BT /F1 9 Tf 10 10 Td () Tj ET\n",
+        "BT /F1 9 Tf 10 10 Td [-120 40] TJ ET\n",
+        "BT /F1 9 Tf 10 10 Td [() -120 ()] TJ ET\n",
+    ] {
         let blank = image_pdf(&[(1, 1, 50, blank)]);
         let rerun = ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&blank]).unwrap();
         assert_eq!(first_page_content(&rerun), layered);

@@ -15,6 +15,7 @@ import {createLogger} from '@electron/utils/createLogger';
 import {forEachConcurrent} from '@electron/utils/concurrency';
 import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
 import {getErrorMessage} from '@electron/utils/error';
+import {isErrnoException} from '@contracts/runtimeGuards';
 import {atomicReplace} from '@electron/utils/atomicReplace';
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
 import {getOcrRuntimePolicy} from '@electron/features/ocr/main/ocrRuntimePolicy';
@@ -520,18 +521,22 @@ function promoteModelFile(stagedPath: string, modelPath: string) {
     return atomicReplace(stagedPath, modelPath, {durable: false, markMutationCommitStarted: false});
 }
 
-async function publishVerifiedModel(
-    languageCode: string,
-    sourcePath: string,
-    destinationPath: string,
-    temporaryPath: string,
-    signal?: AbortSignal,
-) {
+/** A reader holding the runtime model (Windows EPERM, EBUSY, EACCES) refuses its replacement. */
+const MODEL_DESTINATION_LOCK_CODES = new Set<string | number>(['EACCES', 'EBUSY', 'EPERM']);
+
+function isModelDestinationLockError(error: unknown) {
+    return isErrnoException(error) && MODEL_DESTINATION_LOCK_CODES.has(error.code);
+}
+
+async function stageVerifiedModel(languageCode: string, sourcePath: string, temporaryPath: string, signal?: AbortSignal) {
     await copyFile(sourcePath, temporaryPath);
     throwIfAborted(signal);
     if (!(await verifyInstalledLanguageModel(languageCode, temporaryPath, signal))) {
         throw new Error(`OCR language model "${languageCode}" failed SHA-256 verification before publication`);
     }
+}
+
+async function promoteVerifiedModel(languageCode: string, destinationPath: string, temporaryPath: string, signal?: AbortSignal) {
     await promoteModelFile(temporaryPath, destinationPath);
     verifiedModels.delete(destinationPath);
     if (!(await verifyInstalledLanguageModel(languageCode, destinationPath, signal))) {
@@ -584,7 +589,8 @@ async function seedBundledModels(runtimeDir: string) {
             if (await verifyInstalledLanguageModel(languageCode, destinationPath)) {
                 continue;
             }
-            await publishVerifiedModel(languageCode, sourcePath, destinationPath, stagingPath);
+            await stageVerifiedModel(languageCode, sourcePath, stagingPath);
+            await promoteVerifiedModel(languageCode, destinationPath, stagingPath);
         } catch (error) {
             complete = false;
             log.warn(`Could not seed bundled OCR language model ${fileName}; a later request retries it: ${getErrorMessage(error)}`);
@@ -861,15 +867,19 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
         return false;
     }
 
-    // A verified packaged model that cannot be put in place (a Windows reader
-    // holding the old file: EPERM, EBUSY) fails this request; a download would
-    // meet the same lock. The next request tries again.
+    // A packaged model that cannot be copied or verified leaves the request to
+    // the download. One a reader keeps from being put in place (a Windows
+    // reader holding the old file: EPERM, EBUSY) fails this request instead; a
+    // download would meet the same lock. The next request tries again.
     const modelPath = getModelPath(runtimeDir, languageCode);
     const stagingPath = `${modelPath}.restore-${randomUUID()}`;
+    let promoting = false;
     try {
         throwIfAborted(options.signal);
         await mkdir(runtimeDir, {recursive: true});
-        await publishVerifiedModel(languageCode, bundledPath, modelPath, stagingPath, options.signal);
+        await stageVerifiedModel(languageCode, bundledPath, stagingPath, options.signal);
+        promoting = true;
+        await promoteVerifiedModel(languageCode, modelPath, stagingPath, options.signal);
         log.info(`Restored OCR language model ${languageCode} from the packaged bundle`);
         return true;
     } catch (error) {
@@ -877,7 +887,10 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
             throw abortErrorFromSignal(options.signal);
         }
         log.warn(`Could not restore bundled OCR language model ${languageCode}: ${getErrorMessage(error)}`);
-        throw error;
+        if (promoting && isModelDestinationLockError(error)) {
+            throw error;
+        }
+        return false;
     } finally {
         await rm(stagingPath, {force: true}).catch(() => {});
     }

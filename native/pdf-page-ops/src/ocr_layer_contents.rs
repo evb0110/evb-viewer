@@ -14,6 +14,19 @@ fn is_text_show(operator: &str) -> bool {
     matches!(operator, "Tj" | "TJ" | "'" | "\"")
 }
 
+/// A text-show operation that shows at least one byte. `() Tj` or a `TJ`
+/// array of spacing numbers alone draws nothing a reader could select.
+fn shows_text(operation: &ContentOperation) -> bool {
+    fn has_bytes(object: &Object) -> bool {
+        match object {
+            Object::String(bytes, _) => !bytes.is_empty(),
+            Object::Array(values) => values.iter().any(has_bytes),
+            _ => false,
+        }
+    }
+    is_text_show(&operation.operator) && operation.operands.iter().any(has_bytes)
+}
+
 fn unsupported_replacement(detail: &str) -> Box<dyn Error> {
     domain_error(
         NativeErrorCode::InvalidRequest,
@@ -434,10 +447,7 @@ pub(crate) fn replace_page_ocr_text(
     font_cache: &mut OcrFontCache,
 ) -> Result<()> {
     let (operations, _) = text_operations(source, source_page_id, None)?;
-    if !operations
-        .iter()
-        .any(|operation| is_text_show(&operation.operator))
-    {
+    if !operations.iter().any(shows_text) {
         return Ok(());
     }
     strip_previous_ocr_text(incremental, structural, page_id)?;

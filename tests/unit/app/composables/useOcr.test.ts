@@ -6,6 +6,7 @@ import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireJobId, type TRequestId} from '@contracts/shared';
+import {requireEpochMs} from '@contracts/timestamps';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 
 const completeListeners = new Set<(result: IOcrCompleteResult) => void>();
@@ -77,6 +78,34 @@ describe('useOcr', () => {
             expect(ocr.error.value).toBe('ocr.diagnostic.noTextRecognized:{"page":1}');
             expect(ocr.results.value.searchablePdfResult).toBeNull();
             expect(browserLoggerMock.error).not.toHaveBeenCalled();
+        } finally {
+            scope.stop();
+        }
+    });
+
+    // Only a run that broke is reported as an error; an envelope that names an
+    // expected outcome (a model the network did not deliver) is a warning.
+    it.each([
+        {name: 'a page failure', errors: ['engine failed on page 1'], envelope: undefined, level: 'error'},
+        {name: 'an internal error', errors: [], envelope: 'OCR_INTERNAL_ERROR', level: 'error'},
+        {name: 'a model download failure', errors: [], envelope: 'OCR_MODEL_DOWNLOAD_FAILED', level: 'warn'},
+    ] as const)('logs $name at $level', async ({errors, envelope, level}) => {
+        terminal.result = {
+            success: false,
+            errors: [...errors],
+            ...(envelope === undefined
+                ? {}
+                : {errorEnvelope: {code: envelope, message: 'OCR stopped', retryable: true, details: {timestamp: requireEpochMs(1)}}}),
+        };
+        const scope = effectScope();
+        const ocr = scope.run(() => useOcr())!;
+        try {
+            await ocr.runOcr(1, 1, requireDocumentRef('/documents/scan.pdf'));
+
+            const backendReports = (['error', 'warn'] as const).flatMap((logged) =>
+                browserLoggerMock[logged].mock.calls.filter((call) => String(call[1]).startsWith('OCR backend reported')).map(() => logged),
+            );
+            expect(backendReports).toEqual([level]);
         } finally {
             scope.stop();
         }

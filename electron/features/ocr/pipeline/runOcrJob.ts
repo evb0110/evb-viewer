@@ -541,10 +541,15 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                     ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
                 };
             }
-            // Nothing failed: every target page was read without words and keeps
-            // its text. Not a failure; the diagnostics say why nothing was written.
-            if (completionMessages.length === 0 && diagnostics.items.some((diagnostic) => diagnostic.severity === 'warning')) {
-                log('warn', 'OCR recognized no text; existing text layers were kept');
+            // No page failed: every target page was read without words and keeps
+            // its text. Not a failure, even beside a non-fatal warning; the
+            // diagnostics say why nothing was written.
+            if (
+                errors.items.length === 0 &&
+                errors.omitted === 0 &&
+                diagnostics.items.some((diagnostic) => diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED')
+            ) {
+                log('warn', 'OCR recognized no text; existing text layers were kept', {warnings: completionMessages});
                 return {success: false, errors: [], diagnostics: diagnostics.items};
             }
             log('error', 'OCR failed to produce searchable output', {errors: completionMessages});
