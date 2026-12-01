@@ -475,6 +475,11 @@ describe('scan cleanup of a born-digital spread export', () => {
 
     it('publishes both leaves as 1-bit B&W when only the spread gutter carries a warm tint', async () => {
         const {session, sourcePath} = await openInScanCleanup(createTintedGutterSpreadPdf);
+        const {page} = session;
+        await clickAsUser(page, '[data-settings-tab="document"]');
+        await chooseOption(session, '[aria-label="Page layout"]', 'Detect automatically');
+        await chooseOption(session, '[data-document-output]', 'Auto — recommended per page');
+        await waitForFunctionInPage(page, scanCleanupIsReady, {timeout: 60_000});
         const outputPath = await saveCleanedPdf(session, sourcePath);
         const images = listPdfImages(outputPath);
         expect(images.length).toBeGreaterThanOrEqual(2);
