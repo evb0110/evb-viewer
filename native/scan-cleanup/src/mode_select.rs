@@ -536,11 +536,17 @@ pub(crate) fn text_soft_edge_to_ink_ratio(
     (ink > 0).then(|| soft_edges as f64 / ink as f64)
 }
 
+/// Also returns the chroma ownership mask the recommendation measured, so a
+/// Mixed page owns exactly the color that selected it.
 pub(crate) fn recommend_output_mode_with_tone(
     evidence: PreparedModeEvidence<'_>,
     outside_tone: crate::text_tone::OutsideTonalEvidence,
-) -> (OutputModeRecommendation, [Option<BinaryImage>; 2]) {
-    let (mut result, faint_strokes) = recommend_output_mode(evidence);
+) -> (
+    OutputModeRecommendation,
+    [Option<BinaryImage>; 2],
+    Option<BinaryImage>,
+) {
+    let (mut result, faint_strokes, chroma_mask) = recommend_output_mode_and_chroma(evidence);
     result.diagnostics.outside_tonal_fraction = outside_tone.fraction;
     result.diagnostics.outside_tonal_largest_component_fraction =
         outside_tone.largest_component_fraction;
@@ -556,7 +562,61 @@ pub(crate) fn recommend_output_mode_with_tone(
     result.diagnostics.destructive_mode_tonal_veto = outside_tone.vetoes_destructive_mode();
 
     // Outside tone is diagnostic only; qualified owners alone decide picture mode.
-    (result, faint_strokes)
+    (result, faint_strokes, chroma_mask)
+}
+
+/// Joins the recommendations of a page's output leaves into the page's mode.
+/// A blank leaf abstains unless every leaf is blank, B&W yields to any other
+/// mode, and two different non-B&W modes meet at Color when any leaf saw
+/// significant color, otherwise at Grayscale. Confidence is the weakest
+/// contributing leaf's. Diagnostics and reason come from the strongest leaf
+/// that chose the joined mode, or the strongest leaf when none did, so the
+/// result does not depend on leaf order.
+pub(crate) fn join_leaf_recommendations(
+    leaves: &[OutputModeRecommendation],
+) -> Option<OutputModeRecommendation> {
+    let blank =
+        |leaf: &OutputModeRecommendation| leaf.reason == OutputModeRecommendationReason::Blank;
+    let all_blank = leaves.iter().all(blank);
+    let voters: Vec<_> = leaves
+        .iter()
+        .filter(|leaf| all_blank || !blank(leaf))
+        .collect();
+    let colored = voters
+        .iter()
+        .any(|leaf| leaf.mode == OutputMode::Color || leaf.diagnostics.significant_color);
+    let mode = voters
+        .iter()
+        .map(|leaf| leaf.mode)
+        .reduce(|joined, mode| match (joined, mode) {
+            (OutputMode::Bw, other) | (other, OutputMode::Bw) => other,
+            (joined, mode) if joined == mode => joined,
+            _ if colored => OutputMode::Color,
+            _ => OutputMode::Grayscale,
+        })?;
+    let strength = |leaf: &OutputModeRecommendation| {
+        let area = leaf.diagnostics.analysis_width * leaf.diagnostics.analysis_height;
+        (leaf.confidence, area)
+    };
+    let strongest = |a: &&&OutputModeRecommendation, b: &&&OutputModeRecommendation| {
+        let ((a_confidence, a_area), (b_confidence, b_area)) = (strength(a), strength(b));
+        a_confidence
+            .total_cmp(&b_confidence)
+            .then(a_area.cmp(&b_area))
+    };
+    let source = voters
+        .iter()
+        .filter(|leaf| leaf.mode == mode)
+        .max_by(strongest)
+        .or_else(|| voters.iter().max_by(strongest))?;
+    Some(OutputModeRecommendation {
+        mode,
+        confidence: voters
+            .iter()
+            .map(|leaf| leaf.confidence)
+            .fold(f64::INFINITY, f64::min),
+        ..**source
+    })
 }
 
 /// Preserves protected text's continuous representation when a candidate
@@ -691,10 +751,22 @@ pub(crate) fn faint_stroke_masks(
     faint_core::split(&map, &shallow, preserved)
 }
 
-/// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
+#[cfg(test)]
 pub(crate) fn recommend_output_mode(
     evidence: PreparedModeEvidence<'_>,
 ) -> (OutputModeRecommendation, [Option<BinaryImage>; 2]) {
+    let (recommendation, faint_strokes, _) = recommend_output_mode_and_chroma(evidence);
+    (recommendation, faint_strokes)
+}
+
+/// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
+fn recommend_output_mode_and_chroma(
+    evidence: PreparedModeEvidence<'_>,
+) -> (
+    OutputModeRecommendation,
+    [Option<BinaryImage>; 2],
+    Option<BinaryImage>,
+) {
     let luminance = if evidence.source_effectively_blank {
         luminance_evidence_region(evidence.analysis, blank_interior_bounds(evidence.analysis))
     } else {
@@ -707,7 +779,7 @@ pub(crate) fn recommend_output_mode(
             luminance_evidence(evidence.flattened)
         }
     });
-    let (chroma, _) = chroma_evidence_and_mask(
+    let (chroma, chroma_mask) = chroma_evidence_and_mask(
         evidence.analysis,
         evidence.analysis_rgb,
         if evidence.source_effectively_blank {
@@ -1134,7 +1206,7 @@ pub(crate) fn recommend_output_mode(
             bilevel_fidelity_veto: false,
         },
     };
-    (recommendation, faint_strokes)
+    (recommendation, faint_strokes, chroma_mask)
 }
 
 /// Returns whether a bounded raw scan contains no meaningful luminance or
@@ -1882,8 +1954,12 @@ mod tests {
         gray
     }
 
+    /// These fixtures are one page each. Several are landscape, which the
+    /// split detector reads as a spread with no gutter; a single layout keeps
+    /// the mode tests on the whole page they were drawn as.
     fn auto_options() -> CleanupOptions {
         CleanupOptions {
+            layout: crate::LayoutMode::Single,
             output_mode: OutputMode::Auto,
             dpi: 150.0,
             normalize_illumination: false,
@@ -2650,7 +2726,7 @@ mod tests {
                 owned_picture_mask.set(x, y, true);
             }
         }
-        let (recommendation, _) = recommend_output_mode_with_tone(
+        let (recommendation, ..) = recommend_output_mode_with_tone(
             PreparedModeEvidence {
                 source_effectively_blank: is_blank_scan_candidate(&gray, None),
                 analysis: &gray,
@@ -2674,7 +2750,7 @@ mod tests {
         // line on plain text pages, and a promoted page would publish a
         // Mixed manifest that owns no tone at all.
         let empty_picture_mask = BinaryImage::new(gray.width(), gray.height());
-        let (unowned, _) = recommend_output_mode_with_tone(
+        let (unowned, ..) = recommend_output_mode_with_tone(
             PreparedModeEvidence {
                 source_effectively_blank: is_blank_scan_candidate(&gray, None),
                 analysis: &gray,
@@ -2701,7 +2777,7 @@ mod tests {
                 subfloor_picture_mask.set(x, y, true);
             }
         }
-        let (subfloor_unconfirmed, _) = recommend_output_mode_with_tone(
+        let (subfloor_unconfirmed, ..) = recommend_output_mode_with_tone(
             PreparedModeEvidence {
                 source_effectively_blank: is_blank_scan_candidate(&gray, None),
                 analysis: &gray,
@@ -3516,5 +3592,148 @@ mod tests {
             recommendation.reason,
             OutputModeRecommendationReason::UncertainTonal
         );
+    }
+
+    fn leaf(
+        mode: OutputMode,
+        confidence: f64,
+        significant_color: bool,
+        rule: OutputModeRule,
+    ) -> OutputModeRecommendation {
+        let blank = GrayImage::new(16, 16, 255);
+        let (mut leaf, _) = recommend_output_mode(PreparedModeEvidence {
+            analysis: &blank,
+            flattened: &blank,
+            analysis_rgb: None,
+            picture_mask: &BinaryImage::new(16, 16),
+            picture_tone_evidence: false,
+            text_line_count: 0,
+            source_effectively_blank: false,
+        });
+        leaf.mode = mode;
+        leaf.confidence = confidence;
+        leaf.reason = match mode {
+            OutputMode::Bw => OutputModeRecommendationReason::BimodalText,
+            OutputMode::Color => OutputModeRecommendationReason::ColorChroma,
+            OutputMode::Mixed => OutputModeRecommendationReason::TextWithPictures,
+            _ => OutputModeRecommendationReason::UncertainTonal,
+        };
+        leaf.diagnostics.significant_color = significant_color;
+        leaf.diagnostics.rule = rule;
+        leaf
+    }
+
+    #[test]
+    fn leaf_join_is_the_documented_lattice() {
+        use OutputMode::{Bw, Color, Grayscale, Mixed};
+        // Without significant color anywhere, two different non-B&W modes meet
+        // at Grayscale unless one of them is Color.
+        let table = [
+            (Bw, Bw, Bw),
+            (Bw, Grayscale, Grayscale),
+            (Bw, Color, Color),
+            (Bw, Mixed, Mixed),
+            (Grayscale, Grayscale, Grayscale),
+            (Grayscale, Color, Color),
+            (Grayscale, Mixed, Grayscale),
+            (Color, Color, Color),
+            (Color, Mixed, Color),
+            (Mixed, Mixed, Mixed),
+        ];
+        for (left, right, expected) in table {
+            for (first, second) in [(left, right), (right, left)] {
+                let joined = join_leaf_recommendations(&[
+                    leaf(first, 0.9, false, OutputModeRule::ConfidentText),
+                    leaf(second, 0.7, false, OutputModeRule::UncertainFallback),
+                ])
+                .expect("two leaves join");
+                assert_eq!(joined.mode, expected, "{first:?} with {second:?}");
+                assert_eq!(joined.confidence, 0.7, "{first:?} with {second:?}");
+                let source_rule = if first == expected {
+                    OutputModeRule::ConfidentText
+                } else {
+                    OutputModeRule::UncertainFallback
+                };
+                assert_eq!(
+                    joined.diagnostics.rule, source_rule,
+                    "{first:?} with {second:?}"
+                );
+            }
+        }
+        // Significant color on either leaf turns a Grayscale and Mixed pair Color.
+        for colored_leaf in [0, 1] {
+            let joined = join_leaf_recommendations(&[
+                leaf(
+                    Grayscale,
+                    0.6,
+                    colored_leaf == 0,
+                    OutputModeRule::UncertainFallback,
+                ),
+                leaf(
+                    Mixed,
+                    0.8,
+                    colored_leaf == 1,
+                    OutputModeRule::TextWithPictures,
+                ),
+            ])
+            .expect("two leaves join");
+            assert_eq!(joined.mode, Color);
+            assert_eq!(joined.confidence, 0.6);
+        }
+        // A single leaf is its own page recommendation, and no leaf is none.
+        let only = leaf(Mixed, 0.8, true, OutputModeRule::TextWithPictures);
+        assert_eq!(join_leaf_recommendations(&[only]), Some(only));
+        assert_eq!(join_leaf_recommendations(&[]), None);
+    }
+
+    #[test]
+    fn a_blank_leaf_does_not_vote() {
+        let mut blank = leaf(OutputMode::Bw, 0.95, false, OutputModeRule::Blank);
+        blank.reason = OutputModeRecommendationReason::Blank;
+        let text = leaf(OutputMode::Bw, 0.6, false, OutputModeRule::ConfidentText);
+        assert_eq!(join_leaf_recommendations(&[blank, text]), Some(text));
+        assert_eq!(join_leaf_recommendations(&[text, blank]), Some(text));
+        let tonal = leaf(
+            OutputMode::Grayscale,
+            0.55,
+            false,
+            OutputModeRule::UncertainFallback,
+        );
+        assert_eq!(join_leaf_recommendations(&[blank, tonal]), Some(tonal));
+        let mut other_blank = blank;
+        other_blank.confidence = 0.85;
+        let joined = join_leaf_recommendations(&[blank, other_blank]).expect("blank leaves join");
+        assert_eq!(joined.mode, OutputMode::Bw);
+        assert_eq!(joined.reason, OutputModeRecommendationReason::Blank);
+        assert_eq!(joined.confidence, 0.85);
+    }
+
+    #[test]
+    fn leaf_join_ignores_leaf_order() {
+        let leaves = [
+            leaf(OutputMode::Bw, 0.9, false, OutputModeRule::ConfidentText),
+            leaf(
+                OutputMode::Grayscale,
+                0.7,
+                false,
+                OutputModeRule::UncertainFallback,
+            ),
+            leaf(
+                OutputMode::Mixed,
+                0.8,
+                false,
+                OutputModeRule::TextWithPictures,
+            ),
+        ];
+        let expected = join_leaf_recommendations(&leaves).expect("three leaves join");
+        assert_eq!(expected.mode, OutputMode::Grayscale);
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let permuted = order.map(|index| leaves[index]);
+            assert_eq!(
+                join_leaf_recommendations(&permuted),
+                Some(expected),
+                "{order:?}"
+            );
+        }
     }
 }
