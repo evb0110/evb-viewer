@@ -3,6 +3,7 @@
 use super::*;
 use crate::background::IlluminationPreparation;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
+use std::cell::OnceCell;
 
 pub(crate) struct PageAnalysisInput<'a, 'p> {
     pub source: &'a GrayImage,
@@ -907,7 +908,7 @@ struct FinalPictureOwnershipInput<'a> {
     text_vicinity_mask: Option<&'a BinaryImage>,
     permissive_tone_mask: Option<&'a BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
-    bed: &'a BinaryImage,
+    bed: &'a OnceCell<BinaryImage>,
     options: &'a CleanupOptions,
     effective_dpi: f64,
     calibration: PageCalibration,
@@ -983,6 +984,8 @@ fn finalize_picture_ownership(
     // until the manual zones above have been applied.
     let content_picture_mask = if options.crop_content && !content_evidence_complete {
         picture_mask.as_deref().map(|mask| {
+            let bed =
+                bed.get_or_init(|| scanner_bed_mask(rotated, calibration.nominal_text_height()));
             Arc::new(extend_picture_mask_for_content(
                 rotated,
                 mask,
@@ -1004,7 +1007,7 @@ struct TonalEvidenceInput<'a> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     text_vicinity_mask: Option<&'a BinaryImage>,
-    bed: &'a BinaryImage,
+    bed: &'a OnceCell<BinaryImage>,
     permissive_tone_mask: Option<BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
     automatic_picture_mask: Option<&'a BinaryImage>,
@@ -1043,7 +1046,7 @@ struct TonalCandidateInput<'a> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     text_vicinity_mask: Option<&'a BinaryImage>,
-    bed: &'a BinaryImage,
+    bed: &'a OnceCell<BinaryImage>,
     options: &'a CleanupOptions,
     calibration: PageCalibration,
     content_evidence_complete: bool,
@@ -1113,6 +1116,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     // silently publishing a bilevel page and destroying the very map fill
     // or shaded region that caused the veto.
     let destructive_tone_mask = outside_tone.vetoes_destructive_mode().then(|| {
+        let bed = bed.get_or_init(|| scanner_bed_mask(rotated, calibration.nominal_text_height()));
         Arc::new(extend_picture_mask_for_content(
             layout_normalized,
             &tonal_seed_mask,
@@ -1913,7 +1917,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 .map(|_| detect_continuous_tone_mask(&rotated, effective_dpi))
         })
         .flatten();
-    let bed = scanner_bed_mask(&rotated, calibration.nominal_text_height());
+    let bed = OnceCell::new();
     let FinalPictureOwnershipOutput {
         picture_mask,
         content_picture_mask,

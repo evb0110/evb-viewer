@@ -572,6 +572,13 @@ pub(crate) fn paper_edge_runs(planes: &GeometryPlaneView<'_>) -> (usize, NearPap
 /// under the same threshold as [`paper_edge_runs`]. These are the only rows a
 /// spread anchor may trim.
 pub(crate) fn top_paper_rows(planes: &GeometryPlaneView<'_>) -> usize {
+    if planes.output_mode == OutputMode::Bw {
+        if let GeometryRasterView::Bilevel(binary) = planes.image {
+            return (0..binary.height())
+                .take_while(|&y| (0..binary.width()).all(|x| !binary.get(x, y)))
+                .count();
+        }
+    }
     // A leaf whose 75th-percentile luminance is dark has no bright paper
     // ground, so rows above the anchor cannot be proven to be blank paper.
     const MIN_PROVEN_PAPER_REFERENCE: u8 = 128;
@@ -1932,6 +1939,17 @@ pub(crate) fn geometry_output_from_cleanup_result(
         output.metadata.half,
     );
     let (fold_side_near_paper_run, outer_near_paper_edge_runs) = paper_edge_runs_for_output(output);
+    let content_detected = output.metadata.content_box.is_some();
+    let spread_content_top = spread_content_top_for_output(output);
+    let top_paper_rows = if options.match_page_size
+        && !options.ocr_mode
+        && content_detected
+        && spread_content_top.is_some()
+    {
+        top_paper_rows_for_output(output)
+    } else {
+        0
+    };
     GeometryOutput::from_parts(GeometryOutputParts {
         options: options.clone(),
         source_page_index: output.metadata.source_page_index,
@@ -1940,9 +1958,9 @@ pub(crate) fn geometry_output_from_cleanup_result(
         height: output.image.height(),
         paper_width,
         paper_height,
-        content_detected: output.metadata.content_box.is_some(),
-        spread_content_top: spread_content_top_for_output(output),
-        top_paper_rows: top_paper_rows_for_output(output),
+        content_detected,
+        spread_content_top,
+        top_paper_rows,
         optical_content_bounds_x: optical_content_bounds_x_for_output(output),
         fold_side_near_paper_run,
         outer_near_paper_edge_runs,
