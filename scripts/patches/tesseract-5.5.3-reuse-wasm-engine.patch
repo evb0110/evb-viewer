@@ -1,6 +1,33 @@
 --- src/tesseract.cpp
 +++ src/tesseract.cpp
-@@ -711,7 +711,16 @@
+@@ -283,26 +283,6 @@
+   api.End();
+ }
+ 
+-/**
+- * We have 2 possible sources of pagesegmode: a config file and
+- * the command line. For backwards compatibility reasons, the
+- * default in tesseract is tesseract::PSM_SINGLE_BLOCK, but the
+- * default for this program is tesseract::PSM_AUTO. We will let
+- * the config file take priority, so the command-line default
+- * can take priority over the tesseract default, so we use the
+- * value from the command line only if the retrieved mode
+- * is still tesseract::PSM_SINGLE_BLOCK, indicating no change
+- * in any config file. Therefore the only way to force
+- * tesseract::PSM_SINGLE_BLOCK is from the command line.
+- * It would be simpler if we could set the value before Init,
+- * but that doesn't work.
+- */
+-static void FixPageSegMode(tesseract::TessBaseAPI &api, tesseract::PageSegMode pagesegmode) {
+-  if (api.GetPageSegMode() == tesseract::PSM_SINGLE_BLOCK) {
+-    api.SetPageSegMode(pagesegmode);
+-  }
+-}
+-
+ static bool checkArgValues(int arg, const char *mode, int count) {
+   if (arg >= count || arg < 0) {
+     printf("Invalid %s value, please enter a symbolic %s value or a number between 0-%d\n", mode, mode, count - 1);
+@@ -711,7 +691,16 @@
    // first TessBaseAPI must be destructed, DawgCache must be the last object.
    tesseract::Dict::GlobalDawgCache();
  
@@ -18,3 +45,46 @@
  
    api.SetOutputName(outputbase);
  
+@@ -749,11 +738,37 @@
+   }
+ #endif  // ndef DISABLED_LEGACY_ENGINE
+ 
+-  FixPageSegMode(api, pagesegmode);
+-
+-  if (dpi) {
+-    auto dpi_string = std::to_string(dpi);
+-    api.SetVariable("user_defined_dpi", dpi_string.c_str());
++  // Init configures a reused instance only on its first call, so these
++  // per-call parameters are set on every call, the first included: each takes
++  // this call's value or the Tesseract default, never an earlier call's. The
++  // list is closed. SetVariable reaches only the primary language, so anything
++  // a sub-language must also read (lstm_choice_mode, dictionaries, ...) stays
++  // in Init's -c values, which fix the instance's configuration.
++  api.SetPageSegMode(pagesegmode);
++  static const char *const kPerCallParameters[][2] = {
++      // Name and Tesseract 5.5.3 default (tesseractclass.cpp).
++      {"user_defined_dpi", "0"},
++      {"thresholding_method", "0"},
++      {"tessedit_create_pdf", "0"},
++      {"textonly_pdf", "0"},
++      {"tessedit_create_tsv", "0"},
++      {"tessedit_create_hocr", "0"},
++      {"hocr_char_boxes", "0"},
++  };
++  for (const auto &parameter : kPerCallParameters) {
++    std::string value = parameter[1];
++    for (size_t i = 0; i < vars_vec.size(); ++i) {
++      if (vars_vec[i] == parameter[0]) {
++        value = vars_values[i];
++      }
++    }
++    if (dpi && strcmp(parameter[0], "user_defined_dpi") == 0) {
++      value = std::to_string(dpi);
++    }
++    if (!api.SetVariable(parameter[0], value.c_str())) {
++      fprintf(stderr, "Could not set %s to %s.\n", parameter[0], value.c_str());
++      return EXIT_FAILURE;
++    }
+   }
+ 
+   int ret_val = EXIT_SUCCESS;

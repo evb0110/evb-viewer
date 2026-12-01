@@ -15,7 +15,7 @@ import {
 import {getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
 import {countWasmBulkMemory, lowerWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
 import {computeNativeBuildId} from './native-build-id.mjs';
-import {PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
+import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Keyed by artifact id: the build identity each public/wasm file was built from.
@@ -105,14 +105,17 @@ function sha256Hex(bytes) {
 }
 
 /**
- * The prebuilt browser files that are missing or differ from their pinned digest.
+ * The prebuilt browser files that are missing or differ from their pinned
+ * digest at any of their public paths.
  * @param {string} [root]
  */
 export function findPrebuiltWasmFilesToFetch(root = projectRoot) {
-    return PREBUILT_WASM_FILES.filter((file) => {
-        const filePath = path.join(root, file.publicRelativePath);
-        return !existsSync(filePath) || sha256Hex(readFileSync(filePath)) !== file.sha256;
-    });
+    return PREBUILT_WASM_FILES.filter((file) =>
+        getPrebuiltWasmPublicPaths(file).some((publicRelativePath) => {
+            const filePath = path.join(root, publicRelativePath);
+            return !existsSync(filePath) || sha256Hex(readFileSync(filePath)) !== file.sha256;
+        }),
+    );
 }
 
 /** @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
@@ -126,11 +129,13 @@ async function fetchPrebuiltWasmFile(file) {
     if (bytes.byteLength !== file.bytes || sha256Hex(bytes) !== file.sha256) {
         throw new Error(`${file.label} from ${file.url} does not match its pinned size and SHA-256`);
     }
-    const filePath = path.join(projectRoot, file.publicRelativePath);
-    mkdirSync(path.dirname(filePath), {recursive: true});
-    const partialPath = `${filePath}.partial`;
-    writeFileSync(partialPath, bytes);
-    renameSync(partialPath, filePath);
+    for (const publicRelativePath of getPrebuiltWasmPublicPaths(file)) {
+        const filePath = path.join(projectRoot, publicRelativePath);
+        mkdirSync(path.dirname(filePath), {recursive: true});
+        const partialPath = `${filePath}.partial`;
+        writeFileSync(partialPath, bytes);
+        renameSync(partialPath, filePath);
+    }
 }
 
 /**

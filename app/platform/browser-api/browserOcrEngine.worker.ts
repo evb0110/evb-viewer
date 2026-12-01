@@ -16,12 +16,12 @@ declare const self: DedicatedWorkerGlobalScope;
 
 const recognizeWithEngine = createTesseractEngine({
     loadEngine: async () => {
-        const moduleUrl = new URL('/wasm/evb-tesseract.mjs', self.location.href).href;
+        // Each revision's pair has its own immutable names (scripts/wasm-artifacts.mjs),
+        // so a deploy never pairs this module with another revision's binary.
+        const enginePath = `/wasm/evb-tesseract-${BROWSER_OCR_ENGINE_REVISION}`;
         const [imported, module] = await Promise.all([
-            import(/* @vite-ignore */ moduleUrl) as Promise<{default: TTesseractModuleFactory}>,
-            WebAssembly.compileStreaming(
-                fetch(new URL(`/wasm/evb-tesseract.wasm?revision=${BROWSER_OCR_ENGINE_REVISION}`, self.location.href)),
-            ),
+            import(/* @vite-ignore */ new URL(`${enginePath}.mjs`, self.location.href).href) as Promise<{default: TTesseractModuleFactory}>,
+            WebAssembly.compileStreaming(fetch(new URL(`${enginePath}.wasm`, self.location.href))),
         ]);
         return {
             factory: imported.default,

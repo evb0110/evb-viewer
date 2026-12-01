@@ -165,6 +165,51 @@ function contentType(key: string) {
 const GZIP_EXTENSIONS = new Set(['.html', '.js', '.mjs', '.json', '.css', '.wasm', '.svg', '.xml', '.txt', '.ttf', '.otf']);
 const storedEncoding = (key: string) => (GZIP_EXTENSIONS.has(path.extname(key)) ? 'gzip' : null);
 
+// Build output the mirror does not take. No page here can load the threaded engine without the isolation headers.
+// The desktop's OCR engine pair keeps the bytes an earlier deploy left: tabs opened before this deploy read that
+// module and binary together from these mutable keys, while this build's pages load its revisioned pair.
+const UNPUBLISHED_KEYS = new Set(['wasm/evb-scan-cleanup-threads.wasm', 'wasm/evb-tesseract.mjs', 'wasm/evb-tesseract.wasm']);
+
+export const isPublishedToMirror = (key: string) => !UNPUBLISHED_KEYS.has(key);
+
+/**
+ * Assets the public host must serve byte-exact before the home page switches: every WebAssembly binary with the
+ * engine factory module that instantiates it (a module beside another build's binary cannot run), and the app's
+ * hashed bundles.
+ */
+export function publicVerificationAssets<TAsset extends Pick<IAsset, 'key'>>(assets: readonly TAsset[]) {
+    return [
+        ...assets.filter((asset) => asset.key.endsWith('.wasm') || (asset.key.startsWith('wasm/') && asset.key.endsWith('.mjs'))),
+        ...assets.filter((asset) => asset.key.endsWith('.js') && asset.key.startsWith('_nuxt/')),
+    ];
+}
+
+/**
+ * Uploads a build's files beside the ones already published, which tabs opened earlier may still request, checks
+ * that the public host serves them, and only then switches the home page to the build.
+ */
+export async function publishBuild<TAsset extends Pick<IAsset, 'key'>>(
+    assets: readonly TAsset[],
+    {
+        upload,
+        verify,
+        publishIndex,
+    }: {
+        upload: (asset: TAsset) => Promise<void>;
+        verify: (asset: TAsset) => Promise<void>;
+        publishIndex: (index: TAsset) => Promise<void>;
+    },
+) {
+    const index = assets.find((asset) => asset.key === 'index.html');
+    if (!index) {
+        throw new Error('Static output is missing index.html.');
+    }
+    const files = assets.filter((asset) => asset !== index);
+    await batches(files, upload);
+    await batches(publicVerificationAssets(files), verify);
+    await publishIndex(index);
+}
+
 async function publicBytes(url: string) {
     const response = await fetch(url, {
         signal: AbortSignal.timeout(120_000),
@@ -382,15 +427,13 @@ async function deploy() {
             .join(';');
         const metadata = `<meta http-equiv="Content-Security-Policy" content="${escape(csp)}"><meta name="referrer" content="${escape(referrer)}"><meta name="robots" content="noindex, nofollow">`;
         const assets: IAsset[] = [];
-        // Without the isolation headers no page here can load the threaded engine.
-        const isolatedOnly = new Set(['wasm/evb-scan-cleanup-threads.wasm']);
         async function collect(directory: string, prefix = ''): Promise<void> {
             for (const entry of await readdir(directory, {withFileTypes: true})) {
                 const key = `${prefix}${entry.name}`;
                 const name = path.join(directory, entry.name);
                 if (entry.isDirectory()) {
                     await collect(name, `${key}/`);
-                } else if (entry.isFile() && !isolatedOnly.has(key)) {
+                } else if (entry.isFile() && isPublishedToMirror(key)) {
                     let body = await readFile(name);
                     if (key.endsWith('.html')) {
                         const html = body.toString();
@@ -408,8 +451,7 @@ async function deploy() {
             }
         }
         await collect(path.join(output, 'static'));
-        const index = assets.find((asset) => asset.key === 'index.html');
-        if (!index) {
+        if (!assets.some((asset) => asset.key === 'index.html')) {
             throw new Error('Static output is missing index.html.');
         }
         const exists = await s3('HEAD', bucket);
@@ -497,66 +539,59 @@ async function deploy() {
             }
             await put(model.key, body, model.sha256, immutable);
         });
-        await batches(
-            assets.filter((asset) => asset !== index),
-            (asset) =>
+        const url = `https://${bucket}.website.yandexcloud.net`;
+        await publishBuild(assets, {
+            upload: (asset) =>
                 put(
                     asset.key,
                     asset.body,
                     asset.sha256,
                     asset.key.startsWith('_nuxt/') && !asset.key.startsWith('_nuxt/builds/') ? immutable : revalidate,
                 ),
-        );
-        const url = `https://${bucket}.website.yandexcloud.net`;
-        // Verify the public host before switching the home page. Retain old
-        // hashed assets so already-open workspaces can finish their requests.
-        await batches(
-            [
-                ...assets.filter((asset) => asset.key.endsWith('.wasm')),
-                ...assets.filter((asset) => asset.key.endsWith('.js') && asset.key.startsWith('_nuxt/')),
-            ],
-            async (asset) => {
+            verify: async (asset) => {
                 if (digest(await publicBytes(`${url}/${asset.key}`)) !== asset.sha256) {
                     throw new Error(`Public asset mismatch: ${asset.key}`);
                 }
             },
-        );
-        const previous = await s3('GET', `${bucket}/index.html`);
-        const previousIndex = previous.ok ? Buffer.from(await previous.arrayBuffer()) : null;
-        try {
-            await put(index.key, index.body, index.sha256, revalidate);
-            if (digest(await publicBytes(`${url}/`)) !== index.sha256) {
-                throw new Error('Published home page does not match the build.');
-            }
-            const manifest = Buffer.from(
-                `${JSON.stringify(
-                    {
-                        bucket,
-                        url,
-                        source_sha: sha,
-                        version,
-                        ci_run: run.databaseId,
-                        assets: assets.length,
-                        ocr_models: modelData.length,
-                        published_at: new Date().toISOString(),
-                    },
-                    null,
-                    2,
-                )}\n`,
-            );
-            await put('mirror-manifest.json', manifest, digest(manifest), revalidate);
-        } catch (error) {
-            try {
-                if (previousIndex) {
-                    await put('index.html', previousIndex, digest(previousIndex), revalidate);
-                } else {
-                    await (await s3('DELETE', `${bucket}/index.html`)).body?.cancel();
+            publishIndex: async (index) => {
+                const previous = await s3('GET', `${bucket}/index.html`);
+                const previousIndex = previous.ok ? Buffer.from(await previous.arrayBuffer()) : null;
+                try {
+                    await put(index.key, index.body, index.sha256, revalidate);
+                    if (digest(await publicBytes(`${url}/`)) !== index.sha256) {
+                        throw new Error('Published home page does not match the build.');
+                    }
+                    const manifest = Buffer.from(
+                        `${JSON.stringify(
+                            {
+                                bucket,
+                                url,
+                                source_sha: sha,
+                                version,
+                                ci_run: run.databaseId,
+                                assets: assets.length,
+                                ocr_models: modelData.length,
+                                published_at: new Date().toISOString(),
+                            },
+                            null,
+                            2,
+                        )}\n`,
+                    );
+                    await put('mirror-manifest.json', manifest, digest(manifest), revalidate);
+                } catch (error) {
+                    try {
+                        if (previousIndex) {
+                            await put('index.html', previousIndex, digest(previousIndex), revalidate);
+                        } else {
+                            await (await s3('DELETE', `${bucket}/index.html`)).body?.cancel();
+                        }
+                    } catch (restoreError) {
+                        console.error(`Home page restoration failed: ${getCliErrorMessage(restoreError)}`);
+                    }
+                    throw error;
                 }
-            } catch (restoreError) {
-                console.error(`Home page restoration failed: ${getCliErrorMessage(restoreError)}`);
-            }
-            throw error;
-        }
+            },
+        });
         console.log(`Yandex mirror verified: ${url}/`);
     } finally {
         await rm(scratch, {

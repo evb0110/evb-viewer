@@ -1086,8 +1086,6 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Página {page}: la limpieza del escaneo no está disponible; se usó la imagen original.',
             preprocessingFailed: 'Página {page}: la limpieza del escaneo falló; se usó la imagen original.',
-            engineOptionUnsupported:
-                'Página {page}: el motor OCR no admite el modo de reconocimiento seleccionado, así que se reconoció sin él.',
             earlyPrintUnavailable:
                 'La página {page} parece un impreso antiguo, pero los modelos de impresos antiguos no estaban disponibles, así que la s larga (ſ), la æ y las ligaduras pueden leerse mal.',
             preprocessingGeometryChanged:

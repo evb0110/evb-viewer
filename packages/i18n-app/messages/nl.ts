@@ -1091,8 +1091,6 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Pagina {page}: scan opschonen is niet beschikbaar; de oorspronkelijke afbeelding is gebruikt.',
             preprocessingFailed: 'Pagina {page}: scan opschonen is mislukt; de oorspronkelijke afbeelding is gebruikt.',
-            engineOptionUnsupported:
-                'Pagina {page}: de OCR-engine ondersteunt de gekozen herkenningsmodus niet, dus is zonder die modus herkend.',
             earlyPrintUnavailable:
                 'Pagina {page} lijkt een oude druk, maar de modellen voor oude drukken waren niet beschikbaar, dus de lange s (ſ), de æ en ligaturen kunnen verkeerd gelezen worden.',
             preprocessingGeometryChanged:
