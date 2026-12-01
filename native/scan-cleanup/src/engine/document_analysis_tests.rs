@@ -287,7 +287,7 @@ fn an_alternate_spread_decided_on_a_smaller_working_raster_is_still_proven() {
         spread.rotated_height = 3_000;
         spread.cutter_x_px = Some(2_000.0);
         spread.candidate_cutter_ratio = Some(candidate_cutter_ratio);
-        spread.split_diagnostics.decision_x = 500.0;
+        spread.split_diagnostics.decision_x = candidate_cutter_ratio * 1_000.0;
         spread
     };
     let alternate_view_accepted = |candidate_cutter_ratio| {

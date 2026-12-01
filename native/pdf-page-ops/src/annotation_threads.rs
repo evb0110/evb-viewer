@@ -91,10 +91,14 @@ pub(crate) fn keep_split_annotation(
                 output.transform,
             ))
             .bounds(rect);
-            holds_centre(output.crop, placed)
-                && !output
-                    .facing_clip
-                    .is_some_and(|clip| holds_centre(clip, rect))
+            let facing_owns = output.facing_clip.is_some_and(|clip| {
+                holds_centre(clip, rect)
+                    && !(output.source_output_index == 0
+                        && output
+                            .source_clip
+                            .is_some_and(|own| holds_centre(own, rect)))
+            });
+            holds_centre(output.crop, placed) && !facing_owns
         }))
 }
 
@@ -306,7 +310,9 @@ mod tests {
                     x2: 100.0,
                     y2: 100.0,
                 },
+                source_clip: None,
                 facing_clip: None,
+                source_output_index: 0,
                 transform: None,
             },
             crate::split_output::SplitOutputPage {
@@ -323,7 +329,9 @@ mod tests {
                     x2: 200.0,
                     y2: 100.0,
                 },
+                source_clip: None,
                 facing_clip: None,
+                source_output_index: 1,
                 transform: None,
             },
         ];

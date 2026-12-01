@@ -71,9 +71,13 @@ pub(crate) struct SplitOutputPage {
     pub(crate) id: ObjectId,
     pub(crate) page: Dictionary,
     pub(crate) crop: PdfRect,
+    /// This output's own clip in source space, if any.
+    pub(crate) source_clip: Option<PdfRect>,
     /// The source clip of the other output cut from the same page, in source
     /// space: a note inside it is that output's, though this box reaches it.
     pub(crate) facing_clip: Option<PdfRect>,
+    /// Zero-based index of this output within its source page's outputs.
+    pub(crate) source_output_index: usize,
     pub(crate) transform: Option<SplitContentTransform>,
 }
 
@@ -102,7 +106,12 @@ pub(crate) fn build_split_output(
         let clips = instruction
             .outputs
             .iter()
-            .map(|output| output.source_clip_rect.map(validate_crop_rect).transpose())
+            .map(|output| {
+                output
+                    .source_clip_rect
+                    .map(|rect| validate_split_rect(rect, "sourceClipRect"))
+                    .transpose()
+            })
             .collect::<Result<Vec<_>>>()?;
         for (index, output_instruction) in instruction.outputs.iter().enumerate() {
             let crop = validate_crop_rect(output_instruction.crop_rect)?;
@@ -130,7 +139,9 @@ pub(crate) fn build_split_output(
                 id: page_id,
                 page,
                 crop,
+                source_clip: clips[index],
                 facing_clip: clips.get(1 - index).copied().flatten(),
+                source_output_index: index,
                 transform: output_instruction.content_transform,
             });
         }

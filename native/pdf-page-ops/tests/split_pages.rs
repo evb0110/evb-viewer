@@ -4832,3 +4832,122 @@ fn split_pages_clips_blank_pages_with_direct_and_indirect_null_contents() {
     let _ = remove_file(output);
     let _ = remove_file(instructions);
 }
+
+#[test]
+fn split_pages_reports_source_clip_rect_errors_by_field_name() {
+    let input = path("split-bad-source-clip-input", "pdf");
+    let output = path("split-bad-source-clip-output", "pdf");
+    let instructions = path("split-bad-source-clip-instructions", "json");
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+    });
+    document.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        }
+        .into(),
+    );
+    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    document.trailer.set("Root", catalog_id);
+    document.save(&input).unwrap();
+    write(
+        &instructions,
+        r#"{"pages":[
+            {"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[
+                {"cropRect":{"x":0,"y":0,"width":200,"height":100},"sourceClipRect":{"x":0,"y":0,"width":0,"height":100}}
+            ]}
+        ]}"#,
+    )
+    .unwrap();
+
+    let result = run_split_pages_output(&input, &output, &instructions);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("sourceClipRect"),
+        "expected sourceClipRect in error: {stderr}"
+    );
+    assert!(
+        !stderr.contains("cropRect"),
+        "error should not blame cropRect: {stderr}"
+    );
+
+    let _ = remove_file(input);
+    let _ = remove_file(output);
+    let _ = remove_file(instructions);
+}
+
+#[test]
+fn split_pages_keeps_notes_in_overlapping_source_clips_on_one_output() {
+    let input = path("split-overlap-clip-notes-input", "pdf");
+    let output = path("split-overlap-clip-notes-output", "pdf");
+    let instructions = path("split-overlap-clip-notes-instructions", "json");
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let note_id = document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => vec![96.into(), 46.into(), 104.into(), 54.into()],
+        "Contents" => Object::string_literal("overlap note"),
+    });
+    let page_id = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Annots" => vec![Object::Reference(note_id)],
+    });
+    document.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        }
+        .into(),
+    );
+    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    document.trailer.set("Root", catalog_id);
+    document.save(&input).unwrap();
+    write(
+        &instructions,
+        r#"{"pages":[
+            {"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[
+                {"cropRect":{"x":0,"y":0,"width":120,"height":100},"sourceClipRect":{"x":0,"y":0,"width":110,"height":100}},
+                {"cropRect":{"x":80,"y":0,"width":120,"height":100},"sourceClipRect":{"x":90,"y":0,"width":110,"height":100}}
+            ]}
+        ]}"#,
+    )
+    .unwrap();
+
+    run_split_pages(&input, &output, &instructions);
+
+    let split = Document::load(&output).unwrap();
+    let pages = split.get_pages();
+    assert_eq!(pages.len(), 2);
+    let page_notes = |page_number: u32| -> Vec<String> {
+        let page = split.get_dictionary(pages[&page_number]).unwrap();
+        let Ok(annots) = page.get(b"Annots").and_then(Object::as_array) else {
+            return Vec::new();
+        };
+        annots
+            .iter()
+            .filter_map(|item| item.as_reference().ok())
+            .filter_map(|id| split.get_dictionary(id).ok())
+            .filter_map(|dict| dict.get(b"Contents").and_then(Object::as_str).ok())
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect()
+    };
+    assert_eq!(page_notes(1), vec!["overlap note"]);
+    assert!(page_notes(2).is_empty());
+
+    let _ = remove_file(input);
+    let _ = remove_file(output);
+    let _ = remove_file(instructions);
+}

@@ -370,6 +370,8 @@ describe('scan cleanup of a born-digital spread export', () => {
         expect((await readPdfPageSnapshots(outputPath)).length).toBe(2);
         expect(source.verso.text, paint).toBeGreaterThan(0);
         expect(source.recto.text, paint).toBeGreaterThan(0);
+        expect(source.verso.blue, paint).toBeGreaterThan(0);
+        expect(source.recto.red, paint).toBeGreaterThan(0);
         // Each leaf keeps the rule and the text it had in the source, give or
         // take antialiasing and a rescale onto the matched page size.
         expect(output.verso.blue, paint).toBeGreaterThanOrEqual(source.verso.blue * 0.75);

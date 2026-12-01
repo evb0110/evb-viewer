@@ -572,8 +572,15 @@ pub(crate) fn paper_edge_runs(planes: &GeometryPlaneView<'_>) -> (usize, NearPap
 /// under the same threshold as [`paper_edge_runs`]. These are the only rows a
 /// spread anchor may trim.
 pub(crate) fn top_paper_rows(planes: &GeometryPlaneView<'_>) -> usize {
+    // A leaf whose 75th-percentile luminance is dark has no bright paper
+    // ground, so rows above the anchor cannot be proven to be blank paper.
+    const MIN_PROVEN_PAPER_REFERENCE: u8 = 128;
     let gray = planes.image.to_gray();
-    let near_paper_threshold = paper_reference(&gray).min(FOLD_TAIL_NEAR_PAPER_FLOOR);
+    let reference = paper_reference(&gray);
+    if reference < MIN_PROVEN_PAPER_REFERENCE {
+        return 0;
+    }
+    let near_paper_threshold = reference.min(FOLD_TAIL_NEAR_PAPER_FLOOR);
     (0..gray.height())
         .take_while(|&y| {
             line_is_paper_in_every_plane(planes, &gray, RasterLine::Row(y), near_paper_threshold)
@@ -4039,6 +4046,34 @@ mod tests {
         let placed = materialize_gray_primary_on_canvas(&right, placements[1], &canvas);
         assert_eq!(placed.get(30, 10 - trimmed), 0);
         assert_eq!(placed.get(31, 10 - trimmed), 0);
+    }
+
+    #[test]
+    fn spread_anchor_does_not_trim_marks_on_a_mostly_dark_leaf() {
+        let left = headroom_leaf(2);
+        // More than 75% of the right leaf is solid black, so paper_reference is
+        // 0; a two-pixel mark at row 10 sits above the row-20 content anchor
+        // and must not be mistaken for blank paper.
+        let mut right = GrayImage::new(60, 100, 255);
+        for y in 20..100 {
+            for x in 0..60 {
+                right.set(x, y, 0);
+            }
+        }
+        right.set(30, 10, 0);
+        right.set(31, 10, 0);
+        let right_planes = gray_leaf_planes(&right, PageHalf::Right, None, None);
+        assert_eq!(top_paper_rows(&right_planes), 0);
+
+        let (canvas, placements) = align_full_height_pair(
+            &gray_leaf_planes(&left, PageHalf::Left, None, None),
+            &right_planes,
+        );
+
+        assert_eq!(placements[1].intrinsic_overflow_top, 0);
+        let placed = materialize_gray_primary_on_canvas(&right, placements[1], &canvas);
+        assert_eq!(placed.get(30, 10), 0);
+        assert_eq!(placed.get(31, 10), 0);
     }
 
     #[test]

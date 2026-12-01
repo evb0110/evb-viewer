@@ -49,16 +49,17 @@ pub(crate) fn is_instruction_number(value: f64) -> bool {
     value.is_finite() && value.abs() <= MAX_INSTRUCTION_MAGNITUDE
 }
 
-pub(crate) fn validate_crop_rect(rect: SplitCropRect) -> Result<PdfRect> {
+pub(crate) fn validate_split_rect(rect: SplitCropRect, field: &str) -> Result<PdfRect> {
     if ![rect.x, rect.y, rect.width, rect.height]
         .into_iter()
         .all(is_instruction_number)
         || rect.width <= 0.0
         || rect.height <= 0.0
     {
-        return Err(
-            "split-pages cropRect must contain finite, in-range positive dimensions".into(),
-        );
+        return Err(format!(
+            "split-pages {field} must contain finite, in-range positive dimensions"
+        )
+        .into());
     }
     Ok(PdfRect {
         x1: rect.x,
@@ -66,6 +67,10 @@ pub(crate) fn validate_crop_rect(rect: SplitCropRect) -> Result<PdfRect> {
         x2: rect.x + rect.width,
         y2: rect.y + rect.height,
     })
+}
+
+pub(crate) fn validate_crop_rect(rect: SplitCropRect) -> Result<PdfRect> {
+    validate_split_rect(rect, "cropRect")
 }
 
 pub(crate) fn materialized_page_dictionary(
