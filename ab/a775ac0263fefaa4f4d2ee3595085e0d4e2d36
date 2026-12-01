@@ -1,0 +1,25 @@
+packages/ocr-core/recognizeOcrPages.ts
+  ai_agent 10
+scripts/wasm-artifacts.mjs
+  ai_agent 219,222-223,226,229-230
+scripts/patches/tesseract-5.5.3-reuse-wasm-engine.patch
+  ai_agent 3-30,48-89
+packages/contracts/browserOcrEngine.ts
+  ai_agent 9
+app/platform/browser-api/browserOcrEngine.worker.ts
+  ai_agent 19
+scripts/deployYandex.ts
+  ai_agent 168-179,525-529
+tests/unit/electron/tesseractEngineWasm.test.ts
+  ai_agent 171-173
+tests/unit/scripts/deployYandex.test.ts
+  ai_agent 22-28
+scripts/build-tesseract-wasm.sh
+  ai_agent 78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "aba775ac0263fefaa4f4d2ee3595085e0d4e2d36",
+  "prompts": {}
+}
