@@ -57,7 +57,12 @@ function cacheCapability(normalizedPath: string, fingerprint: string, hasText: b
     }
 }
 
-function createTextCapabilityTask(normalizedPath: string, fingerprint: string, taskKey: string) {
+function createTextCapabilityTask(
+    normalizedPath: string,
+    fingerprint: string,
+    taskKey: string,
+    onTerminationProof?: (proof: Promise<boolean>) => void,
+) {
     const abortController = new AbortController();
     const task: ITextCapabilityTask = {
         abortController,
@@ -65,7 +70,7 @@ function createTextCapabilityTask(normalizedPath: string, fingerprint: string, t
         promise: Promise.resolve(false),
         settled: false,
     };
-    const scanPromise = detectDjvuHasText(normalizedPath, abortController.signal).then(async (hasText) => {
+    const scanPromise = detectDjvuHasText(normalizedPath, abortController.signal, onTerminationProof).then(async (hasText) => {
         // Do not publish a result produced while the source was being replaced.
         // The current caller may still use it, but the next request must rescan.
         const finalFingerprint = await getFileFingerprint(normalizedPath).catch(() => null);
@@ -120,7 +125,11 @@ async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: Abo
     }
 }
 
-export async function getCachedDjvuHasText(filePath: string, signal?: AbortSignal) {
+/**
+ * The text capability of a DjVu file version. A caller that starts the scan
+ * receives its termination proof; a caller joining a running scan does not.
+ */
+export async function getCachedDjvuHasText(filePath: string, signal?: AbortSignal, onTerminationProof?: (proof: Promise<boolean>) => void) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
@@ -142,6 +151,6 @@ export async function getCachedDjvuHasText(filePath: string, signal?: AbortSigna
         inFlightTasksByFingerprint.delete(taskKey);
         task = undefined;
     }
-    task ??= createTextCapabilityTask(normalizedPath, fingerprint, taskKey);
+    task ??= createTextCapabilityTask(normalizedPath, fingerprint, taskKey, onTerminationProof);
     return consumeTextCapabilityTask(task, signal);
 }

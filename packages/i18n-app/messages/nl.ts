@@ -1128,7 +1128,7 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'De brontekst is niet opgenomen. Deze compacte PDF bevat pagina-afbeeldingen. Voer OCR uit om tekst toe te voegen voor zoeken en kopiëren.',
+            'De brontekst is niet opgenomen. De geconverteerde PDF bevat alleen pagina-afbeeldingen. Voer OCR uit om tekst toe te voegen voor zoeken en kopiëren.',
         bannerHint: 'Dit DjVu-bestand is alleen-lezen – converteer het naar PDF om te bewerken',
         convertToPdf: 'Converteren naar PDF...',
         overlayConverting: 'DjVu converteren naar PDF...',

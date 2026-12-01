@@ -107,11 +107,17 @@ export const browserDjvuCapability = {
         const requestId = options.requestId ?? createRequestId('djvu-convert');
         const jobId: TJobId = options.jobId ?? createJobId('djvu-convert');
         const handle = browserDurableDjvuJobs.startConvert(jobId, requestId, () =>
-            runBrowserDjvuConversion(djvuPath, outputPath, {
-                ...options,
-                jobId,
-                requestId,
-            }),
+            runBrowserDjvuConversion(
+                djvuPath,
+                outputPath,
+                {
+                    ...options,
+                    jobId,
+                    requestId,
+                },
+                undefined,
+                {reportSourceText: true},
+            ),
         );
         void browserDurableDjvuJobs.awaitConvert(jobId).then((result) => {
             for (const listener of convertCompleteListeners) {

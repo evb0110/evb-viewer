@@ -2569,4 +2569,155 @@ describe('native DjVu open admission', async () => {
             });
         }
     });
+
+    it.each([
+        ['direct', true],
+        ['compact-djvu-aware', true],
+        ['direct', false],
+        ['compact-djvu-aware', false],
+    ] as const)('reports omitted source text on a %s export only when the DjVu carries text (%s)', async (pdfStrategy, hasText) => {
+        const {handleDjvuConvertToPdf} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
+        const {withDjvuNativeResourceLease} = await vi.importActual<typeof TDdjvuConversionModule>(
+            '@electron/features/djvu/main/ddjvuConversion',
+        );
+        const {allowDjvuWritePath} = await import('@electron/features/djvu/main/exportPaths');
+        const {PDFDocument} = await import('pdf-lib');
+        const pdf = await PDFDocument.create();
+        pdf.addPage([100, 200]);
+        const pdfBytes = await pdf.save();
+        const directory = mkdtempSync(join(tmpdir(), 'djvu-source-text-notice-'));
+        const djvuPath = join(directory, 'book.djvu');
+        const outputPath = join(directory, 'book.pdf');
+        writeFileSync(djvuPath, readFileSync(join(DJVU_FIXTURE_SOURCES, 'layered.djvu')));
+        const senderId = 109;
+        const event = createIpcEvent(senderId);
+        allowDjvuWritePath(outputPath, senderId);
+        const writeOutput = async (targetOutputPath: string) => {
+            writeFileSync(targetOutputPath, pdfBytes);
+            return {
+                success: true,
+                outputPath: targetOutputPath,
+                fileSize: pdfBytes.byteLength,
+            };
+        };
+
+        mocks.withDjvuNativeResourceLease.mockImplementation(withDjvuNativeResourceLease);
+        mocks.getDjvuPageCount.mockResolvedValueOnce(1);
+        mocks.getDjvuResolution.mockResolvedValueOnce(300);
+        mocks.getDjvuPageSizesForViewing.mockResolvedValueOnce([
+            {
+                width: 100,
+                height: 200,
+                dpi: 300,
+            },
+        ]);
+        mocks.convertDjvuToPdfFile.mockImplementationOnce(async (_input: string, targetOutputPath: string) =>
+            writeOutput(targetOutputPath),
+        );
+        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: {outputPath: string}) =>
+            writeOutput(options.outputPath),
+        );
+        mocks.detectDjvuHasText.mockResolvedValueOnce(hasText);
+
+        try {
+            const result = await handleDjvuConvertToPdf(
+                {
+                    ...event,
+                    senderId,
+                } as never,
+                djvuPath as never,
+                outputPath,
+                {
+                    jobId: requireJobId(`djvu-source-text-notice-${pdfStrategy}-${hasText}`),
+                    pdfStrategy,
+                    preserveBookmarks: false,
+                },
+            );
+
+            expect(result).toMatchObject({success: true});
+            expect(mocks.detectDjvuHasText).toHaveBeenCalledOnce();
+            if (hasText) {
+                expect(result).toMatchObject({notice: 'source-text-not-preserved'});
+            } else {
+                expect(result).not.toHaveProperty('notice');
+            }
+        } finally {
+            rmSync(directory, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
+    it('reuses the text scan of an unchanged DjVu across exports', async () => {
+        const {handleDjvuConvertToPdf} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
+        const {withDjvuNativeResourceLease} = await vi.importActual<typeof TDdjvuConversionModule>(
+            '@electron/features/djvu/main/ddjvuConversion',
+        );
+        const {allowDjvuWritePath} = await import('@electron/features/djvu/main/exportPaths');
+        const {PDFDocument} = await import('pdf-lib');
+        const pdf = await PDFDocument.create();
+        pdf.addPage([100, 200]);
+        const pdfBytes = await pdf.save();
+        const directory = mkdtempSync(join(tmpdir(), 'djvu-source-text-reuse-'));
+        const djvuPath = join(directory, 'book.djvu');
+        writeFileSync(djvuPath, readFileSync(join(DJVU_FIXTURE_SOURCES, 'layered.djvu')));
+        const senderId = 110;
+        const event = createIpcEvent(senderId);
+
+        mocks.withDjvuNativeResourceLease.mockImplementation(withDjvuNativeResourceLease);
+        mocks.getDjvuPageCount.mockResolvedValue(1);
+        mocks.getDjvuResolution.mockResolvedValue(300);
+        mocks.convertDjvuToPdfFile.mockImplementation(async (_input: string, targetOutputPath: string) => {
+            writeFileSync(targetOutputPath, pdfBytes);
+            return {
+                success: true,
+                outputPath: targetOutputPath,
+                fileSize: pdfBytes.byteLength,
+            };
+        });
+        mocks.detectDjvuHasText.mockResolvedValue(true);
+
+        try {
+            for (const exportIndex of [1, 2]) {
+                const outputPath = join(directory, `book-${exportIndex}.pdf`);
+                allowDjvuWritePath(outputPath, senderId);
+                mocks.getDjvuPageSizesForViewing.mockResolvedValueOnce([
+                    {
+                        width: 100,
+                        height: 200,
+                        dpi: 300,
+                    },
+                ]);
+                await expect(
+                    handleDjvuConvertToPdf(
+                        {
+                            ...event,
+                            senderId,
+                        } as never,
+                        djvuPath as never,
+                        outputPath,
+                        {
+                            jobId: requireJobId(`djvu-source-text-reuse-${exportIndex}`),
+                            pdfStrategy: 'direct',
+                            preserveBookmarks: false,
+                        },
+                    ),
+                ).resolves.toMatchObject({
+                    success: true,
+                    notice: 'source-text-not-preserved',
+                });
+            }
+            expect(mocks.detectDjvuHasText).toHaveBeenCalledOnce();
+        } finally {
+            mocks.getDjvuPageCount.mockReset();
+            mocks.getDjvuResolution.mockReset();
+            mocks.convertDjvuToPdfFile.mockReset();
+            mocks.detectDjvuHasText.mockReset();
+            rmSync(directory, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
 });
