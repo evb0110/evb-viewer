@@ -322,10 +322,88 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
     const source = await browserDocumentStore.readableBlob(input.sourceRef);
 
     const prepConcurrency = resolveBrowserOcrPrepConcurrency();
+    const maxConcurrentDownloads = Math.max(1, Math.floor(prepConcurrency));
+    let runningDownloads = 0;
+    const waitingDownloads: Array<() => void> = [];
+    let focusedDownload: symbol | null = null;
+    const activeDownloads = new Map<symbol, {code: TOcrModelCode; progress: IOcrModelDownloadProgress}>();
+
+    const acquireDownloadSlot = async (downloadSignal: AbortSignal) => {
+        throwIfAborted(downloadSignal);
+        if (runningDownloads < maxConcurrentDownloads) {
+            runningDownloads += 1;
+            return;
+        }
+        await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+                const index = waitingDownloads.indexOf(grant);
+                if (index >= 0) {
+                    waitingDownloads.splice(index, 1);
+                }
+                reject(downloadSignal.reason instanceof Error ? downloadSignal.reason : new DOMException('OCR was canceled', 'AbortError'));
+            };
+            const grant = () => {
+                downloadSignal.removeEventListener('abort', onAbort);
+                runningDownloads += 1;
+                resolve();
+            };
+            waitingDownloads.push(grant);
+            downloadSignal.addEventListener('abort', onAbort, {once: true});
+        });
+    };
+
+    const releaseDownloadSlot = () => {
+        runningDownloads -= 1;
+        const next = waitingDownloads.shift();
+        if (next) {
+            next();
+        }
+    };
+
+    const ensureSingleModelBounded = async (code: TOcrModelCode, downloadSignal: AbortSignal) => {
+        await acquireDownloadSlot(downloadSignal);
+        const token = Symbol(code);
+        try {
+            await ensureBrowserOcrModel(code, {
+                signal: downloadSignal,
+                onProgress: (modelDownload) => {
+                    activeDownloads.set(token, {code, progress: modelDownload});
+                    if (focusedDownload === null) {
+                        focusedDownload = token;
+                    }
+                    if (focusedDownload === token) {
+                        stage('model-prep', {
+                            languageCode: code,
+                            modelDownload,
+                        });
+                    }
+                },
+            });
+        } finally {
+            releaseDownloadSlot();
+            activeDownloads.delete(token);
+            if (focusedDownload === token) {
+                const nextEntry = activeDownloads.entries().next().value;
+                if (nextEntry) {
+                    focusedDownload = nextEntry[0];
+                    if (!signal.aborted && !downloadSignal.aborted) {
+                        stage('model-prep', {
+                            languageCode: nextEntry[1].code,
+                            modelDownload: nextEntry[1].progress,
+                        });
+                    }
+                } else {
+                    focusedDownload = null;
+                }
+            }
+        }
+    };
+
     /**
-     * Ensures `codes` with bounded concurrency while keeping `model-prep`
-     * progress focused on one active download at a time so concurrent downloads
-     * never interleave language labels, misattribute totals, or jump backward.
+     * Ensures `codes` through the job-scoped download coordinator so concurrent
+     * calls (initial model prep or per-code early-print downloads) share one
+     * `prepConcurrency` budget and keep `model-prep` progress focused on one
+     * active download at a time without interleaving language labels.
      */
     const ensureModelsBounded = async (
         codes: readonly TOcrModelCode[],
@@ -338,43 +416,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         if (announceStart) {
             stage('model-prep', {languageCode: codes[0]!});
         }
-        let focusedCode: TOcrModelCode | null = null;
-        const activeDownloads = new Map<TOcrModelCode, IOcrModelDownloadProgress>();
-        await runBounded(codes, prepConcurrency, downloadSignal, async (code, _index, laneSignal) => {
-            try {
-                await ensureBrowserOcrModel(code, {
-                    signal: laneSignal,
-                    onProgress: (modelDownload) => {
-                        activeDownloads.set(code, modelDownload);
-                        if (focusedCode === null) {
-                            focusedCode = code;
-                        }
-                        if (focusedCode === code) {
-                            stage('model-prep', {
-                                languageCode: code,
-                                modelDownload,
-                            });
-                        }
-                    },
-                });
-            } finally {
-                activeDownloads.delete(code);
-                if (focusedCode === code) {
-                    const nextEntry = activeDownloads.entries().next().value;
-                    if (nextEntry) {
-                        focusedCode = nextEntry[0];
-                        if (!laneSignal.aborted) {
-                            stage('model-prep', {
-                                languageCode: nextEntry[0],
-                                modelDownload: nextEntry[1],
-                            });
-                        }
-                    } else {
-                        focusedCode = null;
-                    }
-                }
-            }
-        });
+        await runBounded(codes, prepConcurrency, downloadSignal, (code, _index, laneSignal) => ensureSingleModelBounded(code, laneSignal));
     };
 
     const pdf = await loadBrowserPdfjsDocument(input.sourceRef);
@@ -580,12 +622,12 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         try {
             let lastProcessingPage = 0;
             let lastProcessingActive: readonly number[] = [];
-            let earlyPrintDownloading = false;
+            let earlyPrintDownloadsInFlight = 0;
             const progress = (currentPage: number, active: readonly number[]) => {
                 lastProcessingPage = currentPage;
                 lastProcessingActive = [...active];
                 // Keep an active Early Print model download visible while sibling pages report progress.
-                if (earlyPrintDownloading && lastPhase === 'model-prep') {
+                if (earlyPrintDownloadsInFlight > 0 && lastPhase === 'model-prep') {
                     return;
                 }
                 stage('processing', {
@@ -607,20 +649,22 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     runBrowserOcrEngine({...request, image: await copyBrowserOcrImage(request.image)}, engineSignal),
                 ),
                 releaseRaster: (_pageNumber, raster) => releaseBrowserOcrImage(raster.image),
-                prepareEarlyPrintModels: endJobWhenStorageFull(async (earlyPrintSignal: AbortSignal = signal) => {
-                    // Only switch to `model-prep` if a model actually downloads; restore
-                    // `processing` immediately once downloads settle (success or fallback)
-                    // so the reread never stays stuck showing model preparation.
-                    earlyPrintDownloading = true;
-                    try {
-                        await ensureModelsBounded(EARLY_PRINT_MODEL_CODES, earlyPrintSignal, {announceStart: false});
-                    } finally {
-                        earlyPrintDownloading = false;
-                        if (lastPhase === 'model-prep' && !earlyPrintSignal.aborted) {
-                            progress(lastProcessingPage, lastProcessingActive);
+                prepareEarlyPrintModels: endJobWhenStorageFull(
+                    async (codes: readonly TOcrModelCode[], earlyPrintSignal: AbortSignal = signal) => {
+                        // Only switch to `model-prep` if a model actually downloads; restore
+                        // `processing` immediately once downloads settle (success or fallback)
+                        // so the reread never stays stuck showing model preparation.
+                        earlyPrintDownloadsInFlight += 1;
+                        try {
+                            await ensureModelsBounded(codes, earlyPrintSignal, {announceStart: false});
+                        } finally {
+                            earlyPrintDownloadsInFlight -= 1;
+                            if (earlyPrintDownloadsInFlight === 0 && lastPhase === 'model-prep' && !earlyPrintSignal.aborted) {
+                                progress(lastProcessingPage, lastProcessingActive);
+                            }
                         }
-                    }
-                }),
+                    },
+                ),
                 readModel: endJobWhenStorageFull((code: TOcrModelCode) => readCachedOcrModel(code, signal)),
                 acceptPage: (page) => checkpoints.stagePage(page),
                 onPageStart: progress,

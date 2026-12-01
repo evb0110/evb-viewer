@@ -1,5 +1,5 @@
 import {isLatinScriptOcrLanguage, type TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IHocrChar, IHocrLine} from '@ocr-core/hocrReading';
+import type {IHocrChar, IHocrLine, IHocrPage, THocrBox} from '@ocr-core/hocrReading';
 import {hocrWordText} from '@ocr-core/hocrReading';
 import {readTraineddataWordList} from '@ocr-core/readTraineddataWordList';
 import type {IOcrWordEdit} from '@ocr-core/types';
@@ -39,7 +39,15 @@ const MAX_DECODE_COST = 2.5;
 const DECODE_STEP_BUDGET = 20_000;
 const MAX_DECODED_LETTERS = 30;
 
+/**
+ * Revision of the early-print gating, pass-mode and alignment algorithm.
+ * Bump whenever early-print confirmation, reread pass modes, or word-edit
+ * semantics change so checkpointed pages from older recipes are not reused.
+ */
+export const EARLY_PRINT_RECIPE_REVISION = 2;
+
 const LETTER = /\p{L}/u;
+const COMBINING_MARK = /^\p{M}$/u;
 const LIGATURE_LETTERS = new Set(['æ', 'œ', 'Æ', 'Œ']);
 const GRAVE = /^[àèìòù]$/u;
 // Letters a modern model reads where the print has ſ.
@@ -147,12 +155,83 @@ function substitutionCost(left: string, right: string) {
     return isLetter(left) === isLetter(right) ? 1 : 1.6;
 }
 
+interface IAlignedEntry {
+    chars: IHocrChar[];
+    /** True only when this base slot matched a single `other` char via a 1-to-1 diagonal step with no insertions attached. */
+    substitution: boolean;
+}
+
+/**
+ * Folds combining marks onto their preceding starter and NFC-normalizes each
+ * cluster so char-box readings (`readHocrLines`) and word-projected readings
+ * (`hocrPagesToLines`) align on identical code-point sequences while preserving
+ * horizontal geometry and alternatives.
+ */
+function normalizeHocrWordChars(chars: readonly IHocrChar[]): IHocrChar[] {
+    const normalized: IHocrChar[] = [];
+    for (let index = 0; index < chars.length;) {
+        const first = chars[index]!;
+        let end = index + 1;
+        while (end < chars.length && COMBINING_MARK.test(chars[end]!.text)) {
+            end += 1;
+        }
+        if (end === index + 1) {
+            const text = first.text.normalize('NFC');
+            if (text === first.text) {
+                normalized.push(first);
+            } else {
+                [...text].forEach((codePoint, part) => {
+                    normalized.push({
+                        text: codePoint,
+                        confidence: first.confidence,
+                        left: first.left,
+                        right: first.right,
+                        choices: part === 0 ? first.choices : new Map(),
+                    });
+                });
+            }
+        } else {
+            let text = first.text;
+            let left = first.left;
+            let right = first.right;
+            for (let cursor = index + 1; cursor < end; cursor += 1) {
+                const mark = chars[cursor]!;
+                text += mark.text;
+                left = Math.min(left, mark.left);
+                right = Math.max(right, mark.right);
+            }
+            [...text.normalize('NFC')].forEach((codePoint, part) => {
+                normalized.push({
+                    text: codePoint,
+                    confidence: first.confidence,
+                    left,
+                    right,
+                    choices: part === 0 ? first.choices : new Map(),
+                });
+            });
+        }
+        index = end;
+    }
+    return normalized;
+}
+
+function lineCharsOf(line: IHocrLine): IHocrChar[] {
+    const chars: IHocrChar[] = [];
+    line.words.forEach((word, index) => {
+        if (index > 0) {
+            chars.push(spaceChar());
+        }
+        chars.push(...normalizeHocrWordChars(word.chars));
+    });
+    return chars;
+}
+
 /**
  * For each character of `line`, the characters of `other` an edit-distance
  * alignment puts there; `other`'s insertions join the character before them.
  * Letters pair with letters before punctuation, and spaces only with spaces.
  */
-function alignTo(line: readonly string[], other: readonly IHocrChar[]): IHocrChar[][] | null {
+function alignEntriesTo(line: readonly string[], other: readonly IHocrChar[]): IAlignedEntry[] | null {
     const rows = line.length + 1;
     const width = other.length + 1;
     if (rows > MAX_ALIGNED_LINE_LENGTH || width > MAX_ALIGNED_LINE_LENGTH) {
@@ -176,6 +255,8 @@ function alignTo(line: readonly string[], other: readonly IHocrChar[]): IHocrCha
         return null;
     }
     const aligned: number[][] = Array.from({length: line.length}, () => []);
+    const substituted = new Uint8Array(line.length);
+    const hasInsertion = new Uint8Array(line.length);
     let row = line.length;
     let column = other.length;
     while (row > 0 || column > 0) {
@@ -186,16 +267,26 @@ function alignTo(line: readonly string[], other: readonly IHocrChar[]): IHocrCha
             here === distance[(row - 1) * width + column - 1]! + substitutionCost(line[row - 1]!, other[column - 1]!.text)
         ) {
             aligned[row - 1]!.push(column - 1);
+            substituted[row - 1] = 1;
             row--;
             column--;
         } else if (row > 0 && here === distance[(row - 1) * width + column]! + 1) {
             row--;
         } else {
-            aligned[Math.max(row - 1, 0)]!.push(column - 1);
+            const targetRow = Math.max(row - 1, 0);
+            aligned[targetRow]!.push(column - 1);
+            hasInsertion[targetRow] = 1;
             column--;
         }
     }
-    return aligned.map((indices) => indices.sort((a, b) => a - b).map((index) => other[index]!));
+    return aligned.map((indices, index) => ({
+        chars: indices.sort((a, b) => a - b).map((otherIndex) => other[otherIndex]!),
+        substitution: substituted[index] === 1 && hasInsertion[index] === 0 && indices.length === 1,
+    }));
+}
+
+function alignTo(line: readonly string[], other: readonly IHocrChar[]): IHocrChar[][] | null {
+    return alignEntriesTo(line, other)?.map((entry) => entry.chars) ?? null;
 }
 
 function boxOverlap(a: IHocrLine['box'], b: IHocrLine['box']) {
@@ -208,12 +299,16 @@ function boxOverlap(a: IHocrLine['box'], b: IHocrLine['box']) {
     return smaller > 0 ? (width * height) / smaller : 0;
 }
 
-/** The other model's reading of the same printed line, aligned to `line`'s characters. */
-function readingOf(line: IHocrLine, characters: readonly string[], otherLines: readonly IHocrLine[]) {
+function hasPositiveHorizontalOverlap(aLeft: number, aRight: number, bLeft: number, bRight: number) {
+    return Math.min(aRight, bRight) > Math.max(aLeft, bLeft);
+}
+
+/** The other model's reading of the same printed line, aligned to `characters`. */
+function alignLineTo(box: THocrBox, characters: readonly string[], otherLines: readonly IHocrLine[]) {
     let best: IHocrLine | null = null;
     let bestOverlap = 0.5;
     for (const other of otherLines) {
-        const overlap = boxOverlap(line.box, other.box);
+        const overlap = boxOverlap(box, other.box);
         if (overlap > bestOverlap) {
             best = other;
             bestOverlap = overlap;
@@ -222,14 +317,102 @@ function readingOf(line: IHocrLine, characters: readonly string[], otherLines: r
     if (!best) {
         return null;
     }
-    const otherChars: IHocrChar[] = [];
-    best.words.forEach((word, index) => {
-        if (index > 0) {
-            otherChars.push(spaceChar());
+    return alignTo(characters, lineCharsOf(best));
+}
+
+/** The other model's reading of the same printed line, aligned to `line`'s characters. */
+function readingOf(line: IHocrLine, characters: readonly string[], otherLines: readonly IHocrLine[]) {
+    return alignLineTo(line.box, characters, otherLines);
+}
+
+/**
+ * Whether `longS` (`ita_old`) detected at least one `ſ` aligned one-to-one as a
+ * substitution under a base in-word `f` with positive horizontal overlap on an
+ * overlapping line. Every overlapping `ita_old` line candidate is aligned
+ * against the base words falling in its horizontal span so multi-column lines
+ * that `ita_old` splits across columns are all checked.
+ */
+export function hasAlignedLongSUnderBaseF(base: readonly IHocrPage[], longS: readonly IHocrLine[]) {
+    for (const page of base) {
+        for (const block of page.blocks) {
+            for (const paragraph of block.paragraphs) {
+                for (const line of paragraph.lines) {
+                    const overlappingLines = longS.filter((other) => boxOverlap(line.box, other.box) > 0.5);
+                    if (overlappingLines.length === 0) {
+                        continue;
+                    }
+                    for (const other of overlappingLines) {
+                        const spanWords = line.words.filter((word) =>
+                            hasPositiveHorizontalOverlap(word.box[0], word.box[2], other.box[0], other.box[2]),
+                        );
+                        if (spanWords.length === 0) {
+                            continue;
+                        }
+                        const characters: string[] = [];
+                        const inWordFTargets: Array<{index: number; wordBox: THocrBox}> = [];
+                        spanWords.forEach((word, wordIndex) => {
+                            if (wordIndex > 0) {
+                                characters.push(' ');
+                            }
+                            const letters = [...word.text.normalize('NFC')];
+                            for (let charIndex = 0; charIndex < letters.length; charIndex++) {
+                                const letter = letters[charIndex]!;
+                                if (letter === 'f' && charIndex < letters.length - 1 && LETTER.test(letters[charIndex + 1]!)) {
+                                    inWordFTargets.push({index: characters.length, wordBox: word.box});
+                                }
+                                characters.push(letter);
+                            }
+                        });
+                        if (inWordFTargets.length === 0) {
+                            continue;
+                        }
+                        const aligned = alignEntriesTo(characters, lineCharsOf(other));
+                        if (!aligned) {
+                            continue;
+                        }
+                        for (const target of inWordFTargets) {
+                            const entry = aligned[target.index];
+                            if (
+                                entry?.substitution &&
+                                entry.chars[0]!.text === 'ſ' &&
+                                hasPositiveHorizontalOverlap(
+                                    entry.chars[0]!.left,
+                                    entry.chars[0]!.right,
+                                    target.wordBox[0],
+                                    target.wordBox[2],
+                                )
+                            ) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
         }
-        otherChars.push(...word.chars);
-    });
-    return alignTo(characters, otherChars);
+    }
+    return false;
+}
+
+/**
+ * Whether `ita_old` confirms the page as early print: enough `ſ` relative to
+ * base in-word `f` (matching `planEarlyPrintWordEdits`), with at least one `ſ`
+ * geometrically aligned under a base in-word `f`.
+ */
+export function confirmsEarlyPrintLongS(base: readonly IHocrPage[], longS: readonly IHocrLine[]) {
+    const baseWords = base.flatMap((page) =>
+        page.blocks.flatMap((block) =>
+            block.paragraphs.flatMap((paragraph) =>
+                paragraph.lines.flatMap((line) => line.words.map((word) => word.text.normalize('NFC'))),
+            ),
+        ),
+    );
+    const inWordF = countInWordLetters(baseWords, ['f']).get('f')!;
+    if (inWordF === 0) {
+        return false;
+    }
+    const longSWords = longS.flatMap((line) => line.words.map(hocrWordText));
+    const longSCount = longSWords.join('').split('ſ').length - 1;
+    return longSCount >= CONFIRMED_MIN_LONG_S_SHARE * inWordF && hasAlignedLongSUnderBaseF(base, longS);
 }
 
 function spaceChar(): IHocrChar {
@@ -250,7 +433,7 @@ function seesLongS(chars: readonly IHocrChar[] | undefined) {
     return char!.text === 'ſ' || ((char!.text === 'f' || char!.text === 'l') && (char!.choices.get('ſ') ?? 0) >= LONG_S_CHOICE_MIN);
 }
 
-const asVote = (text: string) => text.replaceAll('ſ', 'f');
+const asVote = (text: string) => text.normalize('NFC').replaceAll('ſ', 'f');
 
 interface IWordSlots {
     ordinal: number;
@@ -283,7 +466,7 @@ function mergeLine(
                 ligature: [],
             });
         }
-        for (const char of word.chars) {
+        for (const char of normalizeHocrWordChars(word.chars)) {
             flat.push({
                 ...slotOf(char, line),
                 space: false,
@@ -709,7 +892,7 @@ export function planEarlyPrintWordEdits(
             }
         }
         const to = word.parts.map(textOf).join(' ').replace(/\s+/gu, ' ').trim();
-        if (to !== '' && to !== word.from) {
+        if (to !== '' && to !== word.from && to !== word.from.normalize('NFC')) {
             edits.push({
                 word: word.ordinal,
                 from: word.from,

@@ -101,8 +101,8 @@ export interface IOcrJob {
      * their text downloads nothing.
      */
     prepareLanguageModels: (languages: readonly string[], signal: AbortSignal) => Promise<void>;
-    /** Installs the early-print models into `paths.tessdataPath`; called once, when a page first needs them. */
-    prepareEarlyPrintModels: (signal: AbortSignal) => Promise<void>;
+    /** Installs the needed early-print models into `paths.tessdataPath`; called once per model when first needed. */
+    prepareEarlyPrintModels: (codes: readonly TOcrModelCode[], signal: AbortSignal) => Promise<void>;
 }
 
 function throwIfAborted(signal: AbortSignal) {
@@ -245,7 +245,8 @@ async function recognizeOcrJobPages(stage: {
         })());
     const popplerEnv = buildPopplerEnv(paths);
     const cleanupMode = options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(options.preprocessingMode);
-    let earlyPrintModels: Promise<void> | undefined;
+    const earlyPrintModels = new Map<TOcrModelCode, Promise<void>>();
+    const earlyPrintDictionaries = new Map<string, Promise<ReadonlySet<string>>>();
     const preparedLanguages = new Set<string>();
     let processedPageCount = 0;
     /** The pages this run restored or recognized and checkpointed: exactly the pages it writes. */
@@ -553,7 +554,9 @@ async function recognizeOcrJobPages(stage: {
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
                     runEngine: runPageEngine,
-                    prepareEarlyPrintModels: () => (earlyPrintModels ??= job.prepareEarlyPrintModels(jobSignal)),
+                    prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
+                    earlyPrintModels,
+                    earlyPrintDictionaries,
                     readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
                     restorePage: async (pageNumber) =>
                         restorablePages.has(pageNumber) ? await restoreOcrPageCheckpoint(checkpointDir, pageNumber) : null,
@@ -581,6 +584,8 @@ async function recognizeOcrJobPages(stage: {
             publish(requestBatch.at(-1)?.pageNumber ?? batchFirstPage, processedPageCount, {phase: 'processing'});
         }
     } finally {
+        earlyPrintDictionaries.clear();
+        earlyPrintModels.clear();
         await pageSizeSource.close();
     }
 

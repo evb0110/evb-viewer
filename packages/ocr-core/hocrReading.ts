@@ -109,6 +109,44 @@ export function hocrWordText(word: IHocrWord) {
     return word.chars.map((char) => char.text).join('');
 }
 
+/**
+ * Projects a word-level hOCR hierarchy (`readHocrPages`) into line/character
+ * form for readers that align text without character boxes or LSTM choices
+ * (such as the `fra` ligature pass in early-print reading).
+ */
+export function hocrPagesToLines(pages: readonly IHocrPage[]): IHocrLine[] {
+    const lines: IHocrLine[] = [];
+    for (const page of pages) {
+        for (const block of page.blocks) {
+            for (const paragraph of block.paragraphs) {
+                for (const line of paragraph.lines) {
+                    const words: IHocrWord[] = [];
+                    for (const word of line.words) {
+                        const chars: IHocrChar[] = [...word.text.normalize('NFC')].map((text) => ({
+                            text,
+                            confidence: word.confidence,
+                            left: word.box[0],
+                            right: word.box[2],
+                            choices: new Map(),
+                        }));
+                        if (chars.length > 0) {
+                            words.push({chars});
+                        }
+                    }
+                    if (words.length > 0) {
+                        lines.push({
+                            box: line.box,
+                            letterHeight: line.letterHeight ?? line.box[3] - line.box[1],
+                            words,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    return lines;
+}
+
 /** A box in page pixels as hOCR's `bbox` gives it: left, top, right, bottom. */
 export type THocrBox = readonly [left: number, top: number, right: number, bottom: number];
 
@@ -146,6 +184,8 @@ export type THocrLineKind = 'line' | 'header' | 'textfloat' | 'caption';
 export type THocrTextLine = THocrLineGeometry & {
     kind: THocrLineKind;
     box: THocrBox;
+    /** Tesseract's `x_size` estimate of the line's letter height, in pixels, when present. */
+    letterHeight?: number;
     /** The paragraph's; Tesseract 5.5.3 writes `dir` and `lang` on paragraphs and words only. */
     direction: THocrTextDirection;
     lang?: string;
@@ -289,6 +329,7 @@ interface IParagraphBuilder extends IBuilderBox {
 interface ILineBuilder extends IBuilderBox {
     kind: THocrLineKind;
     geometry: THocrLineGeometry;
+    letterHeight?: number;
     direction?: THocrTextDirection;
     words: IHocrTextWord[];
 }
@@ -450,6 +491,7 @@ export function readHocrPages(hocr: string): IHocrPage[] {
                 paragraph!.lines.push({
                     kind: line.kind,
                     box,
+                    ...(line.letterHeight === undefined ? {} : {letterHeight: line.letterHeight}),
                     ...line.geometry,
                     direction: line.direction ?? paragraph!.direction,
                     ...(paragraph!.lang === undefined ? {} : {lang: paragraph!.lang}),
@@ -510,7 +552,15 @@ export function readHocrPages(hocr: string): IHocrPage[] {
         } else if (level === PARAGRAPH) {
             open[PARAGRAPH] = {box, direction: direction ?? 'ltr', ...(lang === undefined ? {} : {lang}), lines: []};
         } else if (level === LINE) {
-            open[LINE] = {box, kind: lineKind, geometry: readLineGeometry(title), ...(direction ? {direction} : {}), words: []};
+            const letterHeight = readNumbers(title, 'x_size', 1)?.[0];
+            open[LINE] = {
+                box,
+                kind: lineKind,
+                geometry: readLineGeometry(title),
+                ...(letterHeight === undefined ? {} : {letterHeight}),
+                ...(direction ? {direction} : {}),
+                words: [],
+            };
         } else {
             open[WORD] = {
                 box,

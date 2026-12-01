@@ -2276,6 +2276,21 @@ describe('createTesseractEngine WASM memory introspection', () => {
                 },
             ]),
         );
+        const itaOldCharHocr = new TextEncoder().encode(
+            `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 1000 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 610 22; x_size 12">${Array.from(
+                {length: 20},
+                (_, i) => {
+                    const left = 10 + i * 30;
+                    const chars = [...'ſeſtum']
+                        .map(
+                            (ch, cIdx) =>
+                                `<span class='ocrx_cinfo' title='x_bboxes ${left + cIdx * 3} 10 ${left + (cIdx + 1) * 3} 22; x_conf 95'>${ch}</span>`,
+                        )
+                        .join('');
+                    return `<span class='ocrx_word' id='word_1_${i + 1}' title='bbox ${left} 10 ${left + 20} 22; x_wconf 95'>${chars}</span>`;
+                },
+            ).join(' ')}</span></div></body></html>`,
+        );
         const recordedPassModels: string[][][] = [];
         const rendered: number[] = [];
         const released: number[] = [];
@@ -2293,6 +2308,9 @@ describe('createTesseractEngine WASM memory introspection', () => {
             releaseRaster: (pageNumber) => released.push(pageNumber),
             runEngine: async (req) => {
                 recordedPassModels.push(req.passes.map((pass) => pass.models));
+                if (req.passes.length === 1 && req.passes[0]!.models.includes('ita_old')) {
+                    return {passes: [{stderr: '', outputs: [itaOldCharHocr]}]};
+                }
                 if (req.passes.length === 1) {
                     return {passes: [{stderr: '', outputs: [longSHocr]}]};
                 }
@@ -2302,7 +2320,7 @@ describe('createTesseractEngine WASM memory introspection', () => {
             readModel: async () => new Uint8Array([1]),
             acceptPage: async () => undefined,
         });
-        expect(recordedPassModels).toEqual([[['lat']], [['lat'], ['ita_old'], ['fra']]]);
+        expect(recordedPassModels).toEqual([[['lat']], [['ita_old']], [['lat'], ['fra']]]);
         expect(rendered).toEqual([1]);
         expect(released).toEqual([1]);
     });

@@ -18,6 +18,9 @@ import {
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
+import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
+import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 import {afterEach, describe, expect, it} from 'vitest';
 
 const tempDirs: string[] = [];
@@ -232,6 +235,44 @@ describe('createOcrCheckpointFingerprint', () => {
         }
         expect(createOcrCheckpointFingerprint(job)).toBe(before);
     });
+
+    it('changes the checkpoint fingerprint relative to the pre-PR-C recipe without early-print revision and pass modes', () => {
+        const earlyPrintJob = {
+            ...job,
+            pages: [{pageNumber: requirePageNumber(1), languages: ['lat']}],
+        };
+        const [plan] = describeOcrRecipePlan(earlyPrintJob.pages, earlyPrintJob.options);
+        const prePrCLegacyFingerprint = createHash('sha256')
+            .update(
+                JSON.stringify({
+                    sourcePdfPath: earlyPrintJob.sourcePdfPath,
+                    documentRevision: earlyPrintJob.documentRevision.token,
+                    pages: earlyPrintJob.pages,
+                    options: earlyPrintJob.options,
+                    recipe: {
+                        version: 6,
+                        engine: BROWSER_OCR_ENGINE_REVISION,
+                        scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
+                        pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
+                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                        plan: [{passes: plan!.passes, models: plan!.models}],
+                    },
+                }),
+            )
+            .digest('hex');
+        expect(createOcrCheckpointFingerprint(earlyPrintJob)).not.toBe(prePrCLegacyFingerprint);
+        expect(plan).toHaveProperty('earlyPrint');
+
+        // Single-language `fra` reuses the base pass instead of scheduling a duplicate `fra` pass.
+        const [fraPlan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['fra']}], earlyPrintJob.options);
+        expect(fraPlan!.passes.map((pass) => pass.languages)).toEqual([['fra'], ['ita_old']]);
+        expect(fraPlan).toMatchObject({
+            earlyPrint: {
+                passes: expect.arrayContaining([expect.objectContaining({role: 'ligatures', reusedFromBase: true})]),
+            },
+        });
+    });
 });
 
 describe('describeOcrRecipePlan', () => {
@@ -260,6 +301,62 @@ describe('describeOcrRecipePlan', () => {
             describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['eng']}], options)[0]!.passes[0]!.initVariables;
         expect(recordedConfig({qualityProfile: 'accurate'})).not.toContainEqual(['load_system_dawg', '0']);
         expect(recordedConfig({qualityProfile: 'balanced'})).toContainEqual(['load_system_dawg', '0']);
+    });
+
+    it('derives early-print pass entries from createTesseractPassPlan including lstm_choice_mode, hocrCharBoxes, and initKey', () => {
+        const options: IOcrSearchablePdfOptions = {qualityProfile: 'poor-scan', pageSegmentationMode: 6};
+        const [plan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['lat']}], options);
+        const expectedBase = createTesseractPassPlan({outputBase: '/work/base', languages: ['lat'], dpi: 300, options, characters: true});
+        const expectedLongS = createTesseractPassPlan({
+            outputBase: '/work/longS',
+            languages: ['ita_old'],
+            dpi: 300,
+            options,
+            characters: true,
+        });
+        const expectedLigatures = createTesseractPassPlan({
+            outputBase: '/work/ligatures',
+            languages: ['fra'],
+            dpi: 300,
+            options,
+            characters: false,
+        });
+
+        expect(plan!.earlyPrint?.passes).toEqual([
+            {
+                role: 'base',
+                languages: expectedBase.languages,
+                models: expectedBase.models,
+                initVariables: expectedBase.initVariables,
+                initKey: expectedBase.initKey,
+                hocrCharBoxes: true,
+                psm: 6,
+                thresholdingMethod: 'sauvola',
+            },
+            {
+                role: 'longS',
+                languages: expectedLongS.languages,
+                models: expectedLongS.models,
+                initVariables: expectedLongS.initVariables,
+                initKey: expectedLongS.initKey,
+                hocrCharBoxes: true,
+                psm: 6,
+                thresholdingMethod: 'sauvola',
+            },
+            {
+                role: 'ligatures',
+                languages: expectedLigatures.languages,
+                models: expectedLigatures.models,
+                initVariables: expectedLigatures.initVariables,
+                initKey: expectedLigatures.initKey,
+                hocrCharBoxes: false,
+                psm: 6,
+                thresholdingMethod: 'sauvola',
+            },
+        ]);
+        expect(expectedBase.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        expect(expectedLongS.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        expect(expectedLigatures.initVariables).not.toContainEqual(['lstm_choice_mode', '2']);
     });
 });
 

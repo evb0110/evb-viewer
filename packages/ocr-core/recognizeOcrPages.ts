@@ -3,8 +3,14 @@ import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@con
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {canReadEarlyPrint, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
-import {hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
+import {
+    canReadEarlyPrint,
+    confirmsEarlyPrintLongS,
+    hasLongSSignature,
+    planEarlyPrintWordEdits,
+    readEarlyPrintDictionary,
+} from '@ocr-core/earlyPrintReading';
+import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
 import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
@@ -69,9 +75,21 @@ export interface IRecognizeOcrPagesInput<TImage> {
     /** Releases a page's raster once the page has settled, recognized, failed or canceled. */
     releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => void;
     runEngine: (request: IOcrEngineRequest<TImage>, signal: AbortSignal) => Promise<IOcrEngineResult>;
-    /** Installs the early-print models; called once, when a page first needs them. */
-    prepareEarlyPrintModels: (signal?: AbortSignal) => Promise<void>;
+    /** Installs the needed early-print models (`ita_old` first; `fra` and `lat_dictionary` only when confirmed). */
+    prepareEarlyPrintModels: (codes: readonly TOcrModelCode[], signal?: AbortSignal) => Promise<void>;
+    /**
+     * Optional job-scoped cache of in-flight and completed early-print model
+     * installs, keyed by model code. Desktop shares one cache across its
+     * checkpoint batches and clears it when the job settles.
+     */
+    earlyPrintModels?: Map<TOcrModelCode, Promise<void>>;
     readModel: (code: TOcrModelCode) => Promise<Uint8Array>;
+    /**
+     * Optional job-scoped cache of decoded early-print dictionaries, keyed by
+     * sorted language set. Desktop shares one cache across its checkpoint
+     * batches and clears it when the job settles.
+     */
+    earlyPrintDictionaries?: Map<string, Promise<ReadonlySet<string>>>;
     /** The page as an earlier, interrupted run of this job recognized and accepted it. */
     restorePage?: (pageNumber: number) => Promise<IOcrRecognizedPage | null>;
     /** Takes a newly recognized page; a page it rejects is reported as failed. */
@@ -143,6 +161,11 @@ function enginePass(languages: readonly string[], outputBase: string, dpi: numbe
     });
 }
 
+export function isSingleFraLanguage(languages: readonly string[]) {
+    const unique = new Set(languages);
+    return unique.size === 1 && unique.has(EARLY_PRINT_REREAD_LANGUAGES.ligatures[0]);
+}
+
 function hocrPageWords(pages: readonly IHocrPage[]) {
     return pages.flatMap((page) =>
         page.blocks.flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines.flatMap((line) => line.words))),
@@ -172,8 +195,29 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     let processedCount = 0;
     /** Pages this run accepted, recognized now or restored, in the order they settled. */
     const acceptedPages: number[] = [];
-    let earlyPrintModels: Promise<void> | null = null;
-    const dictionaries = new Map<string, Promise<ReadonlySet<string>>>();
+    const preparedEarlyPrintModels = input.earlyPrintModels ?? new Map<TOcrModelCode, Promise<void>>();
+    const dictionaries = input.earlyPrintDictionaries ?? new Map<string, Promise<ReadonlySet<string>>>();
+
+    const ensureEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
+        const uniqueCodes = [...new Set(codes)];
+        const pending: Promise<void>[] = [];
+        for (const code of uniqueCodes) {
+            let loading = preparedEarlyPrintModels.get(code);
+            if (!loading) {
+                const tracked = input.prepareEarlyPrintModels([code], laneSignal);
+                tracked.catch(() => {
+                    if (preparedEarlyPrintModels.get(code) === tracked) {
+                        preparedEarlyPrintModels.delete(code);
+                    }
+                });
+                preparedEarlyPrintModels.set(code, tracked);
+                loading = tracked;
+            }
+            pending.push(loading);
+        }
+        await Promise.all(pending);
+        throwIfAborted(laneSignal);
+    };
 
     const recordFatalError = (error: unknown) => {
         if (!hasFatalError) {
@@ -185,36 +229,75 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     };
 
     /**
-     * On a page its own model read with the long-s signature, reads the
-     * page's raster again: the selected models writing each character's box
-     * and alternatives, then ita_old for the long s and graves, fra for æ and
-     * œ. The reread and the words early-print reading edits replace the first
-     * reading only when every pass succeeded.
+     * On a page its own model read with the long-s signature, runs `ita_old`
+     * first to confirm geometrically aligned `ſ` under base in-word `f`. When
+     * confirmed, rereads the page's raster with the selected models writing
+     * each character's box and alternatives and, unless the selected language
+     * is already `fra`, with `fra` for æ and œ without `lstm_choice_mode=2`.
+     * Returns null when `ita_old` finds no confirmed long s, leaving the first
+     * reading intact without preparing or running `fra`.
      */
-    const readEarlyPrint = async (raster: IOcrPageRaster<TImage>, dpi: number, languages: readonly string[]) => {
-        earlyPrintModels ??= input.prepareEarlyPrintModels(laneSignal);
-        await earlyPrintModels;
+    const readEarlyPrint = async (
+        raster: IOcrPageRaster<TImage>,
+        dpi: number,
+        languages: readonly string[],
+        initialPages: readonly IHocrPage[],
+    ): Promise<{pages: IHocrPage[]; edits: ReadonlyMap<number, string>} | null> => {
+        await ensureEarlyPrintModels(EARLY_PRINT_REREAD_LANGUAGES.longS);
+        const longSResult = await input.runEngine(
+            {
+                image: raster.image,
+                passes: [enginePass(EARLY_PRINT_REREAD_LANGUAGES.longS, LONG_S_OUTPUT_BASE, dpi, options, true)],
+            },
+            laneSignal,
+        );
         throwIfAborted(laneSignal);
-        const dictionaryKey = [...languages].sort().join('+');
+        const longSLines = readHocrLines(decodeHocr(longSResult.passes[0]!.outputs[0]));
+        if (!confirmsEarlyPrintLongS(initialPages, longSLines)) {
+            return null;
+        }
+
+        const reuseBaseAsLigatures = isSingleFraLanguage(languages);
+        const confirmationModels: TOcrModelCode[] = [];
+        if (!reuseBaseAsLigatures) {
+            confirmationModels.push(...EARLY_PRINT_REREAD_LANGUAGES.ligatures);
+        }
+        if (languages.includes('lat')) {
+            confirmationModels.push('lat_dictionary');
+        }
+        if (confirmationModels.length > 0) {
+            await ensureEarlyPrintModels(confirmationModels);
+        }
+
+        const dictionaryKey = [...new Set(languages)].sort().join('+');
         let dictionary = dictionaries.get(dictionaryKey);
         if (!dictionary) {
             dictionary = readEarlyPrintDictionary(languages, (code) => input.readModel(code as TOcrModelCode));
-            // Awaited after the engine runs; an early rejection is not an unhandled one.
-            dictionary.catch(() => {});
+            // Awaited after the engine runs; an early rejection is not an unhandled one,
+            // and evicting it avoids poisoning later batches on a transient failure.
+            dictionary.catch(() => {
+                if (dictionaries.get(dictionaryKey) === dictionary) {
+                    dictionaries.delete(dictionaryKey);
+                }
+            });
             dictionaries.set(dictionaryKey, dictionary);
+        }
+
+        const passes = [enginePass(languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options, true)];
+        if (!reuseBaseAsLigatures) {
+            // `fra` only supplies æ/œ and letter votes, so it omits `lstm_choice_mode=2`
+            // and `hocr_char_boxes`, sharing the standard warm `fra` `initKey`.
+            passes.push(enginePass(EARLY_PRINT_REREAD_LANGUAGES.ligatures, LIGATURES_OUTPUT_BASE, dpi, options, false));
         }
         const result = await input.runEngine(
             {
                 image: raster.image,
-                passes: [
-                    enginePass(languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options, true),
-                    enginePass(EARLY_PRINT_REREAD_LANGUAGES.longS, LONG_S_OUTPUT_BASE, dpi, options, true),
-                    enginePass(EARLY_PRINT_REREAD_LANGUAGES.ligatures, LIGATURES_OUTPUT_BASE, dpi, options, true),
-                ],
+                passes,
             },
             laneSignal,
         );
-        const [base, longS, ligatures] = result.passes;
+        throwIfAborted(laneSignal);
+        const [base, ligatures] = result.passes;
         const hocr = decodeHocr(base!.outputs[0]);
         const baseLines = readHocrLines(hocr);
         const pages = readHocrPages(hocr);
@@ -227,11 +310,14 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         if (characterWords.length !== words.length || characterWords.some((word, index) => word !== words[index])) {
             throw new Error('Tesseract listed different words in its hOCR hierarchy and characters');
         }
+        const ligatureLines = reuseBaseAsLigatures
+            ? hocrPagesToLines(initialPages)
+            : hocrPagesToLines(readHocrPages(decodeHocr(ligatures!.outputs[0])));
         const edits = planEarlyPrintWordEdits(
             {
                 base: baseLines,
-                longS: readHocrLines(decodeHocr(longS!.outputs[0])),
-                ligatures: readHocrLines(decodeHocr(ligatures!.outputs[0])),
+                longS: longSLines,
+                ligatures: ligatureLines,
             },
             await dictionary,
             {latin: languages.includes('lat')},
@@ -264,11 +350,15 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 },
                 laneSignal,
             );
+            throwIfAborted(laneSignal);
             let pages = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
             let edits: ReadonlyMap<number, string> = new Map();
             if (canReadEarlyPrint(request.languages) && hasLongSSignature(hocrPageWords(pages).map((word) => word.text))) {
                 try {
-                    ({pages, edits} = await readEarlyPrint(raster, dpi, request.languages));
+                    const earlyPrint = await readEarlyPrint(raster, dpi, request.languages, pages);
+                    if (earlyPrint) {
+                        ({pages, edits} = earlyPrint);
+                    }
                 } catch (error) {
                     if (isOcrFatalJobError(error)) {
                         throw error;

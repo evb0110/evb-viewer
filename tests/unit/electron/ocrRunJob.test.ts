@@ -1,13 +1,15 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
+import {decodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
 import type {IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClient';
 import {JobBroker} from '@electron/resources/jobBroker';
@@ -880,14 +882,26 @@ describe('runOcrJob', () => {
         expect(pageSizeClose).toHaveBeenCalledOnce();
     });
 
-    const createEarlyPrintHocr = (word: string) => {
-        const spans = Array.from(
-            {length: 18},
-            (_, index) =>
-                `<span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${10 + index * 20} 10 ${28 + index * 20} 30; x_wconf 95'>${word}</span>`,
-        ).join(' ');
+    const createEarlyPrintHocr = (word: string, withCharBoxes = false) => {
+        const spans = Array.from({length: 18}, (_, index) => {
+            const left = 10 + index * 20;
+            const right = 28 + index * 20;
+            if (!withCharBoxes) {
+                return `<span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${word}</span>`;
+            }
+            const chars = [...word];
+            const step = Math.max(1, Math.floor((right - left) / Math.max(1, chars.length)));
+            const charSpans = chars
+                .map((ch, cIdx) => {
+                    const cLeft = left + cIdx * step;
+                    const cRight = cIdx === chars.length - 1 ? right : cLeft + step;
+                    return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} 10 ${cRight} 30; x_conf 95'>${ch}</span>`;
+                })
+                .join('');
+            return `<span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${charSpans}</span>`;
+        }).join(' ');
         return new TextEncoder().encode(
-            `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 400 100'><span class='ocr_line' id='line_1_1' title='bbox 10 10 370 30'>${spans}</span></div></body></html>`,
+            `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 400 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 370 30; x_size 20">${spans}</span></div></body></html>`,
         );
     };
 
@@ -895,10 +909,11 @@ describe('runOcrJob', () => {
         // Minimal 0-entry traineddata header so readEarlyPrintDictionary succeeds cleanly.
         await writeFile(join(tempDir, 'eng.traineddata'), new Uint8Array(4));
         // 36 in-word 'f' characters and no 's' cross the long-s signature threshold (>= 30 letters, >= 45% f).
-        const longSHocrFirstReading = createEarlyPrintHocr('fefto');
-        const baseHocr = createEarlyPrintHocr('fefto');
-        const longSHocr = createEarlyPrintHocr('ſeſto');
-        const engineCalls: Array<{path: string; existsDuringPass: boolean; passCount: number}> = [];
+        const longSHocrFirstReading = createEarlyPrintHocr('fefto', false);
+        const baseHocr = createEarlyPrintHocr('fefto', true);
+        const longSHocr = createEarlyPrintHocr('ſeſto', true);
+        const fraHocr = createEarlyPrintHocr('fefto', false);
+        const engineCalls: Array<{path: string; existsDuringPass: boolean; languages: string[][]}> = [];
         let rasterStatAtMerge: string | undefined;
 
         const runEngine = vi.fn(async (request: Parameters<IOcrJob['runEngine']>[0]) => {
@@ -912,19 +927,18 @@ describe('runOcrJob', () => {
             engineCalls.push({
                 path: request.image.path,
                 existsDuringPass,
-                passCount: request.passes.length,
+                languages: request.passes.map((pass) => [...pass.languages]),
             });
-            if (request.passes.length === 1) {
-                return {
-                    passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}],
-                };
-            }
             return {
-                passes: [
-                    {stderr: '', outputs: [baseHocr.slice()]},
-                    {stderr: '', outputs: [longSHocr.slice()]},
-                    {stderr: '', outputs: [baseHocr.slice()]},
-                ],
+                passes: request.passes.map((pass) => {
+                    if (pass.languages[0] === 'ita_old') {
+                        return {stderr: '', outputs: [longSHocr.slice()]};
+                    }
+                    if (pass.languages[0] === 'fra') {
+                        return {stderr: '', outputs: [fraHocr.slice()]};
+                    }
+                    return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseHocr.slice() : longSHocrFirstReading.slice()]};
+                }),
             };
         });
 
@@ -945,14 +959,87 @@ describe('runOcrJob', () => {
         expect(result.success).toBe(true);
         expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(1);
         expect(mocks.prepareOcrPageRasterFile).toHaveBeenCalledTimes(1);
-        expect(engineCalls).toHaveLength(2);
-        expect(engineCalls[0]).toMatchObject({existsDuringPass: true, passCount: 1});
+        expect(engineCalls).toHaveLength(3);
+        expect(engineCalls[0]).toMatchObject({existsDuringPass: true, languages: [['eng']]});
         expect(engineCalls[1]).toEqual({
             path: engineCalls[0]!.path,
             existsDuringPass: true,
-            passCount: 3,
+            languages: [['ita_old']],
+        });
+        expect(engineCalls[2]).toEqual({
+            path: engineCalls[0]!.path,
+            existsDuringPass: true,
+            languages: [['eng'], ['fra']],
         });
         expect(rasterStatAtMerge).toBe('ENOENT');
+    });
+
+    it('caches decoded early-print dictionaries across 5,000-page desktop batches and releases them when the job finishes', async () => {
+        const dictionaryPath = join(tempDir, 'eng.traineddata');
+        await writeFile(dictionaryPath, new Uint8Array(4));
+        const longSHocrFirstReading = createEarlyPrintHocr('fefto', false);
+        const baseHocr = createEarlyPrintHocr('fefto', true);
+        const longSHocr = createEarlyPrintHocr('ſeſto', true);
+        const fraHocr = createEarlyPrintHocr('fefto', false);
+        let batchSelectCalls = 0;
+
+        mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: unknown[]}) => {
+            batchSelectCalls += 1;
+            if (batchSelectCalls === 2) {
+                // Remove the traineddata file before batch 2 starts: batch 2 must reuse
+                // the job-scoped dictionary cached in batch 1 instead of re-reading disk.
+                await rm(dictionaryPath, {force: true});
+            }
+            return {
+                pages: pages.slice(0, 1),
+                warnings: [],
+                diagnostics: [],
+            };
+        });
+
+        const makeEarlyPrintEngine = () =>
+            vi.fn(async (request: Parameters<IOcrJob['runEngine']>[0]) => ({
+                passes: request.passes.map((pass) => {
+                    if (pass.languages[0] === 'ita_old') {
+                        return {stderr: '', outputs: [longSHocr.slice()]};
+                    }
+                    if (pass.languages[0] === 'fra') {
+                        return {stderr: '', outputs: [fraHocr.slice()]};
+                    }
+                    return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseHocr.slice() : longSHocrFirstReading.slice()]};
+                }),
+            }));
+
+        const job1 = await runOcrJob(
+            createJob({
+                jobId: 'job-dict-cache-1',
+                pages: {
+                    kind: 'range',
+                    firstPage: requirePageNumber(1),
+                    lastPage: requirePageNumber(5001),
+                    languages: ['eng'],
+                },
+                runEngine: makeEarlyPrintEngine(),
+            }),
+        );
+
+        expect(job1.success).toBe(true);
+        expect(batchSelectCalls).toBe(2);
+        expect(mergedPageNumbers).toEqual([1, 5001]);
+        expect(job1.diagnostics?.some((d) => d.code === 'OCR_EARLY_PRINT_UNAVAILABLE')).toBeFalsy();
+
+        // A second job after job 1 finishes must NOT inherit job 1's cleared cache:
+        // because eng.traineddata is still absent, early-print reading reports unavailable.
+        const job2 = await runOcrJob(
+            createJob({
+                jobId: 'job-dict-cache-2',
+                pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+                runEngine: makeEarlyPrintEngine(),
+            }),
+        );
+
+        expect(job2.success).toBe(true);
+        expect(job2.diagnostics?.some((d) => d.code === 'OCR_EARLY_PRINT_UNAVAILABLE')).toBe(true);
     });
 
     it('unlinks the page raster after an Early Print reread failure', async () => {
@@ -968,7 +1055,7 @@ describe('runOcrJob', () => {
                     if (!(request.image instanceof Uint8Array)) {
                         failedRasterPaths.push(request.image.path);
                     }
-                    if (request.passes.length === 1) {
+                    if (!request.passes[0]!.languages.includes('ita_old')) {
                         return {passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}]};
                     }
                     throw new Error('early-print reread timed out');
@@ -999,7 +1086,7 @@ describe('runOcrJob', () => {
                         if (!(request.image instanceof Uint8Array)) {
                             abortedRasterPath = request.image.path;
                         }
-                        if (request.passes.length === 1) {
+                        if (!request.passes[0]!.languages.includes('ita_old')) {
                             return {passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}]};
                         }
                         controller.abort(new DOMException('user canceled', 'AbortError'));
@@ -1049,7 +1136,7 @@ describe('runOcrJob', () => {
                         if (!(request.image instanceof Uint8Array)) {
                             rereadRasterPath = request.image.path;
                         }
-                        if (request.passes.length === 1) {
+                        if (!request.passes[0]!.languages.includes('ita_old')) {
                             return {passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}]};
                         }
                         throw rereadUnproven;
@@ -1466,6 +1553,239 @@ describe('runOcrJob', () => {
             expect(renderedOrder).toEqual([1, 3, 2, 5001, 5003, 5002]);
             // Writer still receives all recognized pages in exact document order.
             expect(mergedPageNumbers).toEqual([1, 2, 3, 5001, 5002, 5003]);
+        } finally {
+            policySpy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('isolates early-print model preparation failures per model code in desktop jobs so lat_dictionary failure does not block fra on eng pages', async () => {
+        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
+            globalPageSlots: 2,
+            modelDownloadConcurrency: 2,
+        });
+        vi.stubEnv('OCR_CONCURRENCY', '2');
+        try {
+            await copyFile(
+                join(process.cwd(), 'tests/fixtures/electron/early-print/eight-latin-words.traineddata'),
+                join(tempDir, 'eng.traineddata'),
+            );
+            const encoder = new TextEncoder();
+            const buildWordsHocr = (wordsList: readonly string[], withCharBoxes: boolean) => {
+                const wordSpans = wordsList
+                    .map((word, wIdx) => {
+                        const left = 10 + wIdx * 50;
+                        const right = left + 40;
+                        if (!withCharBoxes) {
+                            return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${word}</span>`;
+                        }
+                        const chars = [...word];
+                        const step = Math.max(1, Math.floor(40 / Math.max(1, chars.length)));
+                        const charSpans = chars
+                            .map((ch, cIdx) => {
+                                const cLeft = left + cIdx * step;
+                                const cRight = cIdx === chars.length - 1 ? right : cLeft + step;
+                                return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} 10 ${cRight} 30; x_conf 95'>${ch}</span>`;
+                            })
+                            .join('');
+                        return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${charSpans}</span>`;
+                    })
+                    .join(' ');
+                const lineRight = 10 + wordsList.length * 50;
+                return encoder.encode(
+                    `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 ${lineRight + 20} 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 ${lineRight} 30; x_size 20">${wordSpans}</span></div></body></html>`,
+                );
+            };
+            const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
+            const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
+            const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+            const basePlain = buildWordsHocr(baseWords, false);
+            const baseChars = buildWordsHocr(baseWords, true);
+            const itaOldChars = buildWordsHocr(itaOldWords, true);
+            const fraPlain = buildWordsHocr(fraWords, false);
+            const releaseEngIta = Promise.withResolvers<void>();
+            const latPrepStarted = Promise.withResolvers<void>();
+            const writtenLayers = new Map<number, IOcrStructuredPageLayer>();
+            mocks.writeSearchablePdf.mockImplementationOnce(
+                async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{pageNumber: number; layerPath: string}>}) => {
+                    await onMergeStart?.();
+                    for await (const checkpoint of pages) {
+                        mergedPageNumbers.push(checkpoint.pageNumber);
+                        const layer = decodeOcrStructuredPageLayer(await readFile(checkpoint.layerPath));
+                        expect(layer).not.toBeNull();
+                        writtenLayers.set(checkpoint.pageNumber, layer!);
+                    }
+                    const mergedPath = join(tempDir, `${sessionId}-merged.pdf`);
+                    await writeFile(mergedPath, '%PDF-1.7\nmerged\n%%EOF\n');
+                    return mergedPath;
+                },
+            );
+            const prepareEarlyPrintModels = vi.fn<IOcrJob['prepareEarlyPrintModels']>(async (codes) => {
+                if (codes.includes('lat_dictionary')) {
+                    latPrepStarted.resolve();
+                    releaseEngIta.resolve();
+                    throw new Error('lat_dictionary download failed');
+                }
+                if (codes.includes('fra')) {
+                    await latPrepStarted.promise;
+                }
+            });
+
+            const result = await runOcrJob(
+                createJob({
+                    jobId: 'job-per-model-early-print-prep',
+                    pages: [
+                        {pageNumber: requirePageNumber(1), languages: ['lat']},
+                        {pageNumber: requirePageNumber(2), languages: ['eng']},
+                    ],
+                    options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
+                        const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request.image))?.[1]);
+                        return {
+                            passes: await Promise.all(
+                                request.passes.map(async (pass) => {
+                                    if (pass.languages[0] === 'ita_old') {
+                                        if (pageNumber === 2) {
+                                            await releaseEngIta.promise;
+                                        }
+                                        return {stderr: '', outputs: [itaOldChars.slice()]};
+                                    }
+                                    if (pass.languages[0] === 'fra') {
+                                        return {stderr: '', outputs: [fraPlain.slice()]};
+                                    }
+                                    return {stderr: '', outputs: [(pass.runtime.hocrCharBoxes ? baseChars : basePlain).slice()]};
+                                }),
+                            ),
+                        };
+                    }),
+                    prepareEarlyPrintModels,
+                }),
+            );
+
+            expect(result.success).toBe(true);
+            expect(result.diagnostics).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(result.diagnostics).not.toContainEqual(expect.objectContaining({pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(prepareEarlyPrintModels).toHaveBeenCalledWith(['fra'], expect.anything());
+            const page1Text = ocrPageLayerText(writtenLayers.get(1)!);
+            const page2Text = ocrPageLayerText(writtenLayers.get(2)!);
+            expect(page1Text).not.toContain('ſ');
+            expect(page2Text).toContain('Paſchæ');
+            expect(page2Text).toContain('feſto');
+        } finally {
+            policySpy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('evicts rejected early-print model installs in runOcrJob so a subsequent batch retries and succeeds', async () => {
+        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
+            globalPageSlots: 1,
+            modelDownloadConcurrency: 1,
+        });
+        vi.stubEnv('OCR_CONCURRENCY', '1');
+        try {
+            await copyFile(
+                join(process.cwd(), 'tests/fixtures/electron/early-print/eight-latin-words.traineddata'),
+                join(tempDir, 'eng.traineddata'),
+            );
+            const encoder = new TextEncoder();
+            const buildWordsHocr = (wordsList: readonly string[], withCharBoxes: boolean) => {
+                const wordSpans = wordsList
+                    .map((word, wIdx) => {
+                        const left = 10 + wIdx * 50;
+                        const right = left + 40;
+                        if (!withCharBoxes) {
+                            return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${word}</span>`;
+                        }
+                        const chars = [...word];
+                        const step = Math.max(1, Math.floor(40 / Math.max(1, chars.length)));
+                        const charSpans = chars
+                            .map((ch, cIdx) => {
+                                const cLeft = left + cIdx * step;
+                                const cRight = cIdx === chars.length - 1 ? right : cLeft + step;
+                                return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} 10 ${cRight} 30; x_conf 95'>${ch}</span>`;
+                            })
+                            .join('');
+                        return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${charSpans}</span>`;
+                    })
+                    .join(' ');
+                const lineRight = 10 + wordsList.length * 50;
+                return encoder.encode(
+                    `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 ${lineRight + 20} 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 ${lineRight} 30; x_size 20">${wordSpans}</span></div></body></html>`,
+                );
+            };
+            const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
+            const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
+            const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+            const basePlain = buildWordsHocr(baseWords, false);
+            const baseChars = buildWordsHocr(baseWords, true);
+            const itaOldChars = buildWordsHocr(itaOldWords, true);
+            const fraPlain = buildWordsHocr(fraWords, false);
+
+            // Span two 5,000-page checkpoint batches: page 1 in batch 1, page 5001 in batch 2.
+            mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: Array<{pageNumber: number}>}) => ({
+                pages: pages.filter((page) => page.pageNumber === 1 || page.pageNumber === 5001),
+                warnings: [],
+                diagnostics: [],
+            }));
+            const writtenLayers = new Map<number, IOcrStructuredPageLayer>();
+            mocks.writeSearchablePdf.mockImplementationOnce(
+                async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{pageNumber: number; layerPath: string}>}) => {
+                    await onMergeStart?.();
+                    for await (const checkpoint of pages) {
+                        mergedPageNumbers.push(checkpoint.pageNumber);
+                        const layer = decodeOcrStructuredPageLayer(await readFile(checkpoint.layerPath));
+                        expect(layer).not.toBeNull();
+                        writtenLayers.set(checkpoint.pageNumber, layer!);
+                    }
+                    const mergedPath = join(tempDir, `${sessionId}-merged.pdf`);
+                    await writeFile(mergedPath, '%PDF-1.7\nmerged\n%%EOF\n');
+                    return mergedPath;
+                },
+            );
+            let fraAttempts = 0;
+            const prepareEarlyPrintModels = vi.fn<IOcrJob['prepareEarlyPrintModels']>(async (codes) => {
+                if (codes.includes('fra')) {
+                    fraAttempts += 1;
+                    if (fraAttempts === 1) {
+                        throw new Error('transient fra download failure');
+                    }
+                }
+            });
+
+            const result = await runOcrJob(
+                createJob({
+                    jobId: 'job-evict-rejected-early-print-models',
+                    pages: {
+                        kind: 'range',
+                        firstPage: requirePageNumber(1),
+                        lastPage: requirePageNumber(5001),
+                        languages: ['eng'],
+                    },
+                    options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => ({
+                        passes: request.passes.map((pass) => {
+                            if (pass.languages[0] === 'ita_old') {
+                                return {stderr: '', outputs: [itaOldChars.slice()]};
+                            }
+                            if (pass.languages[0] === 'fra') {
+                                return {stderr: '', outputs: [fraPlain.slice()]};
+                            }
+                            return {stderr: '', outputs: [(pass.runtime.hocrCharBoxes ? baseChars : basePlain).slice()]};
+                        }),
+                    })),
+                    prepareEarlyPrintModels,
+                }),
+            );
+
+            expect(result.success).toBe(true);
+            expect(fraAttempts).toBe(2);
+            expect(result.diagnostics).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(result.diagnostics).not.toContainEqual(expect.objectContaining({pageNumber: 5001, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(ocrPageLayerText(writtenLayers.get(1)!)).not.toContain('ſ');
+            const page5001Text = ocrPageLayerText(writtenLayers.get(5001)!);
+            expect(page5001Text).toContain('Paſchæ');
+            expect(page5001Text).toContain('feſto');
         } finally {
             policySpy.mockRestore();
             vi.unstubAllEnvs();

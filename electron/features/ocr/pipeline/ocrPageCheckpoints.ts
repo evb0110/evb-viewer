@@ -18,9 +18,9 @@ import {
     encodeOcrStructuredPageLayer,
     OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
 } from '@contracts/ocrStructuredPageLayer';
-import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
-import {EARLY_PRINT_REREAD_LANGUAGES, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
+import {canReadEarlyPrint, EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
+import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
+import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 
 /** Version 6: the page's structured layer replaced Tesseract's page PDF and its word fitting. */
@@ -59,6 +59,37 @@ function selectionLanguageSets(selection: TOcrSearchablePdfPages): (readonly str
 }
 
 /**
+ * Derives one early-print pass's recipe identity from `createTesseractPassPlan`
+ * so `lstm_choice_mode=2`, `hocrCharBoxes`, and `initKey` stay automatically in
+ * sync with the engine. Per-page `dpi` and `outputBase` are excluded here since
+ * `options` already captures `renderDpi`.
+ */
+function describeEarlyPrintPassPlan(
+    role: 'base' | 'longS' | 'ligatures',
+    languages: readonly string[],
+    options: IOcrSearchablePdfOptions,
+    characters: boolean,
+) {
+    const plan = createTesseractPassPlan({
+        outputBase: `/work/${role}`,
+        languages,
+        dpi: 300,
+        options,
+        characters,
+    });
+    return {
+        role,
+        languages: plan.languages,
+        models: plan.models,
+        initVariables: plan.initVariables,
+        initKey: plan.initKey,
+        hocrCharBoxes: plan.runtime.hocrCharBoxes,
+        ...(plan.runtime.psm === undefined ? {} : {psm: plan.runtime.psm}),
+        ...(plan.runtime.thresholdingMethod === undefined ? {} : {thresholdingMethod: plan.runtime.thresholdingMethod}),
+    };
+}
+
+/**
  * What the engine runs for each language set of the selection: each pass's
  * recipe as the engine builds it, early-print rereads included, and every
  * model file those passes mount, sub-languages included, with its pinned digest.
@@ -66,13 +97,33 @@ function selectionLanguageSets(selection: TOcrSearchablePdfPages): (readonly str
 export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options: IOcrSearchablePdfOptions) {
     return selectionLanguageSets(selection).map((languages) => {
         const earlyPrint = canReadEarlyPrint(languages);
-        const passes = [languages, ...(earlyPrint ? Object.values(EARLY_PRINT_REREAD_LANGUAGES) : [])];
+        const reuseBaseAsLigatures = earlyPrint && isSingleFraLanguage(languages);
+        const passes = [
+            languages,
+            ...(earlyPrint
+                ? [EARLY_PRINT_REREAD_LANGUAGES.longS, ...(reuseBaseAsLigatures ? [] : [EARLY_PRINT_REREAD_LANGUAGES.ligatures])]
+                : []),
+        ];
         const models = [
             ...withOcrModelSublanguages([...languages, ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : [])] as TOcrModelCode[]),
         ].sort();
         return {
             passes: passes.map((passLanguages) => resolveTesseractRecipe(passLanguages, options)),
             models: models.map((model) => [model, OCR_LANGUAGE_MODEL_SHA256[model]]),
+            ...(earlyPrint
+                ? {
+                      earlyPrint: {
+                          revision: EARLY_PRINT_RECIPE_REVISION,
+                          passes: [
+                              describeEarlyPrintPassPlan('base', languages, options, true),
+                              describeEarlyPrintPassPlan('longS', EARLY_PRINT_REREAD_LANGUAGES.longS, options, true),
+                              reuseBaseAsLigatures
+                                  ? {role: 'ligatures' as const, reusedFromBase: true as const}
+                                  : describeEarlyPrintPassPlan('ligatures', EARLY_PRINT_REREAD_LANGUAGES.ligatures, options, false),
+                          ],
+                      },
+                  }
+                : {}),
         };
     });
 }

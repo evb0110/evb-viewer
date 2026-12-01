@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 import {describe, expect, it} from 'vitest';
-import {decodeHocrEntities, hocrWordText, readHocrLines, readHocrPages, type IHocrPage} from '@ocr-core/hocrReading';
+import {decodeHocrEntities, hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrPage} from '@ocr-core/hocrReading';
 
 const RLM = '\u200F';
 const LRM = '\u200E';
@@ -90,6 +90,7 @@ ${line(3, 'bbox 1001 260 1518 335; baseline -0.002 -8', [
                                     {
                                         kind: 'line',
                                         box: [81, 67, 1109, 124],
+                                        letterHeight: 57,
                                         baseline: {slope: 0, intercept: -14},
                                         direction: 'ltr',
                                         lang: 'eng',
@@ -101,6 +102,7 @@ ${line(3, 'bbox 1001 260 1518 335; baseline -0.002 -8', [
                                     {
                                         kind: 'line',
                                         box: [81, 177, 725, 234],
+                                        letterHeight: 57,
                                         baseline: {slope: 0.001, intercept: -1},
                                         direction: 'ltr',
                                         lang: 'eng',
@@ -121,6 +123,7 @@ ${line(3, 'bbox 1001 260 1518 335; baseline -0.002 -8', [
                                     {
                                         kind: 'line',
                                         box: [1001, 260, 1518, 335],
+                                        letterHeight: 57,
                                         baseline: {slope: -0.002, intercept: -8},
                                         direction: 'rtl',
                                         lang: 'ara',
@@ -403,12 +406,37 @@ ${word(6, '0 900 50 950', 90, 'pageless')}`);
         for (const model of ['lat', 'ita_old', 'fra']) {
             const hocr = gunzipSync(readFileSync(join(fixtures, `breviary-1677-rubrics.${model}.hocr.gz`))).toString('utf8');
             const legacyLines = readHocrLines(hocr);
-            const lines = readLines(hocr);
+            const pages = readHocrPages(hocr);
+            const lines = pages.flatMap((entry) =>
+                entry.blocks.flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines)),
+            );
             expect(lines.map((entry) => entry.box)).toEqual(legacyLines.map((entry) => entry.box));
             expect(lines.map((entry) => entry.words.map((item) => item.text.normalize('NFC')))).toEqual(
                 legacyLines.map((entry) => entry.words.map(hocrWordText)),
             );
+            expect(hocrPagesToLines(pages).map((entry) => entry.letterHeight)).toEqual(legacyLines.map((entry) => entry.letterHeight));
         }
+    });
+
+    it('carries x_size through hocrPagesToLines and falls back to line box height when absent', () => {
+        const hocr = hocrDocument(
+            page(`   <div class='ocr_carea' id='block_1_1' title="bbox 0 0 900 200">
+    <p class='ocr_par' id='par_1_1' lang='eng' title="bbox 0 0 900 200">
+     <span class='ocr_line' id='line_1_1' title="bbox 10 10 300 60; x_size 28.5">
+${word(1, '10 10 100 60', 95, 'Sized')}
+     </span>
+     <span class='ocr_line' id='line_1_2' title="bbox 10 100 300 142">
+${word(2, '10 100 100 142', 95, 'Fallback')}
+     </span>
+    </p>
+   </div>`),
+        );
+
+        const pages = readHocrPages(hocr);
+        const pageLines = pages[0]!.blocks[0]!.paragraphs[0]!.lines;
+        expect(pageLines[0]!.letterHeight).toBe(28.5);
+        expect(Object.hasOwn(pageLines[1]!, 'letterHeight')).toBe(false);
+        expect(hocrPagesToLines(pages).map((entry) => entry.letterHeight)).toEqual([28.5, 42]);
     });
 });
 
