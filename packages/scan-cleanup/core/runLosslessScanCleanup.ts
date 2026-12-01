@@ -486,6 +486,7 @@ export async function runLosslessScanCleanup(
                     outputs: page.outputs.map(({placement}) => ({
                         cropRect: placement.cropRect,
                         ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
+                        ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
                     })),
                 })),
                 stampHex,

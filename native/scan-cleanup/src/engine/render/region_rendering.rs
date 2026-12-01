@@ -2307,6 +2307,7 @@ fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> BlanknessPolicyO
         !force_clean_blank && has_pale_tonal_structure(canonical_leaf_source);
     let effectively_blank = force_clean_blank
         || (!pale_tonal_structure
+            && !content_present
             && is_effectively_blank(canonical_leaf_source, canonical_routing_dpi));
     // A verso whose only survivor is the fold shadow along the leaf edge is a
     // blank page, and publishing the streak serves nobody. The leaf has to own

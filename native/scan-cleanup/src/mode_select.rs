@@ -1,7 +1,10 @@
 use crate::coherent_edges::has_coherent_edge_structure;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
 use crate::{calibration::PageCalibration, faint_core, io::png::RgbImage, OutputMode};
-use scan_primitives::{threshold::otsu_threshold, BinaryImage, Component, ComponentMap, GrayImage};
+use scan_primitives::{
+    threshold::{otsu_from_histogram, otsu_threshold},
+    BinaryImage, Component, ComponentMap, GrayImage,
+};
 use serde::{Deserialize, Serialize};
 
 const CHROMA_NOISE_FLOOR: f64 = 18.0;
@@ -1650,7 +1653,7 @@ fn luminance_evidence_region(
             difference * difference * *count as f64
         })
         .sum::<f64>();
-    let threshold = otsu_threshold_from_histogram(&histogram) as usize;
+    let threshold = otsu_from_histogram(&histogram) as usize;
     let dark_count = histogram[..threshold].iter().sum::<u64>();
     let light_count = total.saturating_sub(dark_count);
     let dark_mean = if dark_count == 0 {
@@ -1738,45 +1741,6 @@ fn luminance_evidence_region(
         robust_luminance_range: luminance_histogram_percentile(&histogram, total, 0.99)
             - luminance_histogram_percentile(&histogram, total, 0.01),
     }
-}
-
-fn otsu_threshold_from_histogram(histogram: &[u64; 256]) -> u8 {
-    let total = histogram.iter().sum::<u64>();
-    if total == 0 {
-        return 0;
-    }
-    let weighted_total = histogram
-        .iter()
-        .enumerate()
-        .map(|(value, count)| value as u64 * count)
-        .sum::<u64>();
-    let mut background_count = 0u64;
-    let mut background_sum = 0u64;
-    let mut best_score = -1.0f64;
-    let mut first_best = 0u8;
-    let mut last_best = 0u8;
-    for threshold in 1..=255u16 {
-        let value = threshold as usize - 1;
-        background_count += histogram[value];
-        background_sum += value as u64 * histogram[value];
-        let foreground_count = total - background_count;
-        if background_count == 0 || foreground_count == 0 {
-            continue;
-        }
-        let mean_difference = background_sum as f64 / background_count as f64
-            - (weighted_total - background_sum) as f64 / foreground_count as f64;
-        let score =
-            background_count as f64 * foreground_count as f64 * mean_difference * mean_difference;
-        let tolerance = best_score.abs().max(1.0) * 1e-12;
-        if score > best_score + tolerance {
-            best_score = score;
-            first_best = threshold as u8;
-            last_best = threshold as u8;
-        } else if (score - best_score).abs() <= tolerance {
-            last_best = threshold as u8;
-        }
-    }
-    ((u16::from(first_best) + u16::from(last_best)) / 2) as u8
 }
 
 fn luminance_histogram_percentile(histogram: &[u64; 256], total: u64, percentile: f64) -> f64 {

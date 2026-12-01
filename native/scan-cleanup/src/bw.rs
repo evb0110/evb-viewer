@@ -10,8 +10,8 @@ use scan_primitives::{
     distance::squared_euclidean_distance,
     morphology::{dilate, dilate_gray, erode_gray},
     threshold::{
-        otsu_threshold, threshold_global, threshold_global_biased, threshold_local,
-        threshold_local_biased, threshold_local_biased_excluding,
+        otsu_from_histogram, otsu_threshold, threshold_global, threshold_global_biased,
+        threshold_local, threshold_local_biased, threshold_local_biased_excluding,
         threshold_local_multiscale_biased_excluding_for_consensus,
         threshold_local_multiscale_biased_for_consensus, LocalThreshold,
     },
@@ -2006,49 +2006,6 @@ struct GlobalThresholdDecision {
     ink_core: u8,
 }
 
-/// Otsu threshold from a precomputed 256-bin histogram, matching
-/// `scan_primitives::threshold::otsu_threshold` (including plateau midpoint
-/// tie-breaking) without rescanning the image.
-fn otsu_from_histogram(histogram: &[usize; 256]) -> u8 {
-    let total: u64 = histogram.iter().map(|&count| count as u64).sum();
-    if total == 0 {
-        return 0;
-    }
-    let weighted_total: u64 = histogram
-        .iter()
-        .enumerate()
-        .map(|(value, &count)| value as u64 * count as u64)
-        .sum();
-    let mut background_count = 0u64;
-    let mut background_sum = 0u64;
-    let mut best_score = -1.0f64;
-    let mut first_best = 0u8;
-    let mut last_best = 0u8;
-    for threshold in 1..=255u16 {
-        let value = threshold as usize - 1;
-        let bin_count = histogram[value] as u64;
-        background_count += bin_count;
-        background_sum += value as u64 * bin_count;
-        let foreground_count = total - background_count;
-        if background_count == 0 || foreground_count == 0 {
-            continue;
-        }
-        let mean_difference = background_sum as f64 / background_count as f64
-            - (weighted_total - background_sum) as f64 / foreground_count as f64;
-        let score =
-            background_count as f64 * foreground_count as f64 * mean_difference * mean_difference;
-        let tolerance = best_score.abs().max(1.0) * 1e-12;
-        if score > best_score + tolerance {
-            best_score = score;
-            first_best = threshold as u8;
-            last_best = threshold as u8;
-        } else if (score - best_score).abs() <= tolerance {
-            last_best = threshold as u8;
-        }
-    }
-    ((u16::from(first_best) + u16::from(last_best)) / 2) as u8
-}
-
 fn paper_ink_midpoint_threshold(
     image: &GrayImage,
     exclusion: Option<&BinaryImage>,
@@ -2110,7 +2067,7 @@ fn paper_ink_midpoint_threshold(
             ink_core: darkest,
         };
     }
-    let otsu = otsu_from_histogram(&histogram);
+    let otsu = otsu_from_histogram(&histogram.map(|count| count as u64));
     let dark_count = histogram[..=otsu as usize].iter().sum::<usize>();
     if dark_count < 16 {
         return GlobalThresholdDecision {
@@ -6287,43 +6244,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn otsu_from_histogram_matches_scan_primitives_otsu() {
-        let mut bimodal = GrayImage::new(64, 48, 240);
-        let mut mask = BinaryImage::new(64, 48);
-        for y in 0..48 {
-            for x in 0..64 {
-                if (x + y) % 5 == 0 {
-                    bimodal.set(x, y, 28 + ((x * 7 + y * 3) % 30) as u8);
-                } else {
-                    bimodal.set(x, y, 220 + ((x + y * 5) % 25) as u8);
-                }
-                if x < 16 && y < 16 {
-                    mask.set(x, y, true);
-                }
-            }
-        }
-        let mut hist = [0usize; 256];
-        for y in 0..bimodal.height() {
-            for &v in bimodal.row(y) {
-                hist[v as usize] += 1;
-            }
-        }
-        assert_eq!(otsu_from_histogram(&hist), otsu_threshold(&bimodal));
-
-        let mut masked_hist = [0usize; 256];
-        for y in 0..bimodal.height() {
-            for x in 0..bimodal.width() {
-                if !mask.get(x, y) {
-                    masked_hist[bimodal.get(x, y) as usize] += 1;
-                }
-            }
-        }
-        assert_eq!(
-            otsu_from_histogram(&masked_hist),
-            scan_primitives::threshold::otsu_threshold_excluding(&bimodal, &mask)
-        );
     }
 }

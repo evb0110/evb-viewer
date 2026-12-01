@@ -1361,6 +1361,18 @@ impl FinishedOutput {
         } else {
             NearPaperEdgeRuns::default()
         };
+        let content_detected = output.metadata.content_box.is_some();
+        let spread_content_top = spread_content_top_for_output(output);
+        let top_paper_rows = if !self.matched_in_memory
+            && options.match_page_size
+            && !options.ocr_mode
+            && content_detected
+            && spread_content_top.is_some()
+        {
+            top_paper_rows_for_output(output)
+        } else {
+            0
+        };
         GeometryOutput {
             options: options.clone(),
             source_page_index,
@@ -1369,8 +1381,9 @@ impl FinishedOutput {
             height: output.image.height(),
             paper_width,
             paper_height,
-            content_detected: output.metadata.content_box.is_some(),
-            spread_content_top: spread_content_top_for_output(output),
+            content_detected,
+            spread_content_top,
+            top_paper_rows,
             optical_content_bounds_x,
             fold_side_near_paper_run,
             outer_near_paper_edge_runs,

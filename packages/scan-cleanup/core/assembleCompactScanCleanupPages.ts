@@ -220,6 +220,7 @@ export async function assembleWithCompactSourcePages(
                     {
                         cropRect: page.cropRect,
                         contentTransform: page.contentTransform,
+                        ...(page.sourceClipRect ? {sourceClipRect: page.sourceClipRect} : {}),
                     },
                 ],
             })),

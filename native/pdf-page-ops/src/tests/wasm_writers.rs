@@ -202,6 +202,44 @@ fn split_pages_returns_the_file_the_desktop_command_writes() {
     }
 }
 
+/// A source clip reaches the browser writer as it reaches the desktop one:
+/// after the placement when there is one, and around the page's own content.
+#[test]
+fn split_pages_with_a_source_clip_returns_the_file_the_desktop_command_writes() {
+    let scratch = Scratch::new("split-clip");
+    let source = catalog_source();
+    for (transform, prefix) in [
+        (None, "q 20 0 160 120 re\nW\nn\n"),
+        (
+            Some(serde_json::json!({"scale": 2, "translateX": -40, "translateY": 0})),
+            "q 2 0 0 2 -40 0 cm\n20 0 160 120 re\nW\nn\n",
+        ),
+    ] {
+        let mut output = serde_json::json!({
+            "cropRect": {"x": 0, "y": 0, "width": 200, "height": 120},
+            "sourceClipRect": {"x": 20, "y": 0, "width": 160, "height": 120},
+        });
+        if let Some(transform) = transform {
+            output["contentTransform"] = transform;
+        }
+        let instructions = serde_json::json!({"pages": [{
+            "sourcePageIndex": 0, "rotationQuarterTurns": 0, "outputs": [output],
+        }]})
+        .to_string();
+        let desktop = run_cli(&scratch, "split-pages", &source, &instructions, None).unwrap();
+        let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
+        assert!(
+            browser.data == desktop,
+            "split-pages bytes differ: {instructions}"
+        );
+        let content = String::from_utf8(first_page_content(&browser.data)).unwrap();
+        assert!(
+            content.starts_with(prefix) && content.trim_end().ends_with("\nQ"),
+            "{instructions}: {content}"
+        );
+    }
+}
+
 #[test]
 fn split_pages_keeps_tags_for_an_unchanged_page_order_and_says_nothing() {
     let scratch = Scratch::new("split-tags");
@@ -627,6 +665,12 @@ fn instructed_writers_validate_instructions_as_the_desktop_commands_do() {
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":120},"contentTransform":{"scale":1,"translateX":1e40,"translateY":0}}]}]}"#,
             0,
             "contentTransform",
+        ),
+        (
+            OP_SPLIT_PAGES,
+            r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":120},"sourceClipRect":{"x":0,"y":0,"width":1e40,"height":120}}]}]}"#,
+            0,
+            "positive dimensions",
         ),
     ] {
         let attached: Vec<&[u8]> = vec![&source; attachments];

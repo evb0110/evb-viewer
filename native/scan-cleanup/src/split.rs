@@ -1344,6 +1344,7 @@ fn whitespace_candidate(
     let search_right = cleaned.width() - search_left;
     let quiet_limit = (cleaned.height() as f64 * 0.012).ceil() as usize;
     let mut best: Option<Candidate> = None;
+    let mut best_in_gate = false;
     let mut start = None;
     for x in search_left..=search_right {
         let quiet = x < search_right && columns[x] <= quiet_limit;
@@ -1397,8 +1398,13 @@ fn whitespace_candidate(
                         current.score
                     }
                 });
-                if ranking > current_ranking {
+                // The spread decision accepts a gutter only in the central
+                // band, so a run it can accept outranks any run it cannot.
+                let in_gate =
+                    central && candidate.score >= 0.15 && (0.28..=0.72).contains(&position);
+                if (in_gate, ranking) > (best_in_gate, current_ranking) {
                     best = Some(candidate);
+                    best_in_gate = in_gate;
                 }
             }
         }
@@ -3525,6 +3531,52 @@ mod tests {
         let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
         assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
         assert!(result.diagnostics.bilateral_score < 0.32, "{result:?}");
+    }
+
+    /// Marginal notes, a wide gap at 27% of the width, then two text columns
+    /// with a narrow gap between them at 50%.
+    fn margin_gap_and_central_gap_fixture() -> GrayImage {
+        let mut gray = GrayImage::new(1000, 600, 245);
+        add_text_lines(&mut gray, 50, 250);
+        add_text_lines(&mut gray, 290, 497);
+        add_text_lines(&mut gray, 503, 950);
+        gray
+    }
+
+    #[test]
+    fn a_gap_inside_the_decision_gate_outranks_a_wider_one_outside_it() {
+        let ink = |gray: &GrayImage| {
+            BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| gray.get(x, y) < 128)
+        };
+        let both = whitespace_candidate(&ink(&margin_gap_and_central_gap_fixture()), true, None)
+            .expect("both gaps qualify");
+        assert_eq!((both.start, both.end), (497, 503), "{both:?}");
+
+        // Without a gap the gate accepts, the wide one is still returned.
+        let mut margin_only = margin_gap_and_central_gap_fixture();
+        add_text_lines(&mut margin_only, 490, 510);
+        let fallback =
+            whitespace_candidate(&ink(&margin_only), true, None).expect("the wide gap qualifies");
+        assert_eq!((fallback.start, fallback.end), (250, 290), "{fallback:?}");
+    }
+
+    #[test]
+    fn a_column_gap_preferred_over_a_margin_gap_is_still_not_a_spread() {
+        let result = detect_split(
+            &margin_gap_and_central_gap_fixture(),
+            150.0,
+            LayoutMode::Auto,
+            None,
+        );
+        // The column gap is the candidate now and passes the position gate.
+        // No fold or gutter stands behind it, so the page is not cut.
+        assert_eq!(result.diagnostics.whitespace_x, 500.0, "{result:?}");
+        assert!(result.diagnostics.central_position_gate_passed);
+        assert_eq!(
+            result.classification,
+            LayoutClassification::SingleUncutPage,
+            "{result:?}"
+        );
     }
 
     #[test]

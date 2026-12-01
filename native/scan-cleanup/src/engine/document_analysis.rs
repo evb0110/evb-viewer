@@ -95,7 +95,9 @@ impl AlternateView {
 
 /// An alternate analysis replaces the primary one only when it proves a
 /// spread locally: every split gate passed, and a cutter and decision line
-/// well inside the analyzed plane.
+/// well inside the analyzed plane. The cutter is in rotated-input pixels and
+/// the decision line is read as its ratio, because the split may have been
+/// decided on a smaller working raster.
 fn proves_spread(alternate: &PageResultMetadata) -> bool {
     let diagnostics = &alternate.split_diagnostics;
     let width = alternate.rotated_width as f64;
@@ -113,7 +115,9 @@ fn proves_spread(alternate: &PageResultMetadata) -> bool {
         && alternate.rotated_width > 0
         && alternate.rotated_height > 0
         && alternate.cutter_x_px.is_some_and(central)
-        && central(diagnostics.decision_x)
+        && alternate
+            .candidate_cutter_ratio
+            .is_some_and(|ratio| ratio > low && ratio < high)
 }
 
 /// Which raster of the page a job reads.

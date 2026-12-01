@@ -76,6 +76,7 @@ fn final_picture_ownership_applies_manual_zones_before_crop_extension() {
         text_vicinity_mask: None,
         permissive_tone_mask: None,
         picture_mask: None,
+        bed: &OnceCell::from(BinaryImage::new(128, 128)),
         options: &options,
         effective_dpi: 300.0,
         calibration: PageCalibration::estimate(&rotated, 300.0, CalibrationConfig::default()),

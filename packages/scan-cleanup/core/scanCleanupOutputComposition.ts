@@ -36,6 +36,8 @@ export interface IScanCleanupPreservedSource {
     rotationQuarterTurns: number;
     cropRect: INativeScanCleanupPdfPlacementV3['cropRect'];
     contentTransform: NonNullable<INativeScanCleanupPdfPlacementV3['contentTransform']>;
+    /** The crop the page owns in source space; absent when the whole source page is kept. */
+    sourceClipRect?: INativeScanCleanupPdfPlacementV3['sourceClipRect'];
 }
 
 export interface IScanCleanupRenderedOutput<TPlane> {
@@ -148,6 +150,7 @@ export function resolveCompactSourcePreservation<TPlane>(
         rotationQuarterTurns: 0,
         cropRect: output.metadata.sourcePdfPlacement.cropRect,
         contentTransform: output.metadata.sourcePdfPlacement.contentTransform,
+        ...(output.metadata.sourcePdfPlacement.sourceClipRect ? {sourceClipRect: output.metadata.sourcePdfPlacement.sourceClipRect} : {}),
     };
 }
 

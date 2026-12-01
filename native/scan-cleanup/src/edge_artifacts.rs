@@ -5,7 +5,7 @@
 
 use scan_primitives::{
     morphology::{open, reconstruct_binary},
-    threshold::{threshold_local, LocalThreshold},
+    threshold::{otsu_threshold, threshold_global, threshold_local, LocalThreshold},
     BinaryImage, Component, ComponentMap, GrayImage, Rect,
 };
 use std::ops::Range;
@@ -171,6 +171,44 @@ pub(crate) fn side_edge_rails(
 /// to the raster edge. It is never page content or line art.
 pub(crate) fn is_scanner_border_shadow(component: &Component, width: usize, height: usize) -> bool {
     touches_raster_edge(component, width, height) && component.area > width.max(height) / 3
+}
+
+/// Which of `binary`'s components are solid scanner beds, by label. A bed is a
+/// border shadow most of whose pixels sit where both their row and their
+/// column cross at least a line of text's height of it. An authored frame on
+/// the page edge is thin line art however far it runs, and is no bed. A scan
+/// placed on a larger page keeps a paper margin outside its bed, so a bed that
+/// runs half the raster may start anywhere in the 1/40 edge zone.
+pub(crate) fn scanner_bed_labels(
+    components: &ComponentMap,
+    binary: &BinaryImage,
+    nominal_height: f64,
+) -> Vec<bool> {
+    let (width, height) = (binary.width(), binary.height());
+    let solid_radius = ((nominal_height - 1.0) / 2.0).ceil().max(1.0) as usize;
+    let solid = open(binary, solid_radius, 0).and(&open(binary, 0, solid_radius));
+    let solid_pixels = components.mask_counts_by_component(&solid);
+    let (zone_x, zone_y) = (width.div_ceil(40), height.div_ceil(40));
+    let mut beds = vec![false; components.components().len() + 1];
+    for component in components.components() {
+        let behind_a_margin = ((component.top < zone_y || component.bottom + zone_y >= height)
+            && (component.right - component.left + 1) * 2 >= width)
+            || ((component.left < zone_x || component.right + zone_x >= width)
+                && (component.bottom - component.top + 1) * 2 >= height);
+        beds[component.label as usize] = solid_pixels[component.label as usize] * 2
+            >= component.area
+            && (behind_a_margin || is_scanner_border_shadow(component, width, height));
+    }
+    beds
+}
+
+/// The solid scanner beds of the raw scan. Normalization can hollow a bed to a
+/// rim, which reads as line art, so every plane asks this one mask.
+pub(crate) fn scanner_bed_mask(raw: &GrayImage, nominal_height: f64) -> BinaryImage {
+    let binary = threshold_global(raw, otsu_threshold(raw));
+    let components = ComponentMap::from_binary(&binary);
+    let beds = scanner_bed_labels(&components, &binary, nominal_height);
+    components.retain(|component| beds[component.label as usize])
 }
 
 /// Reconstructs the long, edge-attached objects used by content detection as

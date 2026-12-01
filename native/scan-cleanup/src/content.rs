@@ -1,7 +1,10 @@
 use crate::{
     bw::{despeckle_connected_calibrated, rescue_component_scoped_faint_strokes},
     calibration::{CalibrationConfig, PageCalibration},
-    edge_artifacts::{border_artifact_mask_from_binary, is_scanner_border_shadow, side_edge_rails},
+    edge_artifacts::{
+        border_artifact_mask_from_binary, is_scanner_border_shadow, scanner_bed_labels,
+        side_edge_rails,
+    },
     engine::prepare::build_analysis_level,
     protocol::manifest_v3::{
         ContentAcceptedTrim, ContentBlockEvidence, ContentDiagnosticRect, ContentDiagnostics,
@@ -307,6 +310,7 @@ fn detect_content_at_analysis_scale(
     let (neighborhood_x, neighborhood_y) = calibration.content_neighborhood();
     let dirt_radius_squared = calibration.content_dirt_radius_squared();
     let centers = ComponentCenterGrid::build(map.components(), neighborhood_x, neighborhood_y);
+    let beds = scanner_bed_labels(&map, &cleaned, calibration.nominal_text_height());
     for (index, component) in map.components().iter().enumerate() {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
@@ -325,7 +329,8 @@ fn detect_content_at_analysis_scale(
         let isolated_thick_dirt = nearby_components == 0
             && maximum_inscribed_radius_squared > dirt_radius_squared
             && component.area < working.width().saturating_mul(working.height()) / 20;
-        let border_shadow = is_scanner_border_shadow(component, working.width(), working.height());
+        let border_shadow = beds[component.label as usize]
+            || is_scanner_border_shadow(component, working.width(), working.height());
         let picture_mask_overlap_pixels =
             component_mask_overlap(&map, component, analysis_picture_mask);
         let grayscale_supported =
@@ -884,11 +889,7 @@ fn fragmented_edge_continuation_sides(
     let vertical_corridor = page_height.div_ceil(8).max(1);
     let attached_to_horizontal_frame = block.top == 0 || block.bottom + 1 == page_height;
     let attached_to_vertical_frame = block.left == 0 || block.right + 1 == page_width;
-    let nominal_height = if calibration.valid {
-        calibration.x_height_px.max(1.0)
-    } else {
-        (8.0 * calibration.effective_dpi / 150.0).max(4.0)
-    };
+    let nominal_height = calibration.nominal_text_height();
     let maximum_fragment_area = (0.025 * nominal_height * nominal_height).round().max(4.0) as usize;
     if block.ink_area > block.component_count.saturating_mul(maximum_fragment_area) {
         return 0;
@@ -940,11 +941,7 @@ fn qualify_picture_mask_for_crop_with_authority(
     crop_artifact_sides: u8,
     calibration: PageCalibration,
 ) -> CropPictureQualification {
-    let nominal_height = if calibration.valid {
-        calibration.x_height_px.max(1.0)
-    } else {
-        (8.0 * calibration.effective_dpi / 150.0).max(4.0)
-    };
+    let nominal_height = calibration.nominal_text_height();
     // Picture masks deliberately grow around tonal regions. Once independent
     // fragmented-frame evidence has identified a contaminated side, qualify
     // crop bounds against a corridor widened by three x-heights so the grown
@@ -1047,11 +1044,7 @@ fn restore_structured_text_from_rejected_picture_rail(
         return restored;
     }
 
-    let nominal_height = if calibration.valid {
-        calibration.x_height_px.max(1.0)
-    } else {
-        (8.0 * calibration.effective_dpi / 150.0).max(4.0)
-    };
+    let nominal_height = calibration.nominal_text_height();
     let edge_corridor = binary.width().div_ceil(8).max(1);
     // The rejected owner rail can stop several pixels before the authored
     // margin column. Keep the allowance tied to calibrated type height, not
@@ -1160,11 +1153,7 @@ fn structured_text_edge_sides(
     if excluded_picture.count_black() == 0 || structured_text.count_black() == 0 {
         return 0;
     }
-    let nominal_height = if calibration.valid {
-        calibration.x_height_px.max(1.0)
-    } else {
-        (8.0 * calibration.effective_dpi / 150.0).max(4.0)
-    };
+    let nominal_height = calibration.nominal_text_height();
     let maximum_gap = (3.0 * nominal_height).round().max(8.0) as usize;
     // Edge authority is local in both axes. A fragmented rail may sit close
     // to a text column along the crop axis while belonging to a wholly
@@ -2742,6 +2731,41 @@ mod tests {
             iou(result.content.unwrap(), expected) > 0.82,
             "actual={:?}",
             result.content
+        );
+    }
+
+    #[test]
+    fn a_scanner_bed_behind_a_paper_margin_is_not_content() {
+        // A scan placed on a larger page: paper margin, then the bed's top
+        // band and right wedge, then the sheet.
+        let mut image = GrayImage::new(700, 1_000, 236);
+        for y in 12..988 {
+            for x in 12..688 {
+                if y < 70 || x >= 610 {
+                    image.set(x, y, 0);
+                }
+            }
+        }
+        for row in 0..22 {
+            let y = 200 + row * 21;
+            for x in (62..560).filter(|x| x % 10 < 6) {
+                for y in y..y + 3 {
+                    image.set(x, y, 24);
+                }
+            }
+        }
+
+        let content = detect_content_and_margins(&image, 150.0, None, Some([0.0; 4]))
+            .content
+            .expect("the text block is content");
+
+        assert!(
+            content.y >= 70.0 && content.right() <= 610.0,
+            "the crop kept the scanner bed: {content:?}"
+        );
+        assert!(
+            content.x <= 62.0 && content.y <= 200.0 && content.bottom() >= 643.0,
+            "the crop lost text: {content:?}"
         );
     }
 

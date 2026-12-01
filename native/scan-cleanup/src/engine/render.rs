@@ -45,6 +45,7 @@ use crate::{
     dewarp::{
         rasterize_inverse_area_rgb_with, rasterize_inverse_area_with, DewarpModel, DEWARP_GRID_SIZE,
     },
+    edge_artifacts::scanner_bed_mask,
     ink_consistency::{stabilize_trusted_stroke_mass, InkConsistencyDiagnostics},
     io::png::RgbImage,
     mrc::derive_halftone_zones,

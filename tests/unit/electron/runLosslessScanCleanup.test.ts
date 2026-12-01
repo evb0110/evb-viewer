@@ -73,7 +73,14 @@ function paths(root: string): IScanCleanupWorkerPaths {
     };
 }
 
-function analysisMetadata() {
+interface IPdfRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+function analysisMetadata(placement?: {cropRect: IPdfRect; sourceClipRect?: IPdfRect}) {
     return {
         layoutClassification: 'single-uncut-page',
         cutterXPx: null,
@@ -112,6 +119,7 @@ function analysisMetadata() {
                         width: 612,
                         height: 792,
                     },
+                    ...placement,
                     contentScaled: false,
                 },
             },
@@ -435,6 +443,124 @@ describe('runLosslessScanCleanup', () => {
         expect(onRecoveryPending.mock.calls[0]![0]).toBe(proof.promise);
         await expect(stat(join(root, 'split-pages.json'))).resolves.toBeDefined();
         await expect(stat(root)).resolves.toBeDefined();
+    });
+
+    // A leaf centred on a matched canvas gets a page box wider than its crop, so the facing leaf's paint shows in the margin unless the writer is told the crop.
+    it.each<{
+        name: string;
+        placement: {cropRect: IPdfRect; sourceClipRect?: IPdfRect};
+    }>([
+        {
+            name: 'the crop a widened page box owns as its source clip',
+            placement: {
+                cropRect: {
+                    x: 7.5,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                },
+                sourceClipRect: {
+                    x: 20,
+                    y: 0,
+                    width: 75,
+                    height: 100,
+                },
+            },
+        },
+        {
+            name: 'no source clip for a page box that is the crop',
+            placement: {
+                cropRect: {
+                    x: 20,
+                    y: 0,
+                    width: 75,
+                    height: 100,
+                },
+            },
+        },
+    ])('sends split-pages $name', async ({placement}) => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-clip-test-'));
+        roots.push(root);
+        const sourcePdfPath = join(root, 'source.pdf');
+        await writeFile(sourcePdfPath, '%PDF-lossless-source');
+        const pageSizeStore: IPdfPageSizeStore = {
+            pageCount: 1,
+            getPage: async (pageNumber) => pageGeometry(pageNumber),
+            readRange: async () => [pageGeometry(1)],
+            forEachChunk: async () => undefined,
+            close: async () => undefined,
+        };
+        const sourceDpi: IScanCleanupPageRasterSource = {
+            detected: true,
+            documentDpi: 300,
+            getPageRaster: () => ({
+                dpi: 300,
+                width: 2_550,
+                height: 3_300,
+            }),
+        };
+        const renderRaster: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _pageNumber, _source, outputPath) => {
+            await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
+        };
+        let splitInstructions: unknown;
+        const dependencies: IRunScanCleanupPipelineDependencies = {
+            getPageCount: async () => 1,
+            getPageSizeStore: async () => pageSizeStore,
+            detectSourceDpi: async () => sourceDpi,
+            renderPage: renderRaster,
+            renderPagePpm: renderRaster,
+            runSidecar: async (_binary, manifestPath) => {
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
+                await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata(placement)));
+            },
+            runCommand: async (_command, args) => {
+                if (args[0] === 'split-pages') {
+                    splitInstructions = JSON.parse(await readFile(args[args.indexOf('--instructions-file') + 1]!, 'utf8'));
+                }
+                const outputIndex = args.indexOf('--output');
+                if (outputIndex >= 0) {
+                    await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');
+                }
+                return {
+                    exitCode: 0,
+                    stdout: '',
+                    stderr: '',
+                };
+            },
+            getAvailableScratchBytes: async () => null,
+            hashNativeBinary: async () => 'a'.repeat(64),
+        };
+
+        await runLosslessScanCleanup(
+            {
+                sourcePdfPath,
+                outputPdfPath: join(root, 'output.pdf'),
+                options,
+            },
+            paths(root),
+            sourcePdfPath,
+            [],
+            resolveScanCleanupPageScopeLazy(undefined, 1),
+            pageSizeStore,
+            sourceDpi,
+            root,
+            join(root, 'staged.pdf'),
+            new AbortController().signal,
+            vi.fn<TEmitScanCleanupProgress>(),
+            vi.fn<TScanCleanupLog>(),
+            policy,
+            dependencies,
+        );
+
+        expect(splitInstructions).toEqual({
+            pages: [
+                {
+                    sourcePageIndex: 0,
+                    rotationQuarterTurns: 0,
+                    outputs: [placement],
+                },
+            ],
+        });
     });
 
     it('keeps cumulative rasterizedUnits on every lossless classification frame so the progress buffer never drops', async () => {

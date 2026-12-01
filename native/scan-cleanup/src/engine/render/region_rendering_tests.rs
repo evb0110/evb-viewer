@@ -678,3 +678,66 @@ fn payload_crop_keeps_all_planes_on_one_aligned_rectangle() {
         (2, 2)
     );
 }
+
+/// A 150 dpi spread with a text block on its left leaf. Its right leaf is
+/// empty, or holds only a two-digit folio printed at `folio_gray`.
+fn spread_with_a_folio_leaf(folio_gray: Option<u8>) -> GrayImage {
+    let mut spread = GrayImage::new(1_754, 1_240, 255);
+    let mut hollow_glyph = |left: usize, top: usize, width, height, stroke, gray| {
+        for dy in 0..height {
+            for dx in 0..width {
+                if dx < stroke || dx >= width - stroke || dy < stroke || dy >= height - stroke {
+                    spread.set(left + dx, top + dy, gray);
+                }
+            }
+        }
+    };
+    for top in (150..1_090).step_by(24) {
+        for left in (120..757).step_by(9) {
+            hollow_glyph(left, top, 6, 10, 2, 25);
+        }
+    }
+    if let Some(gray) = folio_gray {
+        for digit in 0..2 {
+            hollow_glyph(1_315 + digit * 15, 1_060, 12, 20, 3, gray);
+        }
+    }
+    spread
+}
+
+#[test]
+fn skip_blank_pages_keeps_a_leaf_whose_only_content_is_a_faint_folio() {
+    for output_mode in [OutputMode::Bw, OutputMode::Grayscale] {
+        let options = CleanupOptions {
+            dpi: 150.0,
+            output_mode,
+            match_page_size: false,
+            skip_blank_pages: true,
+            layout: crate::LayoutMode::TwoPage,
+            manual_split_x: Some(crate::NormalizedSplit {
+                x: 0.5,
+                rotation: OrthogonalRotation::None,
+            }),
+            ..CleanupOptions::default()
+        };
+
+        // No pixel of this folio is below the level blankness counts as ink,
+        // and content detection still boxes it.
+        let kept = clean_page(&spread_with_a_folio_leaf(Some(226)), &options, 0).unwrap();
+        assert_eq!(
+            kept.outputs
+                .iter()
+                .map(|output| output.metadata.half)
+                .collect::<Vec<_>>(),
+            [PageHalf::Left, PageHalf::Right],
+            "{output_mode:?}"
+        );
+        assert_eq!(kept.blank_outputs_skipped, 0, "{output_mode:?}");
+        assert!(kept.outputs[1].metadata.content_box.is_some());
+
+        let skipped = clean_page(&spread_with_a_folio_leaf(None), &options, 0).unwrap();
+        assert_eq!(skipped.outputs.len(), 1, "{output_mode:?}");
+        assert_eq!(skipped.outputs[0].metadata.half, PageHalf::Left);
+        assert_eq!(skipped.blank_outputs_skipped, 1, "{output_mode:?}");
+    }
+}
