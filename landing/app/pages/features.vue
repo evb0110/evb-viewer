@@ -25,6 +25,15 @@
           icon="i-ph-globe"
         />
         <UButton
+          :label="t('home.hero.chromeExtension')"
+          :to="CHROME_WEB_STORE_URL"
+          target="_blank"
+          rel="noreferrer"
+          color="neutral"
+          variant="outline"
+          icon="i-simple-icons-googlechrome"
+        />
+        <UButton
           :label="t('home.hero.browseInstallers')"
           :to="`${localePath('/')}#installers`"
           color="neutral"
@@ -147,6 +156,8 @@
 </template>
 
 <script setup lang="ts">
+import {CHROME_WEB_STORE_URL} from '~/constants/chromeWebStoreUrl';
+
 const {t} = useTypedI18n();
 const localePath = useLocalePath();
 const pageDescription = computed(() => t('features.seo.ogDescription'));
@@ -157,6 +168,16 @@ const entryPointCards = computed(() => [
     title: t('home.entryPoints.web.title'),
     description: t('home.entryPoints.web.description'),
     points: [t('home.entryPoints.web.point1'), t('home.entryPoints.web.point2'), t('home.entryPoints.web.point3')],
+  },
+  {
+    icon: 'i-simple-icons-googlechrome',
+    title: t('home.entryPoints.chromeExtension.title'),
+    description: t('home.entryPoints.chromeExtension.description'),
+    points: [
+      t('home.entryPoints.chromeExtension.point1'),
+      t('home.entryPoints.chromeExtension.point2'),
+      t('home.entryPoints.chromeExtension.point3'),
+    ],
   },
   {
     icon: 'i-ph-download',
@@ -223,6 +244,11 @@ const platformRows = computed(() => [
     os: t('features.platforms.web'),
     architectures: t('features.platforms.webArch'),
     installerTypes: t('features.platforms.webInstallers'),
+  },
+  {
+    os: t('features.platforms.chromeExtension'),
+    architectures: t('features.platforms.chromeArch'),
+    installerTypes: t('features.platforms.chromeInstallers'),
   },
   {
     os: t('features.platforms.macOs'),

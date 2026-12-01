@@ -25,6 +25,15 @@
           icon="i-ph-globe"
         />
         <UButton
+          :label="t('home.hero.chromeExtension')"
+          :to="CHROME_WEB_STORE_URL"
+          target="_blank"
+          rel="noreferrer"
+          color="neutral"
+          variant="outline"
+          icon="i-simple-icons-googlechrome"
+        />
+        <UButton
           :label="t('home.hero.browseInstallers')"
           :to="`${localePath('/')}#installers`"
           color="neutral"
@@ -96,6 +105,43 @@
             <li>{{ t('docs.browserQuickstart.li3') }}</li>
             <li>{{ t('docs.browserQuickstart.li4') }}</li>
           </ul>
+        </section>
+
+        <section
+          id="chrome-extension"
+          class="docs-section"
+        >
+          <h2>{{ t('docs.chromeExtension.heading') }}</h2>
+          <p>{{ t('docs.chromeExtension.intro') }}</p>
+          <ul class="docs-list">
+            <li>{{ t('docs.chromeExtension.li1') }}</li>
+            <li>{{ t('docs.chromeExtension.li2') }}</li>
+            <li>{{ t('docs.chromeExtension.li3') }}</li>
+            <i18n-t
+              keypath="docs.chromeExtension.li4"
+              tag="li"
+              scope="global"
+            >
+              <template #extensionsUrl><code>chrome://extensions</code></template>
+              <template #allowFileUrls
+                ><code>{{ t('docs.chromeExtension.allowFileUrlsLabel') }}</code></template
+              >
+              <template #allowIncognito
+                ><code>{{ t('docs.chromeExtension.allowIncognitoLabel') }}</code></template
+              >
+            </i18n-t>
+          </ul>
+          <div class="section-actions">
+            <UButton
+              :label="t('docs.chromeExtension.action')"
+              :to="CHROME_WEB_STORE_URL"
+              target="_blank"
+              rel="noreferrer"
+              color="neutral"
+              variant="outline"
+              icon="i-simple-icons-googlechrome"
+            />
+          </div>
         </section>
 
         <section
@@ -392,6 +438,8 @@
 </template>
 
 <script setup lang="ts">
+import {CHROME_WEB_STORE_URL} from '~/constants/chromeWebStoreUrl';
+
 const {t} = useTypedI18n();
 const localePath = useLocalePath();
 const pageDescription = computed(() => t('docs.seo.ogDescription'));
@@ -400,6 +448,10 @@ const bookmarks = computed(() => [
   {
     id: 'browser-quickstart',
     title: t('docs.bookmarks.browserQuickstart'),
+  },
+  {
+    id: 'chrome-extension',
+    title: t('docs.bookmarks.chromeExtension'),
   },
   {
     id: 'workspace-overview',

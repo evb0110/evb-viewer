@@ -41,6 +41,7 @@ export default {
             downloadForArch: 'Downloaden voor {platform} ({arch})',
             downloadInstaller: '{installerLabel} downloaden',
             browseInstallers: 'Alle installers bekijken',
+            chromeExtension: 'Chrome-extensie',
             openInBrowser: 'In browser gebruiken',
             detectionUnavailable:
                 'Automatische installerdetectie is niet beschikbaar. Je kunt nog steeds de web-app openen of hieronder een desktopbuild kiezen.',
@@ -73,11 +74,18 @@ export default {
                 meta: 'Automatische updates via de Store',
                 ariaLabel: 'EVB Viewer downloaden uit de Microsoft Store',
             },
+            chromeStore: {
+                title: 'Chrome Web Store',
+                detail: 'PDF- en DjVu-viewer voor Chrome',
+                meta: 'Automatische updates via de Web Store',
+                ariaLabel: 'EVB Viewer downloaden uit de Chrome Web Store',
+            },
             packageSize: '{package} · {size}',
             platformHint: {
                 macos: 'Voor Macs met Apple Silicon (M-serie chips).',
                 windows: 'De meeste Windows-pc’s gebruiken Intel/AMD 64-bit; kies ARM64 voor Snapdragon- of ARM-apparaten.',
                 linux: 'DEB-pakketten voor Ubuntu, Debian en afgeleide distributies.',
+                chrome: 'Vervangt de PDF-viewer van Chrome en opent DjVu-links direct in Chrome 128+ en Chromium-browsers.',
                 default: 'Kies de build die past bij je besturingssysteem en processor.',
             },
             arch: {
@@ -157,7 +165,7 @@ export default {
                 },
                 files: {
                     question: 'Worden mijn documenten ergens naartoe geüpload?',
-                    answer: 'Nee. De desktopapp schoont documenten op, herkent, annoteert en exporteert ze op je computer en werkt offline. De browserapp verwerkt de bestanden die je opent in je browser.',
+                    answer: 'Nee. De desktopapp schoont documenten op, herkent, annoteert en exporteert ze op je computer en werkt offline. De browserapp en de Chrome-extensie verwerken de bestanden die je opent lokaal in je browser.',
                 },
                 languages: {
                     question: 'Welke talen herkent de OCR?',
@@ -171,6 +179,10 @@ export default {
                     question: 'Kan ik het gebruiken zonder iets te installeren?',
                     answer: 'Ja, op {webAppUrl}. De browserapp opent lokale PDF’s, DjVu-bestanden en afbeeldingen, voert OCR uit in dezelfde talen als de desktopapp en bewerkt, bewaart, combineert en optimaliseert ook grote documenten; voor het maken van een opgeschoonde scan is de desktopapp nog nodig.',
                 },
+                chromeExtension: {
+                    question: 'Is er een Chrome-extensie?',
+                    answer: 'Ja, in de Chrome Web Store. Ze vervangt de ingebouwde PDF-viewer van Chrome en opent PDF- en DjVu-links direct in EVB Viewer met zoeken, annotaties, paginabewerking, OCR en scanopschoning, waarbij alles lokaal in je browser blijft. Schakel ‘Toegang tot bestand-URL’s toestaan’ in bij de extensie-instellingen van Chrome om ook lokale bestanden te openen.',
+                },
                 assistant: {
                     question: 'Gebruikt het AI?',
                     answer: 'EVB Assistant is optioneel en staat standaard uit. Als je hem inschakelt, gebruikt hij je eigen Codex- of Claude-account en kan hij een lokale MCP-server beschikbaar maken; het opschonen van scans, OCR, zoeken en exporteren gebruiken hem nooit.',
@@ -180,7 +192,7 @@ export default {
         entryPoints: {
             heading: 'Kies het juiste startpunt',
             description:
-                'Begin in de browser voor snel lokaal PDF-, DjVu- en afbeeldingswerk, inclusief OCR in ongeveer 30 talen, of kies de desktop-app voor scanopschoning, native OS-integratie en grotere samenvoegingen.',
+                'Begin in de web-app voor snelle lokale bestanden, voeg de Chrome-extensie toe om PDF- en DjVu-links direct in Chrome te openen, of installeer de desktop-app voor native OS-integratie en zwaardere taken.',
             web: {
                 title: 'Web-app',
                 description:
@@ -189,6 +201,14 @@ export default {
                 point2: 'Geen installatie- of updaterfrictie',
                 point3: 'Geweldig voor snelle review, markering, paginabewerking, OCR en export',
                 action: 'Web-app openen',
+            },
+            chromeExtension: {
+                title: 'Chrome-extensie',
+                description: 'Ideaal wanneer je PDF- en DjVu-links in Chrome opent en wilt dat EVB Viewer de ingebouwde viewer vervangt.',
+                point1: 'Vervangt de PDF-viewer van Chrome en opent DjVu-links',
+                point2: 'Voert zoeken, annotaties, paginabewerking, OCR en scanopschoning lokaal uit',
+                point3: 'Optionele toegang tot lokale bestanden en incognitomodus in Chrome-instellingen',
+                action: 'Installeren uit de Chrome Web Store',
             },
             desktop: {
                 title: 'Desktop-app',
@@ -278,13 +298,17 @@ export default {
         },
         platforms: {
             heading: 'Beschikbaarheidsmatrix',
-            description: 'EVB Viewer omvat nu één weboppervlak en drie desktopbesturingssystemen.',
+            description: 'EVB Viewer omvat de web-app, een Chrome-extensie en drie desktopbesturingssystemen.',
             colOs: 'Oppervlak',
             colArch: 'Beschikbaarheid',
             colInstallers: 'Hoe het wordt geleverd',
             web: 'Web-app',
             webArch: 'Moderne desktopbrowser',
             webInstallers: 'Geen installatie',
+            chrome: 'Chrome',
+            chromeExtension: 'Chrome-extensie',
+            chromeArch: 'Chrome 128+ en Chromium-browsers',
+            chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
             macArch: 'arm64',
             macInstallers: 'DMG',
@@ -317,9 +341,21 @@ export default {
             li3: 'Browserworkflows zijn het best voor lichtere bestanden, snelle reviewrondes en beperkte samenvoegbatches.',
             li4: 'OCR in de browser leest dezelfde talen als de desktop-app; ga naar de desktop-app voor scanopschoning.',
         },
+        chromeExtension: {
+            heading: 'Chrome-extensie',
+            intro: 'Installeer EVB Viewer uit de Chrome Web Store om de ingebouwde PDF-viewer van Chrome te vervangen en PDF- en DjVu-links direct in de EVB Viewer-werkruimte te openen.',
+            li1: 'Opent weblinks naar PDF- en DjVu-bestanden in EVB Viewer en houdt het documentadres in de adresbalk van Chrome.',
+            li2: 'Voert zoeken, annotaties, paginabewerking, OCR, scanopschoning en DjVu-naar-PDF-conversie lokaal uit in de browseropslag van de extensie.',
+            li3: 'Gebruik tijdens het laden ‘Openen in Chrome’ om het tabblad terug te geven aan Chrome, of sla vanuit de statusbalk een kopie op in je map Downloads.',
+            li4: 'Om lokale bestanden vanaf schijf te openen, ga naar {extensionsUrl}, open de details van EVB Viewer en schakel {allowFileUrls} in. Schakel {allowIncognito} in voor gebruik in incognitovensters.',
+            allowFileUrlsLabel: 'Toegang tot bestand-URL’s toestaan',
+            allowIncognitoLabel: 'Toestaan in incognitomodus',
+            action: 'Installeren uit de Chrome Web Store',
+        },
         bookmarks: {
             title: 'Op deze pagina',
             browserQuickstart: 'Browser-snelstart',
+            chromeExtension: 'Chrome-extensie',
             repository: 'Repository',
             workspaceOverview: 'Werkruimteoverzicht',
             unsignedInstallation: 'Niet-ondertekende builds installeren',
@@ -426,7 +462,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR en exports',
-            intro: 'Exports zijn in het hele product beschikbaar. OCR draait lokaal in de browser en in desktopbuilds in dezelfde talen; scanopschoning is alleen beschikbaar op desktop.',
+            intro: 'Exports zijn in het hele product beschikbaar. OCR draait lokaal in de browser en in desktopbuilds in dezelfde talen; scanopschoning is beschikbaar in de Chrome-extensie en in desktopbuilds.',
             li1: 'De OCR-pop-up ondersteunt alle pagina’s, huidige pagina of aangepaste bereiken.',
             li2: 'Taalkeuze is gegroepeerd op schriftfamilies voor snellere instelling.',
             li3: 'Je kunt lopende OCR annuleren en voortgang per pagina volgen.',

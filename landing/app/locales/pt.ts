@@ -41,6 +41,7 @@ export default {
             downloadForArch: 'Transferir para {platform} ({arch})',
             downloadInstaller: 'Transferir {installerLabel}',
             browseInstallers: 'Ver todos os instaladores',
+            chromeExtension: 'Extensão Chrome',
             openInBrowser: 'Usar no navegador',
             detectionUnavailable:
                 'A deteção automática do instalador não está disponível. Ainda pode abrir a aplicação web ou escolher uma build desktop abaixo.',
@@ -73,11 +74,18 @@ export default {
                 meta: 'Atualizações automáticas através da Store',
                 ariaLabel: 'Obter o EVB Viewer na Microsoft Store',
             },
+            chromeStore: {
+                title: 'Chrome Web Store',
+                detail: 'Visualizador de PDF e DjVu para o Chrome',
+                meta: 'Atualizações automáticas através da Web Store',
+                ariaLabel: 'Obter o EVB Viewer na Chrome Web Store',
+            },
             packageSize: '{package} · {size}',
             platformHint: {
                 macos: 'Para Macs com Apple Silicon (chips da série M).',
                 windows: 'A maioria dos PCs Windows usa Intel/AMD 64-bit; escolha ARM64 para dispositivos Snapdragon ou ARM.',
                 linux: 'Pacotes DEB para Ubuntu, Debian e distribuições derivadas.',
+                chrome: 'Substitui o visualizador de PDF do Chrome e abre ligações DjVu diretamente no Chrome 128+ e navegadores Chromium.',
                 default: 'Escolha a build que corresponde ao seu sistema operativo e processador.',
             },
             arch: {
@@ -157,7 +165,7 @@ export default {
                 },
                 files: {
                     question: 'Os meus documentos são enviados para algum lado?',
-                    answer: 'Não. A aplicação para computador limpa, reconhece, anota e exporta os documentos no seu computador e funciona offline. A aplicação web processa no navegador os ficheiros que abre.',
+                    answer: 'Não. A aplicação para computador limpa, reconhece, anota e exporta os documentos no seu computador e funciona offline. A aplicação web e a extensão para o Chrome processam localmente no navegador os ficheiros que abre.',
                 },
                 languages: {
                     question: 'Que idiomas o OCR reconhece?',
@@ -171,6 +179,10 @@ export default {
                     question: 'Posso usá-lo sem instalar nada?',
                     answer: 'Sim, em {webAppUrl}. A aplicação web abre PDFs, ficheiros DjVu e imagens locais, faz OCR nos mesmos idiomas da aplicação para computador e edita, guarda, combina e otimiza documentos grandes; produzir uma digitalização limpa ainda precisa da aplicação para computador.',
                 },
+                chromeExtension: {
+                    question: 'Existe uma extensão para o Chrome?',
+                    answer: 'Sim, na Chrome Web Store. Substitui o visualizador de PDF integrado do Chrome e abre ligações PDF e DjVu diretamente no EVB Viewer com pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações, mantendo tudo localmente no navegador. Ative «Permitir acesso a URLs de ficheiro» nas definições da extensão do Chrome para abrir também ficheiros locais.',
+                },
                 assistant: {
                     question: 'Usa IA?',
                     answer: 'O EVB Assistant é opcional e vem desativado por predefinição. Se o ativar, usa a sua própria conta Codex ou Claude e pode expor um servidor MCP local; a limpeza das digitalizações, o OCR, a pesquisa e a exportação nunca o usam.',
@@ -180,7 +192,7 @@ export default {
         entryPoints: {
             heading: 'Escolha o ponto de entrada certo',
             description:
-                'Comece no navegador para trabalho rápido com PDF, DjVu e imagens locais, incluindo OCR em cerca de 30 idiomas, ou escolha a aplicação desktop para limpeza de digitalizações, integração nativa com o sistema operativo e junções maiores.',
+                'Comece na aplicação web para ficheiros locais rápidos, adicione a extensão para o Chrome para abrir ligações PDF e DjVu diretamente no Chrome ou instale a aplicação desktop para integração nativa com o sistema operativo e tarefas mais pesadas.',
             web: {
                 title: 'Aplicação web',
                 description:
@@ -189,6 +201,14 @@ export default {
                 point2: 'Sem fricção de instalação ou atualizações',
                 point3: 'Ótima para revisão rápida, marcações, edições de páginas, OCR e exportação',
                 action: 'Abrir aplicação web',
+            },
+            chromeExtension: {
+                title: 'Extensão para o Chrome',
+                description: 'Ideal quando abre ligações PDF e DjVu no Chrome e quer que o EVB Viewer substitua o visualizador integrado.',
+                point1: 'Substitui o visualizador de PDF do Chrome e abre ligações DjVu',
+                point2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações',
+                point3: 'Acesso opcional a ficheiros locais e modo anónimo nas definições do Chrome',
+                action: 'Instalar a partir da Chrome Web Store',
             },
             desktop: {
                 title: 'Aplicação desktop',
@@ -280,13 +300,17 @@ export default {
         },
         platforms: {
             heading: 'Matriz de disponibilidade',
-            description: 'O EVB Viewer agora abrange uma superfície web e três sistemas operativos desktop.',
+            description: 'O EVB Viewer abrange a aplicação web, uma extensão para o Chrome e três sistemas operativos desktop.',
             colOs: 'Superfície',
             colArch: 'Disponibilidade',
             colInstallers: 'Como é distribuído',
             web: 'Aplicação web',
             webArch: 'Navegador desktop moderno',
             webInstallers: 'Sem instalação',
+            chrome: 'Chrome',
+            chromeExtension: 'Extensão para o Chrome',
+            chromeArch: 'Chrome 128+ e navegadores Chromium',
+            chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
             macArch: 'arm64',
             macInstallers: 'DMG',
@@ -319,9 +343,21 @@ export default {
             li3: 'Fluxos de trabalho no navegador são melhores para ficheiros leves, ciclos rápidos de revisão e lotes de junção limitados.',
             li4: 'O OCR no navegador lê os mesmos idiomas da aplicação desktop; passe para a aplicação desktop para limpeza de digitalizações.',
         },
+        chromeExtension: {
+            heading: 'Extensão para o Chrome',
+            intro: 'Instale o EVB Viewer a partir da Chrome Web Store para substituir o visualizador de PDF integrado do Chrome e abrir ligações PDF e DjVu diretamente no espaço de trabalho do EVB Viewer.',
+            li1: 'Abre ligações web para ficheiros PDF e DjVu no EVB Viewer mantendo o endereço do documento na barra de URL do Chrome.',
+            li2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR, limpeza de digitalizações e conversão de DjVu para PDF no armazenamento da extensão.',
+            li3: 'Use «Abrir no Chrome» enquanto o ficheiro carrega para devolver o separador ao Chrome, ou guarde uma cópia na pasta de Transferências a partir da barra de estado.',
+            li4: 'Para abrir ficheiros locais do disco, aceda a {extensionsUrl}, abra os detalhes do EVB Viewer e ative {allowFileUrls}. Ative {allowIncognito} para a usar em janelas anónimas.',
+            allowFileUrlsLabel: 'Permitir acesso a URLs de ficheiro',
+            allowIncognitoLabel: 'Permitir na Navegação anónima',
+            action: 'Instalar a partir da Chrome Web Store',
+        },
         bookmarks: {
             title: 'Nesta página',
             browserQuickstart: 'Início rápido no navegador',
+            chromeExtension: 'Extensão para o Chrome',
             repository: 'Repositório',
             workspaceOverview: 'Visão geral do espaço de trabalho',
             unsignedInstallation: 'Instalar builds não assinadas',
@@ -428,7 +464,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR e exportações',
-            intro: 'As exportações estão disponíveis em todo o produto. O OCR é executado localmente no navegador e nas builds desktop nos mesmos idiomas; a limpeza de digitalizações está disponível apenas no desktop.',
+            intro: 'As exportações estão disponíveis em todo o produto. O OCR é executado localmente no navegador e nas builds desktop nos mesmos idiomas; a limpeza de digitalizações está disponível na extensão para o Chrome e nas builds desktop.',
             li1: 'O pop-up de OCR suporta modos de todas as páginas, página atual ou intervalo personalizado.',
             li2: 'A seleção de idioma é agrupada por famílias de escrita para configuração mais rápida.',
             li3: 'Pode cancelar OCR em execução e monitorizar o progresso página a página.',

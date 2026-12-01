@@ -209,6 +209,7 @@ export default defineNuxtConfig({
                 'circle-flags:br',
                 'circle-flags:nl',
                 'simple-icons:github',
+                'simple-icons:googlechrome',
                 'simple-icons:microsoft',
             ],
         },
