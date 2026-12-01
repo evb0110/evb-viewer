@@ -3,11 +3,13 @@ import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
 import {
     PDF_PAGE_OPS_WASM_PATH,
+    readBytesAt,
     type IOcrTextLayerAppendRequest,
     type IPdfAppendRequest,
     type IPdfAppendResult,
 } from '@app/platform/browser/pdfPageEngine';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import type {IOpfsResponse, TOpfsOperations, TOpfsRequest, TOpfsSerializedError} from '@app/platform/browser/opfsStore.worker';
 import type {IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
@@ -21,7 +23,7 @@ const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
 const openFileBlobs = new WeakMap<IStoreFile, () => Promise<Blob>>();
 const pdfAppenders = new WeakMap<
     IStoreFile,
-    (base: number, request: TPdfAppendRequest) => Promise<IPdfAppendResult | IBrowserPageOpsWasmFailure>
+    (base: number, request: TPdfAppendRequest, signal?: AbortSignal) => Promise<IPdfAppendResult | IBrowserPageOpsWasmFailure>
 >();
 let storeWorkerPort: TWorkerStorePort | null = null;
 
@@ -36,12 +38,12 @@ export async function openStoreFileBlob(file: IStoreFile): Promise<Blob | null> 
     return read ? read().catch(() => null) : null;
 }
 
-export function appendPdfMutationsToStoreFile(file: IStoreFile, base: number, request: TPdfAppendRequest) {
+export function appendPdfMutationsToStoreFile(file: IStoreFile, base: number, request: TPdfAppendRequest, signal?: AbortSignal) {
     const append = pdfAppenders.get(file);
     if (!append) {
         throw new Error('This store file cannot take a PDF edit');
     }
-    return append(base, request);
+    return append(base, request, signal);
 }
 
 export function blobContentWitness(blob: Blob) {
@@ -121,7 +123,7 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
                 flush: () => call('flush', id),
                 close: () => call('close', id),
             };
-            pdfAppenders.set(file, (base, request) => call('appendPdfMutations', id, base, request));
+            pdfAppenders.set(file, (base, request, signal) => awaitWithAbort(call('appendPdfMutations', id, base, request), signal));
             openFileBlobs.set(file, async () => (await opfsFileHandle(path)).getFile());
             return file;
         },
@@ -187,18 +189,8 @@ export function createMemoryStorePort(): IStorePort {
         pdfAppenders.set(storeFile, async (base, request) =>
             (await import('@app/platform/browser/pdfPageEngine')).appendPdfMutations(
                 {
-                    read(into, at) {
-                        if (at + into.byteLength > file.length) {
-                            throw new Error('The document ended before its cross-reference said');
-                        }
-                        into.set(file.buffer.subarray(at, at + into.byteLength));
-                    },
-                    write(bytes, at) {
-                        if (at < base) {
-                            throw new Error('An append cannot write over its document');
-                        }
-                        write(at, bytes);
-                    },
+                    read: (into, at) => readBytesAt(file.buffer.subarray(0, file.length), into, at),
+                    write: (bytes, at) => write(at, bytes),
                 },
                 base,
                 request,

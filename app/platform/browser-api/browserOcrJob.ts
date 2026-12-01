@@ -12,8 +12,11 @@ import {
 } from '@app/platform/browser-api/browserOcrRaster';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
+import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
 import {resolvePerformanceProfile} from '@app/utils/performanceProfile';
 import {isBrowserPageOpsWasmFailure, type IOcrTextLayerInstructions} from '@contracts/browserPageOpsWorker';
@@ -122,34 +125,6 @@ function throwIfAborted(signal: AbortSignal) {
 }
 
 /**
- * Races an unabortable async operation (such as PDF.js page/text/operator-list
- * RPCs) against `signal` so cancellation or a sibling lane error never blocks
- * teardown behind a stuck PDF.js call.
- */
-function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) {
-        promise.catch(() => undefined);
-        return Promise.reject(signal.reason instanceof Error ? signal.reason : new DOMException('OCR was canceled', 'AbortError'));
-    }
-    return new Promise<T>((resolve, reject) => {
-        const onAbort = () => {
-            reject(signal.reason instanceof Error ? signal.reason : new DOMException('OCR was canceled', 'AbortError'));
-        };
-        signal.addEventListener('abort', onAbort, {once: true});
-        promise.then(
-            (value) => {
-                signal.removeEventListener('abort', onAbort);
-                resolve(value);
-            },
-            (error) => {
-                signal.removeEventListener('abort', onAbort);
-                reject(error);
-            },
-        );
-    });
-}
-
-/**
  * Runs `worker` over `items` with at most `concurrency` active tasks,
  * preserving exact input ordering in the returned array and stopping sibling
  * lanes cleanly on abort or first error.
@@ -201,6 +176,24 @@ async function runBounded<TItem, TResult>(
         throw firstError;
     }
     return results;
+}
+
+/**
+ * The resolution of a page's dominant image. A page whose operators PDF.js
+ * cannot list renders at the job's resolution, as desktop does when its
+ * source-DPI inspection fails, instead of failing the job.
+ */
+async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: AbortSignal) {
+    try {
+        return readPageSourceDpi(await awaitWithAbort(page.getOperatorList({annotationMode: BROWSER_OCR_ANNOTATION_MODE}), signal));
+    } catch (error) {
+        throwIfAborted(signal);
+        BrowserLogger.warn('ocr', 'Source DPI inspection failed for a page; using the job resolution', {
+            pageNumber,
+            error: getErrorMessage(error),
+        });
+        return undefined;
+    }
 }
 
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
@@ -367,13 +360,12 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         }
         const probedPages = await runBounded(input.pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
             throwIfAborted(probeSignal);
-            const pagePromise = pdf.getPage(request.pageNumber).catch(() => null);
+            // A page PDF.js cannot open reads as unknown text, never as an empty page.
             let page: IPdfPage | null = null;
             try {
-                page = await awaitWithAbort(pagePromise, probeSignal);
-            } catch (error) {
-                void pagePromise.then((latePage) => latePage?.cleanup());
-                throw error;
+                page = await getPdfPageWithAbort(pdf, request.pageNumber, probeSignal);
+            } catch {
+                throwIfAborted(probeSignal);
             }
             try {
                 throwIfAborted(probeSignal);
@@ -392,11 +384,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     // In user-space units, as the raster is rendered.
                     pageArea = (viewport.width * viewport.height) / (viewport.userUnit || 1) ** 2;
                     if (renderDpi === undefined) {
-                        const operatorList = await awaitWithAbort(
-                            page.getOperatorList({annotationMode: BROWSER_OCR_ANNOTATION_MODE}),
-                            probeSignal,
-                        );
-                        sourceDpi = readPageSourceDpi(operatorList);
+                        sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal);
                     }
                 }
                 return {
@@ -450,7 +438,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
          */
         const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal): Promise<IOcrPageRaster<TBrowserOcrImage>> => {
             throwIfAborted(pageSignal);
-            const page = await pdf.getPage(pageNumber);
+            const page = await getPdfPageWithAbort(pdf, pageNumber, pageSignal);
             try {
                 const size = getBrowserOcrRasterSize(page, dpi);
                 const rendered = {
@@ -565,7 +553,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                         }
                     }
                 },
-                readModel: readCachedOcrModel,
+                readModel: (code) => readCachedOcrModel(code, signal),
                 acceptPage: (page) => checkpoints.stagePage(page),
                 onPageStart: progress,
                 onPageDone: (pageNumber, active, processed) => {
@@ -597,10 +585,15 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                         const instructions: IOcrTextLayerInstructions = {
                             pages: buildOcrTextLayerInstructions(chunk.records),
                         };
-                        const appendResult = await appendPdfMutationsToStoreFile(file, currentLength, {
-                            instructions,
-                            pagePdfs: chunk.pagePdfs,
-                        });
+                        const appendResult = await appendPdfMutationsToStoreFile(
+                            file,
+                            currentLength,
+                            {
+                                instructions,
+                                pagePdfs: chunk.pagePdfs,
+                            },
+                            signal,
+                        );
                         throwIfAborted(signal);
                         if (isBrowserPageOpsWasmFailure(appendResult)) {
                             failure = appendResult.error.message;

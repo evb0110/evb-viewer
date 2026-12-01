@@ -7,7 +7,7 @@
  */
 
 import {randomUUID} from 'node:crypto';
-import {mkdir, readdir, readFile, rm, stat} from 'node:fs/promises';
+import {mkdir, readdir, readFile, rm, stat, utimes} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createAbortError} from '@contracts/isAbortError';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
@@ -62,6 +62,8 @@ import {mainJobBroker} from '@electron/resources/jobBroker';
 
 /** One checkpoint directory per job fingerprint; a concurrent twin gets its own. */
 const activeCheckpointFingerprints = new Set<string>();
+/** Checkpoint directories a page engine whose exit is unproven may still read. */
+const retainedMergeInputDirs = new Set<string>();
 
 interface IOcrJobProgress {
     currentPage: number;
@@ -509,6 +511,10 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             useSharedCheckpoint ? checkpointFingerprint : `${checkpointFingerprint}-concurrent-${randomUUID()}`,
         );
         await mkdir(checkpointDir, {recursive: true});
+        // The stale sweep goes by age, so directories still retained for a
+        // page engine are marked used now and kept.
+        const now = new Date();
+        await Promise.all([...retainedMergeInputDirs].map((dir) => utimes(dir, now, now).catch(() => undefined)));
         await cleanupStaleOcrJobDirectories(checkpointRoot);
         publish(firstPage, 0, {phase: 'pdf-prep'});
 
@@ -565,9 +571,28 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                 tempDir: paths.tempDir,
                 sessionId,
                 signal: jobSignal,
+                onInputsRetained: (exitProof) => {
+                    // Hold the checkpoint directory (and its fingerprint, so a
+                    // rerun writes elsewhere) until the page engine is proven gone.
+                    retainedMergeInputDirs.add(checkpointDir);
+                    const fingerprint = ownedCheckpointFingerprint;
+                    ownedCheckpointFingerprint = null;
+                    void exitProof.then((proven) => {
+                        if (proven) {
+                            retainedMergeInputDirs.delete(checkpointDir);
+                            if (fingerprint) {
+                                activeCheckpointFingerprints.delete(fingerprint);
+                            }
+                        }
+                    });
+                },
             });
         } catch (mergeError) {
-            if (isAbortError(mergeError) || jobSignal.aborted || getUnprovenNativeTerminationDetail(mergeError) !== undefined) {
+            if (getUnprovenNativeTerminationDetail(mergeError) !== undefined) {
+                recordUnprovenTermination(mergeError);
+                throw mergeError;
+            }
+            if (isAbortError(mergeError) || jobSignal.aborted) {
                 throw mergeError;
             }
             return {

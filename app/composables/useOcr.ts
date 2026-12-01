@@ -19,7 +19,13 @@ import {createDocxFromTextChunks} from '@app/utils/docxStreaming';
 import {OCR_TIMEOUT_MS} from '@app/constants/timeouts';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {waitForVisualFrames} from '@app/utils/asyncHelpers';
-import type {IOcrUiProgress, IOcrResults, IOcrSettings} from '@app/utils/ocr/ocrTypes';
+import {
+    MAX_OCR_RUN_REPORT_ITEMS,
+    type IOcrRunReport,
+    type IOcrUiProgress,
+    type IOcrResults,
+    type IOcrSettings,
+} from '@app/utils/ocr/ocrTypes';
 import {parseOcrPageSelection, type TOcrPageSelectionScope} from '@app/utils/ocr/parsePageRange';
 import {hasRtlOcrLanguage} from '@app/utils/ocr/hasRtlOcrLanguage';
 import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
@@ -73,7 +79,8 @@ export const useOcr = () => {
         searchablePdfResult: null,
     });
     const error = ref<string | null>(null);
-    const lastRunOutcome = ref<TOcrCompletionOutcome | null>(null);
+    const lastRunReport = ref<IOcrRunReport | null>(null);
+    const lastRunOutcome = computed<TOcrCompletionOutcome | null>(() => lastRunReport.value?.outcome ?? null);
     const isExporting = ref(false);
 
     const activeRunSettings = ref<IOcrSettings | null>(null);
@@ -244,6 +251,8 @@ export const useOcr = () => {
         progress.value.phase = p.phase ?? 'processing';
         progress.value.modelDownload = p.modelDownload;
         progress.value.currentPage = p.currentPage;
+        // The backend counts only the pages it recognizes, not the pages whose own text it keeps.
+        progress.value.totalPages = p.totalPages;
         progress.value.processedCount = p.processedCount;
         progress.value.phaseProgress = typeof p.phaseProgress === 'number' ? p.phaseProgress : null;
     }
@@ -314,13 +323,27 @@ export const useOcr = () => {
             return;
         }
 
-        if (response.errors.length === 0 && diagnosticWarnings.length > 0) {
-            error.value = uniq(diagnosticWarnings.map(localizeOcrDiagnostic)).join('; ');
-            return;
-        }
-
+        // Page errors and warnings show together; neither hides the other.
         const localizedErrors = response.errors.map((err) => localizeOcrError(err, 'errors.ocr.createSearchablePdf'));
-        error.value = uniq(localizedErrors).join('; ');
+        const localizedWarnings = diagnosticWarnings.map((diagnostic) => localizeOcrDiagnostic(diagnostic) ?? diagnostic.message);
+        error.value = uniq([...localizedErrors, ...localizedWarnings]).join('; ');
+    }
+
+    function recordRunReport(requestId: TRequestId, response: TOcrCompleteResult) {
+        const errors = uniq(response.errors);
+        const diagnostics = response.diagnostics ?? [];
+        lastRunReport.value = {
+            requestId,
+            success: response.success,
+            outcome: response.outcome ?? null,
+            errorCode: response.errorEnvelope?.code ?? null,
+            processedCount: progress.value.processedCount,
+            totalPages: progress.value.totalPages,
+            errors: errors.slice(0, MAX_OCR_RUN_REPORT_ITEMS),
+            diagnostics: diagnostics.slice(0, MAX_OCR_RUN_REPORT_ITEMS),
+            omittedCount:
+                Math.max(0, errors.length - MAX_OCR_RUN_REPORT_ITEMS) + Math.max(0, diagnostics.length - MAX_OCR_RUN_REPORT_ITEMS),
+        };
     }
 
     function localizeOcrDiagnostic(diagnostic: IOcrDiagnostic) {
@@ -426,7 +449,7 @@ export const useOcr = () => {
     }
 
     function handleOcrResponse(requestId: TRequestId, response: TOcrCompleteResult, runSettings: IOcrSettings) {
-        lastRunOutcome.value = response.outcome ?? null;
+        recordRunReport(requestId, response);
         applyOcrResponseErrors(response, requestId);
 
         if (response.outcome === 'no-pages-to-process') {
@@ -490,7 +513,7 @@ export const useOcr = () => {
         }
 
         error.value = null;
-        lastRunOutcome.value = null;
+        lastRunReport.value = null;
         const runSettings = createRunSettingsSnapshot(settings.value);
         const selection = getSelectedOcrPages(currentPage, totalPages, runSettings);
         clearResults();
@@ -686,6 +709,7 @@ export const useOcr = () => {
         progress,
         results,
         error,
+        lastRunReport,
         lastRunOutcome,
         isExporting,
         hasResults,

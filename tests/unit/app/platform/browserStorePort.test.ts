@@ -1410,3 +1410,123 @@ describe('G-4 OPFS worker transport fault handling', () => {
         await repo.release(ref);
     });
 });
+
+describe('OPFS worker append quiescence', () => {
+    afterEach(() => {
+        vi.doUnmock('@app/platform/browser/pdfPageEngine');
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('keeps a canceled append from writing past the truncate that discards it, and lets the next append run', async () => {
+        const encode = (text: string) => new TextEncoder().encode(text);
+        const firstHalfWritten = Promise.withResolvers<void>();
+        const finishFirstAppend = Promise.withResolvers<void>();
+        let appendCalls = 0;
+        // A page engine append that writes its revision in two parts, the
+        // first append pausing between them as a long text layer does.
+        vi.doMock('@app/platform/browser/pdfPageEngine', async (importOriginal) => ({
+            ...(await importOriginal<typeof import('@app/platform/browser/pdfPageEngine')>()),
+            appendPdfMutations: async (file: {write(bytes: Uint8Array, at: number): void}, base: number) => {
+                appendCalls += 1;
+                const call = appendCalls;
+                file.write(encode('LAYER-1|'), base);
+                if (call === 1) {
+                    firstHalfWritten.resolve();
+                    await finishFirstAppend.promise;
+                }
+                file.write(encode('LAYER-2|'), base + 8);
+                return {length: base + 16, pageCount: 1, identityBindings: [], sha256: 'a'.repeat(64)};
+            },
+        }));
+
+        const backing = new Map<string, Uint8Array>();
+        const sentOps: string[] = [];
+        const createLazyPairedWorker = () => {
+            const hostBus = new EventTarget();
+            let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
+            const queued: unknown[] = [];
+            void createPairedOpfsWorker(backing).then((paired) => {
+                inner = paired;
+                paired.addEventListener('message', (event) => {
+                    hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                });
+                for (const message of queued.splice(0)) {
+                    paired.postMessage(message);
+                }
+            });
+            return Object.assign(hostBus, {
+                postMessage(message: unknown) {
+                    if (typeof message === 'object' && message !== null && 'op' in message) {
+                        sentOps.push(String(message.op));
+                    }
+                    if (inner) {
+                        inner.postMessage(message);
+                    } else {
+                        queued.push(message);
+                    }
+                },
+                terminate() {
+                    inner?.terminate();
+                },
+            }) as unknown as Worker;
+        };
+        const {root} = createFakeOpfsRoot(backing);
+        vi.stubGlobal('Worker', MockStoreWorker);
+        vi.stubGlobal('navigator', {
+            storage: {getDirectory: async () => root},
+            locks: {
+                request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
+                    const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
+                    return cb({name: _name});
+                },
+            },
+        });
+        const repo = new BrowserDocumentStore(createLazyPairedWorker);
+        expect((await repo.stores()).durable).not.toBeNull();
+        const ref = await repo.createStoredDocument('append-cancel.pdf', encode('%PDF-rev-1|'), {
+            mimeType: 'application/pdf',
+            kind: 'working',
+        });
+        const entry = await repo.requireEntry(ref);
+        const token = repo.tokenOf(entry);
+        const request = {instructions: {pages: []}, pagePdfs: []};
+
+        const canceled = new AbortController();
+        let staged = false;
+        const stage = repo
+            .stageAppend(ref, token, async (file, base) => {
+                const appended = await appendPdfMutationsToStoreFile(file, base, request, canceled.signal);
+                return 'length' in appended ? appended.length : null;
+            })
+            .finally(() => {
+                staged = true;
+            });
+        await firstHalfWritten.promise;
+        canceled.abort(new DOMException('OCR was canceled', 'AbortError'));
+        // The window stopped waiting and asked the store to discard the append ...
+        await vi.waitFor(() => expect(sentOps.at(-1)).toBe('truncate'));
+        // ... which the store holds, however many turns pass, until the append stops writing.
+        for (let turn = 0; turn < 50; turn += 1) {
+            await Promise.resolve();
+        }
+        expect(staged).toBe(false);
+
+        finishFirstAppend.resolve();
+        await expect(withTimeout(stage, 'canceled append discard', 2_000)).rejects.toMatchObject({name: 'AbortError'});
+        // Nothing the canceled append wrote survives: the document is its prefix, at its revision.
+        expect(new TextDecoder().decode(await repo.read(ref))).toBe('%PDF-rev-1|');
+        expect(repo.tokenOf(entry)).toBe(token);
+
+        // The next run appends from the same base and commits.
+        const lease = await repo.stageAppend(ref, token, async (file, base) => {
+            const appended = await appendPdfMutationsToStoreFile(file, base, request, new AbortController().signal);
+            return 'length' in appended ? appended.length : null;
+        });
+        expect(lease).not.toBeNull();
+        await repo.commitAppend(ref, token, lease!);
+        expect(new TextDecoder().decode(await repo.read(ref))).toBe('%PDF-rev-1|LAYER-1|LAYER-2|');
+        expect(repo.tokenOf(entry)).not.toBe(token);
+        await repo.release(ref);
+    });
+});

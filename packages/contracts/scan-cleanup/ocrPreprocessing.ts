@@ -95,19 +95,34 @@ export function createOcrScanCleanupOptions(mode: TOcrScanCleanupMode, dpi: numb
     };
 }
 
+/**
+ * The page engine's OCR writer (`ocr_layer.rs`) refuses an inverse whose
+ * determinant is at or below this; OCR refuses it first and reads the raw
+ * render, rather than recognizing a page whose text layer cannot be written.
+ */
+const MIN_INVERSE_DETERMINANT = 1e-12;
+
+/**
+ * An affine map of raster pixels: finite, last row exactly `[0, 0, 1]` (the
+ * writer maps word boxes without a perspective divide), and invertible by
+ * the page engine's own determinant bound.
+ */
 function isInvertibleAffine(affine: IScanCleanupPreviewAffine | null | undefined) {
     if (affine === undefined || affine === null) {
         return true;
     }
-    const matrix = affine.matrix;
-    if (matrix.length !== 3 || matrix.some((row) => row.length !== 3 || row.some((value) => !Number.isFinite(value)))) {
+    const [first, second, last] = affine.matrix;
+    if (
+        affine.matrix.length !== 3 ||
+        affine.matrix.some((row) => row.length !== 3 || row.some((value) => !Number.isFinite(value))) ||
+        last![0] !== 0 ||
+        last![1] !== 0 ||
+        last![2] !== 1
+    ) {
         return false;
     }
-    const determinant =
-        matrix[0]![0]! * (matrix[1]![1]! * matrix[2]![2]! - matrix[1]![2]! * matrix[2]![1]!) -
-        matrix[0]![1]! * (matrix[1]![0]! * matrix[2]![2]! - matrix[1]![2]! * matrix[2]![0]!) +
-        matrix[0]![2]! * (matrix[1]![0]! * matrix[2]![1]! - matrix[1]![1]! * matrix[2]![0]!);
-    return Number.isFinite(determinant) && Math.abs(determinant) > Number.EPSILON;
+    const determinant = first![0]! * second![1]! - first![1]! * second![0]!;
+    return Number.isFinite(determinant) && Math.abs(determinant) > MIN_INVERSE_DETERMINANT;
 }
 
 /** `inverseTransform` maps preprocessed pixels back to the rendered page; absent when unmoved. */
@@ -127,7 +142,7 @@ export function readOcrScanCleanupGeometry(metadata: TNativeScanCleanupOutputArt
         throw new Error('native preprocessing applied deskew without inverse transform metadata');
     }
     if (!isInvertibleAffine(inverseTransform)) {
-        throw new Error('native preprocessing inverse transform is singular or non-finite');
+        throw new Error('native preprocessing inverse transform is not a finite, invertible affine matrix');
     }
     return inverseTransform === undefined ? {} : {inverseTransform};
 }

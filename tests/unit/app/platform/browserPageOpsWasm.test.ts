@@ -757,6 +757,44 @@ describe('browser page-ops WASM fast path', () => {
         expect(result.identityBindings).toEqual([]);
     });
 
+    it('fails an append whose file reads its appended revision back short instead of hashing a zero-filled tail', async () => {
+        const input = await createPdf({pageWidths: [200]});
+        await loadWasmRunner();
+        const engine = await import('@app/platform/browser/pdfPageEngine');
+        let buffer = input.slice();
+        let length = input.byteLength;
+        const base = input.byteLength;
+        let revisionReads = 0;
+        const file = {
+            read(into: Uint8Array, at: number) {
+                // The engine reads its revision back once as it writes it; the
+                // read of the whole revision after that, for its digest, comes
+                // back one byte short, as from a store file cut under it.
+                const wholeRevision = at === base && at + into.byteLength === length;
+                revisionReads += wholeRevision ? 1 : 0;
+                const end = wholeRevision && revisionReads > 1 ? length - 1 : length;
+                return engine.readBytesAt(buffer.subarray(0, end), into, at);
+            },
+            write(bytes: Uint8Array, at: number) {
+                if (at + bytes.byteLength > buffer.byteLength) {
+                    const grown = new Uint8Array(Math.max(at + bytes.byteLength, buffer.byteLength * 2));
+                    grown.set(buffer.subarray(0, length));
+                    buffer = grown;
+                }
+                buffer.set(bytes, at);
+                length = Math.max(length, at + bytes.byteLength);
+            },
+        };
+
+        await expect(
+            engine.appendPdfMutations(file, base, {
+                mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]},
+                modifiedAt: 'D:20261201000000Z',
+            }),
+        ).rejects.toThrow('The document ended before its cross-reference said');
+        expect(revisionReads).toBe(2);
+    });
+
     it('keeps one exact live request allocation across repeated awkward lengths', async () => {
         const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
         const module = new NativeWebAssembly.Module(toArrayBuffer(wasmBytes));

@@ -2695,19 +2695,20 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             expect(destroySpy).toHaveBeenCalledOnce();
 
             // P2: Sibling error while another lane hangs in getOperatorList must fail immediately and reach teardown.
+            // (A failing operator list alone only costs its page the source DPI.)
             const destroyErrorSpy = vi.fn(async () => undefined);
             vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
                 loadBrowserPdfjsDocument: vi.fn(async () => ({
                     getPage: vi.fn(async (pageNumber: number) => ({
                         pageNumber,
                         getTextContent: async () => ({items: []}),
-                        getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-                        getOperatorList: async () => {
-                            if (pageNumber === 1) {
-                                return new Promise<never>(() => undefined);
+                        getViewport: () => {
+                            if (pageNumber !== 1) {
+                                throw new Error('Viewport exploded');
                             }
-                            throw new Error('Operator list exploded');
+                            return {width: 612, height: 792, userUnit: 1};
                         },
+                        getOperatorList: async () => new Promise<never>(() => undefined),
                         cleanup: () => undefined,
                     })),
                     loadingTask: {destroy: destroyErrorSpy},
@@ -2724,7 +2725,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                     signal: new AbortController().signal,
                     emit: () => undefined,
                 }),
-            ).rejects.toThrow('Operator list exploded');
+            ).rejects.toThrow('Viewport exploded');
             expect(destroyErrorSpy).toHaveBeenCalledOnce();
 
             // P2: Canceling ensureBrowserOcrModel while Cache Storage lookup is pending must never start fetch(),

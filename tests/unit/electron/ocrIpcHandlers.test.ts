@@ -1673,7 +1673,8 @@ describe('OCR engine pool idle shutdown', () => {
 
         // Part 2: When broker.acquire rejects synchronously (full queue) on top-up,
         // keepWorker must NOT release CPU; it must retain the full pass lease and
-        // retire the lane via underchargedExiting (with bounded escalation if stalled).
+        // retire the lane via underchargedExiting, reopening admission after the
+        // bounded exit wait while the lease stays charged until the lane exits.
         vi.useFakeTimers();
         const fullQueueBroker = new JobBroker(
             {
@@ -1683,7 +1684,6 @@ describe('OCR engine pool idle shutdown', () => {
             },
             {maxQueuedJobs: 1},
         );
-        const onStalled = vi.fn();
         const fullQueuePool = createOcrEnginePool({
             size: () => 1,
             tessdataDir: await createTessdata(40 * MIB),
@@ -1691,7 +1691,6 @@ describe('OCR engine pool idle shutdown', () => {
             broker: fullQueueBroker,
             maxRetainedWasmBytes: 512 * MIB,
             exitProofTimeoutMs: 500,
-            onStalledUnderchargedLane: onStalled,
         });
         const reply2 = Promise.withResolvers<void>();
         const exit2 = Promise.withResolvers<void>();
@@ -1725,9 +1724,10 @@ describe('OCR engine pool idle shutdown', () => {
                 used: {cpuTokens: 1},
             });
 
-            // If the undercharged lane fails to exit within exitProofTimeoutMs, escalation runs and unblocks the pool.
+            // The undercharged lane has not exited within exitProofTimeoutMs: the
+            // pool gate reopens, but its full lease (the core included) stays held.
             await vi.advanceTimersByTimeAsync(500);
-            expect(onStalled).toHaveBeenCalledTimes(1);
+            expect(fullQueueBroker.getSnapshot().used.cpuTokens).toBe(1);
 
             exit2.resolve();
             queueFillerAbort.abort();
@@ -2234,6 +2234,54 @@ class FakeUtilityChild extends EventEmitter {
     }
 }
 
+/**
+ * An OCR utility process whose lanes answer pages only when told to, and
+ * whose lanes named in `ignoredEnds` never answer their end request, as a
+ * thread wedged inside Tesseract does.
+ */
+class StuckLaneUtilityChild extends FakeUtilityChild {
+    readonly ignoredEnds = new Set<number>();
+    readonly heldReplies = new Map<number, () => void>();
+    refuseRuns = false;
+    refuseStarts = false;
+    // A killed process whose exit main has not seen yet.
+    holdExitOnKill = false;
+    override postMessage(request: TOcrEngineHostRequest) {
+        if (this.exited) {
+            return;
+        }
+        if ((this.refuseRuns && request.type === 'run') || (this.refuseStarts && request.type === 'start')) {
+            throw new Error('channel closed');
+        }
+        if (request.type === 'end' && this.ignoredEnds.has(request.lane)) {
+            this.requests.push(request);
+            return;
+        }
+        if (request.type === 'run') {
+            this.requests.push(request);
+            const {lane, message} = request;
+            this.heldReplies.set(lane, () => {
+                if (this.lanes.has(lane)) {
+                    this.send({type: 'reply', lane, reply: {id: message.id, ok: true, result: {passes: []}}});
+                }
+            });
+            return;
+        }
+        super.postMessage(request);
+    }
+    reply(lane: number) {
+        this.heldReplies.get(lane)?.();
+        this.heldReplies.delete(lane);
+    }
+    override kill() {
+        if (!this.holdExitOnKill) {
+            return super.kill();
+        }
+        this.killed = true;
+        return true;
+    }
+}
+
 describe('OCR engine utility process', () => {
     const children: FakeUtilityChild[] = [];
     const workerData = {engineDir: '/app/wasm', tessdataDir: '/models'};
@@ -2582,6 +2630,184 @@ describe('OCR engine utility process', () => {
         expect(child.killed).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
         expect(child.killed).toBe(true);
+    });
+
+    describe('a lane that does not end', () => {
+        const stuck: StuckLaneUtilityChild[] = [];
+
+        beforeEach(() => {
+            stuck.length = 0;
+            utility.fork = (path, _args, options) => {
+                const child = new StuckLaneUtilityChild(path, options.serviceName);
+                children.push(child);
+                stuck.push(child);
+                return child;
+            };
+        });
+
+        // Starts a page whose reply the process holds, and returns its lane.
+        async function startHeldPage(pool: ReturnType<typeof createOcrEnginePool>, ownerId: string, signal = new AbortController().signal) {
+            const before = new Set(stuck.at(-1)?.heldReplies.keys() ?? []);
+            const page = pool.run({image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES}, signal, ownerId);
+            void page.catch(() => undefined);
+            await vi.waitFor(() => expect(stuck.at(-1)?.heldReplies.size).toBe(before.size + 1));
+            const lane = [...stuck.at(-1)!.heldReplies.keys()].find((candidate) => !before.has(candidate))!;
+            return {page, lane};
+        }
+
+        it("kills its process after the grace time, requeues another job's page, ends the parked lane and frees leases only on exit", async () => {
+            vi.useFakeTimers();
+            const host = createHost();
+            const broker = new JobBroker(POOL_CAPACITY);
+            const pool = createOcrEnginePool({size: () => 3, tessdataDir: await createModels(), startLane: () => host.startLane(), broker});
+            try {
+                const canceled = new AbortController();
+                const canceledPage = await startHeldPage(pool, 'ocr:job-a', canceled.signal);
+                const otherJobPage = await startHeldPage(pool, 'ocr:job-b');
+                const parked = await startHeldPage(pool, 'ocr:job-c');
+                stuck[0]!.reply(parked.lane);
+                await expect(parked.page).resolves.toEqual({passes: []});
+                const process = stuck[0]!;
+                expect(process.lanes.size).toBe(3);
+
+                process.ignoredEnds.add(canceledPage.lane);
+                canceled.abort(new Error('user canceled'));
+                const canceledFailure = failureOf(canceledPage.page);
+                await vi.advanceTimersByTimeAsync(4_999);
+                expect(process.requests).toContainEqual({type: 'end', lane: canceledPage.lane});
+                expect(process.killed).toBe(false);
+                // The canceled lane still holds its core and memory: it has not exited.
+                expect(broker.getSnapshot().used.cpuTokens).toBe(2);
+
+                await vi.advanceTimersByTimeAsync(1);
+                expect(process.killed).toBe(true);
+                const error = await canceledFailure;
+                expect(error?.message).toBe('user canceled');
+                // The process exit proves the lane no longer reads its page.
+                expect(getUnprovenNativeTerminationDetail(error)).toBeUndefined();
+
+                // The other job's page was displaced, not failed: it runs again on a fresh process.
+                await vi.waitFor(() => expect(stuck[1]?.heldReplies.size).toBe(1));
+                expect(process.lanes.size).toBe(0);
+                stuck[1]!.reply([...stuck[1]!.heldReplies.keys()][0]!);
+                await expect(otherJobPage.page).resolves.toEqual({passes: []});
+                expect(children).toHaveLength(2);
+                // Only the requeued page's warm lane is charged now: memory, no core.
+                expect(broker.getSnapshot()).toMatchObject({active: 1, used: {cpuTokens: 0}});
+            } finally {
+                pool.terminate();
+                host.shutdown();
+            }
+            await vi.waitFor(() =>
+                expect(broker.getSnapshot()).toMatchObject({active: 0, used: {cpuTokens: 0, estimatedResidentBytes: 0}}),
+            );
+        });
+
+        it('admits the page waiting for the only core once the lane holding it is killed', async () => {
+            vi.useFakeTimers();
+            const host = createHost();
+            const broker = new JobBroker({...POOL_CAPACITY, cpuTokens: 1});
+            const pool = createOcrEnginePool({size: () => 2, tessdataDir: await createModels(), startLane: () => host.startLane(), broker});
+            try {
+                const canceled = new AbortController();
+                const canceledPage = await startHeldPage(pool, 'ocr:job-a', canceled.signal);
+                const waiting = pool.run(
+                    {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                    new AbortController().signal,
+                    'ocr:job-b',
+                );
+                await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
+
+                stuck[0]!.ignoredEnds.add(canceledPage.lane);
+                canceled.abort(new Error('user canceled'));
+                await vi.advanceTimersByTimeAsync(4_999);
+                expect(broker.getSnapshot()).toMatchObject({queued: 1, used: {cpuTokens: 1}});
+                expect(stuck).toHaveLength(1);
+
+                await vi.advanceTimersByTimeAsync(1);
+                expect(stuck[0]!.killed).toBe(true);
+                await expect(canceledPage.page).rejects.toThrow('user canceled');
+                await vi.waitFor(() => expect(stuck[1]?.heldReplies.size).toBe(1));
+                stuck[1]!.reply([...stuck[1]!.heldReplies.keys()][0]!);
+                await expect(waiting).resolves.toEqual({passes: []});
+            } finally {
+                pool.terminate();
+                host.shutdown();
+            }
+            await vi.waitFor(() =>
+                expect(broker.getSnapshot()).toMatchObject({active: 0, used: {cpuTokens: 0, estimatedResidentBytes: 0}}),
+            );
+        });
+
+        it('retires a process that refuses a request: that page fails, the other pages run again on a fresh process', async () => {
+            const host = createHost();
+            const broker = new JobBroker(POOL_CAPACITY);
+            const pool = createOcrEnginePool({size: () => 3, tessdataDir: await createModels(), startLane: () => host.startLane(), broker});
+            try {
+                const first = await startHeldPage(pool, 'ocr:job-a');
+                const second = await startHeldPage(pool, 'ocr:job-b');
+                stuck[0]!.refuseRuns = true;
+
+                const refused = pool.run(
+                    {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                    new AbortController().signal,
+                    'ocr:job-c',
+                );
+                await expect(refused).rejects.toThrow('The OCR engine process could not take a request (channel closed)');
+                expect(stuck[0]!.killed).toBe(true);
+
+                await vi.waitFor(() => expect(stuck[1]?.heldReplies.size).toBe(2));
+                for (const lane of [...stuck[1]!.heldReplies.keys()]) {
+                    stuck[1]!.reply(lane);
+                }
+                await expect(first.page).resolves.toEqual({passes: []});
+                await expect(second.page).resolves.toEqual({passes: []});
+                expect(children).toHaveLength(2);
+            } finally {
+                pool.terminate();
+                host.shutdown();
+            }
+            await vi.waitFor(() =>
+                expect(broker.getSnapshot()).toMatchObject({active: 0, used: {cpuTokens: 0, estimatedResidentBytes: 0}}),
+            );
+        });
+
+        it('fails a page with the refusal of its lane start on a running process, keeping its charge until the process exits', async () => {
+            const host = createHost();
+            const broker = new JobBroker(POOL_CAPACITY);
+            const pool = createOcrEnginePool({size: () => 3, tessdataDir: await createModels(), startLane: () => host.startLane(), broker});
+            try {
+                const running = await startHeldPage(pool, 'ocr:job-a');
+                const process = stuck[0]!;
+                process.refuseStarts = true;
+                process.holdExitOnKill = true;
+
+                const refused = pool.run(
+                    {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                    new AbortController().signal,
+                    'ocr:job-b',
+                );
+                const refusal = failureOf(refused);
+                await vi.waitFor(() => expect(process.killed).toBe(true));
+                // Both lanes of the killed process, the refused one included,
+                // stay charged while it may still run.
+                await new Promise((resolve) => setImmediate(resolve));
+                expect(broker.getSnapshot().used.cpuTokens).toBe(2);
+
+                process.exit(15);
+                expect((await refusal)?.message).toContain('The OCR engine process could not take a request (channel closed)');
+                // The displaced page runs again on a fresh process.
+                await vi.waitFor(() => expect(stuck[1]?.heldReplies.size).toBe(1));
+                stuck[1]!.reply([...stuck[1]!.heldReplies.keys()][0]!);
+                await expect(running.page).resolves.toEqual({passes: []});
+            } finally {
+                pool.terminate();
+                host.shutdown();
+            }
+            await vi.waitFor(() =>
+                expect(broker.getSnapshot()).toMatchObject({active: 0, used: {cpuTokens: 0, estimatedResidentBytes: 0}}),
+            );
+        });
     });
 });
 

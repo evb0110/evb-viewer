@@ -12,7 +12,9 @@ import {OCR_ENGINE_SERVICE_NAME} from '@electron/processDeathRecovery';
 
 const log = createLogger('ocr-engine-host');
 
-// A host asked to exit that has not after this long is killed.
+// A host asked to exit, or a lane asked to end, that has not after this long
+// is killed: a lane wedged inside Tesseract cannot read its end request, and
+// only the process exit proves its thread no longer reads its page.
 const HOST_EXIT_GRACE_MS = 5_000;
 
 /**
@@ -30,6 +32,11 @@ export interface IOcrEngineLane {
     postMessage(message: IOcrEngineLaneRequest, transfer: ArrayBuffer[]): void;
     /** Ends the lane, busy or not; settles once it has exited. */
     terminate(): Promise<unknown>;
+    /**
+     * The first error the lane failed with, kept for a failure that came
+     * before anything listened, such as a process refusing the lane's start.
+     */
+    readonly failure?: Error | undefined;
 }
 
 /** The OCR utility process ended while main had not asked it to. */
@@ -46,6 +53,19 @@ export class OcrEngineHostExitError extends Error {
             `The OCR engine process exited unexpectedly (exit code ${exitCode}, pid ${pid ?? 'unknown'}, ${lanes} running engine${lanes === 1 ? '' : 's'}${failure ? `, ${failure}` : ''})`,
         );
         this.name = 'OcrEngineHostExitError';
+    }
+}
+
+/**
+ * Main ended the OCR utility process because another lane on it did not end
+ * or the process stopped taking requests. The page on this lane did nothing
+ * wrong: its pass may run again on a fresh process.
+ */
+export class OcrEngineHostDisplacedError extends Error {
+    readonly code = 'OCR_ENGINE_HOST_DISPLACED';
+    constructor(reason: string) {
+        super(`The OCR engine process was restarted: ${reason}`);
+        this.name = 'OcrEngineHostDisplacedError';
     }
 }
 
@@ -71,10 +91,14 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
     private exitCode: number | null = null;
     private readonly exitedPromise: Promise<number>;
     private resolveExited!: (code: number) => void;
+    private endTimer: NodeJS.Timeout | undefined;
+    failure: Error | undefined;
 
     constructor(
         private readonly send: (request: TOcrEngineHostRequest) => void,
         readonly id: number,
+        /** Called when the lane has not confirmed its end within its grace time. */
+        private readonly onEndUnconfirmed: (lane: HostLane) => void,
     ) {
         super();
         this.exitedPromise = new Promise((resolve) => {
@@ -98,7 +122,9 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
     }
 
     terminate() {
-        if (!this.exited) {
+        if (!this.exited && this.endTimer === undefined) {
+            this.endTimer = setTimeout(() => this.onEndUnconfirmed(this), HOST_EXIT_GRACE_MS);
+            this.endTimer.unref();
             this.send({
                 type: 'end',
                 lane: this.id,
@@ -111,6 +137,7 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
         if (this.exited) {
             return;
         }
+        this.failure ??= error;
         // As for a worker thread, an error with no listener must not throw into main.
         if (this.listenerCount('error') > 0) {
             this.emit('error', error);
@@ -121,6 +148,7 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
         if (this.exited) {
             return;
         }
+        clearTimeout(this.endTimer);
         this.exitCode = code;
         this.resolveExited(code);
         this.emit('exit', code);
@@ -141,7 +169,10 @@ export interface IOcrEngineHostOptions {
  * out of main. The process starts with the first lane and exits when its
  * last lane has ended, idle or not, giving all its memory back; the next
  * lane starts a fresh one. If it dies on its own, every lane on it fails
- * with an `OcrEngineHostExitError` and exits.
+ * with an `OcrEngineHostExitError` and exits. A lane that has not ended
+ * within its grace time of being asked to, or a process that refuses a
+ * request, gets the process killed; its other lanes fail first with an
+ * `OcrEngineHostDisplacedError` so their pages run again on a fresh process.
  */
 export function createOcrEngineHost(options: IOcrEngineHostOptions) {
     const processes = new Set<IHostProcess>();
@@ -162,8 +193,14 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
         }
         try {
             host.child.postMessage(request);
-        } catch {
-            // The process is going away; its exit ends the lanes.
+        } catch (error) {
+            // A process that cannot take a request can neither run nor end
+            // its lanes. The lane whose request it refused fails; every other
+            // page on it was displaced and may run again on a fresh process.
+            const failed = request.type === 'shutdown' ? undefined : host.lanes.get(request.lane);
+            const refusal = `could not take a request (${error instanceof Error ? error.message : String(error)})`;
+            failed?.fail(new Error(`The OCR engine process ${refusal}`));
+            displace(host, failed, `it ${refusal}`);
         }
     };
 
@@ -227,6 +264,31 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
             lane.fail(error);
         }
         kill(host, 'sent an invalid message');
+    };
+
+    // Ends a process one of whose lanes cannot be trusted to end: it takes no
+    // more lanes now, its other lanes fail as displaced so their pages run
+    // again elsewhere, and it is killed. Every lane on it exits with it, which
+    // is the only proof that their threads stopped reading their pages.
+    const displace = (host: IHostProcess, cause: HostLane | undefined, reason: string) => {
+        if (host.exited) {
+            return;
+        }
+        retire(host);
+        const error = new OcrEngineHostDisplacedError(reason);
+        for (const lane of host.lanes.values()) {
+            if (lane !== cause) {
+                lane.fail(error);
+            }
+        }
+        kill(host, reason);
+    };
+
+    const laneEndUnconfirmed = (host: IHostProcess, lane: HostLane) => {
+        if (lane.exited || host.exited) {
+            return;
+        }
+        displace(host, lane, `engine lane ${lane.id} did not end within its grace time`);
     };
 
     const laneExited = (host: IHostProcess, lane: HostLane, code: number) => {
@@ -354,7 +416,11 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
             // A fork that throws leaves no process behind; the next lane tries again.
             const host = current ?? spawn();
             current = host;
-            const lane = new HostLane((request) => send(host, request), nextLane++);
+            const lane = new HostLane(
+                (request) => send(host, request),
+                nextLane++,
+                (unconfirmed) => laneEndUnconfirmed(host, unconfirmed),
+            );
             host.lanes.set(lane.id, lane);
             send(host, {
                 type: 'start',

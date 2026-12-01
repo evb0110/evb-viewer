@@ -1,0 +1,154 @@
+import type * as TTypedI18nModule from '@app/composables/useTypedI18n';
+import type * as TAsyncHelpersModule from '@app/utils/asyncHelpers';
+
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {effectScope} from 'vue';
+import type {IOcrCompleteResult, IOcrDiagnostic, IOcrProgress} from '@contracts/electronApiOcr';
+import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requirePageNumber} from '@contracts/pageNumbers';
+import type {TRequestId} from '@contracts/shared';
+import {MAX_OCR_RUN_REPORT_ITEMS} from '@app/utils/ocr/ocrTypes';
+
+const ocr = vi.hoisted(() => {
+    const progressListeners = new Set<(progress: IOcrProgress) => void>();
+    const completeListeners = new Set<(result: IOcrCompleteResult) => void>();
+    const started: {requestId: TRequestId | null} = {requestId: null};
+    return {
+        progressListeners,
+        completeListeners,
+        started,
+        capability: {
+            getLanguages: vi.fn(async () => []),
+            createSearchablePdf: vi.fn(async (_path: string, _pages: unknown, requestId: TRequestId) => {
+                started.requestId = requestId;
+                return {started: true, jobId: 'job-1', installed: []};
+            }),
+            cancel: vi.fn(async () => ({canceled: true})),
+            acknowledgeResultFile: vi.fn(async () => ({cleaned: true})),
+            onProgress: (listener: (progress: IOcrProgress) => void) => {
+                progressListeners.add(listener);
+                return () => progressListeners.delete(listener);
+            },
+            onComplete: (listener: (result: IOcrCompleteResult) => void) => {
+                completeListeners.add(listener);
+                return () => completeListeners.delete(listener);
+            },
+        },
+    };
+});
+
+vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => ({ocr: ocr.capability})}));
+vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()}}));
+vi.mock('@app/utils/asyncHelpers', async (importOriginal) => ({
+    ...(await importOriginal<typeof TAsyncHelpersModule>()),
+    waitForVisualFrames: async () => undefined,
+}));
+vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
+    ...(await importOriginal<typeof TTypedI18nModule>()),
+    useTypedI18n: () => ({t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key)}),
+}));
+vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+
+const {useOcr} = await import('@app/composables/useOcr');
+
+const documentRef = requireDocumentRef('browser://documents/ocr/book.pdf');
+
+function warning(pageNumber: number): IOcrDiagnostic {
+    return {
+        code: 'OCR_PREPROCESSING_FAILED',
+        severity: 'warning',
+        pageNumber: requirePageNumber(pageNumber),
+        message: 'OCR preprocessing failed; using raw page render',
+    };
+}
+
+/** Starts a ten-page run and returns its request id once the backend has it. */
+async function startRun(state: ReturnType<typeof useOcr>) {
+    state.settings.value = {...state.settings.value, pageRange: 'all'};
+    ocr.started.requestId = null;
+    const run = state.runOcr(1, 10, documentRef);
+    await vi.waitFor(() => expect(ocr.started.requestId).not.toBeNull());
+    return {run, requestId: ocr.started.requestId!};
+}
+
+function emitProgress(progress: IOcrProgress) {
+    for (const listener of ocr.progressListeners) {
+        listener(progress);
+    }
+}
+
+function emitComplete(result: IOcrCompleteResult) {
+    for (const listener of [...ocr.completeListeners]) {
+        listener(result);
+    }
+}
+
+describe('useOcr run state', () => {
+    const scope = effectScope();
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('counts the pages the backend recognizes and keeps the finished run report with warnings beside page errors', async () => {
+        const state = scope.run(() => useOcr())!;
+        const {run, requestId} = await startRun(state);
+        expect(state.progress.value.totalPages).toBe(10);
+
+        // Six of the ten pages kept their own text: the backend recognizes four.
+        emitProgress({requestId, phase: 'processing', status: 'running', currentPage: 3, processedCount: 2, totalPages: 4});
+        expect(state.progress.value.totalPages).toBe(4);
+        expect(state.progressPercent.value).toBe(50);
+
+        emitProgress({requestId, phase: 'processing', status: 'running', currentPage: 9, processedCount: 4, totalPages: 4});
+        emitComplete({
+            requestId,
+            success: true,
+            pdfPath: requireDocumentRef('browser://documents/ocr/book.pdf#ocr-result=1'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('drt1:browser:doc:1'),
+            resultSha256: 'a'.repeat(64),
+            requiresCleanupAck: true,
+            errors: ['Page 7: Tesseract did not finish within its time limit'],
+            diagnostics: [warning(3)],
+        });
+        await run;
+
+        expect(state.lastRunReport.value).toMatchObject({
+            requestId,
+            success: true,
+            outcome: null,
+            errorCode: null,
+            processedCount: 4,
+            totalPages: 4,
+            errors: ['Page 7: Tesseract did not finish within its time limit'],
+            diagnostics: [warning(3)],
+            omittedCount: 0,
+        });
+        // The page error and the preprocessing warning both show.
+        const shown = state.error.value!.split('; ');
+        expect(shown).toHaveLength(2);
+        expect(shown[1]).toBe('ocr.diagnostic.preprocessingFailed:{"page":3}');
+    });
+
+    it('keeps a bounded number of errors and diagnostics and counts the rest', async () => {
+        const state = scope.run(() => useOcr())!;
+        const {run, requestId} = await startRun(state);
+        const errors = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 70}, (_, index) => `Page ${index + 1}: failed`);
+        const diagnostics = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 20}, (_, index) => warning(index + 1));
+        emitComplete({requestId, success: false, errors, diagnostics});
+        await run;
+
+        const report = state.lastRunReport.value!;
+        expect(report.errors).toEqual(errors.slice(0, MAX_OCR_RUN_REPORT_ITEMS));
+        expect(report.diagnostics).toHaveLength(MAX_OCR_RUN_REPORT_ITEMS);
+        expect(report.omittedCount).toBe(90);
+
+        // A new run starts without the last run's report.
+        const next = await startRun(state);
+        expect(state.lastRunReport.value).toBeNull();
+        emitComplete({requestId: next.requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: []});
+        await next.run;
+        expect(state.lastRunOutcome.value).toBe('no-pages-to-process');
+    });
+});
