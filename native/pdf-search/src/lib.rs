@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
-use unicode_normalization::char::canonical_combining_class;
-use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
+use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+use unicode_normalization::{is_nfc_quick, is_nfd_quick, IsNormalized, UnicodeNormalization};
 
 pub const MAGIC: &[u8; 8] = b"EVBSIDX4";
 /// magic, page count, pages scanned, flags, revision length, record count, reserved.
@@ -529,6 +529,107 @@ fn normalize_search_fragment(value: &str) -> String {
     folded.nfc().collect()
 }
 
+/// Scripts whose vowel points, cantillation, harakat or accents a search may
+/// fold away, as a bit set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MarkScripts(u8);
+
+impl MarkScripts {
+    const NONE: Self = Self(0);
+    const HEBREW: Self = Self(1);
+    const ARABIC: Self = Self(2);
+    const SYRIAC: Self = Self(4);
+    const GREEK: Self = Self(8);
+    const ALL: Self = Self(15);
+
+    fn contains(self, script: Self) -> bool {
+        self.0 & script.0 != 0
+    }
+}
+
+/// A Greek letter; spacing accents such as `῍` are symbols, so their marks
+/// never fold.
+fn is_greek_letter(character: char) -> bool {
+    static GREEK: OnceLock<Regex> = OnceLock::new();
+    character.is_alphabetic()
+        && GREEK
+            .get_or_init(|| {
+                Regex::new(r"\A\p{Script=Greek}\z").expect("Greek script class is valid")
+            })
+            .is_match(character.encode_utf8(&mut [0; 4]))
+}
+
+/// The script a decomposed combining mark belongs to for folding: Hebrew
+/// points and cantillation (not maqaf, paseq, sof pasuq or nun hafukha),
+/// Arabic tashkil, Syriac vowels and points, or any mark on a Greek letter.
+fn search_mark_script(mark: char, base: Option<char>) -> Option<MarkScripts> {
+    match mark {
+        '\u{591}'..='\u{5bd}'
+        | '\u{5bf}'
+        | '\u{5c1}'
+        | '\u{5c2}'
+        | '\u{5c4}'
+        | '\u{5c5}'
+        | '\u{5c7}' => Some(MarkScripts::HEBREW),
+        '\u{64b}'..='\u{65f}' | '\u{670}' => Some(MarkScripts::ARABIC),
+        '\u{730}'..='\u{74a}' => Some(MarkScripts::SYRIAC),
+        _ if base.is_some_and(is_greek_letter) => Some(MarkScripts::GREEK),
+        _ => None,
+    }
+}
+
+/// The scripts a literal query folds: those it writes no marks in. A query
+/// that writes a script's marks matches them faithfully.
+fn search_mark_folds(query: &str) -> MarkScripts {
+    let mut base = None;
+    let mut folds = MarkScripts::ALL.0;
+    for character in query.nfd() {
+        if !is_combining_mark(character) {
+            base = Some(character);
+        } else if let Some(script) = search_mark_script(character, base) {
+            folds &= !script.0;
+        }
+    }
+    MarkScripts(folds)
+}
+
+/// Drops the combining marks of `folds` scripts attached to a base
+/// character, leaving the text composed. Latin and Cyrillic stay as written.
+fn fold_search_marks(value: &str, folds: MarkScripts) -> String {
+    let mut base = None;
+    let folded: String = value
+        .nfd()
+        .filter(|&character| {
+            if !is_combining_mark(character) {
+                base = Some(character);
+                return true;
+            }
+            !(base.is_some()
+                && search_mark_script(character, base).is_some_and(|script| folds.contains(script)))
+        })
+        .collect();
+    folded.nfc().collect()
+}
+
+/// Whether `character` may be or carry a mark `fold_search_marks` drops.
+fn may_fold_search_mark(character: char, folds: MarkScripts) -> bool {
+    match character {
+        // Arabic letters that decompose to a hamza or madda above or below.
+        '\u{622}'..='\u{626}' | '\u{6c0}' | '\u{6c2}' | '\u{6d3}' => {
+            folds.contains(MarkScripts::ARABIC)
+        }
+        _ => match search_mark_script(character, None) {
+            Some(script) => folds.contains(script),
+            None => {
+                folds.contains(MarkScripts::GREEK)
+                    && !is_stable_starter(character)
+                    && (is_combining_mark(character)
+                        || is_nfd_quick(std::iter::once(character)) != IsNormalized::Yes)
+            }
+        },
+    }
+}
+
 /// Only changed composition spans need a mapping back to original bytes.
 #[derive(Debug)]
 struct NormalizedText {
@@ -537,7 +638,7 @@ struct NormalizedText {
 }
 
 impl NormalizedText {
-    fn new(value: &str) -> Self {
+    fn new(value: &str, folds: MarkScripts) -> Self {
         let mut normalized = Self {
             text: String::with_capacity(value.len()),
             spans: Vec::new(),
@@ -555,7 +656,7 @@ impl NormalizedText {
                 .iter()
                 .position(u8::is_ascii)
                 .map_or(bytes.len(), |offset| first + offset);
-            if is_search_normalized(&value[start..end]) {
+            if is_search_normalized(&value[start..end], folds) {
                 normalized.text.push_str(&value[copied..end]);
                 copied = end;
                 continue;
@@ -563,11 +664,14 @@ impl NormalizedText {
             normalized.text.push_str(&value[copied..start]);
             for group in groups.find_iter(&value[start..end]) {
                 let original = group.as_str();
-                if is_search_normalized(original) {
+                if is_search_normalized(original, folds) {
                     normalized.text.push_str(original);
                     continue;
                 }
-                let text = normalize_search_fragment(original);
+                let mut text = normalize_search_fragment(original);
+                if folds != MarkScripts::NONE {
+                    text = fold_search_marks(&text, folds);
+                }
                 let normalized_start = normalized.text.len();
                 normalized.text.push_str(&text);
                 if text != original {
@@ -627,11 +731,15 @@ fn is_stable_starter(character: char) -> bool {
     )
 }
 
-/// Whether `text` is already composed and free of search folds: the NFC
-/// quick check answering yes, with stable starters taking its ASCII path.
-fn is_search_normalized(text: &str) -> bool {
+/// Whether `text` is already composed and free of search folds, including
+/// marks of the `folds` scripts: the NFC quick check answering yes, with
+/// stable starters taking its ASCII path.
+fn is_search_normalized(text: &str, folds: MarkScripts) -> bool {
     let mut last_class = 0;
     for character in text.chars() {
+        if folds != MarkScripts::NONE && may_fold_search_mark(character, folds) {
+            return false;
+        }
         if is_stable_starter(character) {
             last_class = 0;
             continue;
@@ -650,8 +758,8 @@ fn is_search_normalized(text: &str) -> bool {
 
 /// Most page text is already composed and free of ligatures, so matching can
 /// run on it directly and keep its offsets.
-fn needs_normalization(text: &str) -> bool {
-    !text.is_ascii() && !is_search_normalized(text)
+fn needs_normalization(text: &str, folds: MarkScripts) -> bool {
+    !text.is_ascii() && !is_search_normalized(text, folds)
 }
 
 fn contains_unsegmented_script(value: &str) -> bool {
@@ -665,10 +773,12 @@ fn contains_unsegmented_script(value: &str) -> bool {
 /// The query as a regex: literal or regex query over normalized text, optional
 /// case folding, and whole-word boundaries except for literal queries in
 /// unsegmented scripts. With boundaries, group 1 is the match and the
-/// characters around it only delimit it.
+/// characters around it only delimit it. A literal query folds the page's
+/// marks in the scripts it writes none in; a regex query matches as written.
 struct Matcher {
     regex: Regex,
     bounded: bool,
+    mark_folds: MarkScripts,
 }
 
 impl Matcher {
@@ -679,6 +789,11 @@ impl Matcher {
         use_regex: bool,
     ) -> Result<Self, NativeError> {
         let query = normalize_search_fragment(query);
+        let mark_folds = if use_regex {
+            MarkScripts::NONE
+        } else {
+            search_mark_folds(&query)
+        };
         // Each run of whitespace in a literal query matches any run of
         // whitespace in the page, across a line break or a no-break space.
         let pattern = if use_regex {
@@ -702,7 +817,11 @@ impl Matcher {
             .case_insensitive(!match_case)
             .build()
             .map_err(|error| invalid_request(format!("Invalid search regex: {error}")))?;
-        Ok(Self { regex, bounded })
+        Ok(Self {
+            regex,
+            bounded,
+            mark_folds,
+        })
     }
 
     /// Non-empty match byte ranges in `text`. Each search resumes at the end
@@ -754,7 +873,6 @@ fn collapse_whitespace(value: &str) -> String {
 fn build_excerpt(
     text: &str,
     (start_byte, end_byte): (usize, usize),
-    start_utf16: usize,
     context_chars: usize,
 ) -> SearchExcerpt {
     // Context boundaries round down in UTF-16, including a scalar whose
@@ -782,7 +900,9 @@ fn build_excerpt(
     let before = collapse_whitespace(&text[excerpt_start_byte..start_byte]);
     let after = collapse_whitespace(&text[end_byte..excerpt_end_byte]);
     SearchExcerpt {
-        prefix: start_utf16 > context_chars,
+        // The rounded start, which reaches the text start when it keeps a
+        // leading surrogate pair whole.
+        prefix: excerpt_start_byte > 0,
         suffix: text[end_byte..]
             .encode_utf16()
             .take(context_chars + 1)
@@ -816,7 +936,8 @@ pub fn search_index<R: Read + Seek>(
         })
         .collect();
     index.visit_pages(&selected, |record_index, _, text| {
-        let normalized = needs_normalization(text).then(|| NormalizedText::new(text));
+        let normalized = needs_normalization(text, matcher.mark_folds)
+            .then(|| NormalizedText::new(text, matcher.mark_folds));
         let haystack = normalized
             .as_ref()
             .map_or(text, |value| value.text.as_str());
@@ -872,7 +993,7 @@ pub fn search_index<R: Read + Seek>(
                 match_index,
                 start_offset: utf16.0,
                 end_offset: utf16.1,
-                excerpt: build_excerpt(text, bytes, utf16.0, options.context_chars),
+                excerpt: build_excerpt(text, bytes, options.context_chars),
             });
         }
         Ok(true)
@@ -912,7 +1033,8 @@ pub fn match_page_window(
         )));
     }
     let matcher = Matcher::new(query, match_case, whole_word, use_regex)?;
-    let normalized = needs_normalization(text).then(|| NormalizedText::new(text));
+    let normalized = needs_normalization(text, matcher.mark_folds)
+        .then(|| NormalizedText::new(text, matcher.mark_folds));
     let haystack = normalized
         .as_ref()
         .map_or(text, |value| value.text.as_str());

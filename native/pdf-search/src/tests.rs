@@ -416,19 +416,24 @@ fn builds_excerpt_with_javascript_whitespace_rules() {
 fn context_keeps_the_original_utf16_surrogate_boundary_rules() {
     let mut search_options = options("x");
     search_options.context_chars = 1;
-    let response = search_index(&mut build_index(1, &[(1, "😀x😀")]), &search_options)
-        .expect("search surrogate context");
-    assert_eq!(offsets(&response), vec![(1, 2, 3)]);
-    assert_eq!(
-        response.results[0].excerpt,
-        SearchExcerpt {
-            prefix: true,
-            suffix: true,
-            before: "😀".to_string(),
-            matched_text: "x".to_string(),
-            after: String::new(),
-        }
-    );
+    // Rounding down to keep the leading pair whole reaches the text start, so
+    // there is no prefix; one more unit before it leaves a prefix.
+    for (text, prefix) in [("😀x😀", false), ("a😀x😀", true)] {
+        let response = search_index(&mut build_index(1, &[(1, text)]), &search_options)
+            .expect("search surrogate context");
+        let start = text.encode_utf16().count() - 3;
+        assert_eq!(offsets(&response), vec![(1, start, start + 1)]);
+        assert_eq!(
+            response.results[0].excerpt,
+            SearchExcerpt {
+                prefix,
+                suffix: true,
+                before: "😀".to_string(),
+                matched_text: "x".to_string(),
+                after: String::new(),
+            }
+        );
+    }
 }
 
 #[test]
@@ -553,10 +558,72 @@ fn stable_starters_take_the_quick_check_answer() {
                     && text
                         .chars()
                         .all(|character| fold_search_ligature(character).is_none());
-                assert_eq!(is_search_normalized(&text), reference, "{text:?}");
+                assert_eq!(
+                    is_search_normalized(&text, MarkScripts::NONE),
+                    reference,
+                    "{text:?}"
+                );
             }
         }
     }
+}
+
+#[test]
+fn mark_fold_fast_path_keeps_only_text_the_fold_leaves_unchanged() {
+    let folds = [
+        MarkScripts::HEBREW,
+        MarkScripts::ARABIC,
+        MarkScripts::SYRIAC,
+        MarkScripts::GREEK,
+        MarkScripts::ALL,
+    ];
+    for character in (0..=0x10ffff).filter_map(char::from_u32) {
+        // Alone, and as a mark attached to a Greek letter.
+        for text in [character.to_string(), format!("\u{3b1}{character}")] {
+            for folds in folds {
+                if is_search_normalized(&text, folds) {
+                    assert_eq!(fold_search_marks(&text, folds), text, "{text:?} {folds:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn query_marks_select_the_faithful_scripts() {
+    let folded = |query: &str| search_mark_folds(&normalize_search_fragment(query));
+    assert_eq!(folded("\u{5d4}\u{5d0}\u{5e8}\u{5e5}"), MarkScripts::ALL);
+    assert_eq!(
+        folded("\u{5d4}\u{5b8}"),
+        MarkScripts(MarkScripts::ALL.0 & !MarkScripts::HEBREW.0)
+    );
+    // Maqaf is punctuation, not a point.
+    assert_eq!(folded("\u{5db}\u{5dc}\u{5be}"), MarkScripts::ALL);
+    // A presentation form decomposes to its letter and point.
+    assert_eq!(
+        folded("\u{fb2a}"),
+        MarkScripts(MarkScripts::ALL.0 & !MarkScripts::HEBREW.0)
+    );
+    assert_eq!(
+        folded("\u{643}\u{650}"),
+        MarkScripts(MarkScripts::ALL.0 & !MarkScripts::ARABIC.0)
+    );
+    assert_eq!(
+        folded("\u{71f}\u{733}"),
+        MarkScripts(MarkScripts::ALL.0 & !MarkScripts::SYRIAC.0)
+    );
+    assert_eq!(
+        folded("\u{1f00}"),
+        MarkScripts(MarkScripts::ALL.0 & !MarkScripts::GREEK.0)
+    );
+    // Accents on Latin and Cyrillic letters are not Greek marks.
+    assert_eq!(folded("caf\u{e9} \u{451}"), MarkScripts::ALL);
+    assert_eq!(
+        Matcher::new("\u{5d4}\u{5d0}\u{5e8}\u{5e5}", false, false, true)
+            .unwrap()
+            .mark_folds,
+        MarkScripts::NONE
+    );
 }
 
 #[test]

@@ -227,26 +227,35 @@ describe.each(['dom', 'css'] as const)('ordinary RTL search (%s)', (mode) => {
                             };
                         });
                     }, mode);
-                const cases = [
+                const cases: Array<{
+                    query: string;
+                    text: string;
+                    lastText?: string;
+                    count: number;
+                }> = [
                     {
                         query: 'שלום',
                         text: 'שלום',
-                        count: 2,
+                        lastText: regex ? 'שלום' : 'שָׁל֑וֹם',
+                        count: regex ? 2 : 4,
                     },
                     {
                         query: 'של',
                         text: 'של',
-                        count: 2,
+                        lastText: regex ? 'של' : 'שָׁל֑',
+                        count: regex ? 2 : 4,
                     },
                     {
                         query: 'السلام',
                         text: 'السلام',
-                        count: 2,
+                        lastText: regex ? 'السلام' : 'السَّلَام',
+                        count: regex ? 2 : 4,
                     },
                     {
                         query: 'ܫܠܡܐ',
                         text: 'ܫܠܡܐ',
-                        count: 2,
+                        lastText: regex ? 'ܫܠܡܐ' : 'ܫܠܵܡܵܐ',
+                        count: regex ? 2 : 4,
                     },
                     {
                         query: 'office',
@@ -317,10 +326,11 @@ describe.each(['dom', 'css'] as const)('ordinary RTL search (%s)', (mode) => {
                         continue;
                     }
                     for (const index of [0, testCase.count - 1]) {
+                        const expectedText = index === 0 ? testCase.text : (testCase.lastText ?? testCase.text);
                         await page.locator('.document-search-result:visible').nth(index).click();
                         await expect
                             .poll(async () => (await current()).map((range) => range.text).join(''), {timeout: 10000})
-                            .toBe(testCase.text);
+                            .toBe(expectedText);
                         // The monitor still requires unchanged geometry and rendered
                         // pages; only its 500 ms no-input interval uses virtual time.
                         await page.clock.fastForward(600);
@@ -339,7 +349,7 @@ describe.each(['dom', 'css'] as const)('ordinary RTL search (%s)', (mode) => {
                         const paint = await current();
                         expect([...new Set(paint.map((range) => range.page))]).toEqual([index === 0 ? 1 : 2]);
                         expect(paint[0]?.offset).toBe(
-                            index === 0 ? paint[0]?.sourceText.indexOf(testCase.text) : paint[0]?.sourceText.lastIndexOf(testCase.text),
+                            index === 0 ? paint[0]?.sourceText.indexOf(expectedText) : paint[0]?.sourceText.lastIndexOf(expectedText),
                         );
                         expect(
                             paint.every(

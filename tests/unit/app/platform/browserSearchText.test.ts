@@ -230,15 +230,26 @@ describe('extractBrowserSearchPageText', () => {
     });
 
     it('keeps accents, vowel points and cantillation in search normalization', () => {
-        for (const [pointed, unpointed] of [
-            ['Cafe\u0301', 'Cafe'],
-            ['שָׁל֑וֹם', 'שלום'],
-            ['السَّلَام', 'السلام'],
-            ['ܫܠܵܡܵܐ', 'ܫܠܡܐ'],
-        ]) {
-            expect(normalizeSearchText(pointed!)).toBe(pointed!.normalize('NFC'));
-            expect(findPdfSearchMatches(pointed!, unpointed!)).toEqual([]);
-            expect(findPdfSearchMatches(pointed!, pointed!)).toHaveLength(1);
+        for (const [pointed, unpointed, folds] of [
+            ['Cafe\u0301', 'Cafe', false],
+            ['שָׁל֑וֹם', 'שלום', true],
+            ['السَّلَام', 'السلام', true],
+            ['ܫܠܵܡܵܐ', 'ܫܠܡܐ', true],
+            ['λόγος', 'λογος', true],
+        ] as const) {
+            expect(normalizeSearchText(pointed)).toBe(pointed.normalize('NFC'));
+            // An unpointed Semitic or unaccented Greek query folds the page's marks; Latin accents stay.
+            expect(findPdfSearchMatches(pointed, unpointed)).toEqual(
+                folds
+                    ? [
+                          {
+                              startOffset: 0,
+                              endOffset: pointed.length,
+                          },
+                      ]
+                    : [],
+            );
+            expect(findPdfSearchMatches(pointed, pointed)).toHaveLength(1);
         }
         expect(normalizeSearchText('oﬃce')).toBe('office');
     });

@@ -4,10 +4,10 @@
     "offsetEncoding": "utf-16",
     "matchOffsets": "startOffset and endOffset are UTF-16 code unit offsets into page text, matching JavaScript string index semantics across renderer, Electron, and native boundaries.",
     "matching": "Default matching is Unicode-aware, case-insensitive literal matching. wholeWord adds letter/number/underscore boundaries. Regex cases use the guarded PDF search regex validator.",
-    "excerpt": "Excerpts use a UTF-16 code unit context window. Only the before and after text collapse JavaScript whitespace runs to one space, then trim the outer edge nearest the excerpt boundary.",
+    "excerpt": "Excerpts use a UTF-16 code unit context window whose boundaries round down to a code point, so a surrogate pair is never split. Only the before and after text collapse JavaScript whitespace runs to one space, then trim the outer edge nearest the excerpt boundary.",
     "geometry": "OCR/PDF text geometry attaches to the same UTF-16 range used for text matching. Geometry is omitted when no usable page word boxes and dimensions exist.",
     "regex": "Regex queries follow one Unicode dialect in every shell, the default of the desktop matcher (Rust regex): \\d is any decimal digit (Nd), \\w any Alphabetic, mark, Nd, Pc or Join_Control character, \\s the White_Space property, \\b a boundary and \\B a non-boundary of that \\w, and . any character but a line feed. \\W inside a character class keeps that meaning; \\b inside one is refused. Look-around, backreferences and nested quantifiers are refused by the guarded validator. Property complements apply case folding before complementation, including inside positive and negated classes.",
-    "normalization": "NFC plus PDF presentation-ligature and long-s folds, not general NFKC. Composed spans map to their complete original text; unchanged characters retain their own UTF-16 positions, including adjacent noncomposing Jamo and ZWJ components."
+    "normalization": "NFC plus PDF presentation-ligature and long-s folds, not general NFKC. Composed spans map to their complete original text; unchanged characters retain their own UTF-16 positions, including adjacent noncomposing Jamo and ZWJ components. A literal or whole-word query also folds the marks of each script it writes none in: Hebrew points and cantillation (U+0591-U+05C7 nonspacing marks, not maqaf, paseq, sof pasuq or nun hafukha), Arabic tashkil (U+064B-U+065F, U+0670), Syriac vowels and points (U+0730-U+074A), and combining marks on decomposed Greek letters (not on Greek spacing accents such as U+1FCD). Latin and Cyrillic marks are never folded and regex queries match marks as written. A folded letter's range covers its attached marks."
   },
   "cases": [
     {
@@ -2912,6 +2912,477 @@
             "before": "",
             "match": "ﬃ",
             "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-hebrew-whole-word-maqaf-boundary",
+      "description": "An unvocalized whole-word Hebrew query matches a vocalized word; maqaf stays a word boundary and the range covers every attached point.",
+      "text": "כָּל־הָאָרֶץ",
+      "query": "הארץ",
+      "options": {
+        "wholeWord": true
+      },
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 5,
+          "endOffset": 12,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ָּל־",
+            "match": "הָאָרֶץ",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-hebrew-maqaf-not-folded",
+      "description": "Maqaf is punctuation, not a point, so a query that omits it does not join the words it separates.",
+      "text": "כָּל־הָאָרֶץ",
+      "query": "כלהארץ",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": []
+    },
+    {
+      "id": "mark-fold-hebrew-literal-unvocalized",
+      "description": "An unvocalized Hebrew literal matches vocalized and plain spellings, mapping each range to the original points.",
+      "text": "בָּרָא בְּרֵאשִׁית ברא",
+      "query": "ברא",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 6,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "בָּרָא",
+            "after": " בְּ"
+          }
+        },
+        {
+          "startOffset": 7,
+          "endOffset": 13,
+          "excerpt": {
+            "prefix": true,
+            "suffix": true,
+            "before": "רָא ",
+            "match": "בְּרֵא",
+            "after": "שִׁי"
+          }
+        },
+        {
+          "startOffset": 19,
+          "endOffset": 22,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ׁית ",
+            "match": "ברא",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-hebrew-vocalized-query-faithful",
+      "description": "A Hebrew query with niqqud matches only the same niqqud.",
+      "text": "בָּרָא בְּרֵאשִׁית ברא",
+      "query": "בָּרָא",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 6,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "בָּרָא",
+            "after": " בְּ"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-arabic-unvocalized",
+      "description": "An Arabic query without harakat matches vocalized and plain spellings.",
+      "text": "كِتَابٌ كتاب",
+      "query": "كتاب",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 7,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "كِتَابٌ",
+            "after": " كتا"
+          }
+        },
+        {
+          "startOffset": 8,
+          "endOffset": 12,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ابٌ ",
+            "match": "كتاب",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-arabic-vocalized-query-faithful",
+      "description": "An Arabic query with harakat matches only the same harakat.",
+      "text": "كِتَابٌ كتاب",
+      "query": "كِتَابٌ",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 7,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "كِتَابٌ",
+            "after": " كتا"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-arabic-hamza-letter",
+      "description": "A letter composed with hamza decomposes to a tashkil mark, which an unvocalized query folds.",
+      "text": "أحمد احمد",
+      "query": "احمد",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 4,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "أحمد",
+            "after": " احم"
+          }
+        },
+        {
+          "startOffset": 5,
+          "endOffset": 9,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "حمد ",
+            "match": "احمد",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-syriac-unvocalized",
+      "description": "A Syriac query without vowel points matches pointed and plain spellings.",
+      "text": "ܟܬ݂ܳܒܳܐ ܟܬܒܐ",
+      "query": "ܟܬܒܐ",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 7,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "ܟܬ݂ܳܒܳܐ",
+            "after": " ܟܬܒ"
+          }
+        },
+        {
+          "startOffset": 8,
+          "endOffset": 12,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ܒܳܐ ",
+            "match": "ܟܬܒܐ",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-syriac-pointed-query-faithful",
+      "description": "A Syriac query with points matches only the same points.",
+      "text": "ܟܬ݂ܳܒܳܐ ܟܬܒܐ",
+      "query": "ܟܬ݂ܳܒܳܐ",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 7,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "ܟܬ݂ܳܒܳܐ",
+            "after": " ܟܬܒ"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-greek-polytonic",
+      "description": "A Greek query without accents or breathings matches polytonic spellings.",
+      "text": "ἀμαυρός αμαυρος",
+      "query": "αμαυρος",
+      "options": {
+        "wholeWord": true
+      },
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 7,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "ἀμαυρός",
+            "after": " αμα"
+          }
+        },
+        {
+          "startOffset": 8,
+          "endOffset": 15,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ρός ",
+            "match": "αμαυρος",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-greek-decomposed",
+      "description": "Greek marks written as combining characters fold and stay inside the reported range.",
+      "text": "ἀμαυρός.",
+      "query": "αμαυρος",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 9,
+          "excerpt": {
+            "prefix": false,
+            "suffix": false,
+            "before": "",
+            "match": "ἀμαυρός",
+            "after": "."
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-greek-accented-query-faithful",
+      "description": "A Greek query with accents and breathings matches only the same marks.",
+      "text": "ἀμαυρός αμαυρος",
+      "query": "ἀμαυρός",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 7,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "ἀμαυρός",
+            "after": " αμα"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-greek-spacing-accents-untouched",
+      "description": "Greek spacing accents are symbols, not letters, so the marks they decompose to never fold: whole-word psili matches only itself, not psili and varia or psili and perispomeni.",
+      "text": "᾿ ῍ ῏",
+      "query": "᾿",
+      "options": {
+        "wholeWord": true
+      },
+      "contextChars": 2,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 0,
+          "endOffset": 1,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "",
+            "match": "᾿",
+            "after": " ῍"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-latin-untouched",
+      "description": "Latin accents, composed or combining, are never folded.",
+      "text": "café café cafe",
+      "query": "cafe",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 11,
+          "endOffset": 15,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "fé ",
+            "match": "cafe",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-cyrillic-untouched",
+      "description": "Cyrillic yo, composed or combining, is never folded to ie.",
+      "text": "ёж ёж еж",
+      "query": "еж",
+      "options": {},
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 7,
+          "endOffset": 9,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ёж ",
+            "match": "еж",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-regex-hebrew-faithful",
+      "description": "Regex queries match vocalized text as written.",
+      "text": "כָּל־הָאָרֶץ הארץ",
+      "query": "הארץ",
+      "options": {
+        "useRegex": true
+      },
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 13,
+          "endOffset": 17,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "רֶץ ",
+            "match": "הארץ",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-regex-arabic-greek-faithful",
+      "description": "Regex queries keep Arabic harakat and Greek accents.",
+      "text": "كِتَابٌ كتاب ἀμαυρός αμαυρος",
+      "query": "كتاب|αμαυρος",
+      "options": {
+        "useRegex": true
+      },
+      "contextChars": 4,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 8,
+          "endOffset": 12,
+          "excerpt": {
+            "prefix": true,
+            "suffix": true,
+            "before": "ابٌ ",
+            "match": "كتاب",
+            "after": " ἀμα"
+          }
+        },
+        {
+          "startOffset": 21,
+          "endOffset": 28,
+          "excerpt": {
+            "prefix": true,
+            "suffix": false,
+            "before": "ρός ",
+            "match": "αμαυρος",
+            "after": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "mark-fold-excerpt-keeps-surrogate-pairs-whole",
+      "description": "Excerpt context boundaries round down to a code point, so an emoji whose surrogate pair straddles either boundary is never split: one straddling the start is kept whole and one straddling the end is left out. Keeping the leading emoji reaches the text start, so there is no prefix.",
+      "text": "😀In the beginning God created the heaven and the earth. בָּרָא In the beginning God created the heaven and the earth.😀",
+      "query": "ברא",
+      "options": {},
+      "contextChars": 56,
+      "nativeSupported": true,
+      "expectedMatches": [
+        {
+          "startOffset": 57,
+          "endOffset": 63,
+          "excerpt": {
+            "prefix": false,
+            "suffix": true,
+            "before": "😀In the beginning God created the heaven and the earth. ",
+            "match": "בָּרָא",
+            "after": " In the beginning God created the heaven and the earth."
           }
         }
       ]

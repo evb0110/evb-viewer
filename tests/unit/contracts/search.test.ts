@@ -3,6 +3,7 @@ import {readFileSync} from 'fs';
 import * as contractsSearch from '@contracts/search';
 import * as pdfSearchCore from '@pdf-core';
 import {SEARCH_PLATFORM_FEATURE} from '@contracts/searchPlatformFeature';
+import {foldSearchMarks, searchMarkFolds} from '@pdf-core/pdfSearchAlgorithms';
 
 const {
     buildPdfSearchExcerpt,
@@ -707,6 +708,41 @@ describe('buildPdfSearchExcerpt', () => {
             match: 'target',
             after: ' gamma',
         });
+    });
+
+    it('reports a prefix only when the start rounded to a code point leaves text before it', () => {
+        // One unit of context lands inside the leading emoji; keeping it whole reaches the text start.
+        expect(buildPdfSearchExcerpt('😀x😀', 2, 3, 1)).toEqual({
+            prefix: false,
+            suffix: true,
+            before: '😀',
+            match: 'x',
+            after: '',
+        });
+        expect(buildPdfSearchExcerpt('a😀x😀', 3, 4, 1)).toEqual({
+            prefix: true,
+            suffix: true,
+            before: '😀',
+            match: 'x',
+            after: '',
+        });
+    });
+});
+
+describe('foldSearchMarks', () => {
+    const allFolds = searchMarkFolds('');
+
+    it('returns ASCII text unchanged, including controls and DEL', () => {
+        for (const text of ['', 'plain ASCII query', 'tab\tnew\nline\u0000\u007f']) {
+            expect(foldSearchMarks(text, allFolds)).toBe(text);
+        }
+    });
+
+    it('folds marks and composes the rest once text leaves ASCII', () => {
+        expect(foldSearchMarks('λόγος', allFolds)).toBe('λογος');
+        expect(foldSearchMarks('plain בָּרָא text', allFolds)).toBe('plain ברא text');
+        expect(foldSearchMarks('Cafe\u0301', allFolds)).toBe('Caf\u00e9');
+        expect(foldSearchMarks('λόγος', searchMarkFolds('λόγος'))).toBe('λόγος');
     });
 });
 

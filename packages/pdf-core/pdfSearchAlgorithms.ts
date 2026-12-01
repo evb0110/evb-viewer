@@ -60,7 +60,8 @@ function assembleSearchablePageSpans(items: readonly ISearchablePageTextItem[]) 
     items.forEach((item, itemIndex) => {
         rawBoundaries[itemIndex] = rawLength;
         const first = item.text.at(0) ?? '';
-        if (last && first && !/\s/u.test(last) && !/\s/u.test(first)) {
+        // A combining mark drawn as its own item belongs to the letter before it.
+        if (last && first && !/\s/u.test(last) && !/^[\s\p{M}]/u.test(item.text)) {
             append(' ');
             leadingSpaces[itemIndex] = 1;
         }
@@ -628,7 +629,79 @@ export function normalizeSearchText(text: string, maxOutputBytes = SEARCH_MAX_NO
     return normalized;
 }
 
-function normalizeSearchTextWithOffsets(text: string): INormalizedSearchText {
+/** Scripts whose vowel points, cantillation, harakat or accents a search may fold away, as a bit set. */
+const SEARCH_MARK_SCRIPT = {
+    hebrew: 1,
+    arabic: 2,
+    syriac: 4,
+    greek: 8,
+} as const;
+const ALL_SEARCH_MARK_SCRIPTS = 15;
+const SEARCH_COMBINING_MARK = /\p{M}/u;
+const SEARCH_ASCII_ONLY = /^\p{ASCII}*$/u;
+// Greek spacing accents such as `῍` are symbols, so their marks never fold.
+const SEARCH_GREEK_LETTER = /^(?=\p{Alphabetic})\p{Script=Greek}$/u;
+
+/**
+ * The script a decomposed combining mark belongs to for folding: Hebrew points
+ * and cantillation (not maqaf, paseq, sof pasuq or nun hafukha), Arabic
+ * tashkil, Syriac vowels and points, or any mark on a Greek letter.
+ */
+function searchMarkScript(mark: string, base: string | undefined) {
+    const point = mark.codePointAt(0)!;
+    if ((point >= 0x0591 && point <= 0x05bd) || [0x05bf, 0x05c1, 0x05c2, 0x05c4, 0x05c5, 0x05c7].includes(point)) {
+        return SEARCH_MARK_SCRIPT.hebrew;
+    }
+    if ((point >= 0x064b && point <= 0x065f) || point === 0x0670) {
+        return SEARCH_MARK_SCRIPT.arabic;
+    }
+    if (point >= 0x0730 && point <= 0x074a) {
+        return SEARCH_MARK_SCRIPT.syriac;
+    }
+    return base !== undefined && SEARCH_GREEK_LETTER.test(base) ? SEARCH_MARK_SCRIPT.greek : 0;
+}
+
+/**
+ * The scripts a literal query folds: those it writes no marks in. A query that
+ * writes a script's marks matches them faithfully.
+ */
+export function searchMarkFolds(query: string) {
+    let base: string | undefined;
+    let folds = ALL_SEARCH_MARK_SCRIPTS;
+    for (const character of query.normalize('NFD')) {
+        if (SEARCH_COMBINING_MARK.test(character)) {
+            folds &= ~searchMarkScript(character, base);
+        } else {
+            base = character;
+        }
+    }
+    return folds;
+}
+
+/**
+ * Drops the combining marks of the `folds` scripts attached to a base
+ * character, leaving the text composed. Latin and Cyrillic stay as written.
+ * Mirrors `fold_search_marks` in `native/pdf-search/src/lib.rs`.
+ */
+export function foldSearchMarks(text: string, folds: number) {
+    // ASCII has no decomposition and no combining marks, so it folds to itself.
+    if (folds === 0 || SEARCH_ASCII_ONLY.test(text)) {
+        return text;
+    }
+    let base: string | undefined;
+    let folded = '';
+    for (const character of text.normalize('NFD')) {
+        if (!SEARCH_COMBINING_MARK.test(character)) {
+            base = character;
+        } else if (base !== undefined && (searchMarkScript(character, base) & folds) !== 0) {
+            continue;
+        }
+        folded += character;
+    }
+    return folded.normalize('NFC');
+}
+
+function normalizeSearchTextWithOffsets(text: string, markFolds: number): INormalizedSearchText {
     const normalizedParts: string[] = [];
     const sourceStarts: number[] = [];
     const sourceEnds: number[] = [];
@@ -638,7 +711,7 @@ function normalizeSearchTextWithOffsets(text: string): INormalizedSearchText {
 
     for (const {0: source, index: sourceStart} of text.matchAll(compositionPattern)) {
         const sourceEnd = sourceStart + source.length;
-        const normalized = normalizeSearchText(source);
+        const normalized = foldSearchMarks(normalizeSearchText(source), markFolds);
         normalizedBytes += normalizedTextByteLength(normalized);
         if (normalizedBytes > SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES) {
             throw new SearchTextBudgetError(normalizedBytes, SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES);
@@ -690,15 +763,20 @@ export function* iteratePdfSearchMatches(
             wholeWord: Boolean(options.wholeWord),
         });
     }
-    const normalizedText = typeof matcherOrQuery === 'string' ? normalizeSearchTextWithOffsets(text) : null;
-    const sourceMatcher =
-        typeof matcherOrQuery === 'string'
-            ? buildPdfSearchRegex(normalizeSearchText(matcherOrQuery), {
-                  matchCase: Boolean(options?.matchCase),
-                  wholeWord: Boolean(options?.wholeWord),
-                  useRegex: Boolean(options?.useRegex),
-              })
-            : matcherOrQuery;
+    let normalizedText: INormalizedSearchText | null = null;
+    let sourceMatcher: RegExp;
+    if (typeof matcherOrQuery === 'string') {
+        const query = normalizeSearchText(matcherOrQuery);
+        // A literal query folds the page's marks in the scripts it writes none in; a regex query matches as written.
+        normalizedText = normalizeSearchTextWithOffsets(text, options?.useRegex === true ? 0 : searchMarkFolds(query));
+        sourceMatcher = buildPdfSearchRegex(query, {
+            matchCase: Boolean(options?.matchCase),
+            wholeWord: Boolean(options?.wholeWord),
+            useRegex: Boolean(options?.useRegex),
+        });
+    } else {
+        sourceMatcher = matcherOrQuery;
+    }
     const matcher = new RegExp(sourceMatcher.source, `${sourceMatcher.flags.replace('g', '')}g`);
 
     const matchedText = normalizedText?.text ?? text;
@@ -734,15 +812,24 @@ export function buildPdfSearchExcerpt(
     endOffset: TPdfSearchUtf16Offset,
     contextChars: number,
 ) {
-    const excerptStart = Math.max(0, startOffset - contextChars);
+    // Context boundaries round down to a code point, as the desktop excerpt
+    // does, so a surrogate pair is never split. `prefix` reads the rounded
+    // start, which reaches the text start when it keeps a leading pair whole.
+    const excerptStart = roundDownToCodePoint(text, Math.max(0, startOffset - contextChars));
     const excerptEnd = Math.min(text.length, endOffset + contextChars);
     return {
         prefix: excerptStart > 0,
         suffix: excerptEnd < text.length,
         before: text.slice(excerptStart, startOffset).replace(/\s+/g, ' ').trimStart(),
         match: text.slice(startOffset, endOffset),
-        after: text.slice(endOffset, excerptEnd).replace(/\s+/g, ' ').trimEnd(),
+        after: text.slice(endOffset, roundDownToCodePoint(text, excerptEnd)).replace(/\s+/g, ' ').trimEnd(),
     };
+}
+
+function roundDownToCodePoint(text: string, offset: number) {
+    const unit = text.charCodeAt(offset);
+    const previous = text.charCodeAt(offset - 1);
+    return unit >= 0xdc00 && unit <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff ? offset - 1 : offset;
 }
 
 /** Hebrew, Syriac, Arabic and their presentation forms: text PDF.js reads in logical order only through text content. */

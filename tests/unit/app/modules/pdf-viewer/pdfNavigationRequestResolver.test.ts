@@ -233,6 +233,69 @@ describe('PDF navigation request resolver', () => {
         }
     });
 
+    it('navigates to a folded word with its trailing accent drawn as its own span', () => {
+        const page = document.createElement('div');
+        page.className = 'page_container';
+        page.dataset.page = '2';
+        page.getBoundingClientRect = () =>
+            cast<DOMRect>({
+                left: 10,
+                top: 10,
+                width: 100,
+                height: 200,
+            });
+
+        const textLayer = document.createElement('div');
+        textLayer.className = 'text-layer';
+        const word = document.createElement('span');
+        word.textContent = 'ἀγορα';
+        const accent = document.createElement('span');
+        accent.textContent = '\u0301';
+        textLayer.append(word, accent);
+        page.append(textLayer);
+        const container = document.createElement('div');
+        container.append(page);
+
+        const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+        Range.prototype.getBoundingClientRect = vi.fn(function (this: Range) {
+            return cast<DOMRect>({
+                left: 30,
+                top: 50,
+                width: this.endContainer === accent.firstChild ? 40 : 30,
+                height: 10,
+            });
+        });
+
+        try {
+            expect(
+                resolveTextAnchorRect(container, {
+                    kind: 'text-anchor',
+                    page: 2,
+                    text: 'ἀγορά',
+                    pageMatchIndex: 0,
+                    searchQuery: 'αγορα',
+                    expectedPageMatchCount: 1,
+                    searchOptions: {
+                        matchCase: false,
+                        wholeWord: true,
+                        useRegex: false,
+                    },
+                    searchRange: {
+                        startOffset: 0,
+                        endOffset: 6,
+                    },
+                }),
+            ).toEqual({
+                left: 0.2,
+                top: 0.2,
+                width: 0.4,
+                height: 0.05,
+            });
+        } finally {
+            Range.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+        }
+    });
+
     it('prefers the page-local occurrence over a drifted identical canonical range', () => {
         const page = document.createElement('div');
         page.className = 'page_container';
