@@ -10,12 +10,13 @@ export const SCAN_CLEANUP_SETTINGS_WIDTH = {
     MAX_WIDTH: 480,
 } as const;
 
-// Beside the settings the workspace keeps its page list (12rem) and a preview
-// still wide enough to judge a page by, so a wide rail never crushes the page.
+// Beside the settings the workspace keeps its page list (12rem = 192px), a
+// 360px preview still wide enough to judge a page by, and the 6px sash
+// (--app-editor-sash-width), so a wide rail never crushes the page.
 export const SCAN_CLEANUP_SETTINGS_BOUNDS: IResizablePanelBounds = {
     minWidth: SCAN_CLEANUP_SETTINGS_WIDTH.MIN_WIDTH,
     maxWidth: SCAN_CLEANUP_SETTINGS_WIDTH.MAX_WIDTH,
-    minNeighborWidth: 552,
+    minNeighborWidth: 558,
 };
 
 export function normalizeScanCleanupSettingsWidth(value: unknown) {

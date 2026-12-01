@@ -138,7 +138,7 @@ export function useResizablePanelWidth(options: {
         activePointerId = event.pointerId;
         dragStartX = event.clientX;
         dragStartWidth = presentedWidth.value;
-        const captureEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+        const captureEl = typeof HTMLElement !== 'undefined' && event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
         if (captureEl !== null && typeof captureEl.setPointerCapture === 'function') {
             try {
                 captureEl.setPointerCapture(event.pointerId);

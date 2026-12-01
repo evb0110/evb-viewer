@@ -98,7 +98,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 .scan-cleanup-segmented {
     display: flex;
     box-sizing: border-box;
-    min-height: var(--app-control-height-sm);
+    min-height: calc(var(--app-control-height-sm) + 2 * var(--app-hairline-height));
     flex-wrap: wrap;
     gap: var(--app-space-3xs);
     border: var(--app-hairline-height) solid var(--app-toolbar-group-border);
@@ -140,7 +140,6 @@ function handleKeydown(event: KeyboardEvent, index: number) {
         0 0 0 var(--app-hairline-height) var(--app-control-active-border),
         var(--app-scan-segmented-thumb-shadow);
     color: var(--ui-text);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-cleanup-segmented-option:focus-visible {

@@ -70,7 +70,7 @@ describe('scan cleanup settings width', () => {
     });
 
     it('lays the skeleton column out with the bounds the workspace applies', () => {
-        expect(resolveScanCleanupSettingsColumnCss(9999)).toBe('max(240px, min(480px, 100cqw - 552px))');
-        expect(resolveScanCleanupSettingsColumnCss(300)).toBe('max(240px, min(300px, 100cqw - 552px))');
+        expect(resolveScanCleanupSettingsColumnCss(9999)).toBe('max(240px, min(480px, 100cqw - 558px))');
+        expect(resolveScanCleanupSettingsColumnCss(300)).toBe('max(240px, min(300px, 100cqw - 558px))');
     });
 });
