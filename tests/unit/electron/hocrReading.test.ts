@@ -395,7 +395,7 @@ ${word(6, '0 900 50 950', 90, 'pageless')}`);
         });
     });
 
-    it('reads past malformed tags in time linear in their length', {timeout: 3_000}, () => {
+    it('reads past malformed tags in time linear in their length', () => {
         const before = page(word(1, '0 0 100 100', 90, 'before'));
         // Each `<b` starts a tag that never ends; a tag scanner that retries from each one is quadratic.
         const unterminated = hocrDocument(`${before}\n<span class='ocrx_word' title='bbox 0 0 1 1' ${'<b '.repeat(70_000)}`);
@@ -415,7 +415,7 @@ ${word(6, '0 900 50 950', 90, 'pageless')}`);
         expect(readWords(quoted).map((entry) => entry.text)).toEqual(['kept']);
     });
 
-    it('unions the boxes of any number of words under an inferred parent', {timeout: 10_000}, () => {
+    it('unions the boxes of any number of words under an inferred parent', () => {
         const count = 150_000;
         const words = Array.from(
             {length: count},

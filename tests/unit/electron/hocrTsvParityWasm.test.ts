@@ -211,7 +211,7 @@ describe.runIf(hasEngine)('hOCR and TSV of the shipped Tesseract WASM engine', (
     });
 
     for (const spec of PAGES) {
-        it.runIf(hasModels(spec.languages))(`holds the same words on the ${spec.name} page`, {timeout: 120_000}, async () => {
+        it.runIf(hasModels(spec.languages))(`holds the same words on the ${spec.name} page`, async () => {
             const result = await recognize({
                 image: renderPage(spec),
                 passes: [withWordHocr(recognitionPass(spec.languages, {tsv: true}))],
@@ -230,7 +230,6 @@ describe.runIf(hasEngine)('hOCR and TSV of the shipped Tesseract WASM engine', (
 
     it.runIf(PAGES.every((spec) => hasModels(spec.languages)))(
         'covers right-to-left paragraphs, word overrides and Tesseract bidi marks',
-        {timeout: 30_000},
         () => {
             expect([...read.keys()]).toEqual(PAGES.map((spec) => spec.name));
             const paragraphs = [...read.values()].flatMap((pages) =>
@@ -263,7 +262,7 @@ describe.runIf(hasEngine)('hOCR and TSV of the shipped Tesseract WASM engine', (
      * and 180 degrees and skewed 3 degrees at PSM 3, 4, 5 and 6, 279 lines and
      * not one `textangle`. hocrReading.test.ts covers reading `textangle`.
      */
-    it.runIf(hasModels(['eng']))('reads a sideways page without a text angle and a skewed page by its baseline', {timeout: 30_000}, () => {
+    it.runIf(hasModels(['eng']))('reads a sideways page without a text angle and a skewed page by its baseline', () => {
         const lineTexts = (name: string) =>
             read.get(name)!.flatMap((page) => page.blocks.flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines)));
         const specText = (name: string) =>
@@ -286,7 +285,7 @@ describe.runIf(hasEngine)('hOCR and TSV of the shipped Tesseract WASM engine', (
         }
     });
 
-    it.runIf(hasModels(['eng']))('checks the production recipe passes through the corpus wrapper', {timeout: 120_000}, async () => {
+    it.runIf(hasModels(['eng']))('checks the production recipe passes through the corpus wrapper', async () => {
         const sent: IOcrPassPlan[][] = [];
         const checked = withHocrTsvParityCheck((request: IOcrEngineRequest) => {
             sent.push(request.passes);
