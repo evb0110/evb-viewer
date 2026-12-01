@@ -744,6 +744,106 @@ describe('browserDjvuConversionPipeline', () => {
         }
     });
 
+    it('keeps the source text notice when a text layer cannot be read, without caching the unknown answer', async () => {
+        // Page 1's text layer cannot be decoded, page 2 carries text, page 3 has none.
+        const pageHasText = vi.fn(async (pageNumber: number) => {
+            if (pageNumber === 1) {
+                throw new Error('corrupt_text: DjVu text layer could not be decoded');
+            }
+            return pageNumber === 2;
+        });
+        const worker = {
+            getOutline: async () => [],
+            getMetadata: async () => ({}),
+            pageHasText,
+            terminate: vi.fn(),
+        };
+        const sourceRef = requireDocumentRef('browser://documents/unreadable-text.djvu');
+        mocks.getWorkerSource.mockImplementation((openedWorker: unknown) =>
+            openedWorker === worker
+                ? {
+                      size: 5,
+                      modifiedAt: 5,
+                  }
+                : undefined,
+        );
+        mocks.getPageSizes.mockResolvedValue([1, 2, 3].map(() => ({width: 100, height: 100, dpi: 300})));
+        mocks.createWorker.mockResolvedValue(worker);
+        mocks.renderDjvuPage.mockResolvedValue({
+            bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+            width: 100,
+            height: 100,
+            dpi: 300,
+        });
+        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.loggerWarn.mockClear();
+        let exportCount = 0;
+        const exportPages = async (pageNumbers: readonly number[]) => {
+            exportCount += 1;
+            const outputRef = await browserDocumentStore.createStoredDocument(`unreadable-${exportCount}.pdf`, new Uint8Array(), {
+                mimeType: 'application/pdf',
+                saveKind: 'pdf',
+                kind: 'output',
+                retention: 'transient',
+            });
+            try {
+                return await runBrowserDjvuConversion(
+                    sourceRef,
+                    outputRef,
+                    {
+                        jobId: requireJobId(`djvu-unreadable-text-${exportCount}`),
+                        pdfStrategy: 'direct',
+                        preserveBookmarks: false,
+                    },
+                    pageNumbers,
+                    {reportSourceText: true},
+                );
+            } finally {
+                await browserDocumentStore.remove(outputRef).catch(() => undefined);
+            }
+        };
+        const scannedPages = () => pageHasText.mock.calls.map(([pageNumber]) => pageNumber);
+
+        try {
+            // A later page still proves text past the unreadable one.
+            expect(await exportPages([1, 2, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
+            expect(scannedPages()).toEqual([1, 2]);
+
+            // No readable page has text, but page 1 could not be ruled out:
+            // the export succeeds, keeps the notice, and logs the failed probe.
+            pageHasText.mockClear();
+            expect(await exportPages([1, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
+            expect(await exportPages([1, 3])).toMatchObject({success: true, notice: 'source-text-not-preserved'});
+            expect(scannedPages()).toEqual([1, 3, 1, 3]);
+            expect(mocks.loggerWarn).toHaveBeenCalledWith(
+                'djvu-browser',
+                'Source text notice probe failed',
+                expect.objectContaining({error: expect.stringContaining('corrupt_text')}),
+            );
+
+            // Document info stays available and reports no proven text.
+            pageHasText.mockImplementation(async () => {
+                throw new Error('corrupt_text: DjVu text layer could not be decoded');
+            });
+            vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
+                size: 6,
+                modifiedAt: 6,
+            });
+            await expect(getBrowserDjvuInfo(requireDocumentRef('browser://documents/all-unreadable.djvu'))).resolves.toMatchObject({
+                pageCount: 3,
+                hasText: false,
+            });
+        } finally {
+            mocks.getWorkerSource.mockReset();
+            mocks.getPageSizes.mockReset();
+            mocks.renderDjvuPage.mockReset();
+            mocks.combineWorker.mockReset();
+            mocks.createWorker.mockReset();
+            mocks.pageOps.mockReset();
+        }
+    });
+
     it('classifies invalid browser output as an expected outcome without capturing', async () => {
         mocks.loggerError.mockClear();
 

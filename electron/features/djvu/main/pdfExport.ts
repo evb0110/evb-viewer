@@ -1057,15 +1057,18 @@ async function runDjvuConvertToPdf(
 
                 // Neither strategy writes the source text layer, so any export
                 // of a DjVu that carries text tells the user it was left out.
-                // The versioned cache answers again for an unchanged file.
+                // The versioned cache answers again for an unchanged file. The
+                // output holds only page images either way, so a probe that
+                // cannot rule text out keeps the notice rather than dropping it.
                 const hasSourceText = await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
                     getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof),
                 ).catch((error: unknown) => {
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         throw error;
                     }
+                    throwIfCanceled(job.signal);
                     logger.warn(`[${jobId}] Source text notice probe failed: ${getErrorMessage(error)}`);
-                    return false;
+                    return true;
                 });
                 throwIfCanceled(job.signal);
 

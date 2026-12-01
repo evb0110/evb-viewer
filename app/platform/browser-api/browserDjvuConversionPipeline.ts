@@ -16,7 +16,7 @@ import {createJobId, type TJobId} from '@contracts/shared';
 import {browserDocumentStore, isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
 import type {IDjvuOutlineRawItem, IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
 import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {detectBrowserDjvuHasText} from '@app/platform/browser-api/detectBrowserDjvuHasText';
+import {browserDjvuPagesMayHaveText, detectBrowserDjvuHasText} from '@app/platform/browser-api/detectBrowserDjvuHasText';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {buildBrowserDjvuCompactPage} from '@app/platform/browser-api/buildBrowserDjvuCompactPage';
 import {BrowserLogger} from '@app/utils/browserLogger';
@@ -640,12 +640,7 @@ export async function getBrowserDjvuInfo(djvuPath: TDocumentRef): Promise<IDjvuI
                 pageCount: pageSizes.length,
                 sourceDpi: pageSizes[0]?.dpi ?? 300,
                 hasBookmarks: Boolean(contents && contents.length > 0),
-                hasText: await detectBrowserDjvuHasText(
-                    djvuPath,
-                    worker,
-                    pageSizes.map((_, index) => index + 1),
-                    pageSizes.length,
-                ),
+                hasText: await detectBrowserDjvuHasText(djvuPath, worker, pageSizes.length),
                 metadata,
             };
         },
@@ -785,7 +780,8 @@ export async function runBrowserDjvuConversion(
         // Neither strategy writes the source text layer, so an export whose
         // pages carry text tells the user it was left out, as desktop does.
         const hasSourceText =
-            reportSourceText && (await detectBrowserDjvuHasText(djvuPath, worker, selectedPageNumbers, pageCount, abortController.signal));
+            reportSourceText &&
+            (await browserDjvuPagesMayHaveText(djvuPath, worker, selectedPageNumbers, pageCount, abortController.signal));
         throwIfCanceled(abortController.signal);
 
         const renderConcurrency = resolveBrowserDjvuPdfRenderConcurrency(

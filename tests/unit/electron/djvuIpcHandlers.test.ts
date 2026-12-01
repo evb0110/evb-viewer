@@ -2571,11 +2571,13 @@ describe('native DjVu open admission', async () => {
     });
 
     it.each([
-        ['direct', true],
-        ['compact-djvu-aware', true],
-        ['direct', false],
-        ['compact-djvu-aware', false],
-    ] as const)('reports omitted source text on a %s export only when the DjVu carries text (%s)', async (pdfStrategy, hasText) => {
+        ['direct', 'text'],
+        ['compact-djvu-aware', 'text'],
+        ['direct', 'no text'],
+        ['compact-djvu-aware', 'no text'],
+        ['direct', 'unreadable text'],
+        ['compact-djvu-aware', 'unreadable text'],
+    ] as const)('reports omitted source text on a %s export unless the scan proves no text (%s)', async (pdfStrategy, source) => {
         const {handleDjvuConvertToPdf} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
         const {withDjvuNativeResourceLease} = await vi.importActual<typeof TDdjvuConversionModule>(
             '@electron/features/djvu/main/ddjvuConversion',
@@ -2617,7 +2619,11 @@ describe('native DjVu open admission', async () => {
         mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: {outputPath: string}) =>
             writeOutput(options.outputPath),
         );
-        mocks.detectDjvuHasText.mockResolvedValueOnce(hasText);
+        if (source === 'unreadable text') {
+            mocks.detectDjvuHasText.mockRejectedValueOnce(new Error('corrupt_text: DjVu text layer could not be decoded'));
+        } else {
+            mocks.detectDjvuHasText.mockResolvedValueOnce(source === 'text');
+        }
 
         try {
             const result = await handleDjvuConvertToPdf(
@@ -2628,7 +2634,7 @@ describe('native DjVu open admission', async () => {
                 djvuPath as never,
                 outputPath,
                 {
-                    jobId: requireJobId(`djvu-source-text-notice-${pdfStrategy}-${hasText}`),
+                    jobId: requireJobId(`djvu-source-text-notice-${pdfStrategy}-${source.replaceAll(' ', '-')}`),
                     pdfStrategy,
                     preserveBookmarks: false,
                 },
@@ -2636,10 +2642,10 @@ describe('native DjVu open admission', async () => {
 
             expect(result).toMatchObject({success: true});
             expect(mocks.detectDjvuHasText).toHaveBeenCalledOnce();
-            if (hasText) {
-                expect(result).toMatchObject({notice: 'source-text-not-preserved'});
-            } else {
+            if (source === 'no text') {
                 expect(result).not.toHaveProperty('notice');
+            } else {
+                expect(result).toMatchObject({notice: 'source-text-not-preserved'});
             }
         } finally {
             rmSync(directory, {
