@@ -59,25 +59,127 @@ fn single_row_transform(image: &BinaryImage) -> Vec<u32> {
 
 /// Unsigned storage for row indices and unsquared vertical distances.
 trait Lane: Copy + Ord + Send + Sync {
+    const ZERO: Self;
     const NONE: Self;
     fn from_index(index: usize) -> Self;
     fn index(self) -> usize;
+    fn saturating_inc_slice(values: &mut [Self]);
+    fn min_slice_in_place(dst: &mut [Self], src: &[Self]);
 }
 
-macro_rules! lane {
+impl Lane for u16 {
+    const ZERO: Self = 0;
+    const NONE: Self = u16::MAX;
+    #[inline]
+    fn from_index(index: usize) -> Self {
+        index as u16
+    }
+    #[inline]
+    fn index(self) -> usize {
+        self as usize
+    }
+    #[inline]
+    fn saturating_inc_slice(values: &mut [Self]) {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32::{u16x8_add_sat, u16x8_splat, v128, v128_load, v128_store};
+            let len = values.len();
+            let ptr = values.as_mut_ptr();
+            let ones = u16x8_splat(1);
+            let mut i = 0usize;
+            // SAFETY: every `i + 32 <= len` / `i + 8 <= len` stays within `values`
+            // (each `v128` holds 8 `u16` lanes).
+            unsafe {
+                while i + 32 <= len {
+                    for off in [0usize, 8, 16, 24] {
+                        let p = ptr.add(i + off).cast::<v128>();
+                        v128_store(p, u16x8_add_sat(v128_load(p), ones));
+                    }
+                    i += 32;
+                }
+                while i + 8 <= len {
+                    let p = ptr.add(i).cast::<v128>();
+                    v128_store(p, u16x8_add_sat(v128_load(p), ones));
+                    i += 8;
+                }
+            }
+            for v in &mut values[i..] {
+                *v = v.saturating_add(1);
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        for v in values {
+            *v = v.saturating_add(1);
+        }
+    }
+    #[inline]
+    fn min_slice_in_place(dst: &mut [Self], src: &[Self]) {
+        assert_eq!(dst.len(), src.len());
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32::{u16x8_min, v128, v128_load, v128_store};
+            let len = dst.len();
+            let d_ptr = dst.as_mut_ptr();
+            let s_ptr = src.as_ptr();
+            let mut i = 0usize;
+            // SAFETY: `dst.len() == src.len() == len`; every `i + 32 <= len` /
+            // `i + 8 <= len` stays within both slices.
+            unsafe {
+                while i + 32 <= len {
+                    for off in [0usize, 8, 16, 24] {
+                        let dp = d_ptr.add(i + off).cast::<v128>();
+                        let sp = s_ptr.add(i + off).cast::<v128>();
+                        v128_store(dp, u16x8_min(v128_load(dp), v128_load(sp)));
+                    }
+                    i += 32;
+                }
+                while i + 8 <= len {
+                    let dp = d_ptr.add(i).cast::<v128>();
+                    let sp = s_ptr.add(i).cast::<v128>();
+                    v128_store(dp, u16x8_min(v128_load(dp), v128_load(sp)));
+                    i += 8;
+                }
+            }
+            for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+                *d = (*d).min(s);
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = (*d).min(s);
+        }
+    }
+}
+
+macro_rules! lane_scalar {
     ($($lane:ty),*) => {$(
         impl Lane for $lane {
+            const ZERO: Self = 0;
             const NONE: Self = <$lane>::MAX;
+            #[inline]
             fn from_index(index: usize) -> Self {
                 index as $lane
             }
+            #[inline]
             fn index(self) -> usize {
                 self as usize
+            }
+            #[inline]
+            fn saturating_inc_slice(values: &mut [Self]) {
+                for v in values {
+                    *v = v.saturating_add(1);
+                }
+            }
+            #[inline]
+            fn min_slice_in_place(dst: &mut [Self], src: &[Self]) {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    *d = (*d).min(s);
+                }
             }
         }
     )*};
 }
-lane!(u16, u32, usize);
+lane_scalar!(u32, usize);
 
 fn banded_transform<T: Lane>(image: &BinaryImage, band_rows: usize, parallel: bool) -> Vec<u32> {
     let width = image.width();
@@ -220,27 +322,31 @@ fn transform_band<T: Lane>(
 ) {
     let width = image.width();
     let rows = output.len() / width;
+    let end_y = first_y + rows;
     let vertical = &mut scratch.vertical[..rows * width];
-    vertical.fill(T::NONE);
-    scratch.nearest.copy_from_slice(above);
-    for (local_y, row) in vertical.chunks_mut(width).enumerate() {
-        let y = first_y + local_y;
-        for_each_black(image, y, |x| scratch.nearest[x] = T::from_index(y));
-        for (distance, &seed) in row.iter_mut().zip(&scratch.nearest) {
-            if seed != T::NONE {
-                *distance = T::from_index(y - seed.index());
-            }
-        }
+    for (dist, &seed) in scratch.nearest.iter_mut().zip(above) {
+        *dist = if seed == T::NONE {
+            T::NONE
+        } else {
+            T::from_index(first_y - 1 - seed.index())
+        };
     }
-    scratch.nearest.copy_from_slice(below);
+    for (local_y, row) in vertical.chunks_mut(width).enumerate() {
+        T::saturating_inc_slice(&mut scratch.nearest);
+        for_each_black(image, first_y + local_y, |x| scratch.nearest[x] = T::ZERO);
+        row.copy_from_slice(&scratch.nearest);
+    }
+    for (dist, &seed) in scratch.nearest.iter_mut().zip(below) {
+        *dist = if seed == T::NONE {
+            T::NONE
+        } else {
+            T::from_index(seed.index() - end_y)
+        };
+    }
     for (local_y, row) in vertical.chunks_mut(width).enumerate().rev() {
-        let y = first_y + local_y;
-        for_each_black(image, y, |x| scratch.nearest[x] = T::from_index(y));
-        for (distance, &seed) in row.iter_mut().zip(&scratch.nearest) {
-            if seed != T::NONE {
-                *distance = (*distance).min(T::from_index(seed.index() - y));
-            }
-        }
+        T::saturating_inc_slice(&mut scratch.nearest);
+        for_each_black(image, first_y + local_y, |x| scratch.nearest[x] = T::ZERO);
+        T::min_slice_in_place(row, &scratch.nearest);
     }
     for (row, output_row) in vertical.chunks(width).zip(output.chunks_mut(width)) {
         for (value, &distance) in scratch.values.iter_mut().zip(row) {
@@ -699,5 +805,31 @@ mod tests {
             0, 0, 0, 0, 0,
         ];
         assert_eq!(find_peaks(&distances, 5, 4), vec![(1, 1), (4, 1)]);
+    }
+
+    #[test]
+    fn banded_u16_vertical_pass_matches_reference_across_simd_widths() {
+        let mut state = 0x4449_5354_5349_4d44_u64;
+        for (width, height) in [(7, 13), (8, 17), (15, 25), (31, 19), (32, 23), (65, 31)] {
+            let mut image = BinaryImage::new(width, height);
+            for y in 0..height {
+                for x in 0..width {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    if (state >> 58) == 0 {
+                        image.set(x, y, true);
+                    }
+                }
+            }
+            let expected = reference_squared_euclidean_distance(&image);
+            for band_rows in [1, 4, 7, height] {
+                assert_eq!(
+                    banded_transform::<u16>(&image, band_rows, false),
+                    expected,
+                    "u16 {width}x{height} band_rows={band_rows}"
+                );
+            }
+        }
     }
 }

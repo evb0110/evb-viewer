@@ -9,12 +9,7 @@ const _: () =
 
 /// Otsu threshold using dark `< threshold`; tied best-score plateaus use their midpoint.
 pub fn otsu_threshold(image: &GrayImage) -> u8 {
-    let mut histogram = [0u64; 256];
-    for y in 0..image.height() {
-        for &value in image.row(y) {
-            histogram[value as usize] += 1;
-        }
-    }
+    let histogram = image.histogram();
     otsu_from_histogram(&histogram)
 }
 
@@ -1255,18 +1250,13 @@ fn prefix_sums(columns: &[u64], prefix: &mut [u64]) {
 }
 
 fn grayscale_percentile(image: &GrayImage, fraction: f64) -> u8 {
-    let mut histogram = [0usize; 256];
-    for y in 0..image.height() {
-        for &value in image.row(y) {
-            histogram[value as usize] += 1;
-        }
-    }
     let count = image.width().saturating_mul(image.height());
     if count == 0 {
         return 255;
     }
-    let target = ((count - 1) as f64 * fraction.clamp(0.0, 1.0)).round() as usize;
-    let mut cumulative = 0usize;
+    let histogram = image.histogram();
+    let target = ((count - 1) as f64 * fraction.clamp(0.0, 1.0)).round() as u64;
+    let mut cumulative = 0u64;
     for (value, frequency) in histogram.into_iter().enumerate() {
         cumulative += frequency;
         if cumulative > target {
