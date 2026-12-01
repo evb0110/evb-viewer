@@ -1,0 +1,25 @@
+tests/unit/electron/ocrPageTextClassifier.test.ts
+  s_a4a94361133f58::t_d3abde41bf27c8 165-187
+tests/unit/contracts/ocrLanguages.test.ts
+  s_a4a94361133f58::t_7006d18f4fecb4 1-91
+tests/unit/app/platform/browserOcrStorageQuota.test.ts
+  s_a4a94361133f58::t_2afb775a9b020f 1-113
+scripts/test-ocr-quality-corpus.mjs
+  s_a4a94361133f58::t_e3f84f0acc840d 1014-1104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c181c4eec6da1c8eb2b49039219b9608de0d1938",
+  "prompts": {},
+  "sessions": {
+    "s_a4a94361133f58": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1c964880-6fe4-4813-a34d-c8c732c938a3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
