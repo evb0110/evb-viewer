@@ -301,8 +301,9 @@ impl PageTextScan {
                         self.hidden = true;
                         self.object_hidden = true;
                     } else {
-                        // Modes 4 to 6 paint and clip; mode 7 only clips.
-                        if (0..=2).contains(&self.mode) {
+                        // Modes 4 to 6 paint and clip; mode 7 only clips. A
+                        // page without opaque scans has nothing to cover its text.
+                        if self.cover.is_some() && (0..=2).contains(&self.mode) {
                             self.uncovered.push((stream, index));
                         } else {
                             self.painted_uncoverable |= self.mode != 7;
@@ -671,4 +672,21 @@ pub(crate) fn form_text_omission(source: &Document, page_id: ObjectId) -> Result
         .into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_on_a_page_without_scans_is_painted_without_waiting_for_a_cover() {
+        let mut scan = PageTextScan::default();
+        let first = Content::decode(b"BT (a) Tj (b) Tj ET").unwrap();
+        let second = Content::decode(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
+        assert!(scan.scan_stream(&first.operations, |_, _| {}).is_empty());
+        assert!(scan.scan_stream(&second.operations, |_, _| {}).is_empty());
+        assert!(scan.painted && !scan.hidden && scan.unsupported.is_none());
+        // No later scan can cover the text, so none of it waits for one.
+        assert!(scan.uncovered.is_empty());
+    }
 }

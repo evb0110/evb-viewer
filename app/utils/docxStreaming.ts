@@ -275,6 +275,39 @@ function closeOpenedBrackets(text: string, length: number, limit: number) {
     return end;
 }
 
+const COMBINING_MARK_RE = /^\p{M}/u;
+
+function isLowSurrogate(code: number) {
+    return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isHighSurrogate(code: number) {
+    return code >= 0xd800 && code <= 0xdbff;
+}
+
+/**
+ * The last place at or before `end`, and after `start`, where a run can end
+ * without splitting a surrogate pair or parting combining marks from their
+ * letter (Unicode bidi rule W1 gives a mark its letter's direction), or `end`
+ * itself when one letter's marks fill the whole run.
+ */
+function characterBoundaryBefore(text: string, start: number, end: number) {
+    let boundary = end;
+    for (;;) {
+        if (isLowSurrogate(text.charCodeAt(boundary)) && isHighSurrogate(text.charCodeAt(boundary - 1))) {
+            boundary -= 1;
+        } else if (!COMBINING_MARK_RE.test(text.slice(boundary, boundary + 2))) {
+            break;
+        } else {
+            boundary -= 1;
+        }
+        if (boundary <= start) {
+            return end;
+        }
+    }
+    return boundary;
+}
+
 /**
  * Where the run of `text` from `start` ends, and whether it reads right to
  * left. Runs split where the text changes strong direction, so a Latin code
@@ -299,10 +332,7 @@ function takeTextRun(text: string, start: number, paragraphRtl: boolean) {
     }
     let end = start + length;
     if (end < text.length && length === window.length) {
-        const previous = text.charCodeAt(end - 1);
-        if (previous >= 0xd800 && previous <= 0xdbff) {
-            end -= 1;
-        }
+        end = characterBoundaryBefore(text, start, end);
     }
     return {
         end: end > start ? end : Math.min(start + 1, text.length),
