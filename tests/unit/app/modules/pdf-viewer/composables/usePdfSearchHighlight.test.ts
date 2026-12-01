@@ -1356,6 +1356,70 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         expect(textLayer.textContent).toBe(pageText);
     });
 
+    it('highlights and navigates a folded word whose trailing accent is its own span', async () => {
+        const textLayer = document.createElement('div');
+        const items = ['ἀγορα', '\u0301', ' στοά'];
+        const spans = items.map((text) => {
+            const span = document.createElement('span');
+            span.textContent = text;
+            textLayer.append(span);
+            return span;
+        });
+        registerTextLayerTextMapping(textLayer, {
+            textDivs: spans,
+            textContentItemsStr: items,
+        });
+        const pageText = assembleSearchablePageText(items.map((text) => ({text}))).text;
+        const [match] = findPdfSearchMatches(pageText, 'αγορα', {wholeWord: true});
+        expect(match).toEqual({
+            startOffset: 0,
+            endOffset: 6,
+        });
+        const result = usePdfSearchHighlight().highlightPage(
+            textLayer,
+            {
+                pageIndex: requirePageIndex(0),
+                pageText,
+                searchQuery: 'αγορα',
+                searchOptions: {
+                    matchCase: false,
+                    wholeWord: true,
+                    useRegex: false,
+                },
+                matches: [
+                    {
+                        matchIndex: 0,
+                        start: 0,
+                        end: 6,
+                    },
+                ],
+            },
+            {
+                pageIndex: requirePageIndex(0),
+                pageMatchIndex: 0,
+                matchIndex: 0,
+                startOffset: 0,
+                endOffset: 6,
+            },
+        );
+        await expect.poll(() => result.currentMatchElements.map((element) => element.textContent).join('')).toBe('ἀγορα\u0301');
+        expect(createTextLayerRangeForSearchMatch(textLayer, match!)?.toString()).toBe('ἀγορα\u0301');
+        expect(
+            createTextLayerRangeForSearchOccurrence(textLayer, {
+                text: 'ἀγορά',
+                searchQuery: 'αγορα',
+                searchOptions: {
+                    matchCase: false,
+                    wholeWord: true,
+                    useRegex: false,
+                },
+                pageMatchIndex: 0,
+                expectedPageMatchCount: 1,
+            })?.toString(),
+        ).toBe('ἀγορα\u0301');
+        clearTextLayerTextMapping(textLayer);
+    });
+
     it('maps normalized ligature occurrences to their source glyphs and page ordinal', () => {
         const textLayer = document.createElement('div');
         const span = document.createElement('span');
