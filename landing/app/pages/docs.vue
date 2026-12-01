@@ -31,7 +31,7 @@
           rel="noreferrer"
           color="neutral"
           variant="outline"
-          icon="i-simple-icons-googlechrome"
+          icon="i-ph-google-chrome-logo"
         />
         <UButton
           :label="t('home.hero.browseInstallers')"
@@ -139,7 +139,7 @@
               rel="noreferrer"
               color="neutral"
               variant="outline"
-              icon="i-simple-icons-googlechrome"
+              icon="i-ph-google-chrome-logo"
             />
           </div>
         </section>

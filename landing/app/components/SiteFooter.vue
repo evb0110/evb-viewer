@@ -20,7 +20,7 @@
         target="_blank"
         color="neutral"
         variant="ghost"
-        icon="i-simple-icons-github"
+        icon="i-ph-github-logo"
       />
     </div>
   </footer>

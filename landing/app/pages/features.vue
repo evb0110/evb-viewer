@@ -31,7 +31,7 @@
           rel="noreferrer"
           color="neutral"
           variant="outline"
-          icon="i-simple-icons-googlechrome"
+          icon="i-ph-google-chrome-logo"
         />
         <UButton
           :label="t('home.hero.browseInstallers')"
@@ -170,7 +170,7 @@ const entryPointCards = computed(() => [
     points: [t('home.entryPoints.web.point1'), t('home.entryPoints.web.point2'), t('home.entryPoints.web.point3')],
   },
   {
-    icon: 'i-simple-icons-googlechrome',
+    icon: 'i-ph-google-chrome-logo',
     title: t('home.entryPoints.chromeExtension.title'),
     description: t('home.entryPoints.chromeExtension.description'),
     points: [

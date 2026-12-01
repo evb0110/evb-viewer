@@ -13,6 +13,7 @@
         variant="ghost"
         size="md"
         square
+        :ui="{leadingIcon: 'size-4'}"
       />
 
       <template #content>
