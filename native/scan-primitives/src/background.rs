@@ -1,5 +1,8 @@
 use crate::parallel::{self, prelude::*};
-use crate::{morphology::reconstruct_gray, BinaryImage, GrayImage, RgbImage};
+use crate::{
+    morphology::{dilate_gray, reconstruct_gray},
+    BinaryImage, GrayImage, RgbImage,
+};
 
 const X_TERMS: usize = 8;
 const Y_TERMS: usize = 5;
@@ -173,18 +176,13 @@ pub fn normalize_illumination_rgb_with_masks(
 }
 
 fn median_luminance(source: &GrayImage) -> u8 {
-    let visible_pixels = source.width().saturating_mul(source.height());
+    let visible_pixels = (source.width() as u64).saturating_mul(source.height() as u64);
     if visible_pixels == 0 {
         return 255;
     }
-    let mut histogram = [0usize; 256];
-    for y in 0..source.height() {
-        for &value in source.row(y) {
-            histogram[usize::from(value)] += 1;
-        }
-    }
+    let histogram = source.histogram();
     let target = visible_pixels.saturating_sub(1) / 2;
-    let mut cumulative = 0usize;
+    let mut cumulative = 0u64;
     histogram
         .iter()
         .position(|&count| {
@@ -592,7 +590,7 @@ pub fn reconstructed_background_for_test(source: &GrayImage) -> (GrayImage, Gray
     };
     let radius = ((small.width().min(small.height()) as f64 * 0.025).round() as usize).clamp(2, 12);
     let inverted = invert(&small);
-    let marker = gray_erode(&inverted, radius);
+    let marker = dilate_gray(&inverted, radius, radius);
     let reconstructed = reconstruct_gray(&marker, &inverted);
     let candidate = invert(&reconstructed);
     (small, candidate)
@@ -653,18 +651,13 @@ fn normalize_with_model_target(
                         }
                     }
                     let source_row = source.row(y);
-                    for (x, (target, &sample)) in output_row.iter_mut().zip(source_row).enumerate()
-                    {
-                        let background = row_coefficients
-                            .iter()
-                            .zip(&x_basis[x])
-                            .map(|(coefficient, basis)| coefficient * basis)
-                            .sum::<f64>()
-                            .clamp(32.0, 255.0);
-                        *target = (f64::from(sample) * white_target / background)
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
-                    }
+                    normalize_surface_row(
+                        output_row,
+                        source_row,
+                        &x_basis,
+                        &row_coefficients,
+                        white_target,
+                    );
                 });
         }
         BackgroundModel::Reconstruction { image, floor } => {
@@ -690,6 +683,71 @@ fn normalize_with_model_target(
         }
     }
     normalized
+}
+
+#[inline]
+fn normalize_surface_row(
+    output_row: &mut [u8],
+    source_row: &[u8],
+    x_basis: &[[f64; X_TERMS]],
+    row_coefficients: &[f64; X_TERMS],
+    white_target: f64,
+) {
+    debug_assert_eq!(output_row.len(), source_row.len());
+    debug_assert_eq!(output_row.len(), x_basis.len());
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            f64x2, f64x2_add, f64x2_div, f64x2_extract_lane, f64x2_max, f64x2_min, f64x2_mul,
+            f64x2_splat,
+        };
+        let len = output_row.len();
+        let coeffs = std::array::from_fn::<_, X_TERMS, _>(|i| f64x2_splat(row_coefficients[i]));
+        let v32 = f64x2_splat(32.0);
+        let v255 = f64x2_splat(255.0);
+        let v_white = f64x2_splat(white_target);
+        let mut x = 0usize;
+        while x + 2 <= len {
+            let b0 = &x_basis[x];
+            let b1 = &x_basis[x + 1];
+            let mut sum = f64x2_splat(0.0);
+            for term in 0..X_TERMS {
+                let basis_pair = f64x2(b0[term], b1[term]);
+                sum = f64x2_add(sum, f64x2_mul(coeffs[term], basis_pair));
+            }
+            let bg = f64x2_min(f64x2_max(sum, v32), v255);
+            let samples = f64x2(f64::from(source_row[x]), f64::from(source_row[x + 1]));
+            let scaled = f64x2_div(f64x2_mul(samples, v_white), bg);
+            output_row[x] = f64x2_extract_lane::<0>(scaled).round().clamp(0.0, 255.0) as u8;
+            output_row[x + 1] = f64x2_extract_lane::<1>(scaled).round().clamp(0.0, 255.0) as u8;
+            x += 2;
+        }
+        if x < len {
+            let background = row_coefficients
+                .iter()
+                .zip(&x_basis[x])
+                .map(|(coefficient, basis)| coefficient * basis)
+                .sum::<f64>()
+                .clamp(32.0, 255.0);
+            output_row[x] = (f64::from(source_row[x]) * white_target / background)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for (x, (target, &sample)) in output_row.iter_mut().zip(source_row).enumerate() {
+        let b = &x_basis[x];
+        let mut sum = 0.0;
+        for term in 0..X_TERMS {
+            sum += row_coefficients[term] * b[term];
+        }
+        let background = sum.clamp(32.0, 255.0);
+        *target = (f64::from(sample) * white_target / background)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
 }
 
 fn normalize_rgb_with_model(source: &RgbImage, model: &BackgroundModel) -> RgbImage {
@@ -781,12 +839,7 @@ fn semantic_paper_anchor(source: &GrayImage) -> f64 {
     if visible_pixels == 0 {
         return 255.0;
     }
-    let mut histogram = [0u64; 256];
-    for y in 0..source.height() {
-        for &value in source.row(y) {
-            histogram[usize::from(value)] += 1;
-        }
-    }
+    let histogram = source.histogram();
     let target = visible_pixels.saturating_sub(1).saturating_mul(95) / 100;
     let mut cumulative = 0u64;
     histogram
@@ -1203,46 +1256,6 @@ fn invert(image: &GrayImage) -> GrayImage {
     for value in output.data_mut() {
         *value = 255 - *value;
     }
-    output
-}
-
-/// Erosion by a clamped square window, run as a horizontal minimum followed by a
-/// vertical one. `min` is associative and exact on `u8`, so the separable form returns
-/// the same image as the square window it replaces, at `O(radius)` per pixel instead of
-/// `O(radius²)`.
-fn gray_erode(source: &GrayImage, radius: usize) -> GrayImage {
-    let (width, height) = (source.width(), source.height());
-    let mut horizontal = GrayImage::new(width, height, 0);
-    horizontal
-        .data_mut()
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let source_row = source.row(y);
-            for (x, target) in row.iter_mut().enumerate() {
-                *target = source_row[x.saturating_sub(radius)..=(x + radius).min(width - 1)]
-                    .iter()
-                    .copied()
-                    .min()
-                    .unwrap_or(u8::MAX);
-            }
-        });
-    let mut output = GrayImage::new(width, height, 0);
-    output
-        .data_mut()
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let first = y.saturating_sub(radius);
-            let last = (y + radius).min(height - 1);
-            row.copy_from_slice(&horizontal.data()[first * width..(first + 1) * width]);
-            for sample_y in first + 1..=last {
-                let above = &horizontal.data()[sample_y * width..(sample_y + 1) * width];
-                for (target, value) in row.iter_mut().zip(above) {
-                    *target = (*target).min(*value);
-                }
-            }
-        });
     output
 }
 
@@ -1663,28 +1676,32 @@ fn accumulate_surface_system(
         .map(
             |(chunk_index, ((target_chunk, mask_chunk), weight_chunk))| {
                 let mut partial = vec![0.0; SURFACE_SYSTEM_LEN];
+                let width = target.width();
                 let base = chunk_index * SURFACE_SAMPLE_CHUNK;
+                let mut x = base % width;
+                let mut y = base / width;
                 for offset in 0..target_chunk.len() {
-                    if !mask_chunk[offset] {
-                        continue;
-                    }
-                    let index = base + offset;
-                    let x = index % target.width();
-                    let y = index / target.width();
-                    let border_weight = if x < border_x || x + border_x >= target.width() {
-                        0.4
-                    } else {
-                        1.0
-                    };
-                    let sample_weight = border_weight * weight_chunk[offset];
-                    let basis = surface_basis.at(x, y);
-                    for row in 0..SURFACE_TERMS {
-                        let slots = &mut partial[row * SURFACE_STRIDE..(row + 1) * SURFACE_STRIDE];
-                        let weighted = sample_weight * basis[row];
-                        for (accumulated, factor) in slots[..=row].iter_mut().zip(&basis[..=row]) {
-                            *accumulated += weighted * factor;
+                    if mask_chunk[offset] {
+                        let border_weight = if x < border_x || x + border_x >= width {
+                            0.4
+                        } else {
+                            1.0
+                        };
+                        let sample_weight = border_weight * weight_chunk[offset];
+                        let basis = surface_basis.at(x, y);
+                        let target_val = f64::from(target_chunk[offset]);
+                        for row in 0..SURFACE_TERMS {
+                            let slots =
+                                &mut partial[row * SURFACE_STRIDE..(row + 1) * SURFACE_STRIDE];
+                            let weighted = sample_weight * basis[row];
+                            add_scaled_f64_slice(&mut slots[..=row], &basis[..=row], weighted);
+                            slots[SURFACE_TERMS] += weighted * target_val;
                         }
-                        slots[SURFACE_TERMS] += weighted * f64::from(target_chunk[offset]);
+                    }
+                    x += 1;
+                    if x == width {
+                        x = 0;
+                        y += 1;
                     }
                 }
                 partial
@@ -1703,6 +1720,52 @@ fn accumulate_surface_system(
         }
     }
     system
+}
+
+#[inline]
+fn add_scaled_f64_slice(dst: &mut [f64], src: &[f64], scale: f64) {
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{f64x2_add, f64x2_mul, f64x2_splat, v128, v128_load, v128_store};
+        let len = dst.len();
+        let d_ptr = dst.as_mut_ptr();
+        let s_ptr = src.as_ptr();
+        let v_scale = f64x2_splat(scale);
+        let mut i = 0usize;
+        // SAFETY: `dst.len() == src.len() == len`; every `i + 8 <= len` /
+        // `i + 2 <= len` stays within both slices. Each lane performs exact
+        // IEEE-754 `dst[k] + src[k] * scale` without FMA, matching scalar.
+        unsafe {
+            while i + 8 <= len {
+                for off in [0usize, 2, 4, 6] {
+                    let dp = d_ptr.add(i + off).cast::<v128>();
+                    let sp = s_ptr.add(i + off).cast::<v128>();
+                    v128_store(
+                        dp,
+                        f64x2_add(v128_load(dp), f64x2_mul(v_scale, v128_load(sp))),
+                    );
+                }
+                i += 8;
+            }
+            while i + 2 <= len {
+                let dp = d_ptr.add(i).cast::<v128>();
+                let sp = s_ptr.add(i).cast::<v128>();
+                v128_store(
+                    dp,
+                    f64x2_add(v128_load(dp), f64x2_mul(v_scale, v128_load(sp))),
+                );
+                i += 2;
+            }
+        }
+        if i < len {
+            dst[i] += scale * src[i];
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for (accumulated, &factor) in dst.iter_mut().zip(src) {
+        *accumulated += scale * factor;
+    }
 }
 
 fn evaluate_surface_at(
@@ -1801,12 +1864,7 @@ fn robust_image_percentile(image: &GrayImage, fraction: f64) -> f64 {
     if visible_pixels == 0 {
         return 255.0;
     }
-    let mut histogram = [0u64; 256];
-    for y in 0..image.height() {
-        for &value in image.row(y) {
-            histogram[value as usize] += 1;
-        }
-    }
+    let histogram = image.histogram();
     let target = (visible_pixels.saturating_sub(1) as f64 * fraction).round() as u64;
     let mut cumulative = 0u64;
     for (value, count) in histogram.into_iter().enumerate() {

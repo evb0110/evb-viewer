@@ -7,9 +7,11 @@ import {
     type TBrowserOcrRecognizeRequest,
 } from '@contracts/browserOcrEngine';
 import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
-import {readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
+import {isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import {getErrorMessage} from '@app/utils/error';
+import type {TOcrErrorCode} from '@contracts/electronApiOcr';
+import type {ISerializableErrorEnvelope} from '@contracts/serializableError';
 import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -68,10 +70,21 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             data.passes.flatMap((pass) => pass.outputs.map((output) => output.buffer)),
         );
     } catch (error) {
+        const message = getErrorMessage(error);
         self.postMessage({
             id: request.id,
             ok: false,
-            error: getErrorMessage(error),
+            error: message,
+            // A model this worker repaired but could not store ends the job, as one the page stores does.
+            ...(isBrowserOcrStorageFullError(error)
+                ? {
+                      errorEnvelope: {
+                          code: 'OCR_STORAGE_QUOTA_EXCEEDED',
+                          message,
+                          retryable: false,
+                      } satisfies ISerializableErrorEnvelope<TOcrErrorCode>,
+                  }
+                : {}),
             wasmMemoryBytes: recognizeWithEngine.getWasmMemoryBytes(),
         });
     } finally {

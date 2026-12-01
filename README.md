@@ -1,7 +1,7 @@
 # EVB Viewer
 
 EVB Viewer turns raw scans and DjVu files into clean, searchable, annotatable
-PDFs: native scan cleanup, Tesseract OCR in 31 languages and for early printed
+PDFs: native scan cleanup, Tesseract OCR in 36 languages and for early printed
 books, annotation, and export. It runs offline on macOS, Windows, and Linux, and
 the same workspace
 runs in a browser tab with nothing to install. It is free and the source is
@@ -53,7 +53,7 @@ can search.
 - **Clean** scanned pages: deskew, despeckle, binarize, crop, and split
   two-page spreads. This runs in a native Rust engine, not a filter chain.
 - **OCR** the pages with Tesseract and `tessdata-best` models. English and
-  Russian are bundled for offline use; 29 more languages download on demand,
+  Russian are bundled for offline use; 34 more languages download on demand,
   including Ancient Greek, Hebrew, Arabic, Syriac and Latin. Books printed
   before about 1800 keep their long s (ſ), æ, œ and ct in any Latin-script
   language.

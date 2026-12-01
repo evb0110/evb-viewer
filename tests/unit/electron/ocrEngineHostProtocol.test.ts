@@ -114,6 +114,27 @@ describe('ocrEngineHostProtocol', () => {
         ).toBe('run');
     });
 
+    it('accepts a pass for each registry language and one for all of them', () => {
+        const codes = AVAILABLE_OCR_LANGUAGES.map((language) => language.code);
+        expect(codes).toEqual(expect.arrayContaining(['kat', 'lit', 'lav', 'isl', 'sqi']));
+        const decode = (languages: string[]) =>
+            decodeOcrEngineHostRequest({
+                type: 'run',
+                lane: 0,
+                message: {
+                    id: 1,
+                    request: {
+                        image: new Uint8Array([0]),
+                        passes: [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, outputs: {tsv: true}})],
+                    },
+                },
+            })?.type;
+        for (const code of codes) {
+            expect(decode([code]), code).toBe('run');
+        }
+        expect(decode(codes)).toBe('run');
+    });
+
     it('decodes valid host requests and rejects invalid image descriptors', () => {
         expect(decodeOcrEngineHostRequest({type: 'shutdown'})).toEqual({type: 'shutdown'});
         expect(

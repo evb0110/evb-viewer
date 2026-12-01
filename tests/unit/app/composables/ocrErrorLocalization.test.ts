@@ -38,6 +38,7 @@ describe('ocrErrorMessageKeys', () => {
             'OCR_INVALID_PAYLOAD',
             'OCR_MODEL_DOWNLOAD_FAILED',
             'OCR_QUEUE_BACKPRESSURE',
+            'OCR_STORAGE_QUOTA_EXCEEDED',
             'OCR_TOOLS_VALIDATION_FAILED',
             'OCR_WORKER_MESSAGE_ERROR',
             'OCR_WORKER_UNAVAILABLE',

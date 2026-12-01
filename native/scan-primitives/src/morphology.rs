@@ -16,18 +16,17 @@ pub fn dilate_gray(source: &GrayImage, radius_x: usize, radius_y: usize) -> Gray
 }
 
 const PARALLEL_PIXELS: usize = 65_536;
-/// Columns per vertical tile: one cache line of the row-major intermediate.
-const VERTICAL_TILE_COLUMNS: usize = 64;
 const MINIMUM_BAND_ROWS: usize = 64;
 
 /// Separable sliding-window extreme.
 ///
-/// The horizontal pass writes the only full-page intermediate. The vertical
-/// pass works on disjoint output row bands: each band gathers 64-column tiles
-/// of its rows plus a `radius_y` halo into a small column-major scratch and
-/// slides the same monotonic-deque window down each column, so no full-page
-/// transpose is allocated. Min and max are exact, so the result does not
-/// depend on the band or tile split.
+/// The horizontal pass uses logarithmic doubling over a clamped scratch row
+/// (`O(log radius)` passes of contiguous slice min/max, vectorized via
+/// `wasm32` `simd128` and native auto-vectorization). The vertical pass runs
+/// row-major van Herk / Gil-Werman prefix/suffix blocks across disjoint output
+/// row bands, matching `vertical_binary_words` without transposing columns.
+/// Min and max on `u8` are associative and idempotent, so every pass is
+/// bit-identical to the direct rectangular window.
 fn rectangular_gray(
     source: &GrayImage,
     radius_x: usize,
@@ -40,20 +39,31 @@ fn rectangular_gray(
         return source.clone();
     }
     let parallel = width.saturating_mul(height) >= PARALLEL_PIXELS;
-    // Every window already spans the whole clamped column at `height - 1`.
-    let radius_y = radius_y.min(height - 1);
+    let clamped_y = radius_y.min(height - 1);
+    let block_len = clamped_y * 2 + 1;
     let band_rows = if parallel {
         height
-            .div_ceil(parallel::current_num_threads().saturating_mul(2))
-            // Each band re-reads `2 * radius_y` halo rows; at least four
-            // radii of own rows keep that overhead at or below half.
-            .max(radius_y.saturating_mul(4))
+            .div_ceil(parallel::current_num_threads().saturating_mul(2).max(1))
+            .max(block_len.saturating_mul(2))
             .max(MINIMUM_BAND_ROWS)
             .min(height)
     } else {
         height
     };
-    rectangular_gray_banded(source, radius_x, radius_y, maximum, band_rows, parallel)
+    rectangular_gray_banded(source, radius_x, clamped_y, maximum, band_rows, parallel)
+}
+
+fn pack_gray(source: &GrayImage) -> GrayImage {
+    let width = source.width();
+    let height = source.height();
+    if source.stride() == width {
+        return source.clone();
+    }
+    let mut packed = GrayImage::new(width, height, 0);
+    for (y, row) in packed.data_mut().chunks_exact_mut(width).enumerate() {
+        row.copy_from_slice(source.row(y));
+    }
+    packed
 }
 
 fn rectangular_gray_banded(
@@ -66,40 +76,59 @@ fn rectangular_gray_banded(
 ) -> GrayImage {
     let width = source.width();
     let height = source.height();
-    let identity = if maximum { 0 } else { 255 };
-    let mut horizontal = GrayImage::new(width, height, identity);
-    let horizontal_row = |deque: &mut VecDeque<(usize, u8)>, (y, row): (usize, &mut [u8])| {
-        let source_row = source.row(y);
-        sliding_gray_line(
-            width,
-            radius_x,
-            maximum,
-            0..width,
-            deque,
-            |x| source_row[x],
-            |x, value| row[x] = value,
-        );
-    };
-    if parallel {
-        horizontal
-            .data_mut()
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each_init(VecDeque::new, horizontal_row);
-    } else {
-        let mut deque = VecDeque::new();
-        horizontal
-            .data_mut()
-            .chunks_mut(width)
-            .enumerate()
-            .for_each(|item| horizontal_row(&mut deque, item));
+    if width == 0 || height == 0 {
+        return source.clone();
+    }
+    let radius_x = radius_x.min(width - 1);
+    let radius_y = radius_y.min(height - 1);
+    if radius_x == 0 && radius_y == 0 {
+        return pack_gray(source);
     }
 
-    let mut output = GrayImage::new(width, height, identity);
+    let horizontal_owned;
+    let horizontal: &GrayImage = if radius_x == 0 {
+        source
+    } else {
+        let mut temp = GrayImage::new(width, height, 0);
+        let horizontal_row = |scratch: &mut HorizontalGrayScratch, (y, row): (usize, &mut [u8])| {
+            horizontal_gray_line(source.row(y), radius_x, maximum, row, scratch);
+        };
+        if parallel {
+            temp.data_mut()
+                .par_chunks_mut(width)
+                .enumerate()
+                .for_each_init(HorizontalGrayScratch::default, horizontal_row);
+        } else {
+            let mut scratch = HorizontalGrayScratch::default();
+            temp.data_mut()
+                .chunks_mut(width)
+                .enumerate()
+                .for_each(|item| horizontal_row(&mut scratch, item));
+        }
+        if radius_y == 0 {
+            return temp;
+        }
+        horizontal_owned = temp;
+        &horizontal_owned
+    };
+
+    if radius_y >= height - 1 {
+        let mut combined = horizontal.row(0).to_vec();
+        for y in 1..height {
+            combine_gray_in_place(&mut combined, horizontal.row(y), maximum);
+        }
+        let mut output = GrayImage::new(width, height, 0);
+        for row in output.data_mut().chunks_exact_mut(width) {
+            row.copy_from_slice(&combined);
+        }
+        return output;
+    }
+
+    let mut output = GrayImage::new(width, height, 0);
     let band_rows = band_rows.clamp(1, height);
-    let vertical_band = |scratch: &mut VerticalScratch, (band, rows): (usize, &mut [u8])| {
+    let vertical_band = |scratch: &mut VerticalGrayScratch, (band, rows): (usize, &mut [u8])| {
         vertical_gray_band(
-            &horizontal,
+            horizontal,
             band * band_rows,
             rows,
             radius_y,
@@ -112,9 +141,9 @@ fn rectangular_gray_banded(
             .data_mut()
             .par_chunks_mut(width * band_rows)
             .enumerate()
-            .for_each_init(VerticalScratch::default, vertical_band);
+            .for_each_init(VerticalGrayScratch::default, vertical_band);
     } else {
-        let mut scratch = VerticalScratch::default();
+        let mut scratch = VerticalGrayScratch::default();
         output
             .data_mut()
             .chunks_mut(width * band_rows)
@@ -125,90 +154,342 @@ fn rectangular_gray_banded(
 }
 
 #[derive(Default)]
-struct VerticalScratch {
-    tile: Vec<u8>,
-    deque: VecDeque<(usize, u8)>,
+struct HorizontalGrayScratch {
+    buf_a: Vec<u8>,
+    buf_b: Vec<u8>,
+}
+
+/// Computes the clamped horizontal `[x - radius, x + radius]` extreme into `dst`.
+///
+/// Requires `1 <= radius < src.len()`.
+fn horizontal_gray_line(
+    src: &[u8],
+    radius: usize,
+    maximum: bool,
+    dst: &mut [u8],
+    scratch: &mut HorizontalGrayScratch,
+) {
+    let width = src.len();
+    debug_assert_eq!(dst.len(), width);
+    debug_assert!(radius > 0 && radius < width);
+    if radius >= width - 1 {
+        dst.fill(row_extreme(src, maximum));
+        return;
+    }
+
+    let window = radius * 2 + 1;
+    let padded_len = width + radius * 2;
+    scratch.buf_a.resize(padded_len, 0);
+    scratch.buf_b.resize(padded_len, 0);
+
+    scratch.buf_a[..radius].fill(src[0]);
+    scratch.buf_a[radius..radius + width].copy_from_slice(src);
+    scratch.buf_a[radius + width..padded_len].fill(src[width - 1]);
+
+    let mut src_is_a = true;
+    let mut span = 1usize;
+    let mut active_len = padded_len;
+    while span * 2 < window {
+        let next_len = active_len - span;
+        if src_is_a {
+            combine_gray_into(
+                &mut scratch.buf_b[..next_len],
+                &scratch.buf_a[..next_len],
+                &scratch.buf_a[span..span + next_len],
+                maximum,
+            );
+        } else {
+            combine_gray_into(
+                &mut scratch.buf_a[..next_len],
+                &scratch.buf_b[..next_len],
+                &scratch.buf_b[span..span + next_len],
+                maximum,
+            );
+        }
+        src_is_a = !src_is_a;
+        active_len = next_len;
+        span *= 2;
+    }
+
+    let rem = window - span;
+    debug_assert_eq!(active_len, width + rem);
+    let current = if src_is_a {
+        &scratch.buf_a[..active_len]
+    } else {
+        &scratch.buf_b[..active_len]
+    };
+    combine_gray_into(dst, &current[..width], &current[rem..rem + width], maximum);
+}
+
+#[derive(Default)]
+struct VerticalGrayScratch {
+    prefix_row: Vec<u8>,
+    suffix_buf: Vec<u8>,
 }
 
 /// Writes output rows `first_y..first_y + rows.len() / width` from the
-/// horizontal intermediate, reading `radius_y` halo rows on both sides.
+/// horizontal intermediate using row-major van Herk / Gil-Werman blocks.
 fn vertical_gray_band(
     horizontal: &GrayImage,
     first_y: usize,
     rows: &mut [u8],
     radius_y: usize,
     maximum: bool,
-    scratch: &mut VerticalScratch,
+    scratch: &mut VerticalGrayScratch,
 ) {
     let width = horizontal.width();
     let height = horizontal.height();
     let end_y = first_y + rows.len() / width;
-    let halo_start = first_y.saturating_sub(radius_y);
-    let halo_end = end_y.saturating_add(radius_y).min(height);
-    let span = halo_end - halo_start;
-    let outputs = first_y - halo_start..end_y - halo_start;
-    for tile_x in (0..width).step_by(VERTICAL_TILE_COLUMNS) {
-        let tile_width = VERTICAL_TILE_COLUMNS.min(width - tile_x);
-        scratch.tile.resize(tile_width * span, 0);
-        for local_y in 0..span {
-            let source = &horizontal.row(halo_start + local_y)[tile_x..tile_x + tile_width];
-            for (column, &value) in source.iter().enumerate() {
-                scratch.tile[column * span + local_y] = value;
+    let block_len = radius_y * 2 + 1;
+
+    scratch.prefix_row.resize(width, 0);
+    let mut prefix_pos: Option<usize> = None;
+    let mut suffix_block: Option<usize> = None;
+
+    for y in first_y..end_y {
+        let low = y.saturating_sub(radius_y);
+        let high = (y + radius_y).min(height - 1);
+        let low_block = low / block_len;
+        let high_block = high / block_len;
+        let high_block_start = high_block * block_len;
+
+        match prefix_pos {
+            Some(prev_high) if prev_high == high => {}
+            Some(prev_high) if prev_high / block_len == high_block && prev_high < high => {
+                for r in (prev_high + 1)..=high {
+                    combine_gray_in_place(&mut scratch.prefix_row, horizontal.row(r), maximum);
+                }
+            }
+            _ => {
+                scratch
+                    .prefix_row
+                    .copy_from_slice(horizontal.row(high_block_start));
+                for r in (high_block_start + 1)..=high {
+                    combine_gray_in_place(&mut scratch.prefix_row, horizontal.row(r), maximum);
+                }
             }
         }
-        for column in 0..tile_width {
-            let line = &scratch.tile[column * span..(column + 1) * span];
-            let x = tile_x + column;
-            sliding_gray_line(
-                span,
-                radius_y,
-                maximum,
-                outputs.clone(),
-                &mut scratch.deque,
-                |local_y| line[local_y],
-                |local_y, value| rows[(halo_start + local_y - first_y) * width + x] = value,
-            );
+        prefix_pos = Some(high);
+
+        let local_y = y - first_y;
+        let dst_row = &mut rows[local_y * width..(local_y + 1) * width];
+
+        if low_block == high_block && low % block_len == 0 {
+            dst_row.copy_from_slice(&scratch.prefix_row);
+            continue;
+        }
+
+        if suffix_block != Some(low_block) {
+            let b_start = low_block * block_len;
+            let b_end = (b_start + block_len).min(height);
+            let b_len = b_end - b_start;
+            scratch.suffix_buf.resize(b_len * width, 0);
+            scratch.suffix_buf[(b_len - 1) * width..b_len * width]
+                .copy_from_slice(horizontal.row(b_end - 1));
+            for i in (0..b_len - 1).rev() {
+                let src_row = horizontal.row(b_start + i);
+                let (left_part, right_part) = scratch.suffix_buf.split_at_mut((i + 1) * width);
+                let dst_suffix = &mut left_part[i * width..];
+                let next_suffix = &right_part[..width];
+                combine_gray_into(dst_suffix, src_row, next_suffix, maximum);
+            }
+            suffix_block = Some(low_block);
+        }
+
+        let suffix_offset = (low - low_block * block_len) * width;
+        let s_row = &scratch.suffix_buf[suffix_offset..suffix_offset + width];
+        if low_block == high_block {
+            dst_row.copy_from_slice(s_row);
+        } else {
+            combine_gray_into(dst_row, s_row, &scratch.prefix_row, maximum);
         }
     }
 }
 
-/// Slides a clamped `[position - radius, position + radius]` window over
-/// `0..length` and writes its extreme for each position in `outputs`.
-fn sliding_gray_line(
-    length: usize,
-    radius: usize,
-    maximum: bool,
-    outputs: std::ops::Range<usize>,
-    deque: &mut VecDeque<(usize, u8)>,
-    mut sample: impl FnMut(usize) -> u8,
-    mut write: impl FnMut(usize, u8),
-) {
-    deque.clear();
-    let mut next = outputs.start.saturating_sub(radius);
-    for position in outputs {
-        let last = position.saturating_add(radius).min(length - 1);
-        while next <= last {
-            let value = sample(next);
-            while deque.back().is_some_and(|&(_, queued)| {
-                if maximum {
-                    queued <= value
+#[inline]
+fn row_extreme(src: &[u8], maximum: bool) -> u8 {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        row_extreme_wasm_simd(src, maximum)
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        if maximum {
+            src.iter().copied().max().unwrap_or(0)
+        } else {
+            src.iter().copied().min().unwrap_or(255)
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn row_extreme_wasm_simd(src: &[u8], maximum: bool) -> u8 {
+    use core::arch::wasm32::{u8x16_max, u8x16_min, u8x16_splat, v128, v128_load};
+
+    let len = src.len();
+    let mut acc = if maximum { 0u8 } else { 255u8 };
+    let mut i = 0usize;
+    if len >= 16 {
+        let ptr = src.as_ptr();
+        let mut v_acc = u8x16_splat(acc);
+        // SAFETY: `i + 16 <= len` keeps every unaligned 16-byte load within `src`.
+        unsafe {
+            while i + 16 <= len {
+                let v = v128_load(ptr.add(i).cast::<v128>());
+                v_acc = if maximum {
+                    u8x16_max(v_acc, v)
                 } else {
-                    queued >= value
-                }
-            }) {
-                deque.pop_back();
+                    u8x16_min(v_acc, v)
+                };
+                i += 16;
             }
-            deque.push_back((next, value));
-            next += 1;
         }
-        let first = position.saturating_sub(radius);
-        while deque.front().is_some_and(|&(index, _)| index < first) {
-            deque.pop_front();
+        let mut lanes = [0u8; 16];
+        // SAFETY: `lanes` is 16 writable bytes.
+        unsafe {
+            core::arch::wasm32::v128_store(lanes.as_mut_ptr().cast::<v128>(), v_acc);
         }
-        write(
-            position,
-            deque.front().expect("grayscale window is nonempty").1,
-        );
+        for &v in &lanes {
+            acc = if maximum { acc.max(v) } else { acc.min(v) };
+        }
+    }
+    for &v in &src[i..] {
+        acc = if maximum { acc.max(v) } else { acc.min(v) };
+    }
+    acc
+}
+
+#[inline]
+fn combine_gray_in_place(dst: &mut [u8], src: &[u8], maximum: bool) {
+    assert_eq!(dst.len(), src.len());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if maximum {
+            combine_gray_in_place_wasm_simd::<true>(dst, src);
+        } else {
+            combine_gray_in_place_wasm_simd::<false>(dst, src);
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    if maximum {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = (*d).max(s);
+        }
+    } else {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = (*d).min(s);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn combine_gray_in_place_wasm_simd<const MAXIMUM: bool>(dst: &mut [u8], src: &[u8]) {
+    use core::arch::wasm32::{u8x16_max, u8x16_min, v128, v128_load, v128_store};
+
+    #[inline(always)]
+    fn op<const MAXIMUM: bool>(a: v128, b: v128) -> v128 {
+        if MAXIMUM {
+            u8x16_max(a, b)
+        } else {
+            u8x16_min(a, b)
+        }
+    }
+
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let mut i = 0usize;
+
+    // SAFETY: `dst.len() == src.len() == len`; every `i + 64 <= len` / `i + 16 <= len`
+    // access stays strictly within both slices. `v128_load` / `v128_store` accept
+    // unaligned addresses on wasm32.
+    unsafe {
+        while i + 64 <= len {
+            for off in [0usize, 16, 32, 48] {
+                let d = v128_load(d_ptr.add(i + off).cast::<v128>());
+                let s = v128_load(s_ptr.add(i + off).cast::<v128>());
+                v128_store(d_ptr.add(i + off).cast::<v128>(), op::<MAXIMUM>(d, s));
+            }
+            i += 64;
+        }
+        while i + 16 <= len {
+            let d = v128_load(d_ptr.add(i).cast::<v128>());
+            let s = v128_load(s_ptr.add(i).cast::<v128>());
+            v128_store(d_ptr.add(i).cast::<v128>(), op::<MAXIMUM>(d, s));
+            i += 16;
+        }
+    }
+    for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+        *d = if MAXIMUM { (*d).max(s) } else { (*d).min(s) };
+    }
+}
+
+#[inline]
+fn combine_gray_into(dst: &mut [u8], left: &[u8], right: &[u8], maximum: bool) {
+    assert_eq!(dst.len(), left.len());
+    assert_eq!(dst.len(), right.len());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if maximum {
+            combine_gray_into_wasm_simd::<true>(dst, left, right);
+        } else {
+            combine_gray_into_wasm_simd::<false>(dst, left, right);
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    if maximum {
+        for ((d, &l), &r) in dst.iter_mut().zip(left).zip(right) {
+            *d = l.max(r);
+        }
+    } else {
+        for ((d, &l), &r) in dst.iter_mut().zip(left).zip(right) {
+            *d = l.min(r);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn combine_gray_into_wasm_simd<const MAXIMUM: bool>(dst: &mut [u8], left: &[u8], right: &[u8]) {
+    use core::arch::wasm32::{u8x16_max, u8x16_min, v128, v128_load, v128_store};
+
+    #[inline(always)]
+    fn op<const MAXIMUM: bool>(a: v128, b: v128) -> v128 {
+        if MAXIMUM {
+            u8x16_max(a, b)
+        } else {
+            u8x16_min(a, b)
+        }
+    }
+
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let l_ptr = left.as_ptr();
+    let r_ptr = right.as_ptr();
+    let mut i = 0usize;
+
+    // SAFETY: `dst.len() == left.len() == right.len() == len`; every `i + 64 <= len`
+    // and `i + 16 <= len` access stays strictly within all three slices.
+    unsafe {
+        while i + 64 <= len {
+            for off in [0usize, 16, 32, 48] {
+                let l = v128_load(l_ptr.add(i + off).cast::<v128>());
+                let r = v128_load(r_ptr.add(i + off).cast::<v128>());
+                v128_store(d_ptr.add(i + off).cast::<v128>(), op::<MAXIMUM>(l, r));
+            }
+            i += 64;
+        }
+        while i + 16 <= len {
+            let l = v128_load(l_ptr.add(i).cast::<v128>());
+            let r = v128_load(r_ptr.add(i).cast::<v128>());
+            v128_store(d_ptr.add(i).cast::<v128>(), op::<MAXIMUM>(l, r));
+            i += 16;
+        }
+    }
+    for ((d, &l), &r) in dst[i..].iter_mut().zip(&left[i..]).zip(&right[i..]) {
+        *d = if MAXIMUM { l.max(r) } else { l.min(r) };
     }
 }
 
@@ -1395,6 +1676,51 @@ mod tests {
             };
             let expected = invert_ref(&reconstruct_gray(&invert_ref(&marker), &invert_ref(&mask)));
             assert_eq!(reconstruct_gray_by_erosion(&marker, &mask), expected);
+        }
+    }
+
+    #[test]
+    fn grayscale_morphology_matches_reference_across_simd_edge_widths_and_radii() {
+        let mut state = 0x5349_4d44_4752_4159_u64;
+        for (width, height, stride_pad) in [
+            (15, 9, 0),
+            (16, 17, 3),
+            (17, 16, 1),
+            (31, 11, 0),
+            (63, 19, 2),
+            (64, 15, 0),
+            (65, 21, 5),
+            (129, 13, 0),
+        ] {
+            let mut image = GrayImage::with_stride(width, height, width + stride_pad, 200);
+            for y in 0..height {
+                for x in 0..width {
+                    image.set(x, y, (next_random(&mut state) >> 56) as u8);
+                }
+            }
+            for (rx, ry) in [
+                (0, 0),
+                (0, 3),
+                (3, 0),
+                (1, 1),
+                (5, 4),
+                (16, 8),
+                (32, 12),
+                (width - 1, 2),
+                (2, height - 1),
+                (width + 5, height + 5),
+            ] {
+                assert_eq!(
+                    erode_gray(&image, rx, ry),
+                    reference_rectangular_gray(&image, rx, ry, true),
+                    "erode {width}x{height} pad={stride_pad} radius=({rx},{ry})"
+                );
+                assert_eq!(
+                    dilate_gray(&image, rx, ry),
+                    reference_rectangular_gray(&image, rx, ry, false),
+                    "dilate {width}x{height} pad={stride_pad} radius=({rx},{ry})"
+                );
+            }
         }
     }
 }

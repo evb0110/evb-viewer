@@ -1,6 +1,7 @@
 import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
 import type {IStorePort} from '@document-store/storePort';
 import {OcrFatalJobError, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
+import {isStorageQuotaError} from '@app/utils/storageQuotaError';
 
 const OCR_CHECKPOINT_ROOT = 'ocr-checkpoints';
 const STALE_CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -53,10 +54,6 @@ let aggregateMemoryFallbackBytes = 0;
 /** Total checkpoint bytes currently retained in the shared in-memory fallback across all active jobs. */
 export function getBrowserOcrMemoryFallbackBytes() {
     return aggregateMemoryFallbackBytes;
-}
-
-function isQuotaError(error: unknown) {
-    return error instanceof Error && error.name === 'QuotaExceededError';
 }
 
 function pagePaths(dir: string, pageNumber: number) {
@@ -154,6 +151,8 @@ export async function createBrowserOcrCheckpointStore(
     const dir = `${OCR_CHECKPOINT_ROOT}/${jobId}`;
     const memoryCeilingBytes = Math.max(0, Math.trunc(storeOptions.maxMemoryFallbackBytes ?? BROWSER_OCR_MEMORY_FALLBACK_MAX_BYTES));
     let durablePort = opfsPort;
+    // The browser refused a checkpoint write because this site's storage is full.
+    let storageFull = false;
     let hasOpfsDirectory = false;
     let releaseDirectoryLock: (() => void) | null = null;
 
@@ -168,7 +167,8 @@ export async function createBrowserOcrCheckpointStore(
             await durablePort.writeAtomic(`${dir}/meta.json`, encoder.encode(JSON.stringify({createdAt: Date.now()})));
             hasOpfsDirectory = true;
             void sweepStaleBrowserOcrCheckpoints(durablePort);
-        } catch {
+        } catch (error) {
+            storageFull = isStorageQuotaError(error);
             releaseDirectoryLock?.();
             releaseDirectoryLock = null;
             activeCheckpointDirs.delete(dir);
@@ -191,10 +191,15 @@ export async function createBrowserOcrCheckpointStore(
         const previous = memoryFallbackBytesByPage.get(pageNumber) ?? 0;
         const delta = bytes - previous;
         if (delta > 0 && aggregateMemoryFallbackBytes + delta > memoryCeilingBytes) {
-            throw new OcrFatalJobError(
-                'Browser storage quota was exceeded and the in-memory OCR checkpoint limit was reached. Free browser storage or run OCR on fewer pages at a time.',
-                {code: 'OCR_DOCUMENT_TOO_LARGE'},
-            );
+            throw storageFull
+                ? new OcrFatalJobError(
+                      "Browser storage is full and the in-memory OCR checkpoint limit was reached. Free this site's storage and try again.",
+                      {code: 'OCR_STORAGE_QUOTA_EXCEEDED'},
+                  )
+                : new OcrFatalJobError(
+                      'Browser storage quota was exceeded and the in-memory OCR checkpoint limit was reached. Free browser storage or run OCR on fewer pages at a time.',
+                      {code: 'OCR_DOCUMENT_TOO_LARGE'},
+                  );
         }
         aggregateMemoryFallbackBytes += delta;
         memoryFallbackBytesByPage.set(pageNumber, bytes);
@@ -256,12 +261,13 @@ export async function createBrowserOcrCheckpointStore(
                     stagedBytesByPage.set(page.pageNumber, totalBytes);
                     return;
                 } catch (error) {
-                    if (!isQuotaError(error)) {
+                    if (!isStorageQuotaError(error)) {
                         throw error;
                     }
                     // Quota exhausted mid-job: latch writes to memory while keeping `durablePort`
                     // intact for reading already-staged pages and cleaning up on completion/abort.
                     opfsWritesExhausted = true;
+                    storageFull = true;
                     await Promise.all([durablePort.remove(paths.pdf), durablePort.remove(paths.meta)]).catch(() => undefined);
                 }
             }

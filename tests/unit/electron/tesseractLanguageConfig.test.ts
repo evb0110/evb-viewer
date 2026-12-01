@@ -2,9 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {
     AVAILABLE_OCR_LANGUAGES,
     BUNDLED_OCR_LANGUAGE_CODES,
-    GREEK_OCR_LANGUAGE_CODES,
     OCR_LANGUAGE_MODEL_SHA256,
-    RTL_OCR_LANGUAGE_CODES,
     isGreekOcrLanguage,
     isRtlOcrLanguage,
     EARLY_PRINT_MODEL_CODES,
@@ -32,25 +30,27 @@ describe('resolveTesseractLanguageConfig', () => {
         expect(Object.values(OCR_LANGUAGE_MODEL_SHA256).every((digest) => /^[a-f0-9]{64}$/u.test(digest))).toBe(true);
     });
 
-    it('derives the rtl language set from the canonical OCR language registry', () => {
-        const registryRtlCodes = AVAILABLE_OCR_LANGUAGES.filter((language) => language.script === 'rtl').map((language) => language.code);
+    it('orders the right-to-left languages the registry names first', () => {
+        const registryRtlCodes = AVAILABLE_OCR_LANGUAGES.filter((language) => language.direction === 'rtl').map(
+            (language) => language.code,
+        );
 
-        expect(Array.from(RTL_OCR_LANGUAGE_CODES)).toEqual(registryRtlCodes);
-        expect(registryRtlCodes.every(isRtlOcrLanguage)).toBe(true);
+        expect(registryRtlCodes).toEqual(['ara', 'heb', 'syr']);
+        expect(AVAILABLE_OCR_LANGUAGES.filter((language) => isRtlOcrLanguage(language.code)).map((language) => language.code)).toEqual(
+            registryRtlCodes,
+        );
 
         const config = resolveTesseractLanguageConfig(['eng', ...registryRtlCodes, 'fra']);
 
         expect(config.orderedLanguages.slice(0, registryRtlCodes.length)).toEqual(registryRtlCodes);
-        expect(config.hasRtl).toBe(registryRtlCodes.length > 0);
+        expect(config.hasRtl).toBe(true);
     });
 
     it('derives the Greek language set from the canonical OCR language registry', () => {
-        const registryGreekCodes = AVAILABLE_OCR_LANGUAGES.filter((language) => language.script === 'greek').map(
-            (language) => language.code,
+        expect(AVAILABLE_OCR_LANGUAGES.filter((language) => isGreekOcrLanguage(language.code)).map((language) => language.code)).toEqual(
+            AVAILABLE_OCR_LANGUAGES.filter((language) => language.script === 'greek').map((language) => language.code),
         );
-
-        expect(Array.from(GREEK_OCR_LANGUAGE_CODES)).toEqual(registryGreekCodes);
-        expect(registryGreekCodes.every(isGreekOcrLanguage)).toBe(true);
+        expect(isGreekOcrLanguage('ell') && isGreekOcrLanguage('grc')).toBe(true);
     });
 
     it('keeps non-rtl language order and applies spacing config', () => {

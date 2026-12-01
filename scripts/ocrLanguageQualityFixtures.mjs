@@ -286,12 +286,12 @@ const CORPUS_SPLIT = {
     frozenAt: MANIFEST_FROZEN_AT,
     development: {
         passageRule: 'passage-1',
-        fontIds: ['latinSans', 'arabicSans', 'hebrewSans', 'syriacRegular'],
+        fontIds: ['latinSans', 'arabicSans', 'hebrewSans', 'syriacRegular', 'georgianSans'],
         templates: ['single-language'],
     },
     evaluation: {
         passageRule: 'passage-2',
-        fontIds: ['latinSerif', 'arabicNaskh', 'hebrewSerif', 'syriacBlack'],
+        fontIds: ['latinSerif', 'arabicNaskh', 'hebrewSerif', 'syriacBlack', 'georgianSerif'],
         templates: [
             'single-language',
             'same-script-competition',
@@ -766,6 +766,22 @@ const PASSAGE_SEEDS = {
         'Arşîva bêdeng her pîvan bi dîrokê, cihê û nasnameya kontrolkirî re tomar dike. Xwîner rêya hejmartî dişopîne bêyî ku texmîn bike kîjan rêz ji tomara paşîn re ye.',
         'Her rûpel kêleka paqij û hevokên temam diparêze. Defter hewa, amûr, şahid û guhertinan bi peyvên rojane û nîşaneyên bikêr vedibêje.',
     ],
+    lit: [
+        'Tylus archyvas užrašo kiekvieną matavimą kartu su data, vieta ir patikrintu identifikatoriumi. Skaitytojas seka sunumeruotą maršrutą ir nespėlioja, kuriam įrašui priklauso kita eilutė.',
+        'Kiekvienas puslapis išlaiko švarias paraštes ir užbaigtus sakinius. Registras aprašo orą, įrankius, liudytojus ir pakeitimus paprastais žodžiais ir naudingais skyrybos ženklais.',
+    ],
+    lav: [
+        'Klusais arhīvs pieraksta katru mērījumu kopā ar datumu, vietu un pārbaudītu identifikatoru. Lasītājs seko numurētajam maršrutam un neminē, kuram ierakstam pieder nākamā rinda.',
+        'Katra lappuse saglabā tīras malas un pabeigtus teikumus. Reģistrs apraksta laikapstākļus, rīkus, lieciniekus un izmaiņas ar parastiem vārdiem un noderīgām pieturzīmēm.',
+    ],
+    isl: [
+        'Hljóðláta skjalasafnið skráir hverja mælingu ásamt dagsetningu, stað og staðfestu auðkenni. Lesandinn fylgir númeraðri leið án þess að giska á hvaða lína tilheyrir næstu færslu.',
+        'Hver síða heldur hreinum spássíum og heilum setningum. Skráin lýsir veðri, verkfærum, vitnum og breytingum með venjulegum orðum og gagnlegum greinarmerkjum.',
+    ],
+    sqi: [
+        'Arkivi i qetë regjistron çdo matje së bashku me datën, vendin dhe identifikuesin e verifikuar. Lexuesi ndjek rrugën e numëruar pa hamendësuar se cilit regjistrim i përket rreshti tjetër.',
+        'Çdo faqe ruan kufij të pastër dhe fjali të plota. Regjistri përshkruan motin, mjetet, dëshmitarët dhe ndryshimet me fjalë të zakonshme dhe shenja të dobishme pikësimi.',
+    ],
     rus: [
         'Тихий архив записывает каждое измерение вместе с датой, местом и проверенным идентификатором. Читатель следует нумерованному маршруту и не угадывает, к какой записи относится следующая строка.',
         'На каждой странице остаются чистые поля и законченные предложения. Реестр описывает погоду, инструменты, свидетелей и изменения обычными словами и полезными знаками препинания.',
@@ -781,6 +797,11 @@ const PASSAGE_SEEDS = {
     srp: [
         'Тиха архива бележи свако мерење са датумом, местом и провереним идентификатором. Читалац прати нумерисани пут без погађања ком запису припада следећи ред.',
         'Свака страница чува чисте маргине и потпуне реченице. Регистар описује време, алате, сведоке и промене обичним речима и корисним знацима интерпункције.',
+    ],
+    // Noto Georgian has no Latin punctuation, so like Hebrew the passages carry none.
+    kat: [
+        'მშვიდი არქივი ყოველ გაზომვას აღრიცხავს თარიღთან ადგილთან და შემოწმებულ იდენტიფიკატორთან ერთად მკითხველი მიჰყვება დანომრილ მარშრუტს და არ ცდილობს გამოიცნოს რომელ ჩანაწერს ეკუთვნის შემდეგი სტრიქონი',
+        'ყოველი გვერდი ინარჩუნებს სუფთა მინდვრებს და დასრულებულ წინადადებებს რეესტრი აღწერს ამინდს ხელსაწყოებს მოწმეებს და ცვლილებებს ჩვეულებრივი სიტყვებითა და სასარგებლო სასვენი ნიშნებით',
     ],
     ara: [
         'يسجل الأرشيف الهادئ كل قياس مع تاريخه ومكانه ومعرّفه الذي جرى التحقق منه. يتبع القارئ المسار المرقّم من غير أن يخمّن أي سطر يخص السجل التالي.',
@@ -838,6 +859,16 @@ const FONT_DEFINITIONS = {
         family: 'EvbOcrNotoSansSyriacBlack',
         source: 'https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansSyriac/NotoSansSyriac-Black.ttf',
     },
+    georgianSans: {
+        file: 'NotoSansGeorgian-Regular.ttf',
+        family: 'EvbOcrNotoSansGeorgian',
+        source: 'https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansGeorgian/NotoSansGeorgian-Regular.ttf',
+    },
+    georgianSerif: {
+        file: 'NotoSerifGeorgian-Regular.ttf',
+        family: 'EvbOcrNotoSerifGeorgian',
+        source: 'https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSerifGeorgian/NotoSerifGeorgian-Regular.ttf',
+    },
 };
 
 /** @type {Record<string, string[]>} */
@@ -848,19 +879,7 @@ const FONT_VARIANTS_BY_SCRIPT = {
     arabic: ['arabicSans', 'arabicNaskh'],
     hebrew: ['hebrewSans', 'hebrewSerif'],
     syriac: ['syriacRegular', 'syriacBlack'],
-};
-
-/** @type {TStringMap} */
-const SCRIPT_BY_LANGUAGE = {
-    ell: 'greek',
-    grc: 'greek',
-    rus: 'cyrillic',
-    ukr: 'cyrillic',
-    bul: 'cyrillic',
-    srp: 'cyrillic',
-    ara: 'arabic',
-    heb: 'hebrew',
-    syr: 'syriac',
+    georgian: ['georgianSans', 'georgianSerif'],
 };
 
 const LANGUAGE_CODES = [
@@ -888,10 +907,15 @@ const LANGUAGE_CODES = [
     'ell',
     'grc',
     'kmr',
+    'lit',
+    'lav',
+    'isl',
+    'sqi',
     'rus',
     'ukr',
     'bul',
     'srp',
+    'kat',
     'ara',
     'heb',
     'syr',
@@ -927,8 +951,8 @@ function makePassage(code, index) {
     return text;
 }
 
-/** @param {TStringMap} fontHashes @returns {TGeneratedRecord} */
-function makeManifest(fontHashes) {
+/** @param {TStringMap} fontHashes @param {TStringMap} scriptByLanguage @returns {TGeneratedRecord} */
+function makeManifest(fontHashes, scriptByLanguage) {
     const definition = {
         benchmark: 'MLOCR-03',
         cleanBaseline: 'MLOCR-02',
@@ -987,8 +1011,8 @@ function makeManifest(fontHashes) {
             ]),
         ),
         languages: LANGUAGE_CODES.map((code) => {
-            const script = SCRIPT_BY_LANGUAGE[code] ?? 'latin';
-            const fontVariants = FONT_VARIANTS_BY_SCRIPT[script];
+            const script = scriptByLanguage[code];
+            const fontVariants = script === undefined ? undefined : FONT_VARIANTS_BY_SCRIPT[script];
             if (!fontVariants) {
                 throw new Error(`Missing font variants for script ${script}`);
             }
@@ -1564,13 +1588,18 @@ export async function realizeOcrQualityProfile({cleanRaster, profile, sourceDpi 
  */
 export async function generateOcrLanguageQualityFixture({repositoryRoot, outputDirectory}) {
     const registrySource = await readFile(join(repositoryRoot, 'packages', 'contracts', 'ocrLanguages.ts'), 'utf8');
-    const registryCodes = [...registrySource.matchAll(/\bcode:\s*'([^']+)'/gu)].map((match) => match[1]);
+    // Each page is set in the fonts of the script the registry gives its language.
+    const registryLanguages = [...registrySource.matchAll(/\bcode:\s*'([^']+)',\s*script:\s*'([^']+)'/gu)].map((match) => [
+        match[1],
+        match[2],
+    ]);
+    const registryCodes = registryLanguages.map(([code]) => code);
     if (JSON.stringify(registryCodes) !== JSON.stringify(LANGUAGE_CODES)) {
         throw new Error(`OCR fixture language list is out of sync with packages/contracts/ocrLanguages.ts: ${registryCodes.join(',')}`);
     }
     const fontDirectory = join(repositoryRoot, 'scripts', 'fixtures', FONT_DIRECTORY);
     const {loaded, fontHashes} = await loadFonts(fontDirectory);
-    const manifest = makeManifest(fontHashes);
+    const manifest = makeManifest(fontHashes, Object.fromEntries(registryLanguages));
     const pageImages = [];
     let pageNumber = 0;
     for (const language of manifest.languages) {
