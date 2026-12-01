@@ -1,4 +1,4 @@
-import {compact, partition, uniq} from 'es-toolkit/array';
+import {compact, uniq} from 'es-toolkit/array';
 import {isRtlOcrLanguage, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode} from '@contracts/ocrLanguages';
 
 /** A Tesseract variable Init reads, as `-c name=value`. */
@@ -35,25 +35,17 @@ export function resolveTesseractLanguageConfig(
 ): ITesseractLanguageConfig {
     const deduped = uniq(compact(languages));
     // Keep out the sub-languages the registry excludes, such as Serbian's Latin recognizer.
-    deduped.push(
-        ...deduped.flatMap((code) => (OCR_MODEL_SUBLANGUAGES[code as TOcrModelCode] ?? []).filter((entry) => entry.startsWith('~'))),
+    const exclusions = uniq(
+        deduped.flatMap((code) => (OCR_MODEL_SUBLANGUAGES[code as TOcrModelCode] ?? []).filter((entry) => entry.startsWith('~'))),
     );
+    const orderedLanguages = [...deduped, ...exclusions];
     const hasRtl = deduped.some(isRtlOcrLanguage);
 
-    if (!hasRtl) {
-        return {
-            orderedLanguages: deduped,
-            initVariables: [...LATIN_WORD_BOUNDARY_CONFIG, ...(options.preserveDictionaries ? [] : LATIN_DICTIONARY_DISABLED_CONFIG)],
-            hasRtl: false,
-        };
-    }
-
-    const [rtlLanguages, nonRtlLanguages] = partition(deduped, isRtlOcrLanguage);
-    const rtlFirst = [...rtlLanguages, ...nonRtlLanguages];
-
     return {
-        orderedLanguages: rtlFirst,
-        initVariables: [],
-        hasRtl: true,
+        orderedLanguages,
+        initVariables: hasRtl
+            ? []
+            : [...LATIN_WORD_BOUNDARY_CONFIG, ...(options.preserveDictionaries ? [] : LATIN_DICTIONARY_DISABLED_CONFIG)],
+        hasRtl,
     };
 }

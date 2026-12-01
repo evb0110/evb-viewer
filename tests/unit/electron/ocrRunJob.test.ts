@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
+import {existsSync} from 'node:fs';
 import {copyFile, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -12,6 +13,7 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
 import type {IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClient';
+import {isOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
@@ -1402,7 +1404,9 @@ describe('runOcrJob', () => {
             // Checkpointed pages merge back in exact original document order.
             expect(mergedPageNumbers).toEqual([1, 2, 3, 4, 5, 6]);
 
-            // Normalized language order groups equivalent RTL+Latin sets together (ara+eng === eng+ara).
+            // Primary-first language order keeps `['eng', 'ara']` and `['ara', 'eng']` distinct
+            // while grouping identical Primary-first plans (`['eng', 'ara']` with `['eng', 'ara', 'eng']`,
+            // and `['rus']` with `['rus']`).
             recognizedOrder.length = 0;
             mergedPageNumbers = [];
             const langOrder: number[] = [];
@@ -1420,14 +1424,15 @@ describe('runOcrJob', () => {
                         {pageNumber: requirePageNumber(2), languages: ['rus']},
                         {pageNumber: requirePageNumber(3), languages: ['ara', 'eng']},
                         {pageNumber: requirePageNumber(4), languages: ['rus']},
+                        {pageNumber: requirePageNumber(5), languages: ['eng', 'ara']},
                     ],
                     options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
                 }),
             );
 
             expect(langResult.success).toBe(true);
-            expect(langOrder).toEqual([1, 3, 2, 4]);
-            expect(mergedPageNumbers).toEqual([1, 2, 3, 4]);
+            expect(langOrder).toEqual([1, 5, 2, 4, 3]);
+            expect(mergedPageNumbers).toEqual([1, 2, 3, 4, 5]);
         } finally {
             policySpy.mockRestore();
             vi.unstubAllEnvs();
@@ -1787,6 +1792,325 @@ describe('runOcrJob', () => {
             expect(page5001Text).toContain('Paſchæ');
             expect(page5001Text).toContain('feſto');
         } finally {
+            policySpy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('runs desktop multi-script chunks language-major, reuses page rasters, persists one fused checkpoint per page, and cleans up on cancel', async () => {
+        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
+            globalPageSlots: 1,
+            modelDownloadConcurrency: 1,
+        });
+        vi.stubEnv('OCR_CONCURRENCY', '1');
+        try {
+            const encoder = new TextEncoder();
+            const hocr = (text: string, lang: string, dir: 'ltr' | 'rtl', left: number, right: number) =>
+                encoder.encode(
+                    `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><div class='ocr_carea' title='bbox 10 20 780 60'><p class='ocr_par' dir='${dir}' lang='${lang}' title='bbox 10 20 780 60'><span class='ocr_line' id='line_1_1' title='bbox 10 20 780 60'><span class='ocrx_word' id='word_1_1' lang='${lang}' dir='${dir}' title='bbox ${left} 20 ${right} 60; x_wconf 95'>${text}</span></span></p></div></div></body></html>`,
+                );
+            const rasterPathsByPage = new Map<number, string>();
+            const engineCalls: Array<{pageNumber: number; languages: string[]; path: string; exists: boolean}> = [];
+            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+                const pageNumber = args[2] as number;
+                const outputPath = args[4] as string;
+                rasterPathsByPage.set(pageNumber, outputPath);
+                await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+            });
+
+            const result = await runOcrJob(
+                createJob({
+                    jobId: 'job-multilingual-chunk',
+                    pages: [
+                        {pageNumber: requirePageNumber(1), languages: ['eng', 'heb']},
+                        {pageNumber: requirePageNumber(2), languages: ['eng', 'heb']},
+                        {pageNumber: requirePageNumber(3), languages: ['eng', 'heb']},
+                    ],
+                    options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
+                        const path = isOcrEngineImageFile(request.image) ? request.image.path : '';
+                        const pageNumber = Number(/-page-(\d+)-/u.exec(path)?.[1]);
+                        const lang = request.passes[0]!.languages[0]!;
+                        engineCalls.push({
+                            pageNumber,
+                            languages: [...request.passes[0]!.languages],
+                            path,
+                            exists: existsSync(path),
+                        });
+                        return {
+                            passes: [
+                                {
+                                    stderr: '',
+                                    outputs: [
+                                        lang === 'eng'
+                                            ? hocr(`Hello${pageNumber}`, 'eng', 'ltr', 20, 160)
+                                            : hocr('שלום', 'heb', 'rtl', 200, 320),
+                                    ],
+                                },
+                            ],
+                        };
+                    }),
+                }),
+            );
+
+            expect(result.success).toBe(true);
+            // Language-major across the chunk: all 3 pages run `eng` first, then all 3 run `heb`.
+            expect(engineCalls.map((call) => `${call.pageNumber}:${call.languages.join('+')}`)).toEqual([
+                '1:eng',
+                '2:eng',
+                '3:eng',
+                '1:heb',
+                '2:heb',
+                '3:heb',
+            ]);
+            // Each page renders once and reuses its exact raster file across both passes, then unlinks it.
+            expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(3);
+            expect(engineCalls.every((call) => call.exists)).toBe(true);
+            expect(engineCalls[0]!.path).toBe(engineCalls[3]!.path);
+            expect(engineCalls[1]!.path).toBe(engineCalls[4]!.path);
+            expect(engineCalls[2]!.path).toBe(engineCalls[5]!.path);
+            for (const path of rasterPathsByPage.values()) {
+                expect(existsSync(path)).toBe(false);
+            }
+            // Only ONE fused checkpoint file pair exists per page (no intermediate per-language checkpoints).
+            const checkpointDirs = await readdir(join(tempDir, 'ocr-checkpoints'));
+            expect(checkpointDirs).toHaveLength(1);
+            const checkpointFiles = (await readdir(join(tempDir, 'ocr-checkpoints', checkpointDirs[0]!))).sort();
+            expect(checkpointFiles).toEqual([
+                'page-1.json',
+                'page-1.layer.json',
+                'page-2.json',
+                'page-2.layer.json',
+                'page-3.json',
+                'page-3.layer.json',
+            ]);
+
+            // Now verify canceling mid-chunk releases all rendered rasters and persists zero partial checkpoints.
+            const cancelController = new AbortController();
+            const cancelRasterPaths: string[] = [];
+            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+                const outputPath = args[4] as string;
+                cancelRasterPaths.push(outputPath);
+                await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+            });
+
+            await expect(
+                runOcrJob(
+                    createJob({
+                        jobId: 'job-multilingual-cancel',
+                        pages: [
+                            {pageNumber: requirePageNumber(1), languages: ['heb', 'eng']},
+                            {pageNumber: requirePageNumber(2), languages: ['heb', 'eng']},
+                        ],
+                        options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                        signal: cancelController.signal,
+                        runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
+                            const lang = request.passes[0]!.languages[0]!;
+                            if (lang === 'eng') {
+                                cancelController.abort(new DOMException('Canceled mid-chunk', 'AbortError'));
+                                throw cancelController.signal.reason;
+                            }
+                            return {passes: [{stderr: '', outputs: [hocr('שלום', 'heb', 'rtl', 200, 320)]}]};
+                        }),
+                    }),
+                ),
+            ).rejects.toMatchObject({name: 'AbortError'});
+
+            expect(cancelRasterPaths).toHaveLength(2);
+            for (const path of cancelRasterPaths) {
+                expect(existsSync(path)).toBe(false);
+            }
+            // The new `['heb', 'eng']` checkpoint directory (distinct from `['eng', 'heb']`!) must contain zero checkpoints.
+            const allCheckpointDirs = await readdir(join(tempDir, 'ocr-checkpoints'));
+            expect(allCheckpointDirs).toHaveLength(2);
+            const canceledDir = allCheckpointDirs.find((dir) => dir !== checkpointDirs[0])!;
+            expect(await readdir(join(tempDir, 'ocr-checkpoints', canceledDir))).toEqual([]);
+        } finally {
+            policySpy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('bounds desktop multi-script chunks and Poppler prefetch batches by estimated scratch budget', async () => {
+        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
+            globalPageSlots: 1,
+            modelDownloadConcurrency: 1,
+        });
+        vi.stubEnv('OCR_CONCURRENCY', '1');
+        try {
+            const encoder = new TextEncoder();
+            const hocr = (text: string, lang: string, dir: 'ltr' | 'rtl', left: number, right: number) =>
+                encoder.encode(
+                    `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><div class='ocr_carea' title='bbox 10 20 780 60'><p class='ocr_par' dir='${dir}' lang='${lang}' title='bbox 10 20 780 60'><span class='ocr_line' id='line_1_1' title='bbox 10 20 780 60'><span class='ocrx_word' id='word_1_1' lang='${lang}' dir='${dir}' title='bbox ${left} 20 ${right} 60; x_wconf 95'>${text}</span></span></p></div></div></body></html>`,
+                );
+            const pages = [1, 2, 3, 4, 5, 6].map((pageNumber) => ({
+                pageNumber: requirePageNumber(pageNumber),
+                languages: ['eng', 'heb'],
+            }));
+            // 21 x 22 in at 300 DPI = 6300 x 6600 px (~119 MiB PPM per page; 6 pages = ~714 MiB).
+            pageSizeRead.mockResolvedValue({
+                status: 'available',
+                pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 21, height: 22}])),
+            });
+
+            // Case 1: 188 MiB scratch budget (700 MiB free disk minus 512 MiB reserve) -> 1 page fits per chunk,
+            // never 6 x 119 MiB = 714 MiB before pass 1 starts.
+            mocks.rasterBudgetBytes = 188 * 1024 * 1024;
+            const livePaths1 = new Set<string>();
+            let maxLiveBeforePass1 = 0;
+            const calls1: string[] = [];
+            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+                const outputPath = args[4] as string;
+                livePaths1.add(outputPath);
+                await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+            });
+
+            const result1 = await runOcrJob(
+                createJob({
+                    jobId: 'job-multilingual-scratch-188mib',
+                    pages,
+                    options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
+                        const path = isOcrEngineImageFile(request.image) ? request.image.path : '';
+                        const pageNumber = Number(/-page-(\d+)-/u.exec(path)?.[1]);
+                        const lang = request.passes[0]!.languages[0]!;
+                        const currentlyExisting = [...livePaths1].filter((candidate) => existsSync(candidate)).length;
+                        if (lang === 'eng') {
+                            maxLiveBeforePass1 = Math.max(maxLiveBeforePass1, currentlyExisting);
+                        }
+                        calls1.push(`${pageNumber}:${lang}`);
+                        return {
+                            passes: [
+                                {
+                                    stderr: '',
+                                    outputs: [
+                                        lang === 'eng'
+                                            ? hocr(`Page${pageNumber}`, 'eng', 'ltr', 20, 160)
+                                            : hocr('שלום', 'heb', 'rtl', 200, 320),
+                                    ],
+                                },
+                            ],
+                        };
+                    }),
+                }),
+            );
+
+            expect(result1.success).toBe(true);
+            expect(maxLiveBeforePass1).toBe(1);
+            expect(calls1).toEqual([
+                '1:eng',
+                '1:heb',
+                '2:eng',
+                '2:heb',
+                '3:eng',
+                '3:heb',
+                '4:eng',
+                '4:heb',
+                '5:eng',
+                '5:heb',
+                '6:eng',
+                '6:heb',
+            ]);
+
+            // Case 2: 250 MiB scratch budget with mixed DPI (page 1 at 150 DPI, pages 2-4 at 300 DPI).
+            // Page 1 (~119 MiB because 42 x 44 in at 150 DPI = 6300 x 6600) + Page 2 (~119 MiB) form chunk 0,
+            // Pages 3 + 4 form chunk 1; Poppler batch prefetch must NOT batch [2, 3] across chunk boundaries.
+            mocks.rasterBudgetBytes = 250 * 1024 * 1024;
+            const fourPages = [1, 2, 3, 4].map((pageNumber) => ({
+                pageNumber: requirePageNumber(pageNumber),
+                languages: ['eng', 'heb'],
+            }));
+            mocks.detectSourceDpiDetails.mockResolvedValue({
+                documentDpi: 300,
+                getPageRaster: async (pageNumber: number) => ({dpi: pageNumber === 1 ? 150 : 300}),
+            });
+            pageSizeRead.mockResolvedValue({
+                status: 'available',
+                pageSizes: new Map([
+                    [1, {width: 42, height: 44}],
+                    [2, {width: 21, height: 22}],
+                    [3, {width: 21, height: 22}],
+                    [4, {width: 21, height: 22}],
+                ]),
+            });
+            const batchedPageGroups: number[][] = [];
+            mocks.renderOcrPageBatchToPpm.mockImplementation(
+                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
+                    batchedPageGroups.push(targets.map((target) => target.pageNumber));
+                    for (const target of targets) {
+                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
+                    }
+                },
+            );
+            const calls2: string[] = [];
+            const result2 = await runOcrJob(
+                createJob({
+                    jobId: 'job-multilingual-scratch-250mib-boundary',
+                    pages: fourPages,
+                    options: {supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
+                        const path = isOcrEngineImageFile(request.image) ? request.image.path : '';
+                        const pageNumber = Number(/-page-(\d+)-/u.exec(path)?.[1]);
+                        const lang = request.passes[0]!.languages[0]!;
+                        calls2.push(`${pageNumber}:${lang}`);
+                        return {
+                            passes: [
+                                {
+                                    stderr: '',
+                                    outputs: [
+                                        lang === 'eng'
+                                            ? hocr(`Page${pageNumber}`, 'eng', 'ltr', 20, 160)
+                                            : hocr('שלום', 'heb', 'rtl', 200, 320),
+                                    ],
+                                },
+                            ],
+                        };
+                    }),
+                }),
+            );
+
+            expect(result2.success).toBe(true);
+            expect(calls2).toEqual(['1:eng', '2:eng', '1:heb', '2:heb', '3:eng', '4:eng', '3:heb', '4:heb']);
+            expect(batchedPageGroups).toEqual([[3, 4]]);
+
+            // Case 3: Unknown page geometry uses the conservative OCR_UNMEASURED_RASTER_BYTES (~128.75 MiB/page)
+            // fallback, so under a 200 MiB scratch budget 3 unknown-geometry pages run 1 per chunk.
+            mocks.rasterBudgetBytes = 200 * 1024 * 1024;
+            mocks.detectSourceDpiDetails.mockResolvedValue(null);
+            pageSizeRead.mockResolvedValue({status: 'available', pageSizes: new Map()});
+            const calls3: string[] = [];
+            const result3 = await runOcrJob(
+                createJob({
+                    jobId: 'job-multilingual-scratch-unknown-geometry',
+                    pages: [1, 2, 3].map((pageNumber) => ({
+                        pageNumber: requirePageNumber(pageNumber),
+                        languages: ['eng', 'heb'],
+                    })),
+                    options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
+                        const path = isOcrEngineImageFile(request.image) ? request.image.path : '';
+                        const pageNumber = Number(/-page-(\d+)-/u.exec(path)?.[1]);
+                        const lang = request.passes[0]!.languages[0]!;
+                        calls3.push(`${pageNumber}:${lang}`);
+                        return {
+                            passes: [
+                                {
+                                    stderr: '',
+                                    outputs: [
+                                        lang === 'eng'
+                                            ? hocr(`Page${pageNumber}`, 'eng', 'ltr', 20, 160)
+                                            : hocr('שלום', 'heb', 'rtl', 200, 320),
+                                    ],
+                                },
+                            ],
+                        };
+                    }),
+                }),
+            );
+            expect(result3.success).toBe(true);
+            expect(calls3).toEqual(['1:eng', '1:heb', '2:eng', '2:heb', '3:eng', '3:heb']);
+        } finally {
+            mocks.rasterBudgetBytes = undefined;
             policySpy.mockRestore();
             vi.unstubAllEnvs();
         }

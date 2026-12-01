@@ -52,10 +52,10 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
     const rendered: Array<{pageNumber: number; dpi: number; image: unknown}> = [];
     const appended: number[][] = [];
     const engineImages: unknown[] = [];
-    const laneRequests: Array<[number?, number?, unknown?]> = [];
+    const laneRequests: Array<[number?, number?, unknown?, number?]> = [];
     const ensureModel = vi.fn(async (_code: string) => undefined);
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-        resolveBrowserOcrLanes: (...args: [number?, number?, unknown?]) => {
+        resolveBrowserOcrLanes: (...args: [number?, number?, unknown?, number?]) => {
             laneRequests.push(args);
             return {lanes: 1, preprocessLanes: 0};
         },
@@ -474,6 +474,218 @@ describe('browser OCR job recovery', () => {
             {languageCode: 'lat_dictionary', receivedBytes: 100},
         ]);
         expect(phases.at(-1)).toBe('processing');
+    });
+
+    it('reuses browser page-scoped rasters across multi-script passes, reserves model closures and chunk rasters, and releases tiles on finish or cancel', async () => {
+        const closedTiles: Array<{pageNumber: number; closed: number}> = [];
+        let renderCounter = 0;
+        const {rendered, appended, laneRequests, ensureModel} = mockBrowserOcrJobPorts(
+            async (pageNumber) => fakePage(pageNumber),
+            () => {
+                renderCounter += 1;
+                const tracker = {pageNumber: renderCounter, closed: 0};
+                closedTiles.push(tracker);
+                return {
+                    width: 100,
+                    height: 100,
+                    tiles: [
+                        {
+                            pageNumber: tracker.pageNumber,
+                            close: () => {
+                                tracker.closed += 1;
+                            },
+                        },
+                    ],
+                };
+            },
+        );
+        vi.stubGlobal('createImageBitmap', async (tile: {pageNumber: number}) => ({
+            copyOf: tile.pageNumber,
+            close: vi.fn(),
+        }));
+        const encoder = new TextEncoder();
+        const hocr = (text: string, lang: string, dir: 'ltr' | 'rtl', left: number, right: number) =>
+            encoder.encode(
+                `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><div class='ocr_carea' title='bbox 10 20 780 60'><p class='ocr_par' dir='${dir}' lang='${lang}' title='bbox 10 20 780 60'><span class='ocr_line' id='line_1_1' title='bbox 10 20 780 60'><span class='ocrx_word' id='word_1_1' lang='${lang}' dir='${dir}' title='bbox ${left} 20 ${right} 60; x_wconf 95'>${text}</span></span></p></div></div></body></html>`,
+            );
+        const enginePasses: string[] = [];
+        const {runBrowserOcrEngine} = await import('@app/platform/browser-api/browserOcrEngineClient');
+        vi.mocked(runBrowserOcrEngine).mockImplementation(async (payload) => {
+            const tile = (payload.image as unknown as {tiles: Array<{copyOf: number}>}).tiles[0]!;
+            const lang = payload.passes[0]!.languages[0]!;
+            enginePasses.push(`${tile.copyOf}:${lang}`);
+            return {
+                passes: [
+                    {
+                        stderr: '',
+                        outputs: [
+                            lang === 'eng' ? hocr(`Page${tile.copyOf}`, 'eng', 'ltr', 20, 140) : hocr('Ελλάδα', 'ell', 'ltr', 200, 340),
+                        ],
+                    },
+                ],
+            };
+        });
+
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/multilingual-rasters.pdf'),
+            selection: [
+                {pageNumber: requirePageNumber(1), languages: ['eng', 'ell']},
+                {pageNumber: requirePageNumber(2), languages: ['eng', 'ell']},
+                {pageNumber: requirePageNumber(3), languages: ['eng', 'ell']},
+            ],
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        // Each page renders ONCE and runs language-major across the chunk (`eng` x3, then `ell` x3).
+        expect(rendered.map((entry) => entry.pageNumber)).toEqual([1, 2, 3]);
+        expect(enginePasses).toEqual(['1:eng', '2:eng', '3:eng', '1:ell', '2:ell', '3:ell']);
+        expect(appended).toEqual([[1, 2, 3]]);
+        // Every page's owned ImageBitmap tile is closed exactly once after its script passes settle.
+        expect(closedTiles.map((entry) => entry.closed)).toEqual([1, 1, 1]);
+        // Model downloads and lane reservation include `ell`'s `grc` sub-language, exclude early-print models, and book 3 held chunk rasters.
+        expect(ensureModel.mock.calls.map(([code]) => code).sort()).toEqual(['ell', 'eng', 'grc']);
+        const [, modelBytes, , heldRasterPages] = laneRequests[0]!;
+        expect(modelBytes).toBe(OCR_LANGUAGE_MODEL_BYTES.eng + OCR_LANGUAGE_MODEL_BYTES.ell + OCR_LANGUAGE_MODEL_BYTES.grc);
+        expect(heldRasterPages).toBe(3);
+
+        // Now verify canceling mid-chunk releases all held tiles and stages zero partial pages.
+        const cancelController = new AbortController();
+        const cancelStartTile = closedTiles.length;
+        appended.length = 0;
+        vi.mocked(runBrowserOcrEngine).mockImplementation(async (payload) => {
+            const lang = payload.passes[0]!.languages[0]!;
+            if (lang === 'ell') {
+                cancelController.abort(new DOMException('User canceled', 'AbortError'));
+                throw cancelController.signal.reason;
+            }
+            return {passes: [{stderr: '', outputs: [hocr('Hello', 'eng', 'ltr', 20, 140)]}]};
+        });
+
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/recovery/multilingual-cancel.pdf'),
+                selection: [
+                    {pageNumber: requirePageNumber(1), languages: ['eng', 'ell']},
+                    {pageNumber: requirePageNumber(2), languages: ['eng', 'ell']},
+                ],
+                options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                signal: cancelController.signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+
+        expect(closedTiles.slice(cancelStartTile).map((entry) => entry.closed)).toEqual([1, 1]);
+        expect(appended).toEqual([]);
+    });
+
+    it('shrinks browser multi-script chunk to 1 held raster on a 2 GiB device with 6 x 6000x6000 eng+heb pages', async () => {
+        vi.stubGlobal('navigator', {deviceMemory: 2, hardwareConcurrency: 4});
+        const actualClient = await vi.importActual<typeof import('@app/platform/browser-api/browserOcrEngineClient')>(
+            '@app/platform/browser-api/browserOcrEngineClient',
+        );
+        let liveTiles = 0;
+        let peakLiveTiles = 0;
+        let renderCounter = 0;
+        const makeTileImage = () => {
+            renderCounter += 1;
+            const pageId = renderCounter;
+            liveTiles += 1;
+            peakLiveTiles = Math.max(peakLiveTiles, liveTiles);
+            let closed = false;
+            return {
+                width: 6_000,
+                height: 6_000,
+                tiles: [
+                    {
+                        pageNumber: pageId,
+                        close: () => {
+                            if (!closed) {
+                                closed = true;
+                                liveTiles -= 1;
+                            }
+                        },
+                    },
+                ],
+            };
+        };
+        mockBrowserOcrJobPorts(
+            async (pageNumber) => ({
+                pageNumber,
+                getTextContent: async () => ({items: []}),
+                // 1440 pt x 1440 pt at 300 DPI = 6000 x 6000 px.
+                getViewport: () => ({width: 1_440, height: 1_440, userUnit: 1}),
+                getOperatorList: async () => ({fnArray: [], argsArray: [], sourceDpi: 300}),
+                cleanup: () => undefined,
+            }),
+            makeTileImage,
+        );
+        const enginePasses: string[] = [];
+        const encoder = new TextEncoder();
+        const hocr = (text: string, lang: string, dir: 'ltr' | 'rtl', left: number, right: number) =>
+            encoder.encode(
+                `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><div class='ocr_carea' title='bbox 10 20 780 60'><p class='ocr_par' dir='${dir}' lang='${lang}' title='bbox 10 20 780 60'><span class='ocr_line' id='line_1_1' title='bbox 10 20 780 60'><span class='ocrx_word' id='word_1_1' lang='${lang}' dir='${dir}' title='bbox ${left} 20 ${right} 60; x_wconf 95'>${text}</span></span></p></div></div></body></html>`,
+            );
+        vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
+            resolveBrowserOcrLanes: actualClient.resolveBrowserOcrLanes,
+            preprocessBrowserOcrRaster: vi.fn(async (payload: {image: unknown}) => ({image: payload.image})),
+            runBrowserOcrEngine: vi.fn(async (payload: {image: {tiles: Array<{copyOf: number}>}; passes: Array<{languages: string[]}>}) => {
+                const pageId = payload.image.tiles[0]!.copyOf;
+                const lang = payload.passes[0]!.languages[0]!;
+                enginePasses.push(`${pageId}:${lang}`);
+                return {
+                    passes: [
+                        {
+                            stderr: '',
+                            outputs: [lang === 'eng' ? hocr(`Page${pageId}`, 'eng', 'ltr', 20, 140) : hocr('שלום', 'heb', 'rtl', 200, 320)],
+                        },
+                    ],
+                };
+            }),
+        }));
+        vi.stubGlobal('createImageBitmap', async (tile: {pageNumber: number}) => ({
+            copyOf: tile.pageNumber,
+            close: vi.fn(),
+        }));
+
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/low-mem-6000x6000.pdf'),
+            selection: [1, 2, 3, 4, 5, 6].map((pageNumber) => ({
+                pageNumber: requirePageNumber(pageNumber),
+                languages: ['eng', 'heb'],
+            })),
+            options: {
+                renderDpi: 300,
+                preprocessingMode: 'off',
+                supersessionPolicy: 'replace-all',
+                replaceAllAcknowledged: true,
+            },
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        // Shrank maxChunkPages to 1: never holds more than 1 raster at a time, and releases each page before rendering the next.
+        expect(peakLiveTiles).toBe(1);
+        expect(liveTiles).toBe(0);
+        expect(enginePasses).toEqual([
+            '1:eng',
+            '1:heb',
+            '2:eng',
+            '2:heb',
+            '3:eng',
+            '3:heb',
+            '4:eng',
+            '4:heb',
+            '5:eng',
+            '5:heb',
+            '6:eng',
+            '6:heb',
+        ]);
     });
 
     it('closes the tiles it already copied when copying another tile of the page fails', async () => {

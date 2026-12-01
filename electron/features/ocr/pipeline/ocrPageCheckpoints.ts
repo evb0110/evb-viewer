@@ -12,13 +12,18 @@ import {
     type TOcrDiagnosticCode,
     type TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
-import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
+import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrLanguageCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
 import {
     decodeOcrStructuredPageLayer,
     encodeOcrStructuredPageLayer,
     OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
 } from '@contracts/ocrStructuredPageLayer';
-import {canReadEarlyPrint, EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
+import {EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
+import {
+    canReadEarlyPrintForSelection,
+    MULTILINGUAL_FUSION_RECIPE_REVISION,
+    planMultilingualScriptPasses,
+} from '@ocr-core/multilingualFusion';
 import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
@@ -90,32 +95,48 @@ function describeEarlyPrintPassPlan(
 }
 
 /**
- * What the engine runs for each language set of the selection: each pass's
- * recipe as the engine builds it, early-print rereads included, and every
- * model file those passes mount, sub-languages included, with its pinned digest.
+ * What the engine runs for each language set of the selection: each planned
+ * script pass's recipe in Primary-first order, early-print rereads when the
+ * selection is all-Latin, the fusion algorithm revision for multi-script
+ * selections, and every model file those passes mount, sub-languages included,
+ * with its pinned digest.
  */
 export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options: IOcrSearchablePdfOptions) {
     return selectionLanguageSets(selection).map((languages) => {
-        const earlyPrint = canReadEarlyPrint(languages);
-        const reuseBaseAsLigatures = earlyPrint && isSingleFraLanguage(languages);
+        const scriptPlan = planMultilingualScriptPasses(languages as readonly TOcrLanguageCode[]);
+        const earlyPrint = canReadEarlyPrintForSelection(languages as readonly TOcrLanguageCode[]);
+        const reuseBaseAsLigatures = earlyPrint && isSingleFraLanguage(scriptPlan.passes[0]!.languages);
         const passes = [
-            languages,
+            ...scriptPlan.passes.map((pass) => pass.languages),
             ...(earlyPrint
                 ? [EARLY_PRINT_REREAD_LANGUAGES.longS, ...(reuseBaseAsLigatures ? [] : [EARLY_PRINT_REREAD_LANGUAGES.ligatures])]
                 : []),
         ];
         const models = [
-            ...withOcrModelSublanguages([...languages, ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : [])] as TOcrModelCode[]),
+            ...withOcrModelSublanguages([
+                ...scriptPlan.passes.flatMap((pass) => pass.models),
+                ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : []),
+            ]),
         ].sort();
         return {
             passes: passes.map((passLanguages) => resolveTesseractRecipe(passLanguages, options)),
             models: models.map((model) => [model, OCR_LANGUAGE_MODEL_SHA256[model]]),
+            ...(scriptPlan.passes.length > 1
+                ? {
+                      multilingualFusion: {
+                          revision: MULTILINGUAL_FUSION_RECIPE_REVISION,
+                          primaryLanguage: scriptPlan.primaryLanguage,
+                          primaryDirection: scriptPlan.primaryDirection,
+                          scripts: scriptPlan.passes.map((pass) => pass.script),
+                      },
+                  }
+                : {}),
             ...(earlyPrint
                 ? {
                       earlyPrint: {
                           revision: EARLY_PRINT_RECIPE_REVISION,
                           passes: [
-                              describeEarlyPrintPassPlan('base', languages, options, true),
+                              describeEarlyPrintPassPlan('base', scriptPlan.passes[0]!.languages, options, true),
                               describeEarlyPrintPassPlan('longS', EARLY_PRINT_REREAD_LANGUAGES.longS, options, true),
                               reuseBaseAsLigatures
                                   ? {role: 'ligatures' as const, reusedFromBase: true as const}
@@ -147,7 +168,7 @@ export function createOcrCheckpointFingerprint(job: {
                 pages: job.pages,
                 options: job.options,
                 recipe: {
-                    version: 6,
+                    version: 7,
                     engine: BROWSER_OCR_ENGINE_REVISION,
                     scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
                     pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),

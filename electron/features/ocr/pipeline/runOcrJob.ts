@@ -13,14 +13,14 @@ import {join} from 'node:path';
 import {createAbortError} from '@contracts/isAbortError';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrProgressPhase} from '@contracts/electronApiOcr';
-import type {TOcrModelCode} from '@contracts/ocrLanguages';
+import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
 import {getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {uniq} from 'es-toolkit/array';
+import {getMultilingualPassPlanKey, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {planOcrRasterBatches} from '@ocr-core/ocrRasterBatches';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
-import {OcrJobMessages, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
-import {resolveTesseractLanguageConfig} from '@ocr-core/resolveTesseractLanguageConfig';
+import {OcrJobMessages, planMultilingualChunkIds, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {getOcrEngineLaneExitPromise} from '@electron/features/ocr/main/ocrEnginePool';
 import {
@@ -111,9 +111,9 @@ function throwIfAborted(signal: AbortSignal) {
     }
 }
 
-/** A page's normalized Tesseract language order, which decides its passes' `initKey`. */
+/** A page's planned Primary-first script pass key, which decides its passes' `initKey`s and chunk grouping. */
 function getOcrEngineLanguageKey(languages: readonly string[]) {
-    return resolveTesseractLanguageConfig([...languages]).orderedLanguages.join('+');
+    return getMultilingualPassPlanKey(planMultilingualScriptPasses(languages as readonly TOcrLanguageCode[]));
 }
 
 /**
@@ -362,9 +362,9 @@ async function recognizeOcrJobPages(stage: {
                 heldRasterBytesByPage.delete(pageNumber);
             };
 
-            const removeRasterFile = (pageNumber: number, path: string) => {
+            const removeRasterFile = (pageNumber: number, path: string): Promise<void> | undefined => {
                 if (retainedUnprovenRasterPaths.has(path)) {
-                    return;
+                    return undefined;
                 }
                 const removal = rm(path, {force: true})
                     .catch(() => undefined)
@@ -373,26 +373,44 @@ async function recognizeOcrJobPages(stage: {
                         pendingRasterRemovals.delete(removal);
                     });
                 pendingRasterRemovals.add(removal);
+                return removal;
             };
 
+            const estimatePageRasterBytes = (pageNumber: number) => {
+                const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(pageNumber));
+                const pageSize = pageSizes.get(pageNumber);
+                const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
+                // A page of unknown size holds the largest raster it may become.
+                return limits === undefined ? OCR_UNMEASURED_RASTER_BYTES : estimateOcrRasterBytes(limits);
+            };
+            const scratchBudgetBytes = resolveRasterBudgetBytes(await readAvailableScratchBytes(paths.tempDir));
+            const scheduledPages = orderOcrBatchPagesByEngineRecipe(targetPages);
+            const scheduledPagesToRecognize = scheduledPages.filter((page) => !restorablePages.has(page.pageNumber));
+            const multilingualChunkIds = planMultilingualChunkIds(scheduledPagesToRecognize, {
+                maxChunkRasterBytes: scratchBudgetBytes,
+                estimatePageRasterBytes,
+            });
+
             // Batches form from the pages left to render. A batch holds one
-            // language set, which the schedule reads in document order, so its
-            // pages are taken one after another rather than waiting on disk
-            // while other languages run.
+            // language set (and, for multi-script pages, one scratch-bounded
+            // chunk), which the schedule reads in document order, so its pages
+            // are taken one after another rather than waiting on disk while
+            // other languages or chunks run.
             const renderPlans = pagesToRecognize.map((page) => {
                 const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
                 const pageSize = pageSizes.get(page.pageNumber);
                 const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
                 const renderKey = resolveOcrRasterRenderKey(limits, dpi);
+                const chunkId = multilingualChunkIds.get(page.pageNumber);
+                const chunkSuffix = chunkId === undefined ? '' : ` chunk:${chunkId}`;
                 return {
                     pageNumber: page.pageNumber,
                     dpi,
                     limits,
-                    renderKey: renderKey === null ? null : `${renderKey} ${getOcrEngineLanguageKey(page.languages)}`,
+                    renderKey: renderKey === null ? null : `${renderKey} ${getOcrEngineLanguageKey(page.languages)}${chunkSuffix}`,
                     rasterBytes: limits === undefined || renderKey === null ? 0 : estimateOcrRasterBytes(limits),
                 };
             });
-            const scratchBudgetBytes = resolveRasterBudgetBytes(await readAvailableScratchBytes(paths.tempDir));
             const rasterBatchByPage = new Map<number, (typeof renderPlans)[number][]>();
             for (const rasterBatch of planOcrRasterBatches(renderPlans, scratchBudgetBytes)) {
                 if (rasterBatch.length > 1) {
@@ -541,7 +559,6 @@ async function recognizeOcrJobPages(stage: {
             };
 
             publish(batchFirstPage, batchOffset, {phase: 'processing'});
-            const scheduledPages = orderOcrBatchPagesByEngineRecipe(targetPages);
             let batch: Awaited<ReturnType<typeof recognizeOcrPages<IOcrEngineImageFile>>>;
             try {
                 batch = await recognizeOcrPages({
@@ -553,6 +570,8 @@ async function recognizeOcrJobPages(stage: {
                     signal: jobSignal,
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
+                    maxChunkRasterBytes: () => Math.max(0, scratchBudgetBytes - heldRasterBytes),
+                    estimatePageRasterBytes,
                     runEngine: runPageEngine,
                     prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
                     earlyPrintModels,

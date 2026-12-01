@@ -9,14 +9,19 @@ raster and options produce the same words, boxes and text layer.
 `packages/ocr-core` holds the job: `recognizeOcrPages` renders each page
 once through the host's raster port, sends it to the host's engine pool with
 the typed pass plans (`IOcrPassPlan`, `packages/contracts/browserOcrEngine.ts`)
-that `tesseractRecipe` builds, rereads early print from the same raster, releases
-the raster when the page settles, and hands each recognized page to the host's
-text-layer writer; `createTesseractEngine` is the engine worker body, which
-builds each pass's command line from its plan and keeps one warm instance per
-`initKey` (see [Engine](#engine)).
-It also holds hOCR reading, the structured page layer built from it
-(`ocrPageLayer.ts`), the existing-text classifier, early-print reading and the
-dictionary decoder. A host supplies the ports:
+that `tesseractRecipe` builds (running a single pass for one script, or
+language-major chunks across up to `OCR_RASTER_BATCH_CHUNK_SIZE` un-restored
+pages when a selection spans multiple scripts and fusing the per-script hOCR
+trees with `multilingualFusion.ts`), rereads all-Latin early print from the
+same raster, releases the raster when the page settles or on cancel, and hands
+each recognized page's single structured layer to the host's text-layer writer;
+`createTesseractEngine` is the engine worker body, which builds each pass's
+command line from its plan and keeps one warm instance per `initKey` (see
+[Engine](#engine)).
+It also holds hOCR reading, Stage 1 multi-script fusion (`multilingualFusion.ts`),
+the structured page layer built from it (`ocrPageLayer.ts`), the existing-text
+classifier, early-print reading and the dictionary decoder. A host supplies the
+ports:
 
 | Port              | Desktop                                                                                       | Browser                                                                                |
 | ----------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -67,10 +72,10 @@ Poppler renders pages in batches. After selection, checkpoint validation and
 page-size probing, the pages left to render are grouped into runs of
 consecutive pages whose resolved `pdftoppm` switches are equal (resolution,
 crop box, annotations included, no crop window or scaling) and that share a
-language set, at most `OCR_RASTER_BATCH_CHUNK_SIZE` pages
-(`packages/ocr-core/ocrRasterBatches.ts`). Lanes take pages grouped by
-language set, so a run's pages are read one after another and none waits on
-disk while another language runs.
+planned Primary-first script pass key (`getMultilingualPassPlanKey`), at most
+`OCR_RASTER_BATCH_CHUNK_SIZE` pages (`packages/ocr-core/ocrRasterBatches.ts`).
+Lanes take pages grouped by planned script pass key, so a run's pages are read
+one after another and none waits on disk while another language set runs.
 A run renders in one `pdftoppm` process when a lane first needs one of its
 pages, with the switches single-page renders use
 (`buildPdftoppmRenderArgs`, shared with Scan Cleanup; OCR renders annotations,
@@ -113,16 +118,20 @@ memory (`browserOcrEngineClient.ts`); canceling ends a busy worker, since a
 worker inside Tesseract cannot read messages. Each lane is sized from the
 largest page the job recognizes at its own resolution (`area * dpi^2` per
 page, not the job's finest resolution over the largest page) and books its
-models, the early-print rereading models when a page may need them, and the
-raster its page keeps across passes. A page owns its raster from render until
-it settles: each engine request takes a copy, and the page's own raster is
-released (its tiles closed) when the page finishes, so an early-print reread
-reads the same pixels without rendering or cleaning the page again. Models
-download, after page selection and only for the pages left to recognize, from the pinned
-tessdata_best revision on GitHub into Cache Storage, are checked against the
-registry digests on arrival and when a worker loads them, and one download
-serves every caller in the tab and across tabs (`browserOcrModels.ts`). The
-browser offers every language in the registry, as desktop does.
+models (including every sub-language closure via `withOcrModelSublanguages`),
+the early-print rereading models when an all-Latin page may need them, and the
+page-owned rasters kept across passes (one per lane for single-script pages, or
+up to `OCR_RASTER_BATCH_CHUNK_SIZE` simultaneous page rasters for a
+multi-script chunk). A page owns its raster from render until it settles: each
+engine request takes a copy, and the page's own raster is released (its tiles
+closed) when its final pass finishes or on cancel, so early-print rereads and
+multi-script passes read the same pixels without rendering or cleaning the page
+again. Models download, after page selection and only for the pages left to
+recognize, from the pinned tessdata_best revision on GitHub into Cache Storage,
+are checked against the registry digests on arrival and when a worker loads
+them, and one download serves every caller in the tab and across tabs
+(`browserOcrModels.ts`). The browser offers every language in the registry, as
+desktop does.
 
 Page selection uses the shared `selectOcrPagesByExistingText` with the page-ops
 WASM visibility report and PDF.js text. Visibility and layer catalog reads use
@@ -228,6 +237,61 @@ development resources and packaging selection together. The resource generator
 checks those inputs, including each model's `tessedit_load_sublangs`.
 Portuguese uses the upstream shared Portuguese model, including Brazilian
 Portuguese.
+
+### Multi-script recognition and fusion
+
+The first selected language is **Primary** and governs column and paragraph
+layout direction (`resolveTesseractLanguageConfig` preserves Primary-first
+selection order rather than hoisting RTL languages ahead of LTR ones).
+`planMultilingualScriptPasses` (`packages/ocr-core/multilingualFusion.ts`)
+groups a page's selection by registry `script`, Primary's script first, omitting
+languages whose model closure an earlier language of the same script already
+mounts (`ell+grc` runs as `ell`).
+
+- **Single-script selections** (one language or several languages in one script,
+  such as `['eng', 'fra']`) run a single Tesseract pass with zero fusion
+  overhead. Early-print rereads (`canReadEarlyPrintForSelection`) remain gated
+  strictly to all-Latin selections.
+- **Multi-script selections** (more than one script pass, such as
+  `['eng', 'heb']`, `['heb', 'eng']`, or `['eng', 'rus', 'ell']`) execute
+  **language-major** in chunks of up to `OCR_RASTER_BATCH_CHUNK_SIZE`
+  un-restored pages (checked after `restorePage` so restored checkpoints are
+  never rasterized). Each page renders once and keeps its page-owned raster
+  across all script passes; the chunk runs script pass 1 across every page in
+  the chunk while engine workers stay warm on pass 1's `initKey`, then script
+  pass 2 across the chunk, and so on. After each page's final pass, its raster
+  is released, `fuseMultilingualHocrPages` fuses the per-script `IHocrPage[]`
+  readings on Primary's layout skeleton (see
+  [ADR 0012](adr/0012-multilingual-ocr-fusion.md)), `buildOcrPageLayer` builds
+  one `OcrStructuredPageLayer` (applying Greek-only `µ -> μ` per word and
+  enforcing the 16 MiB serialized byte ceiling), and `acceptPage` persists only
+  that single fused checkpoint per page. Intermediate per-language checkpoints
+  are never written. Canceling (`signal.aborted`) during recognition discards
+  unfinished readings in the in-flight chunk without accepting partial pages and
+  releases every held raster; any completed desktop fused checkpoints already
+  accepted remain resumable on a subsequent run.
+- On desktop, multi-script chunks are also bounded by estimated remaining
+  free-scratch bytes (using the same conservative unmeasured-page fallback as
+  single-page renders, always admitting at least one page per chunk), and
+  Poppler prefetch batches stay within chunk boundaries. In the browser,
+  `resolveBrowserOcrLanes` shrinks `maxChunkPages` when full chunks plus model
+  closures exceed the memory budget (including low-memory devices and 1-lane
+  fallbacks).
+- Checkpoint fingerprints (`ocrPageCheckpoints.ts`, recipe version 7) record
+  the planned Primary-first script passes and `MULTILINGUAL_FUSION_RECIPE_REVISION`,
+  so changing language order (`['eng', 'heb']` vs `['heb', 'eng']`) or fusion
+  logic invalidates stale checkpoints.
+
+On the five `MLOCR-03` mixed cohorts run through `runProductionOcrQualityCase`
+with default recognition options, Stage 1 fusion compared to single-pass `-l`
+eliminated all clean errors on `mixed-latin-cyrillic-greek` (`0.79% -> 0.00%`
+CER, `4.88% -> 0.00%` WER), reduced errors on `mixed-rtl-scripts` (`6.35% -> 5.56%`
+clean CER, `17.39% -> 13.04%` clean WER; `5.29% -> 4.29%` degraded CER,
+`13.91% -> 11.88%` degraded WER across all 15 degradation profiles), matched
+`mixed-same-script-latin` (`eng+fra`, single pass) with zero fusion overhead,
+and matched `mixed-rtl-ltr` and `mixed-columns-and-notes` with zero added
+missing lines, duplicate lines or reading-order failures (overall clean WER
+`18.26% -> 16.42%`, overall 15-profile degraded WER `14.16% -> 13.72%`).
 
 ### Early print
 

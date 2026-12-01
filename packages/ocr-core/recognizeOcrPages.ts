@@ -1,17 +1,19 @@
 import {BROWSER_OCR_ENGINE_OUTPUT_BASE} from '@contracts/browserOcrEngine';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
-import type {TOcrModelCode} from '@contracts/ocrLanguages';
+import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {
-    canReadEarlyPrint,
-    confirmsEarlyPrintLongS,
-    hasLongSSignature,
-    planEarlyPrintWordEdits,
-    readEarlyPrintDictionary,
-} from '@ocr-core/earlyPrintReading';
+import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
+import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
+import {
+    canReadEarlyPrintForSelection,
+    fuseMultilingualHocrPages,
+    getMultilingualPassPlanKey,
+    planMultilingualScriptPasses,
+    type IMultilingualPassPlan,
+} from '@ocr-core/multilingualFusion';
 import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
+import {OCR_RASTER_BATCH_CHUNK_SIZE} from '@ocr-core/ocrRasterBatches';
 import {resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
@@ -73,7 +75,25 @@ export interface IRecognizeOcrPagesInput<TImage> {
      */
     renderPage: (pageNumber: number, dpi: number, signal: AbortSignal) => Promise<IOcrPageRaster<TImage>>;
     /** Releases a page's raster once the page has settled, recognized, failed or canceled. */
-    releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => void;
+    releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => unknown;
+    /**
+     * Maximum un-restored pages grouped into one multi-script chunk (default:
+     * `OCR_RASTER_BATCH_CHUNK_SIZE`, always at least 1). Used by hosts such as
+     * the browser to bound simultaneously held page-owned rasters within memory.
+     */
+    maxChunkPages?: number;
+    /**
+     * Optional estimated scratch/memory ceiling (in bytes) for all page rasters
+     * simultaneously held by one multi-script chunk. Used with
+     * `estimatePageRasterBytes`; a chunk always admits at least 1 page even if
+     * that single page exceeds the ceiling.
+     */
+    maxChunkRasterBytes?: number | (() => number);
+    /**
+     * Estimated raster bytes held by `pageNumber` while a multi-script chunk
+     * keeps it alive across script passes. Used when `maxChunkRasterBytes` is set.
+     */
+    estimatePageRasterBytes?: (pageNumber: number) => number;
     runEngine: (request: IOcrEngineRequest<TImage>, signal: AbortSignal) => Promise<IOcrEngineResult>;
     /** Installs the needed early-print models (`ita_old` first; `fra` and `lat_dictionary` only when confirmed). */
     prepareEarlyPrintModels: (codes: readonly TOcrModelCode[], signal?: AbortSignal) => Promise<void>;
@@ -172,15 +192,135 @@ function hocrPageWords(pages: readonly IHocrPage[]) {
     );
 }
 
+interface IMultilingualChunkPage<TImage> {
+    request: IOcrPageRequest;
+    pageNumber: number;
+    dpi: number;
+    diagnostics: IOcrDiagnostic[];
+    raster: IOcrPageRaster<TImage> | null;
+    rasterMeta: {width: number; height: number; preprocessInverse?: TOcrAffine} | null;
+    passPages: IHocrPage[][];
+    settled: boolean;
+}
+
+export interface IMultilingualChunkBudget {
+    maxChunkPages?: number;
+    maxChunkRasterBytes?: number | (() => number);
+    estimatePageRasterBytes?: (pageNumber: number) => number;
+}
+
+function normalizeMaxChunkPages(maxChunkPages: number | undefined): number {
+    if (maxChunkPages === undefined || !Number.isFinite(maxChunkPages)) {
+        return OCR_RASTER_BATCH_CHUNK_SIZE;
+    }
+    return Math.max(1, Math.min(OCR_RASTER_BATCH_CHUNK_SIZE, Math.floor(maxChunkPages)));
+}
+
+function resolveMaxChunkRasterBytes(limit: number | (() => number) | undefined): number {
+    const value = typeof limit === 'function' ? limit() : limit;
+    if (value === undefined || !Number.isFinite(value)) {
+        return Number.POSITIVE_INFINITY;
+    }
+    return Math.max(0, value);
+}
+
+function resolvePageRasterBytes(estimate: ((pageNumber: number) => number) | undefined, pageNumber: number): number {
+    const value = estimate?.(pageNumber);
+    if (value === undefined || !Number.isFinite(value)) {
+        return 0;
+    }
+    return Math.max(0, value);
+}
+
+type TWorkSegment =
+    | {kind: 'single'; pages: Array<{request: IOcrPageRequest; plan: IMultilingualPassPlan | null}>}
+    | {kind: 'multilingual'; key: string; plan: IMultilingualPassPlan; pages: IOcrPageRequest[]};
+
+function tryPlanScriptPasses(languages: readonly string[]): IMultilingualPassPlan | null {
+    try {
+        return planMultilingualScriptPasses(languages as readonly TOcrLanguageCode[]);
+    } catch {
+        return null;
+    }
+}
+
+function segmentOcrPageRequests(pages: readonly IOcrPageRequest[]): TWorkSegment[] {
+    const segments: TWorkSegment[] = [];
+    for (const request of pages) {
+        const plan = tryPlanScriptPasses(request.languages);
+        if (plan && plan.passes.length > 1) {
+            const key = getMultilingualPassPlanKey(plan);
+            const previous = segments.at(-1);
+            if (previous?.kind === 'multilingual' && previous.key === key) {
+                previous.pages.push(request);
+            } else {
+                segments.push({kind: 'multilingual', key, plan, pages: [request]});
+            }
+        } else {
+            const previous = segments.at(-1);
+            if (previous?.kind === 'single') {
+                previous.pages.push({request, plan});
+            } else {
+                segments.push({kind: 'single', pages: [{request, plan}]});
+            }
+        }
+    }
+    return segments;
+}
+
+/**
+ * Assigns each multi-script page in `pages` the chunk index it will land in
+ * when executed with `budget`, so desktop Poppler prefetch batches never span
+ * two multi-script chunks.
+ */
+export function planMultilingualChunkIds(pages: readonly IOcrPageRequest[], budget?: IMultilingualChunkBudget): Map<number, number> {
+    const maxChunkPages = normalizeMaxChunkPages(budget?.maxChunkPages);
+    const chunkIds = new Map<number, number>();
+    let nextChunkId = 0;
+    for (const segment of segmentOcrPageRequests(pages)) {
+        if (segment.kind !== 'multilingual') {
+            continue;
+        }
+        let chunkCount = 0;
+        let chunkBytes = 0;
+        let currentChunkId = nextChunkId;
+        for (const request of segment.pages) {
+            const pageBytes = resolvePageRasterBytes(budget?.estimatePageRasterBytes, request.pageNumber);
+            const byteLimit = resolveMaxChunkRasterBytes(budget?.maxChunkRasterBytes);
+            if (chunkCount > 0 && (chunkCount >= maxChunkPages || chunkBytes + pageBytes > byteLimit)) {
+                nextChunkId += 1;
+                currentChunkId = nextChunkId;
+                chunkCount = 0;
+                chunkBytes = 0;
+            }
+            chunkIds.set(request.pageNumber, currentChunkId);
+            chunkCount += 1;
+            chunkBytes += pageBytes;
+            if (chunkCount >= maxChunkPages) {
+                nextChunkId += 1;
+                currentChunkId = nextChunkId;
+                chunkCount = 0;
+                chunkBytes = 0;
+            }
+        }
+        if (chunkCount > 0) {
+            nextChunkId += 1;
+        }
+    }
+    return chunkIds;
+}
+
 /**
  * The OCR job's page work, the same in the browser and on desktop: each page
  * renders at its resolution, the engine reads it into hOCR with the recipe's
- * arguments, a page with the long-s signature is read again with the
- * early-print models, and the page's structured layer goes to the host's
- * text-layer writer. Pages run in
- * `lanes` parallel lanes; a page that fails is reported and the job goes on.
- * A page read without words is reported and keeps its existing text layer;
- * only `acceptedPages` reach the writer.
+ * arguments (single pass for one script, or language-major chunks across
+ * `OCR_RASTER_BATCH_CHUNK_SIZE` un-restored pages when a selection spans
+ * multiple scripts, fused by `fuseMultilingualHocrPages`), an all-Latin page
+ * with the long-s signature is read again with the early-print models, and
+ * each page's one structured layer goes to the host's text-layer writer. Pages
+ * run in `lanes` parallel lanes; a page that fails is reported and the job
+ * goes on. A page read without words is reported and keeps its existing text
+ * layer; only `acceptedPages` reach the writer.
  */
 export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<TImage>) {
     const {signal, options} = input;
@@ -190,7 +330,6 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     let fatalError: unknown = null;
     const errors = new OcrJobMessages<string>();
     const diagnostics = new OcrJobMessages<IOcrDiagnostic>();
-    const queue = [...input.pages];
     const activePages = new Set<number>();
     let processedCount = 0;
     /** Pages this run accepted, recognized now or restored, in the order they settled. */
@@ -223,9 +362,66 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         if (!hasFatalError) {
             hasFatalError = true;
             fatalError = error;
-            queue.length = 0;
             fatalAbort.abort(error);
         }
+    };
+
+    const runWithLanes = async <TItem>(items: readonly TItem[], work: (item: TItem) => Promise<void>) => {
+        if (items.length === 0) {
+            return;
+        }
+        const pending = [...items];
+        const workers = await Promise.allSettled(
+            Array.from({length: Math.max(1, Math.min(input.lanes, pending.length))}, async () => {
+                for (let item = pending.shift(); item !== undefined; item = pending.shift()) {
+                    throwIfAborted(laneSignal);
+                    await work(item);
+                }
+            }),
+        );
+        if (signal.aborted) {
+            throwIfAborted(signal);
+        }
+        if (hasFatalError) {
+            throw fatalError;
+        }
+        const failed = workers.find((worker) => worker.status === 'rejected');
+        if (failed?.status === 'rejected') {
+            throw failed.reason;
+        }
+    };
+
+    const resolvePageDpiWithDiagnostic = (pageNumber: TPageNumber, pageDiagnostics: IOcrDiagnostic[]) => {
+        const dpi = resolveOcrPageDpi(input.extractionDpi, input.sourceDpiByPage.get(pageNumber));
+        if (dpi < input.extractionDpi) {
+            pageDiagnostics.push({
+                code: 'OCR_SOURCE_DPI_LIMITED',
+                severity: 'info',
+                pageNumber,
+                message: `Used ${dpi} DPI instead of ${input.extractionDpi} DPI to avoid upscaling the embedded page image`,
+            });
+        }
+        return dpi;
+    };
+
+    const acceptOrReportEmpty = async (page: IOcrRecognizedPage, restored: boolean) => {
+        throwIfAborted(laneSignal);
+        // A reading without words is not a reading of the page: the page
+        // keeps the text layer it has rather than losing it to a blank one.
+        if (ocrPageLayerWords(page.layer).length === 0) {
+            diagnostics.push(...page.diagnostics, {
+                code: 'OCR_NO_TEXT_RECOGNIZED',
+                severity: 'warning',
+                pageNumber: requirePageNumber(page.pageNumber),
+                message: 'No text was recognized on the page; it keeps its existing text layer',
+            });
+            return;
+        }
+        if (!restored) {
+            await input.acceptPage(page);
+        }
+        diagnostics.push(...page.diagnostics);
+        acceptedPages.push(page.pageNumber);
     };
 
     /**
@@ -325,20 +521,14 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         return {pages, edits: new Map(edits.map((edit) => [edit.word, edit.to]))};
     };
 
-    const recognizePage = async (request: IOcrPageRequest): Promise<IOcrRecognizedPage> => {
+    const recognizeSinglePassPage = async (request: IOcrPageRequest, plan: IMultilingualPassPlan | null): Promise<IOcrRecognizedPage> => {
         const pageNumber = requirePageNumber(request.pageNumber);
+        const resolvedPlan = plan ?? planMultilingualScriptPasses(request.languages as readonly TOcrLanguageCode[]);
+        const passLanguages = resolvedPlan.passes[0]!.languages;
         const pageDiagnostics: IOcrDiagnostic[] = [];
         let raster: IOcrPageRaster<TImage> | null = null;
         try {
-            const dpi = resolveOcrPageDpi(input.extractionDpi, input.sourceDpiByPage.get(pageNumber));
-            if (dpi < input.extractionDpi) {
-                pageDiagnostics.push({
-                    code: 'OCR_SOURCE_DPI_LIMITED',
-                    severity: 'info',
-                    pageNumber,
-                    message: `Used ${dpi} DPI instead of ${input.extractionDpi} DPI to avoid upscaling the embedded page image`,
-                });
-            }
+            const dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
             raster = await input.renderPage(pageNumber, dpi, laneSignal);
             if (raster.diagnostic) {
                 pageDiagnostics.push(raster.diagnostic);
@@ -346,16 +536,19 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             const result = await input.runEngine(
                 {
                     image: raster.image,
-                    passes: [enginePass(request.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options)],
+                    passes: [enginePass(passLanguages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options)],
                 },
                 laneSignal,
             );
             throwIfAborted(laneSignal);
             let pages = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
             let edits: ReadonlyMap<number, string> = new Map();
-            if (canReadEarlyPrint(request.languages) && hasLongSSignature(hocrPageWords(pages).map((word) => word.text))) {
+            if (
+                canReadEarlyPrintForSelection(request.languages as readonly TOcrLanguageCode[]) &&
+                hasLongSSignature(hocrPageWords(pages).map((word) => word.text))
+            ) {
                 try {
-                    const earlyPrint = await readEarlyPrint(raster, dpi, request.languages, pages);
+                    const earlyPrint = await readEarlyPrint(raster, dpi, passLanguages, pages);
                     if (earlyPrint) {
                         ({pages, edits} = earlyPrint);
                     }
@@ -392,35 +585,22 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             diagnostics.push(...pageDiagnostics);
             throw error;
         } finally {
-            if (raster) {
-                input.releaseRaster?.(pageNumber, raster);
+            const releasedRaster = raster;
+            raster = null;
+            if (releasedRaster) {
+                await Promise.resolve(input.releaseRaster?.(pageNumber, releasedRaster)).catch(() => undefined);
             }
         }
     };
 
-    const runPage = async (request: IOcrPageRequest) => {
+    const runSinglePassPage = async (entry: {request: IOcrPageRequest; plan: IMultilingualPassPlan | null}) => {
+        const {request, plan} = entry;
         activePages.add(request.pageNumber);
         input.onPageStart?.(request.pageNumber, [...activePages]);
         try {
             const restored = (await input.restorePage?.(request.pageNumber)) ?? null;
-            const page = restored ?? (await recognizePage(request));
-            throwIfAborted(laneSignal);
-            // A reading without words is not a reading of the page: the page
-            // keeps the text layer it has rather than losing it to a blank one.
-            if (ocrPageLayerWords(page.layer).length === 0) {
-                diagnostics.push(...page.diagnostics, {
-                    code: 'OCR_NO_TEXT_RECOGNIZED',
-                    severity: 'warning',
-                    pageNumber: requirePageNumber(page.pageNumber),
-                    message: 'No text was recognized on the page; it keeps its existing text layer',
-                });
-                return;
-            }
-            if (!restored) {
-                await input.acceptPage(page);
-            }
-            diagnostics.push(...page.diagnostics);
-            acceptedPages.push(page.pageNumber);
+            const page = restored ?? (await recognizeSinglePassPage(request, plan));
+            await acceptOrReportEmpty(page, restored !== null);
         } catch (error) {
             if (signal.aborted) {
                 throwIfAborted(signal);
@@ -440,23 +620,253 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         }
     };
 
-    const lanes = await Promise.allSettled(
-        Array.from({length: Math.max(1, Math.min(input.lanes, queue.length))}, async () => {
-            for (let request = queue.shift(); request; request = queue.shift()) {
-                throwIfAborted(laneSignal);
-                await runPage(request);
+    /**
+     * Executes one chunk of un-restored multi-script pages language-major:
+     * render each page once, run script pass 1 across the chunk while the
+     * engine stays warm on pass 1's `initKey`, then script pass 2, etc.,
+     * fuse each page's script readings via `fuseMultilingualHocrPages`, build
+     * and validate its single structured layer, and call `acceptPage` once.
+     * Canceling mid-chunk discards the in-flight chunk and releases all held rasters.
+     */
+    const runMultilingualChunk = async (chunkRequests: readonly IOcrPageRequest[], plan: IMultilingualPassPlan) => {
+        const chunkPages: IMultilingualChunkPage<TImage>[] = chunkRequests.map((request) => ({
+            request,
+            pageNumber: request.pageNumber,
+            dpi: input.extractionDpi,
+            diagnostics: [],
+            raster: null,
+            rasterMeta: null,
+            passPages: [],
+            settled: false,
+        }));
+        const pendingReleases: Promise<unknown>[] = [];
+        const releaseChunkPageRaster = (state: IMultilingualChunkPage<TImage>) => {
+            const raster = state.raster;
+            if (raster === null) {
+                return;
             }
-        }),
-    );
+            state.raster = null;
+            const released = input.releaseRaster?.(state.pageNumber, raster);
+            if (typeof released === 'object' && released !== null && 'then' in released) {
+                pendingReleases.push(Promise.resolve(released).catch(() => undefined));
+            }
+        };
+        const settleChunkPage = (state: IMultilingualChunkPage<TImage>) => {
+            if (state.settled) {
+                return;
+            }
+            state.settled = true;
+            releaseChunkPageRaster(state);
+            activePages.delete(state.pageNumber);
+            processedCount += 1;
+            input.onPageDone?.(state.pageNumber, [...activePages], processedCount);
+        };
+        const handleChunkPageError = (state: IMultilingualChunkPage<TImage>, error: unknown) => {
+            if (signal.aborted) {
+                throwIfAborted(signal);
+            }
+            if (isOcrFatalJobError(error)) {
+                recordFatalError(error);
+                throw error;
+            }
+            if (hasFatalError) {
+                throw fatalError;
+            }
+            diagnostics.push(...state.diagnostics);
+            errors.push(`Page ${state.pageNumber}: ${errorMessage(error)}`);
+            settleChunkPage(state);
+        };
+
+        for (const state of chunkPages) {
+            activePages.add(state.pageNumber);
+            input.onPageStart?.(state.pageNumber, [...activePages]);
+        }
+        try {
+            await runWithLanes(chunkPages, async (state) => {
+                try {
+                    const pageNumber = requirePageNumber(state.request.pageNumber);
+                    state.dpi = resolvePageDpiWithDiagnostic(pageNumber, state.diagnostics);
+                    const raster = await input.renderPage(pageNumber, state.dpi, laneSignal);
+                    state.raster = raster;
+                    state.rasterMeta = {
+                        width: raster.width,
+                        height: raster.height,
+                        ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
+                    };
+                    if (raster.diagnostic) {
+                        state.diagnostics.push(raster.diagnostic);
+                    }
+                    throwIfAborted(laneSignal);
+                } catch (error) {
+                    handleChunkPageError(state, error);
+                }
+            });
+
+            for (let passIndex = 0; passIndex < plan.passes.length; passIndex += 1) {
+                throwIfAborted(laneSignal);
+                const pass = plan.passes[passIndex]!;
+                const isLastPass = passIndex === plan.passes.length - 1;
+                const livePages = chunkPages.filter((state) => !state.settled && state.raster !== null);
+                await runWithLanes(livePages, async (state) => {
+                    try {
+                        const result = await input.runEngine(
+                            {
+                                image: state.raster!.image,
+                                passes: [enginePass(pass.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, state.dpi, options)],
+                            },
+                            laneSignal,
+                        );
+                        throwIfAborted(laneSignal);
+                        state.passPages[passIndex] = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
+                        if (isLastPass) {
+                            releaseChunkPageRaster(state);
+                        }
+                    } catch (error) {
+                        handleChunkPageError(state, error);
+                    }
+                });
+            }
+
+            throwIfAborted(laneSignal);
+            for (const state of chunkPages) {
+                if (state.settled) {
+                    continue;
+                }
+                throwIfAborted(laneSignal);
+                try {
+                    const fusedPages = fuseMultilingualHocrPages(
+                        plan.passes.map((pass, index) => ({
+                            script: pass.script,
+                            languages: pass.languages,
+                            pages: state.passPages[index] ?? [],
+                        })),
+                    );
+                    const layer = buildOcrPageLayer(fusedPages, state.rasterMeta!);
+                    // Enforce the writer's serialized byte ceiling per page before handing the page to checkpointing.
+                    encodeOcrStructuredPageLayer(layer);
+                    await acceptOrReportEmpty(
+                        {
+                            pageNumber: requirePageNumber(state.pageNumber),
+                            layer,
+                            diagnostics: state.diagnostics,
+                        },
+                        false,
+                    );
+                    settleChunkPage(state);
+                } catch (error) {
+                    handleChunkPageError(state, error);
+                }
+            }
+        } finally {
+            for (const state of chunkPages) {
+                releaseChunkPageRaster(state);
+                if (!state.settled) {
+                    state.settled = true;
+                    activePages.delete(state.pageNumber);
+                    processedCount += 1;
+                    input.onPageDone?.(state.pageNumber, [...activePages], processedCount);
+                }
+            }
+            if (pendingReleases.length > 0) {
+                await Promise.allSettled(pendingReleases);
+            }
+        }
+    };
+
+    const runMultilingualSegment = async (pages: readonly IOcrPageRequest[], plan: IMultilingualPassPlan) => {
+        const maxChunkPages = normalizeMaxChunkPages(input.maxChunkPages);
+        let chunk: IOcrPageRequest[] = [];
+        let chunkBytes = 0;
+        const flushChunk = async () => {
+            if (chunk.length === 0) {
+                return;
+            }
+            const ready = chunk;
+            chunk = [];
+            chunkBytes = 0;
+            await runMultilingualChunk(ready, plan);
+        };
+        for (const request of pages) {
+            throwIfAborted(laneSignal);
+            if (input.restorePage) {
+                let restored: IOcrRecognizedPage | null = null;
+                let restoreFailed = false;
+                try {
+                    restored = (await input.restorePage(request.pageNumber)) ?? null;
+                } catch (error) {
+                    if (signal.aborted) {
+                        throwIfAborted(signal);
+                    }
+                    if (isOcrFatalJobError(error)) {
+                        recordFatalError(error);
+                        throw error;
+                    }
+                    if (hasFatalError) {
+                        throw fatalError;
+                    }
+                    restoreFailed = true;
+                    activePages.add(request.pageNumber);
+                    input.onPageStart?.(request.pageNumber, [...activePages]);
+                    errors.push(`Page ${request.pageNumber}: ${errorMessage(error)}`);
+                    activePages.delete(request.pageNumber);
+                    processedCount += 1;
+                    input.onPageDone?.(request.pageNumber, [...activePages], processedCount);
+                }
+                if (restoreFailed) {
+                    continue;
+                }
+                if (restored !== null) {
+                    activePages.add(request.pageNumber);
+                    input.onPageStart?.(request.pageNumber, [...activePages]);
+                    try {
+                        await acceptOrReportEmpty(restored, true);
+                    } catch (error) {
+                        if (signal.aborted) {
+                            throwIfAborted(signal);
+                        }
+                        if (isOcrFatalJobError(error)) {
+                            recordFatalError(error);
+                            throw error;
+                        }
+                        if (hasFatalError) {
+                            throw fatalError;
+                        }
+                        errors.push(`Page ${request.pageNumber}: ${errorMessage(error)}`);
+                    } finally {
+                        activePages.delete(request.pageNumber);
+                        processedCount += 1;
+                        input.onPageDone?.(request.pageNumber, [...activePages], processedCount);
+                    }
+                    continue;
+                }
+            }
+            const pageBytes = resolvePageRasterBytes(input.estimatePageRasterBytes, request.pageNumber);
+            const byteLimit = resolveMaxChunkRasterBytes(input.maxChunkRasterBytes);
+            if (chunk.length > 0 && (chunk.length >= maxChunkPages || chunkBytes + pageBytes > byteLimit)) {
+                await flushChunk();
+            }
+            chunk.push(request);
+            chunkBytes += pageBytes;
+            if (chunk.length >= maxChunkPages) {
+                await flushChunk();
+            }
+        }
+        await flushChunk();
+    };
+
+    for (const segment of segmentOcrPageRequests(input.pages)) {
+        throwIfAborted(laneSignal);
+        if (segment.kind === 'single') {
+            await runWithLanes(segment.pages, runSinglePassPage);
+        } else {
+            await runMultilingualSegment(segment.pages, segment.plan);
+        }
+    }
     if (signal.aborted) {
         throwIfAborted(signal);
     }
     if (hasFatalError) {
         throw fatalError;
-    }
-    const failed = lanes.find((lane) => lane.status === 'rejected');
-    if (failed?.status === 'rejected') {
-        throw failed.reason;
     }
     return {
         acceptedPages,

@@ -30,7 +30,7 @@ describe('resolveTesseractLanguageConfig', () => {
         expect(Object.values(OCR_LANGUAGE_MODEL_SHA256).every((digest) => /^[a-f0-9]{64}$/u.test(digest))).toBe(true);
     });
 
-    it('orders the right-to-left languages the registry names first', () => {
+    it('preserves Primary-first selection order even when right-to-left languages follow left-to-right ones', () => {
         const registryRtlCodes = AVAILABLE_OCR_LANGUAGES.filter((language) => language.direction === 'rtl').map(
             (language) => language.code,
         );
@@ -40,10 +40,15 @@ describe('resolveTesseractLanguageConfig', () => {
             registryRtlCodes,
         );
 
-        const config = resolveTesseractLanguageConfig(['eng', ...registryRtlCodes, 'fra']);
+        const ltrPrimary = resolveTesseractLanguageConfig(['eng', ...registryRtlCodes, 'fra']);
+        expect(ltrPrimary.orderedLanguages).toEqual(['eng', ...registryRtlCodes, 'fra']);
+        expect(ltrPrimary.hasRtl).toBe(true);
+        expect(ltrPrimary.initVariables).toEqual([]);
 
-        expect(config.orderedLanguages.slice(0, registryRtlCodes.length)).toEqual(registryRtlCodes);
-        expect(config.hasRtl).toBe(true);
+        const rtlPrimary = resolveTesseractLanguageConfig(['heb', 'eng', 'fra']);
+        expect(rtlPrimary.orderedLanguages).toEqual(['heb', 'eng', 'fra']);
+        expect(rtlPrimary.hasRtl).toBe(true);
+        expect(rtlPrimary.initVariables).toEqual([]);
     });
 
     it('derives the Greek language set from the canonical OCR language registry', () => {
@@ -75,10 +80,10 @@ describe('resolveTesseractLanguageConfig', () => {
         expect(config.initVariables).not.toContainEqual(['load_freq_dawg', '0']);
     });
 
-    it('moves rtl languages before latin languages and skips latin config', () => {
+    it('keeps Primary-first order for mixed selections and skips Latin spacing config when RTL is present', () => {
         const config = resolveTesseractLanguageConfig(['eng', 'heb', 'fra', 'syr']);
 
-        expect(config.orderedLanguages).toEqual(['heb', 'syr', 'eng', 'fra']);
+        expect(config.orderedLanguages).toEqual(['eng', 'heb', 'fra', 'syr']);
         expect(config.hasRtl).toBe(true);
         expect(config.initVariables).toEqual([]);
     });
@@ -90,9 +95,9 @@ describe('resolveTesseractLanguageConfig', () => {
         expect(config.initVariables).toEqual([]);
     });
 
-    it('deduplicates languages while preserving relative order within groups', () => {
+    it('deduplicates languages while preserving first-seen Primary order', () => {
         const config = resolveTesseractLanguageConfig(['eng', 'heb', 'eng', 'heb', 'deu']);
 
-        expect(config.orderedLanguages).toEqual(['heb', 'eng', 'deu']);
+        expect(config.orderedLanguages).toEqual(['eng', 'heb', 'deu']);
     });
 });

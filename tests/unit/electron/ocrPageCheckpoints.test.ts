@@ -273,6 +273,48 @@ describe('createOcrCheckpointFingerprint', () => {
             },
         });
     });
+    it('distinguishes Primary language order for multi-script selections and includes fusion revision metadata', () => {
+        const engPrimary = createOcrCheckpointFingerprint({
+            ...job,
+            pages: [{pageNumber: requirePageNumber(1), languages: ['eng', 'heb']}],
+        });
+        const hebPrimary = createOcrCheckpointFingerprint({
+            ...job,
+            pages: [{pageNumber: requirePageNumber(1), languages: ['heb', 'eng']}],
+        });
+        expect(engPrimary).not.toBe(hebPrimary);
+
+        const [engPlan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['eng', 'heb']}], job.options);
+        const [hebPlan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['heb', 'eng']}], job.options);
+        expect(engPlan).toMatchObject({
+            multilingualFusion: {
+                revision: 1,
+                primaryLanguage: 'eng',
+                primaryDirection: 'ltr',
+                scripts: ['latin', 'hebrew'],
+            },
+        });
+        expect(hebPlan).toMatchObject({
+            multilingualFusion: {
+                revision: 1,
+                primaryLanguage: 'heb',
+                primaryDirection: 'rtl',
+                scripts: ['hebrew', 'latin'],
+            },
+        });
+        expect(engPlan).not.toHaveProperty('earlyPrint');
+        expect(hebPlan).not.toHaveProperty('earlyPrint');
+    });
+
+    it('gates early-print recipe metadata strictly to all-Latin selections', () => {
+        const [allLatin] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['lat', 'fra']}], job.options);
+        const [mixedLatinGreek] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['lat', 'grc']}], job.options);
+        expect(allLatin).toHaveProperty('earlyPrint');
+        expect(allLatin).not.toHaveProperty('multilingualFusion');
+        expect(mixedLatinGreek).not.toHaveProperty('earlyPrint');
+        expect(mixedLatinGreek).toHaveProperty('multilingualFusion');
+        expect(mixedLatinGreek!.passes.map((pass) => pass.languages)).toEqual([['lat'], ['grc']]);
+    });
 });
 
 describe('describeOcrRecipePlan', () => {
@@ -290,7 +332,12 @@ describe('describeOcrRecipePlan', () => {
     it.each([
         ['Latin accurate, which keeps the dictionaries', ['eng'], {qualityProfile: 'accurate'}, [['eng'], ['ita_old'], ['fra']]],
         ['Latin balanced', ['eng', 'deu'], {qualityProfile: 'balanced'}, [['eng', 'deu'], ['ita_old'], ['fra']]],
-        ['a poor Hebrew scan in a fixed layout', ['heb', 'eng'], {qualityProfile: 'poor-scan', pageSegmentationMode: 6}, [['heb', 'eng']]],
+        [
+            'a poor Hebrew-primary multilingual scan in a fixed layout',
+            ['heb', 'eng'],
+            {qualityProfile: 'poor-scan', pageSegmentationMode: 6},
+            [['heb'], ['eng']],
+        ],
     ] as const)('records the recipe the engine runs for %s', (_label, languages, options, passLanguages) => {
         const [plan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: [...languages]}], options);
         expect(plan!.passes).toEqual(passLanguages.map((pass) => engineRecipe(pass, options)));
