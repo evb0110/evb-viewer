@@ -539,6 +539,12 @@ fn compose_soft_alpha_mixed(
     );
     let ink_ownership = dilate(&ink_seed, ownership_radius, ownership_radius);
     let plate_ownership = dilate(picture_mask, ownership_radius, ownership_radius);
+    // The hard planes below are white inside removed edge bands. A plate that
+    // owned those pixels would put its source tone back over them.
+    let plate_ownership = match removed_edge_bands {
+        Some(bands) => plate_ownership.subtract(bands),
+        None => plate_ownership,
+    };
     let raw_paper = raw_gray.map(paper_reference);
     let mut foreground_alpha = GrayImage::new(gray.width(), gray.height(), 0);
     foreground_alpha
@@ -986,6 +992,85 @@ mod tests {
                 assert_eq!(composite_only.gray, with_composite.gray);
                 assert_eq!(composite_only.color, with_composite.color);
                 assert!(composite_only.mixed_layers.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn soft_mixed_keeps_a_chromatic_plate_out_of_a_removed_edge_band() {
+        let mut gray = GrayImage::new(64, 48, 250);
+        let mut color = RgbImage::new(64, 48, [250; 3]);
+        let binary = BinaryImage::new(64, 48);
+        let mut picture_mask = BinaryImage::new(64, 48);
+        for y in 12..36 {
+            for x in 28..56 {
+                picture_mask.set(x, y, true);
+                let g = (40 + ((x * 5 + y * 9) % 180)) as u8;
+                gray.set(x, y, g);
+                color.set(x, y, [g, g.saturating_add(15), g.saturating_sub(10)]);
+            }
+        }
+        // The band removes the page edge together with the plate's last columns.
+        let mut removed_edge_bands = BinaryImage::new(64, 48);
+        for y in 0..48 {
+            for x in 50..64 {
+                removed_edge_bands.set(x, y, true);
+            }
+        }
+
+        for preserve_confirmed_photo_tones in [false, true] {
+            let compose = |use_soft_alpha_foreground| {
+                run(Input {
+                    gray: &gray,
+                    raw_gray: Some(&gray),
+                    color: Some(&color),
+                    binary: &binary,
+                    picture_mask: &picture_mask,
+                    chroma_picture_mask: Some(&picture_mask),
+                    removed_edge_bands: Some(&removed_edge_bands),
+                    text_mask: None,
+                    text_vicinity_mask: None,
+                    dpi: 300.0,
+                    preserve_confirmed_photo_tones,
+                    use_soft_alpha_foreground,
+                    create_layers: true,
+                    create_composite: true,
+                })
+            };
+            let soft = compose(true);
+            let hard = compose(false);
+            let soft_color = soft.color.as_ref().unwrap();
+            let hard_color = hard.color.as_ref().unwrap();
+            let soft_layers = soft.mixed_layers.as_ref().unwrap();
+            let hard_layers = hard.mixed_layers.as_ref().unwrap();
+            let soft_color_background = soft_layers.color_background.as_ref().unwrap();
+            let hard_color_background = hard_layers.color_background.as_ref().unwrap();
+            for y in 0..48 {
+                for x in 50..64 {
+                    assert_eq!(soft.gray.get(x, y), 255, "composite at {x},{y}");
+                    assert_eq!(soft_color.get(x, y), [255; 3], "color at {x},{y}");
+                    assert_eq!(soft_layers.background.get(x, y), 255);
+                    assert_eq!(soft_color_background.get(x, y), [255; 3]);
+                    assert_eq!(soft.gray.get(x, y), hard.gray.get(x, y));
+                    assert_eq!(soft_color.get(x, y), hard_color.get(x, y));
+                    assert_eq!(
+                        soft_layers.background.get(x, y),
+                        hard_layers.background.get(x, y)
+                    );
+                    assert_eq!(
+                        soft_color_background.get(x, y),
+                        hard_color_background.get(x, y)
+                    );
+                }
+            }
+            // The same plate keeps its source tone where no band removes it.
+            for y in 12..36 {
+                for x in 28..50 {
+                    assert_eq!(soft.gray.get(x, y), gray.get(x, y));
+                    assert_eq!(soft_color.get(x, y), color.get(x, y));
+                    assert_eq!(soft_layers.background.get(x, y), gray.get(x, y));
+                    assert_eq!(soft_color_background.get(x, y), color.get(x, y));
+                }
             }
         }
     }
