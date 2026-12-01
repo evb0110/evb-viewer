@@ -1,16 +1,23 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {uniqBy} from 'es-toolkit/array';
 import * as v from 'valibot';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
 import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
 import {OCR_WORD_GEOMETRY_SCHEMA} from '@contracts/browserPageOpsWorker';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import {OCR_DIAGNOSTIC_SCHEMA, type IOcrSearchablePdfOptions, type TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
+import {
+    OCR_DIAGNOSTIC_SCHEMA,
+    type IOcrSearchablePdfOptions,
+    type TOcrDiagnosticCode,
+    type TOcrSearchablePdfPages,
+} from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
 import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
-import {iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
-import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
+import {EARLY_PRINT_REREAD_LANGUAGES, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
+import {resolveTesseractRequestModels} from '@ocr-core/tesseractEngine';
+import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 
 const CHECKPOINT_VERSION = 5;
@@ -44,8 +51,50 @@ const checkpointSchema = v.object({
 });
 
 /**
+ * Diagnostics of a page read from a fallback (raw render instead of the
+ * cleaned page, first reading instead of the early-print one). Such a
+ * checkpoint serves the run that wrote it; a later run reads the page again.
+ */
+const DEGRADED_DIAGNOSTIC_CODES = new Set<TOcrDiagnosticCode>([
+    'OCR_PREPROCESSING_UNAVAILABLE',
+    'OCR_PREPROCESSING_FAILED',
+    'OCR_PREPROCESSING_GEOMETRY_CHANGED',
+    'OCR_EARLY_PRINT_UNAVAILABLE',
+]);
+
+function selectionLanguageSets(selection: TOcrSearchablePdfPages): (readonly string[])[] {
+    const sets = Array.isArray(selection)
+        ? selection.map((page) => page.languages)
+        : selection.kind === 'pages'
+          ? selection.pages.map((page) => page.languages)
+          : [selection.languages];
+    return uniqBy(sets, (languages) => languages.join('+'));
+}
+
+/**
+ * What the engine runs for each language set of the selection: each pass's
+ * recipe as the engine builds it, early-print rereads included, and every
+ * model file those passes mount, sub-languages included, with its pinned digest.
+ */
+export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options: IOcrSearchablePdfOptions) {
+    return selectionLanguageSets(selection).map((languages) => {
+        const earlyPrint = canReadEarlyPrint(languages);
+        const passes = [languages, ...(earlyPrint ? Object.values(EARLY_PRINT_REREAD_LANGUAGES) : [])];
+        const models = resolveTesseractRequestModels({
+            models: [...languages, ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : [])] as TOcrModelCode[],
+            passes: [],
+        });
+        return {
+            passes: passes.map((passLanguages) => resolveTesseractRecipe(passLanguages, options)),
+            models: models.map((model) => [model, OCR_LANGUAGE_MODEL_SHA256[model]]),
+        };
+    });
+}
+
+/**
  * One checkpoint directory per job identity: the same document revision,
- * pages, options, engine, tools and models. A changed recipe starts over.
+ * pages, options, engine, tools and the models each page's passes mount. A
+ * changed recipe or model digest starts over.
  */
 export function createOcrCheckpointFingerprint(job: {
     sourcePdfPath: string;
@@ -53,40 +102,37 @@ export function createOcrCheckpointFingerprint(job: {
     pages: TOcrSearchablePdfPages;
     options: IOcrSearchablePdfOptions;
 }) {
-    const selection = job.pages;
-    const languages = Array.isArray(selection)
-        ? selection.flatMap((page) => page.languages)
-        : selection.kind === 'pages'
-          ? selection.pages.flatMap((page) => page.languages)
-          : selection.languages;
-    const models = [...new Set([...languages, ...(canReadEarlyPrint(languages) ? EARLY_PRINT_MODEL_CODES : [])])].sort() as TOcrModelCode[];
     return createHash('sha256')
         .update(
             JSON.stringify({
                 sourcePdfPath: job.sourcePdfPath,
                 documentRevision: job.documentRevision.token,
-                pages: selection,
+                pages: job.pages,
                 options: job.options,
                 recipe: {
-                    version: 4,
+                    version: 5,
                     engine: BROWSER_OCR_ENGINE_REVISION,
                     scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
                     pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
                     poppler: getRuntimeToolArchiveIdentity('poppler'),
                     qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
-                    models: models.map((model) => [model, OCR_LANGUAGE_MODEL_SHA256[model]]),
+                    plan: describeOcrRecipePlan(job.pages, job.options),
                 },
             }),
         )
         .digest('hex');
 }
 
-/** Removes checkpoint directories of jobs nobody resumed within a week. */
-export async function cleanupStaleOcrJobDirectories(rootDir: string, now = Date.now()) {
+/** Names of checkpoint directories a job of this process is using. */
+const activeCheckpointDirNames = new Set<string>();
+let checkpointClaims: Promise<unknown> = Promise.resolve();
+
+/** Removes checkpoint directories nobody used within a week, except those a running job holds. */
+async function cleanupStaleOcrJobDirectories(rootDir: string, now: number) {
     const entries = await readdir(rootDir, {withFileTypes: true}).catch(() => []);
     await Promise.all(
         entries
-            .filter((entry) => entry.isDirectory())
+            .filter((entry) => entry.isDirectory() && !activeCheckpointDirNames.has(entry.name))
             .map(async (entry) => {
                 const path = join(rootDir, entry.name);
                 const info = await stat(path).catch(() => null);
@@ -98,6 +144,39 @@ export async function cleanupStaleOcrJobDirectories(rootDir: string, now = Date.
                 }
             }),
     );
+}
+
+/**
+ * Claims the job's checkpoint directory under `rootDir`: the fingerprint's
+ * own, or a fresh `-concurrent-` one while a twin job holds it. Claims and the
+ * stale sweep run one at a time, and the sweep runs before the directory is
+ * created or touched, so it never removes a directory a job holds or is about
+ * to resume; the claimed directory is then marked used now. `release` ends
+ * the claim.
+ */
+export function claimOcrCheckpointDir(rootDir: string, fingerprint: string) {
+    const claim = checkpointClaims.then(async () => {
+        const name = activeCheckpointDirNames.has(fingerprint) ? `${fingerprint}-concurrent-${randomUUID()}` : fingerprint;
+        activeCheckpointDirNames.add(name);
+        try {
+            const now = new Date();
+            await cleanupStaleOcrJobDirectories(rootDir, now.getTime());
+            const dir = join(rootDir, name);
+            await mkdir(dir, {recursive: true});
+            await utimes(dir, now, now);
+            return {
+                dir,
+                release: () => {
+                    activeCheckpointDirNames.delete(name);
+                },
+            };
+        } catch (error) {
+            activeCheckpointDirNames.delete(name);
+            throw error;
+        }
+    });
+    checkpointClaims = claim.catch(() => undefined);
+    return claim;
 }
 
 function checkpointPaths(checkpointDir: string, pageNumber: number) {
@@ -143,9 +222,13 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
         if (!parsed.success || parsed.output.page.pageNumber !== pageNumber) {
             return null;
         }
+        const pdf = await readFile(paths.pdf);
+        if (pdf.byteLength === 0 || sha256(pdf) !== parsed.output.pdfSha256) {
+            return null;
+        }
         return {
             pdfPath: paths.pdf,
-            pdfSha256: parsed.output.pdfSha256,
+            pdf,
             page: parsed.output.page as Omit<IOcrRecognizedPage, 'pdf'>,
         };
     } catch {
@@ -153,30 +236,39 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
     }
 }
 
-/** The page an earlier run recognized, when its record and PDF are intact; otherwise none. */
+/**
+ * The page an earlier run recognized, when its record and PDF are intact and
+ * it was not read from a fallback; otherwise none, and the page is read again.
+ */
 export async function restoreOcrPageCheckpoint(checkpointDir: string, pageNumber: number): Promise<IOcrRecognizedPage | null> {
     const checkpoint = await readCheckpoint(checkpointDir, pageNumber);
-    const pdf = checkpoint && (await readFile(checkpoint.pdfPath).catch(() => null));
-    if (checkpoint && pdf && pdf.byteLength > 0 && sha256(pdf) === checkpoint.pdfSha256) {
-        return {
-            ...checkpoint.page,
-            pdf,
-        };
+    if (!checkpoint) {
+        const paths = checkpointPaths(checkpointDir, pageNumber);
+        await Promise.all([rm(paths.json, {force: true}), rm(paths.pdf, {force: true})]).catch(() => undefined);
+        return null;
     }
-    const paths = checkpointPaths(checkpointDir, pageNumber);
-    await Promise.all([rm(paths.json, {force: true}), rm(paths.pdf, {force: true})]).catch(() => undefined);
-    return null;
+    if (checkpoint.page.diagnostics.some((diagnostic) => DEGRADED_DIAGNOSTIC_CODES.has(diagnostic.code))) {
+        return null;
+    }
+    return {
+        ...checkpoint.page,
+        pdf: checkpoint.pdf,
+    };
 }
 
-/** The checkpointed pages of a selection in page order, one record at a time, for the text-layer writer. */
-export async function* iterateOcrPageCheckpoints(selection: TOcrSearchablePdfPages, checkpointDir: string, signal: AbortSignal) {
-    for (const batch of iterateOcrPageRequestBatches(selection)) {
-        for (const request of batch) {
-            signal.throwIfAborted();
-            const checkpoint = await readCheckpoint(checkpointDir, request.pageNumber);
-            if (checkpoint) {
-                yield checkpoint;
-            }
+/**
+ * The checkpoints of the pages this run accepted, in page order, one record
+ * at a time, for the text-layer writer. A checkpoint of another run in the
+ * same directory is never written; an accepted page whose record or PDF no
+ * longer matches its digest fails the write rather than leaving the page out.
+ */
+export async function* iterateOcrPageCheckpoints(acceptedPages: ReadonlySet<number>, checkpointDir: string, signal: AbortSignal) {
+    for (const pageNumber of [...acceptedPages].sort((left, right) => left - right)) {
+        signal.throwIfAborted();
+        const checkpoint = await readCheckpoint(checkpointDir, pageNumber);
+        if (!checkpoint) {
+            throw new Error(`The recognized text of page ${pageNumber} is missing or damaged; run OCR again`);
         }
+        yield {pdfPath: checkpoint.pdfPath, page: checkpoint.page};
     }
 }

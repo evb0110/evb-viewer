@@ -1,8 +1,11 @@
+import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
 import type {IStorePort} from '@document-store/storePort';
 import {OcrFatalJobError, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 
 const OCR_CHECKPOINT_ROOT = 'ocr-checkpoints';
 const STALE_CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
+/** The sweep's own age witness for a directory that carries no `meta.json` timestamp. */
+const UNOWNED_SINCE_FILE = 'unowned-since.json';
 export const BROWSER_OCR_FINALIZE_MAX_PAGES_PER_CHUNK = 16;
 export const BROWSER_OCR_FINALIZE_MAX_CHUNK_BYTES = 2 * 1024 * 1024;
 /**
@@ -73,11 +76,36 @@ function extractRecord(page: IOcrRecognizedPage): TBrowserOcrCheckpointRecord {
     };
 }
 
+function checkpointLockName(dir: string) {
+    return `evb-ocr-checkpoint:${dir}`;
+}
+
+/** A recorded time no later than `now`; a clock that ran ahead is no witness of age. */
+async function readTimestamp(port: Pick<IStorePort, 'read'>, path: string, key: string, now: number) {
+    try {
+        const value = (JSON.parse(decoder.decode(await port.read(path))) as Record<string, unknown>)[key];
+        return typeof value === 'number' && Number.isFinite(value) && value <= now ? value : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
- * Removes orphaned browser OCR checkpoint directories left behind by crashed or
- * abruptly closed tabs once their `meta.json` timestamp exceeds the TTL.
+ * Removes the checkpoint directories crashed or closed tabs left behind. A job
+ * holds its directory's Web Lock from before its first write until its cleanup,
+ * and the browser releases it when the tab goes away, so a locked directory
+ * belongs to a live job however old it is. A free one goes once its age witness
+ * is past the TTL: its job's `meta.json` timestamp, or, for a directory without
+ * one, the time a sweep first found it unowned. Without Web Locks nobody can
+ * tell an owner, and nothing is removed.
  */
-export async function sweepStaleBrowserOcrCheckpoints(port: Pick<IStorePort, 'list' | 'read' | 'remove'>, now = Date.now()) {
+export async function sweepStaleBrowserOcrCheckpoints(
+    port: Pick<IStorePort, 'list' | 'read' | 'writeAtomic' | 'remove'>,
+    now = Date.now(),
+) {
+    if ((await heldBrowserLockNames()) === null) {
+        return;
+    }
     const entries = await port.list(OCR_CHECKPOINT_ROOT).catch(() => []);
     await Promise.all(
         entries.map(async (name) => {
@@ -85,14 +113,28 @@ export async function sweepStaleBrowserOcrCheckpoints(port: Pick<IStorePort, 'li
             if (activeCheckpointDirs.has(dir)) {
                 return;
             }
+            const release = await holdBrowserLock(checkpointLockName(dir)).catch(() => null);
+            if (!release) {
+                return;
+            }
             try {
-                const raw = await port.read(`${dir}/meta.json`);
-                const parsed = JSON.parse(decoder.decode(raw)) as {createdAt?: unknown};
-                if (typeof parsed.createdAt === 'number' && now - parsed.createdAt > STALE_CHECKPOINT_TTL_MS) {
+                // An overlapping sweep or the job's own cleanup may have removed it
+                // since the listing; writing its witness would create it again.
+                if (!(await port.list(OCR_CHECKPOINT_ROOT).catch((): string[] => [])).includes(name)) {
+                    return;
+                }
+                const witnessedAt =
+                    (await readTimestamp(port, `${dir}/meta.json`, 'createdAt', now)) ??
+                    (await readTimestamp(port, `${dir}/${UNOWNED_SINCE_FILE}`, 'since', now));
+                if (witnessedAt === null) {
+                    await port
+                        .writeAtomic(`${dir}/${UNOWNED_SINCE_FILE}`, encoder.encode(JSON.stringify({since: now})))
+                        .catch(() => undefined);
+                } else if (now - witnessedAt > STALE_CHECKPOINT_TTL_MS) {
                     await port.remove(dir).catch(() => undefined);
                 }
-            } catch {
-                // Leave unreadable or freshly-initializing directories untouched unless meta is stale.
+            } finally {
+                release();
             }
         }),
     );
@@ -113,14 +155,22 @@ export async function createBrowserOcrCheckpointStore(
     const memoryCeilingBytes = Math.max(0, Math.trunc(storeOptions.maxMemoryFallbackBytes ?? BROWSER_OCR_MEMORY_FALLBACK_MAX_BYTES));
     let durablePort = opfsPort;
     let hasOpfsDirectory = false;
+    let releaseDirectoryLock: (() => void) | null = null;
 
     if (durablePort) {
         activeCheckpointDirs.add(dir);
         try {
+            // Held from before the first write until cleanup, so no tab's sweep takes the directory.
+            releaseDirectoryLock = await holdBrowserLock(checkpointLockName(dir));
+            if (!releaseDirectoryLock) {
+                throw new Error(`OCR checkpoint directory ${dir} is in use`);
+            }
             await durablePort.writeAtomic(`${dir}/meta.json`, encoder.encode(JSON.stringify({createdAt: Date.now()})));
             hasOpfsDirectory = true;
             void sweepStaleBrowserOcrCheckpoints(durablePort);
         } catch {
+            releaseDirectoryLock?.();
+            releaseDirectoryLock = null;
             activeCheckpointDirs.delete(dir);
             durablePort = null;
         }
@@ -295,6 +345,7 @@ export async function createBrowserOcrCheckpointStore(
             if (hasOpfsDirectory && durablePort) {
                 await durablePort.remove(dir).catch(() => undefined);
             }
+            releaseDirectoryLock?.();
             activeCheckpointDirs.delete(dir);
         },
     };

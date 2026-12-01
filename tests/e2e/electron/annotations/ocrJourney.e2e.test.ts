@@ -247,6 +247,29 @@ async function createExistingTextVisibilityFixturePdf(filename: string) {
     return filePath;
 }
 
+/** A blank scan under another app's hidden reading of it: OCR finds no words on the page. */
+async function createBlankScanUnderHiddenTextFixturePdf(filename: string) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const canvas = createCanvas(1224, 1584);
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const scan = await doc.embedPng(canvas.toBuffer('image/png'));
+    const page = doc.addPage([612, 792]);
+    page.node.setFontDictionary(PDFName.of('F1'), font.ref);
+    page.node.setXObject(PDFName.of('Im0'), scan.ref);
+    page.node.set(
+        PDFName.of('Contents'),
+        doc.context.register(
+            doc.context.stream('q 612 0 0 792 0 0 cm /Im0 Do Q\nBT /F1 32 Tf 3 Tr 60 392 Td (Prior hidden reading) Tj ET'),
+        ),
+    );
+    const filePath = createFixturePath(filename);
+    await writeFile(filePath, await doc.save());
+    return filePath;
+}
+
 /** A 1677 Latin page set at 72 ppi, as the user's scan of it was. */
 async function createEarlyPrintFixturePdf(filename: string) {
     const doc = await PDFDocument.create();
@@ -1362,6 +1385,39 @@ if (process.versions.electron && process.type === 'browser') {
             repairedScanStaleWord: 0,
         });
     }, 300_000);
+
+    it('keeps the hidden text of a page OCR reads without words and tells the user why nothing changed', async () => {
+        const session = await sessionFixture.restart({
+            clean: true,
+            hard: true,
+            sessionName: () => `e2e-ocr-no-text-${Date.now()}`,
+        });
+        const {page} = session;
+        const sourcePath = await createBlankScanUnderHiddenTextFixturePdf('ocr-blank-scan-hidden-text.pdf');
+        await openPdfInApp(page, sourcePath, 90_000);
+        await waitForViewerInteractive(page, 90_000);
+        await session.command('windowResize', [1440, 900]);
+
+        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        // The default replaces every hidden reading, another app's included.
+        const checkedOptions = await page.$$eval('[role="dialog"] [role="radio"][aria-checked="true"]', (radios) =>
+            radios.map((radio) => radio.getAttribute('aria-label') ?? ''),
+        );
+        expect(checkedOptions).toContain('Recognize scanned text again');
+        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
+        const notice = await page.waitForFunction(
+            () => {
+                const text = document.querySelector<HTMLElement>('[role="dialog"] .error-text');
+                return text?.checkVisibility() ? text.textContent?.trim() : undefined;
+            },
+            {timeout: OCR_TIMEOUT_MS},
+        );
+        expect(await notice.jsonValue()).toBe('Page 1: no text was recognized; the page was left unchanged.');
+
+        const [onlyPage] = await readCurrentDocumentText(page);
+        expect(countWord(onlyPage?.text ?? '', 'prior hidden reading'), JSON.stringify(onlyPage)).toBe(1);
+    });
 
     it('acknowledges a real OCR result that arrives after the user cancels', async () => {
         const session = await sessionFixture.restart({

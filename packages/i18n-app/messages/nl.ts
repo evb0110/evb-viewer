@@ -1099,6 +1099,7 @@ export default {
                 'Pagina {page}: scan opschonen heeft de paginageometrie gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
             sourceDpiLimited: 'Pagina {page}: de bronresolutie beperkte de effectieve OCR-DPI.',
             existingTextSkipped: 'Pagina {page}: bestaande tekst is behouden.',
+            noTextRecognized: 'Pagina {page}: er is geen tekst herkend; de pagina is niet gewijzigd.',
         },
         preparing: 'OCR voorbereiden...',
         modelDownload: {

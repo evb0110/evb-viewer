@@ -70,6 +70,10 @@ const FAKE_TSV = new TextEncoder().encode(
     ].join('\n'),
 );
 
+const BLANK_TSV = new TextEncoder().encode(
+    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n',
+);
+
 let tempDir: string;
 let sourcePdfPath: string;
 let pageSizeClose: ReturnType<typeof vi.fn>;
@@ -206,7 +210,99 @@ describe('runOcrJob', () => {
         expect(failedResult).toEqual({
             success: false,
             errors: ['Page 1 inspection failed'],
+            diagnostics: [warningDiagnostic],
         });
+    });
+
+    it('resumes a two-page job without reading page 1 again and writes only the pages each run accepted', async () => {
+        const rendered: number[] = [];
+        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+            rendered.push(args[2] as number);
+            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        });
+        let pageTwo: 'fails' | 'blank' | 'reads' = 'fails';
+        const runEngine = vi.fn(async (request: unknown) => {
+            const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
+            if (pageNumber === 2 && pageTwo === 'fails') {
+                throw new Error('engine failed on page 2');
+            }
+            const tsv = pageNumber === 2 && pageTwo === 'blank' ? BLANK_TSV : FAKE_TSV;
+            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), tsv.slice()]}]};
+        });
+
+        const first = await runOcrJob(createJob({runEngine}));
+        expect(first.success).toBe(true);
+        expect(mergedPageNumbers).toEqual([1]);
+
+        // Page 1 restores from its checkpoint; page 2 reads without words and keeps its layer.
+        rendered.length = 0;
+        mergedPageNumbers = [];
+        pageTwo = 'blank';
+        const second = await runOcrJob(createJob({runEngine}));
+        expect(rendered).toEqual([2]);
+        expect(mergedPageNumbers).toEqual([1]);
+        expect(second.diagnostics).toContainEqual(expect.objectContaining({code: 'OCR_NO_TEXT_RECOGNIZED', pageNumber: 2}));
+
+        rendered.length = 0;
+        mergedPageNumbers = [];
+        pageTwo = 'reads';
+        const third = await runOcrJob(createJob({runEngine}));
+        expect(third.success).toBe(true);
+        expect(rendered).toEqual([2]);
+        expect(mergedPageNumbers).toEqual([1, 2]);
+    });
+
+    it('writes nothing when every page reads without words and says why', async () => {
+        const result = await runOcrJob(
+            createJob({
+                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), BLANK_TSV.slice()]}]})),
+            }),
+        );
+
+        expect(mocks.writeSearchablePdf).not.toHaveBeenCalled();
+        expect(result).toMatchObject({success: false, errors: []});
+        expect(result.diagnostics?.map((diagnostic) => [diagnostic.code, diagnostic.pageNumber]).sort()).toEqual([
+            ['OCR_NO_TEXT_RECOGNIZED', 1],
+            ['OCR_NO_TEXT_RECOGNIZED', 2],
+        ]);
+    });
+
+    it('reads a page again on the next run when its checkpoint came from a fallback', async () => {
+        const rendered: number[] = [];
+        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+            rendered.push(args[2] as number);
+            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        });
+        let degraded = true;
+        mocks.prepareOcrPageRasterFile.mockImplementation(
+            async ({renderedPath, pageNumber}: {renderedPath: string; pageNumber: number}) => ({
+                width: 100,
+                height: 100,
+                image: {kind: 'file', path: renderedPath, width: 100, height: 100},
+                ...(pageNumber === 1 && degraded
+                    ? {
+                          diagnostic: {
+                              code: 'OCR_PREPROCESSING_FAILED',
+                              severity: 'warning',
+                              pageNumber: requirePageNumber(1),
+                              message: 'cleanup failed; raw render used',
+                          } satisfies IOcrDiagnostic,
+                      }
+                    : {}),
+            }),
+        );
+
+        await runOcrJob(createJob());
+        expect(rendered.sort()).toEqual([1, 2]);
+        expect(mergedPageNumbers).toEqual([1, 2]);
+
+        rendered.length = 0;
+        mergedPageNumbers = [];
+        degraded = false;
+        const retried = await runOcrJob(createJob());
+        expect(rendered).toEqual([1]);
+        expect(mergedPageNumbers).toEqual([1, 2]);
+        expect(retried.diagnostics ?? []).not.toContainEqual(expect.objectContaining({code: 'OCR_PREPROCESSING_FAILED'}));
     });
 
     it('unlinks failed raster files on normal errors and preserves partial results, revision token, hash, and cleanup ack', async () => {

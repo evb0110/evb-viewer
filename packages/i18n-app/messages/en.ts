@@ -574,6 +574,7 @@ export default {
             preprocessingGeometryChanged: 'Page {page}: scan cleanup changed page geometry; the original image was used.',
             sourceDpiLimited: 'Page {page}: source resolution limited the effective OCR DPI.',
             existingTextSkipped: 'Page {page}: existing text was preserved.',
+            noTextRecognized: 'Page {page}: no text was recognized; the page was left unchanged.',
         },
         preparing: 'Preparing OCR...',
         modelDownload: {

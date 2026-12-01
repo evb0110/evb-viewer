@@ -15,6 +15,7 @@ import {createLogger} from '@electron/utils/createLogger';
 import {forEachConcurrent} from '@electron/utils/concurrency';
 import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
 import {getErrorMessage} from '@electron/utils/error';
+import {atomicReplace} from '@electron/utils/atomicReplace';
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
 import {getOcrRuntimePolicy} from '@electron/features/ocr/main/ocrRuntimePolicy';
 import {resolveOcrResourcesBase} from '@electron/features/ocr/main/resolveOcrResourcesBase';
@@ -509,6 +510,16 @@ async function verifyInstalledLanguageModel(languageCode: string, modelPath: str
     return true;
 }
 
+/**
+ * Puts a verified model file in place. On Windows a reader that denies delete
+ * sharing (an OCR worker with the old model open) rejects a plain rename;
+ * `atomicReplace` moves the old file aside instead. A model is a cache, not a
+ * document, so no durability barrier and no working-copy mutation mark.
+ */
+function promoteModelFile(stagedPath: string, modelPath: string) {
+    return atomicReplace(stagedPath, modelPath, {durable: false, markMutationCommitStarted: false});
+}
+
 async function publishVerifiedModel(
     languageCode: string,
     sourcePath: string,
@@ -521,21 +532,26 @@ async function publishVerifiedModel(
     if (!(await verifyInstalledLanguageModel(languageCode, temporaryPath, signal))) {
         throw new Error(`OCR language model "${languageCode}" failed SHA-256 verification before publication`);
     }
-    await rename(temporaryPath, destinationPath);
+    await promoteModelFile(temporaryPath, destinationPath);
     verifiedModels.delete(destinationPath);
     if (!(await verifyInstalledLanguageModel(languageCode, destinationPath, signal))) {
         throw new Error(`OCR language model "${languageCode}" failed SHA-256 verification after publication`);
     }
 }
 
+/**
+ * Copies the packaged models into the runtime directory. One model that cannot
+ * be put in place (a Windows reader holding the old file: EPERM, EBUSY) does
+ * not stop the others; the answer is whether every model is in place.
+ */
 async function seedBundledModels(runtimeDir: string) {
     if (!isElectronAppPackaged()) {
-        return;
+        return true;
     }
 
     const bundledDir = getBundledTessdataDir();
     if (!existsSync(bundledDir)) {
-        return;
+        return true;
     }
 
     await mkdir(runtimeDir, {recursive: true});
@@ -550,6 +566,7 @@ async function seedBundledModels(runtimeDir: string) {
         .digest('hex')
         .slice(0, 16);
     const seedMarkerPath = join(runtimeDir, `${TESSDATA_SEED_MARKER_PREFIX}${TESSDATA_BEST_REF}-${bundledRegistryFingerprint}`);
+    let complete = true;
     for (const fileName of bundledFiles) {
         const languageCode = fileName.slice(0, -'.traineddata'.length);
         if (!isOcrLanguageModelCode(languageCode)) {
@@ -558,22 +575,25 @@ async function seedBundledModels(runtimeDir: string) {
         }
         const sourcePath = join(bundledDir, fileName);
         const destinationPath = join(runtimeDir, fileName);
-        if (!(await verifyInstalledLanguageModel(languageCode, sourcePath))) {
-            log.warn(`Skipping invalid bundled OCR language model ${fileName}`);
-            continue;
-        }
-        if (await verifyInstalledLanguageModel(languageCode, destinationPath)) {
-            continue;
-        }
         const stagingPath = `${destinationPath}.seed-${randomUUID()}`;
         try {
+            if (!(await verifyInstalledLanguageModel(languageCode, sourcePath))) {
+                log.warn(`Skipping invalid bundled OCR language model ${fileName}`);
+                continue;
+            }
+            if (await verifyInstalledLanguageModel(languageCode, destinationPath)) {
+                continue;
+            }
             await publishVerifiedModel(languageCode, sourcePath, destinationPath, stagingPath);
+        } catch (error) {
+            complete = false;
+            log.warn(`Could not seed bundled OCR language model ${fileName}; a later request retries it: ${getErrorMessage(error)}`);
         } finally {
             await rm(stagingPath, {force: true}).catch(() => {});
         }
     }
-    if (existsSync(seedMarkerPath)) {
-        return;
+    if (!complete || existsSync(seedMarkerPath)) {
+        return complete;
     }
     const pendingSeedMarkerPath = `${seedMarkerPath}.${randomUUID()}.tmp`;
     await writeFile(
@@ -589,6 +609,7 @@ async function seedBundledModels(runtimeDir: string) {
         },
     );
     await rename(pendingSeedMarkerPath, seedMarkerPath);
+    return true;
 }
 
 export async function ensureRuntimeTessdataSeeded(options: IEnsureTessdataLanguagesOptions = {}) {
@@ -607,19 +628,29 @@ export async function ensureRuntimeTessdataSeeded(options: IEnsureTessdataLangua
         throw abortErrorFromSignal(options.signal);
     }
 
-    const seedPromise = measureElectronPerfAsync('ocr:seed-runtime-tessdata', () => seedBundledModels(runtimeDir), {
-        thresholdMs: 25,
-        details: {runtimeDir},
-    });
-    runtimeTessdataSeedPromise = seedPromise;
-    try {
-        await waitForPromiseOrAbort(seedPromise, options.signal);
-    } catch (error) {
+    // A seed that failed, or left a model out, is forgotten once it settles:
+    // the next request seeds again, and only the models still missing.
+    const forgetSeed = () => {
         if (runtimeTessdataSeedPromise === seedPromise) {
             runtimeTessdataSeedPromise = null;
         }
-        throw error;
-    }
+    };
+    const seedPromise: Promise<void> = measureElectronPerfAsync('ocr:seed-runtime-tessdata', () => seedBundledModels(runtimeDir), {
+        thresholdMs: 25,
+        details: {runtimeDir},
+    }).then(
+        (complete) => {
+            if (!complete) {
+                forgetSeed();
+            }
+        },
+        (error: unknown) => {
+            forgetSeed();
+            throw error;
+        },
+    );
+    runtimeTessdataSeedPromise = seedPromise;
+    await waitForPromiseOrAbort(seedPromise, options.signal);
 }
 
 async function precheckLanguageDownload(languageCode: string, languageUrl: string, options: IEnsureTessdataLanguagesOptions = {}) {
@@ -735,7 +766,7 @@ async function downloadLanguageModelAttempt(
             });
         }
         const downloadedSize = statSync(tempPath).size;
-        await rename(tempPath, modelPath);
+        await promoteModelFile(tempPath, modelPath);
         verifiedModels.delete(modelPath);
         if (!(await verifyInstalledLanguageModel(languageCode, modelPath, signal))) {
             throw new LanguageModelDownloadError(`OCR language model "${languageCode}" failed SHA-256 verification after publication.`, {
@@ -830,6 +861,9 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
         return false;
     }
 
+    // A verified packaged model that cannot be put in place (a Windows reader
+    // holding the old file: EPERM, EBUSY) fails this request; a download would
+    // meet the same lock. The next request tries again.
     const modelPath = getModelPath(runtimeDir, languageCode);
     const stagingPath = `${modelPath}.restore-${randomUUID()}`;
     try {
@@ -843,7 +877,7 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
             throw abortErrorFromSignal(options.signal);
         }
         log.warn(`Could not restore bundled OCR language model ${languageCode}: ${getErrorMessage(error)}`);
-        return false;
+        throw error;
     } finally {
         await rm(stagingPath, {force: true}).catch(() => {});
     }
