@@ -36,6 +36,7 @@ import {
     buildPopplerEnv,
     createOcrRasterRenderLimits,
     estimateOcrRasterBytes,
+    OCR_UNMEASURED_RASTER_BYTES,
     preparePdfForPoppler,
     renderOcrPageBatchToPpm,
     renderOcrPageToPpm,
@@ -483,7 +484,8 @@ async function recognizeOcrJobPages(stage: {
                         renderedPath = join(paths.tempDir, `${sessionId}-page-${pageNumber}-${randomUUID()}.ppm`);
                         const pageSize = pageSizes.get(pageNumber);
                         const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
-                        holdRasterBytes(pageNumber, limits === undefined ? 0 : estimateOcrRasterBytes(limits));
+                        // A page of unknown size holds the largest raster it may become.
+                        holdRasterBytes(pageNumber, limits === undefined ? OCR_UNMEASURED_RASTER_BYTES : estimateOcrRasterBytes(limits));
                         await renderOcrPageToPpm(
                             [paths, log, pageNumber, popplerSourcePdfPath, renderedPath, dpi, popplerEnv, pageSignal, undefined, limits],
                             preparePopplerFallback,

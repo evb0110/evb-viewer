@@ -460,6 +460,79 @@ describe('runOcrJob', () => {
         }
     });
 
+    it('counts a page of unknown size against the scratch budget at the largest raster until its file is deleted', async () => {
+        // Page 1's size is unknown; English pages 2-3 and German pages 4-5 are letter pages.
+        const pages = [1, 2, 3, 4, 5].map((pageNumber) => ({
+            pageNumber: requirePageNumber(pageNumber),
+            languages: [pageNumber <= 3 ? 'eng' : 'deu'],
+        }));
+        pageSizeRead.mockResolvedValue({
+            status: 'available',
+            pageSizes: new Map(pages.filter((page) => page.pageNumber !== 1).map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
+        });
+        // Room for four letter pages at 150 DPI, far below one raster at the OCR pixel cap.
+        mocks.rasterBudgetBytes = 4 * (1275 * 1650 * 3 + 64);
+        const concurrencySpy = vi.spyOn(ocrRuntimePolicy, 'resolveOcrPageConcurrency').mockReturnValue({lanes: 2, cleanupThreads: 1});
+        try {
+            const batches: number[][] = [];
+            const page2Rendering = Promise.withResolvers<void>();
+            mocks.renderOcrPageBatchToPpm.mockImplementation(
+                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
+                    batches.push(targets.map((target) => target.pageNumber));
+                    if (targets.some((target) => target.pageNumber === 2)) {
+                        page2Rendering.resolve();
+                    }
+                    for (const target of targets) {
+                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
+                    }
+                },
+            );
+            const single: number[] = [];
+            let page1RasterPath: string | undefined;
+            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+                single.push(args[2] as number);
+                if (args[2] === 1) {
+                    page1RasterPath = args[4] as string;
+                }
+                if (args[2] === 2) {
+                    page2Rendering.resolve();
+                }
+                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            });
+            const page1Released = (async () => {
+                await vi.waitFor(async () => {
+                    expect(page1RasterPath).toBeDefined();
+                    await expect(stat(page1RasterPath!)).rejects.toThrow();
+                });
+                // The scratch is given back once the deletion settles.
+                await new Promise((resolve) => setImmediate(resolve));
+            })();
+            const runEngine = vi.fn(async (request: unknown) => {
+                const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
+                // Page 1's raster stays on disk while the other lane starts page 2.
+                if (pageNumber === 1) {
+                    await page2Rendering.promise;
+                }
+                // Pages 2 and 3 keep their lanes until page 1's raster is gone.
+                if (pageNumber === 2 || pageNumber === 3) {
+                    await page1Released;
+                }
+                return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+            });
+
+            const result = await runOcrJob(createJob({pages, runEngine}));
+
+            expect(result.success).toBe(true);
+            // Beside page 1's raster, pages 2 and 3 render alone; once it is deleted, 4 and 5 batch.
+            expect(single.sort()).toEqual([1, 2, 3]);
+            expect(batches).toEqual([[4, 5]]);
+            expect(mergedPageNumbers).toEqual([1, 2, 3, 4, 5]);
+            expect((await readdir(tempDir)).filter((name) => name.endsWith('.ppm'))).toEqual([]);
+        } finally {
+            concurrencySpy.mockRestore();
+        }
+    });
+
     it('resumes a job whose pages all restore from checkpoints without installing a model', async () => {
         const pages = [
             {pageNumber: requirePageNumber(1), languages: ['deu']},

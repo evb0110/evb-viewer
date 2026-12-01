@@ -269,6 +269,7 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
             started: false,
             error: 'model download failed',
         });
+        expect(mocks.runOcrJob).toHaveBeenCalledOnce();
         expect(recognize).not.toHaveBeenCalled();
         expect(completionEvents()).toEqual([]);
     });

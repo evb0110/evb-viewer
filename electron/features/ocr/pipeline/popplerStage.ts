@@ -128,6 +128,12 @@ export function estimateOcrRasterBytes(limits: Pick<IScanCleanupRasterRenderLimi
     return limits.expectedWidthPx * limits.expectedHeightPx * PPM_RGB_CHANNELS + 64;
 }
 
+/**
+ * The scratch a page of unknown size may take: the renderer refuses any
+ * raster past `OCR_MAX_RASTER_PIXELS`, so no page's PPM is larger.
+ */
+export const OCR_UNMEASURED_RASTER_BYTES = estimateOcrRasterBytes({expectedWidthPx: OCR_MAX_RASTER_PIXELS, expectedHeightPx: 1});
+
 const renderRasterBatch = createScanCleanupRasterBatchRenderer(runNativeToolCommand, {
     mkdtemp: (prefix) => mkdtemp(prefix),
     open: (path, flags) => open(path, flags),

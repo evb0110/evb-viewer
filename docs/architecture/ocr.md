@@ -78,7 +78,9 @@ lease, with memory for its largest page (`w * h * 3` plus 64 MiB). Its summed
 rasters, with those of every page raster still on disk (batched or rendered
 alone, from the start of its render until its file is deleted), must fit the
 free-scratch budget Scan Cleanup uses; otherwise its pages render one at a
-time. A page with unknown or oversized geometry renders alone, and a failed
+time. A page with unknown or oversized geometry renders alone; while its
+raster is on disk, an unknown-size page counts as the largest raster the
+renderer accepts (45 megapixels of RGB). A failed
 run removes the pages it already published and renders each of its pages
 alone, with the qpdf repair a single page may use. One
 `pdf-page-ops ocr-text-layer` call writes the searchable layer for the whole
