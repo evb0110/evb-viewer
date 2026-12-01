@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {PDFDocument, rgb} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import type {Page} from 'playwright';
-import {buildTesseractArgs} from '@ocr-core/tesseractRecipe';
+import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {lifecycle, openPdfFromChooser, readDownloadBytes} from './documentLifecycleTestHelpers';
 
@@ -150,18 +150,14 @@ describe('browser OCR progress', () => {
         const fixturePath = join(process.cwd(), 'tests/fixtures/release/packaged-core-ocr-smoke.pdf');
         const fixture = await PDFDocument.load(await readFile(fixturePath));
         const dpi = Math.ceil((4200 / fixture.getPage(0).getWidth()) * 72);
-        const pass = (poorScan: boolean) => ({
-            args: buildTesseractArgs({
-                imagePath: '/work/page.ppm',
+        const pass = (poorScan: boolean) =>
+            createTesseractPassPlan({
                 outputBase: '/work/out',
                 languages: ['eng'],
-                tessdataPath: '/tessdata',
                 dpi,
                 options: {qualityProfile: poorScan ? 'poor-scan' : 'balanced'},
                 outputs: {tsv: true},
-            }),
-            outputs: ['/work/out.tsv'],
-        });
+            });
         try {
             await page.route('**/eng.traineddata', (route) =>
                 route.fulfill({path: join(process.cwd(), 'resources/tesseract/tessdata/eng.traineddata')}),
@@ -191,7 +187,7 @@ describe('browser OCR progress', () => {
                             Reflect.set(globalThis, 'OffscreenCanvas', originalCanvas);
                         }
                         const result = await runBrowserOcrEngine({
-                            image: raster.image, models: ['eng'],
+                            image: raster.image,
                             passes: [index === 2 ? ${JSON.stringify(pass(true))} : ${JSON.stringify(pass(false))}],
                         }, signal);
                         output.push(new TextDecoder().decode(result.passes[0].outputs[0]));

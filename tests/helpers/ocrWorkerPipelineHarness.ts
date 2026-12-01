@@ -154,6 +154,7 @@ export async function createOcrWorkerPipelineHarness(
                     tempDir: root,
                 },
                 runEngine,
+                prepareLanguageModels: async () => {},
                 prepareEarlyPrintModels: async () => {},
                 signal: controller.signal,
                 publish: () => undefined,

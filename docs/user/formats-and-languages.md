@@ -103,8 +103,10 @@ leaves the device. Its differences:
 
 - Languages: every language listed above, as in the desktop app.
 - Each language model (4 to 15 MB; Latin's is 101 MB) downloads from GitHub's
-  copy of the upstream models the first time it is used, which tells GitHub
-  which language was chosen, and stays in the browser's storage afterwards.
+  copy of the upstream models the first time a page that needs recognition is
+  read in it, which tells GitHub which language was chosen, and stays in the
+  browser's storage afterwards. A run whose pages all keep their own text
+  downloads nothing.
 - Large documents work as in the desktop app, up to about 2 GB, the most the
   browser's WebAssembly engine can hold at once.
 - Image cleanup works as in the desktop app: inverted (light on dark) pages

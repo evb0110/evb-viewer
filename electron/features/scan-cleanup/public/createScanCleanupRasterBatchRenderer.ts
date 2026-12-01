@@ -1,3 +1,4 @@
+// Public because OCR renders its Poppler page batches through it too, with annotations included.
 import {dirname, join} from 'node:path';
 import {createPdftoppmPageProgress} from '@electron/native-tools/createPdftoppmPageProgress';
 import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
@@ -12,6 +13,7 @@ import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminat
 import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import type {TScanCleanupOpenFile} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
+import {buildPdftoppmRenderArgs, type IPdftoppmRenderOptions} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import type {
     IScanCleanupProcessResult,
     IScanCleanupRasterRenderLimits,
@@ -32,7 +34,11 @@ const PDFTOPPM_BATCH_TIMEOUT_MS = 3 * 60 * 1_000;
 // native input window larger.
 const MAX_RASTER_BATCH_PAGES = SCAN_CLEANUP_STREAMING_BATCH_PAGES;
 
-interface IScanCleanupRasterBatchTarget {
+export interface IScanCleanupRasterBatchTarget {
+    /**
+     * Each page's own bounds. Pages of unknown geometry carry `scaleToFitPx`,
+     * which Poppler applies to the whole range, so a batch's pages share one.
+     */
     limits: IScanCleanupRasterRenderLimits;
     outputPath: string;
     pageNumber: number;
@@ -44,8 +50,12 @@ interface IScanCleanupRasterBatchResult {
     width: number;
 }
 
-interface IScanCleanupRasterBatchInput {
+export interface IScanCleanupRasterBatchInput extends Pick<IPdftoppmRenderOptions, 'renderBox'> {
     dpi: number;
+    /** Scan cleanup reads the page without annotation appearances (the default); OCR reads them. */
+    annotations?: 'include' | 'exclude';
+    /** The bundled Poppler's environment (fonts, data), as single-page renders pass it. */
+    popplerEnv?: NodeJS.ProcessEnv;
     log: TScanCleanupLog;
     pdftoppmBinary: string;
     signal: AbortSignal;
@@ -97,6 +107,9 @@ function validateTargets(targets: readonly IScanCleanupRasterBatchTarget[]) {
         ) {
             throw new RangeError(`Poppler raster batch page ${String(target.pageNumber)} exceeds limits`);
         }
+        if (target.limits.scaleToFitPx !== targets[0]!.limits.scaleToFitPx) {
+            throw new RangeError('Poppler raster batch pages must share one scale-to-fit bound');
+        }
     }
 }
 
@@ -121,6 +134,8 @@ export function createScanCleanupRasterBatchRenderer(
         );
         const directProofSink =
             scopedBrokerRun === undefined ? mergeTerminationProofSinks(input.onTerminationProof, recordLocalProof) : undefined;
+        /** Targets this batch has published; a batch that fails takes them back. */
+        const publishedPaths: string[] = [];
         const commandLabel = `pdftoppm(pages=${String(firstPage)}-${String(lastPage)},dpi=${String(input.dpi)})`;
         const isMultiPageBatch = input.targets.length > 1;
         const stallAbort = isMultiPageBatch ? new AbortController() : undefined;
@@ -154,10 +169,12 @@ export function createScanCleanupRasterBatchRenderer(
                     input.pdftoppmBinary,
                     [
                         '-progress',
-                        '-cropbox',
-                        '-hide-annotations',
-                        '-r',
-                        String(input.dpi),
+                        ...buildPdftoppmRenderArgs({
+                            dpi: input.dpi,
+                            renderBox: input.renderBox,
+                            annotations: input.annotations ?? 'exclude',
+                            limits: input.targets[0]!.limits,
+                        }),
                         '-f',
                         String(firstPage),
                         '-l',
@@ -167,6 +184,7 @@ export function createScanCleanupRasterBatchRenderer(
                     ],
                     {
                         commandLabel,
+                        ...(input.popplerEnv === undefined ? {} : {env: input.popplerEnv}),
                         timeoutMs: PDFTOPPM_BATCH_TIMEOUT_MS * input.targets.length,
                         signal: stallAbort === undefined ? input.signal : AbortSignal.any([input.signal, stallAbort.signal]),
                         log: input.log,
@@ -226,6 +244,7 @@ export function createScanCleanupRasterBatchRenderer(
                 // Poppler's PPM straight through skips per-page PNG encode and
                 // decode during detection.
                 await fileSystem.rename(generatedPath, target.outputPath);
+                publishedPaths.push(target.outputPath);
                 results.push({
                     height: dimensions.height,
                     pageNumber: target.pageNumber,
@@ -235,6 +254,16 @@ export function createScanCleanupRasterBatchRenderer(
             return results;
         } catch (error) {
             failure = error;
+            // Pages publish only after Poppler has exited, so a later page's
+            // failure leaves nothing writing them: the caller renders them
+            // again elsewhere, and their copies here would be orphaned.
+            await Promise.all(
+                publishedPaths.map((path) =>
+                    fileSystem.rm(path, {force: true, recursive: false}).catch((removeError: unknown) => {
+                        input.log('warn', `Scan cleanup could not remove a raster of a failed batch: ${getErrorMessage(removeError)}`);
+                    }),
+                ),
+            );
             throw error;
         } finally {
             const removeScratch = () =>

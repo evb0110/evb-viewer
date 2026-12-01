@@ -48,9 +48,35 @@ const laneFailed = (lane: number, error: unknown) =>
         message: getErrorMessage(error),
     });
 
+const REJECTED_REQUEST_MESSAGE = 'The OCR engine process rejected a malformed request';
+
+const readSafeIndex = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined);
+
+/**
+ * Answers a request this process cannot read, so the page that sent it fails
+ * now instead of waiting for its time limit: a page it can name fails alone,
+ * and otherwise its lane fails. A request naming no lane has no one to answer.
+ */
+const rejectRequest = (data: unknown) => {
+    const lane = readSafeIndex((data as {lane?: unknown} | null)?.lane);
+    if (lane === undefined) {
+        return;
+    }
+    const id = readSafeIndex((data as {message?: {id?: unknown} | null}).message?.id);
+    if (id === undefined) {
+        laneFailed(lane, REJECTED_REQUEST_MESSAGE);
+        return;
+    }
+    send({type: 'reply', lane, reply: {id, ok: false, error: REJECTED_REQUEST_MESSAGE}});
+};
+
 parentPort.on('message', ({data}) => {
+    if (shuttingDown) {
+        return;
+    }
     const message = decodeOcrEngineHostRequest(data);
-    if (!message || shuttingDown) {
+    if (!message) {
+        rejectRequest(data);
         return;
     }
     switch (message.type) {

@@ -1,4 +1,10 @@
-import {OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
+import {
+    OCR_LANGUAGE_MODEL_SHA256,
+    OCR_MODEL_CODES,
+    OCR_MODEL_SUBLANGUAGES,
+    type TOcrModelCode,
+    withOcrModelSublanguages,
+} from '@contracts/ocrLanguages';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {createBrowserPdfRasterTilesSchema} from '@contracts/browserPdfRaster';
 import * as v from 'valibot';
@@ -22,13 +28,115 @@ const modelCodeSchema = v.custom<TOcrModelCode>((value) => typeof value === 'str
 const enginePathSchema = v.pipe(v.string(), v.startsWith('/work/'), v.maxLength(256));
 const rasterSchema = createBrowserPdfRasterTilesSchema(BROWSER_OCR_MAX_RASTER_PIXELS, BROWSER_OCR_MAX_RASTER_DIMENSION_PX);
 
-const passSchema = v.object({
-    args: v.pipe(v.array(v.pipe(v.string(), v.maxLength(4096))), v.minLength(2), v.maxLength(256)),
-    /** Files the pass must write; their bytes come back in the same order. */
-    outputs: v.pipe(v.array(enginePathSchema), v.minLength(1), v.maxLength(8)),
-    /** Languages this pass reads; expanded via `withOcrModelSublanguages` before mounting into MEMFS. */
-    models: v.optional(v.pipe(v.array(modelCodeSchema), v.minLength(1), v.maxLength(16))),
+/**
+ * The Tesseract variables the `-r3` CLI sets on every call of a warm
+ * instance, each to the call's value or Tesseract's default
+ * (`scripts/patches/tesseract-5.5.3-reuse-wasm-engine.patch`), with the page
+ * segmentation mode it sets the same way. A pass varies only these between
+ * calls on one instance. Every other variable is read once, by Init, and
+ * `SetVariable` would not reach sub-languages (`ell` reads `grc` too), so it
+ * belongs to the pass's `initKey`.
+ */
+export const OCR_ENGINE_PER_CALL_VARIABLES: ReadonlySet<string> = new Set([
+    'user_defined_dpi',
+    'tessedit_pageseg_mode',
+    'thresholding_method',
+    'tessedit_create_pdf',
+    'textonly_pdf',
+    'tessedit_create_tsv',
+    'tessedit_create_hocr',
+    'hocr_char_boxes',
+]);
+
+/**
+ * What a warm engine instance is initialized with: its `-l` languages, the
+ * model files mounted for them, and its Init-time variables. Passes with one
+ * key share an instance whatever their per-call parameters.
+ */
+export function createOcrPassInitKey(pass: Pick<IOcrPassPlan, 'languages' | 'models' | 'initVariables'>) {
+    return JSON.stringify([pass.languages, pass.models, pass.initVariables]);
+}
+
+const languageTokenSchema = v.pipe(v.string(), v.regex(/^~?[a-z][a-z_]{0,63}$/u));
+/**
+ * A pass mounts each pinned model at most once, whatever sub-languages its
+ * languages add (`ell` mounts `grc`), and its `-l` list adds the
+ * sub-languages those models exclude (`~srp_latn`).
+ */
+const MAX_PASS_MODELS = OCR_MODEL_CODES.length;
+const MAX_PASS_LANGUAGE_TOKENS =
+    MAX_PASS_MODELS + Object.values(OCR_MODEL_SUBLANGUAGES).flatMap((entries) => entries.filter((entry) => entry.startsWith('~'))).length;
+const variableSchema = v.tuple([
+    v.pipe(
+        v.string(),
+        v.regex(/^[a-z][a-z0-9_]{0,63}$/u),
+        v.check((name) => !OCR_ENGINE_PER_CALL_VARIABLES.has(name), 'A per-call variable is not an Init variable'),
+    ),
+    v.pipe(v.string(), v.regex(/^[^\s]{1,256}$/u)),
+]);
+
+const passObjectSchema = v.object({
+    /** The `-l` languages in recognition order, with the sub-languages they exclude (`~srp_latn`). */
+    languages: v.pipe(v.array(languageTokenSchema), v.minLength(1), v.maxLength(MAX_PASS_LANGUAGE_TOKENS)),
+    /** The model files the pass mounts: its languages and their sub-languages, sorted. */
+    models: v.pipe(v.array(modelCodeSchema), v.minLength(1), v.maxLength(MAX_PASS_MODELS)),
+    /** Variables Init reads once per instance, as `-c name=value`. */
+    initVariables: v.pipe(v.array(variableSchema), v.maxLength(64)),
+    initKey: v.pipe(v.string(), v.maxLength(16_384)),
+    /** What may change between calls on one warm instance. */
+    runtime: v.object({
+        dpi: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(10_000)),
+        psm: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(13))),
+        /** Sauvola adaptive thresholding; a page raster that is already bilevel is read without it. */
+        thresholdingMethod: v.optional(v.literal('sauvola')),
+        outputs: v.object({
+            pdf: v.boolean(),
+            tsv: v.boolean(),
+            /** hOCR with each character's box. */
+            hocr: v.boolean(),
+        }),
+    }),
+    /** Tesseract writes `<outputBase>.pdf`, `.tsv` and `.hocr`, returned in that order. */
+    outputBase: enginePathSchema,
 });
+
+/**
+ * One Tesseract pass as both hosts send it to an engine worker. The worker
+ * builds the command line from it; it never parses one.
+ */
+export interface IOcrPassPlan extends v.InferOutput<typeof passObjectSchema> {}
+
+const passSchema = v.pipe(
+    passObjectSchema,
+    v.check(
+        (pass) => pass.runtime.outputs.pdf || pass.runtime.outputs.tsv || pass.runtime.outputs.hocr,
+        'An OCR pass writes at least one output',
+    ),
+    v.check((pass) => {
+        if (new Set(pass.languages).size !== pass.languages.length) {
+            return false;
+        }
+        const recognized = pass.languages.filter((token) => !token.startsWith('~'));
+        if (!recognized.every((token) => Object.hasOwn(OCR_LANGUAGE_MODEL_SHA256, token))) {
+            return false;
+        }
+        // The `-l` list excludes exactly the sub-languages its languages declare excluded.
+        const declaredExclusions = new Set<string>(
+            recognized.flatMap((code) => (OCR_MODEL_SUBLANGUAGES[code as TOcrModelCode] ?? []).filter((entry) => entry.startsWith('~'))),
+        );
+        const exclusions = pass.languages.filter((token) => token.startsWith('~'));
+        return exclusions.length === declaredExclusions.size && exclusions.every((token) => declaredExclusions.has(token));
+    }, 'An OCR pass reads each of its pinned languages once and excludes only the sub-languages they declare'),
+    v.check((pass) => {
+        const recognized = pass.languages.filter((token) => !token.startsWith('~'));
+        const closure = [...withOcrModelSublanguages(recognized as TOcrModelCode[])].sort();
+        return closure.length === pass.models.length && closure.every((code, index) => code === pass.models[index]);
+    }, 'An OCR pass mounts exactly its languages and their sub-languages'),
+    v.check((pass) => pass.initKey === createOcrPassInitKey(pass), 'An OCR pass names the instance its Init values make'),
+);
+
+/** Validates the passes a host sends across a worker or process boundary. */
+export const OCR_PASS_PLANS_SCHEMA = v.pipe(v.array(passSchema), v.minLength(1), v.maxLength(8));
 
 /** A PNM page (the assembled PPM, or a cleaned page as PGM/PPM) or the rendered tiles to assemble. */
 const imageSchema = v.union([
@@ -44,8 +152,7 @@ const recognizeRequestSchema = v.object({
     type: v.literal('recognize'),
     payload: v.object({
         image: imageSchema,
-        models: v.pipe(v.array(modelCodeSchema), v.minLength(1), v.maxLength(16)),
-        passes: v.pipe(v.array(passSchema), v.minLength(1), v.maxLength(8)),
+        passes: OCR_PASS_PLANS_SCHEMA,
     }),
 });
 
@@ -99,7 +206,6 @@ export const BROWSER_OCR_PREPROCESS_RESULT_SCHEMA = v.object({
 export type TBrowserOcrEngineRequest = v.InferOutput<typeof requestSchema>;
 export type TBrowserOcrRecognizeRequest = v.InferOutput<typeof recognizeRequestSchema>;
 export type TBrowserOcrPreprocessRequest = v.InferOutput<typeof preprocessRequestSchema>;
-export type IBrowserOcrEnginePass = v.InferOutput<typeof passSchema>;
 export type IBrowserOcrEngineResult = v.InferOutput<typeof BROWSER_OCR_ENGINE_RESULT_SCHEMA>;
 export type IBrowserOcrPreprocessResult = v.InferOutput<typeof BROWSER_OCR_PREPROCESS_RESULT_SCHEMA>;
 

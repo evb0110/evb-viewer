@@ -13,10 +13,9 @@ import {
     type TOcrDiagnosticCode,
     type TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
-import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
+import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
 import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
 import {EARLY_PRINT_REREAD_LANGUAGES, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {resolveTesseractRequestModels} from '@ocr-core/tesseractEngine';
 import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 
@@ -80,10 +79,9 @@ export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options
     return selectionLanguageSets(selection).map((languages) => {
         const earlyPrint = canReadEarlyPrint(languages);
         const passes = [languages, ...(earlyPrint ? Object.values(EARLY_PRINT_REREAD_LANGUAGES) : [])];
-        const models = resolveTesseractRequestModels({
-            models: [...languages, ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : [])] as TOcrModelCode[],
-            passes: [],
-        });
+        const models = [
+            ...withOcrModelSublanguages([...languages, ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : [])] as TOcrModelCode[]),
+        ].sort();
         return {
             passes: passes.map((passLanguages) => resolveTesseractRecipe(passLanguages, options)),
             models: models.map((model) => [model, OCR_LANGUAGE_MODEL_SHA256[model]]),
@@ -234,6 +232,18 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
     } catch {
         return null;
     }
+}
+
+/** The pages with a checkpoint record in the directory, intact or not, read from its listing alone. */
+export async function listOcrPageCheckpointPages(checkpointDir: string) {
+    const pages = new Set<number>();
+    for (const name of await readdir(checkpointDir).catch(() => [])) {
+        const match = /^page-(\d+)\.json$/u.exec(name);
+        if (match) {
+            pages.add(Number(match[1]));
+        }
+    }
+    return pages;
 }
 
 /**

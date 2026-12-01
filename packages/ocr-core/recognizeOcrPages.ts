@@ -1,4 +1,4 @@
-import {BROWSER_OCR_ENGINE_IMAGE_PATH, BROWSER_OCR_ENGINE_OUTPUT_BASE, BROWSER_OCR_ENGINE_TESSDATA_PATH} from '@contracts/browserOcrEngine';
+import {BROWSER_OCR_ENGINE_OUTPUT_BASE} from '@contracts/browserOcrEngine';
 import type {IOcrTextLayerInstructions, TOcrWordGeometry} from '@contracts/browserPageOpsWorker';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
@@ -7,7 +7,7 @@ import {canReadEarlyPrint, hasLongSSignature, planEarlyPrintWordEdits, readEarly
 import {hocrWordText, readHocrLines} from '@ocr-core/hocrReading';
 import {resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {buildTesseractArgs, shouldNormalizeGreekMicroSign, type ITesseractOutputs} from '@ocr-core/tesseractRecipe';
+import {createTesseractPassPlan, shouldNormalizeGreekMicroSign, type ITesseractOutputs} from '@ocr-core/tesseractRecipe';
 import {parseTsvOcrData, readTesseractWords, TESSERACT_MAX_HOCR_BYTES, TESSERACT_MAX_TSV_BYTES} from '@ocr-core/tesseractTsv';
 import type {IOcrWordEdit} from '@ocr-core/types';
 
@@ -66,7 +66,14 @@ export interface IRecognizeOcrPagesInput<TImage> {
     options: IOcrSearchablePdfOptions;
     lanes: number;
     signal: AbortSignal;
+    /**
+     * Renders a page once: its raster serves every engine request on the page
+     * and is released when the page settles. `runEngine` must leave the image
+     * usable for the page's next request.
+     */
     renderPage: (pageNumber: number, dpi: number, signal: AbortSignal) => Promise<IOcrPageRaster<TImage>>;
+    /** Releases a page's raster once the page has settled, recognized, failed or canceled. */
+    releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => void;
     runEngine: (request: IOcrEngineRequest<TImage>, signal: AbortSignal) => Promise<IOcrEngineResult>;
     /** Installs the early-print models; called once, when a page first needs them. */
     prepareEarlyPrintModels: (signal?: AbortSignal) => Promise<void>;
@@ -155,19 +162,13 @@ function enginePass(
     options: IOcrSearchablePdfOptions,
     outputs: ITesseractOutputs,
 ) {
-    return {
-        models: [...new Set(languages)] as TOcrModelCode[],
-        args: buildTesseractArgs({
-            imagePath: BROWSER_OCR_ENGINE_IMAGE_PATH,
-            outputBase,
-            languages,
-            tessdataPath: BROWSER_OCR_ENGINE_TESSDATA_PATH,
-            dpi,
-            options,
-            outputs,
-        }),
-        outputs: (['pdf', 'tsv', 'hocr'] as const).filter((kind) => outputs[kind]).map((kind) => `${outputBase}.${kind}`),
-    };
+    return createTesseractPassPlan({
+        outputBase,
+        languages,
+        dpi,
+        options,
+        outputs,
+    });
 }
 
 /**
@@ -205,12 +206,13 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     };
 
     /**
-     * On a page its own model read with the long-s signature, reads a fresh
-     * raster again: the selected models writing hOCR as well, then ita_old for
-     * the long s and graves, fra for æ and œ. The reread PDF and the planned
-     * word edits replace the first reading only when every pass succeeded.
+     * On a page its own model read with the long-s signature, reads the
+     * page's raster again: the selected models writing hOCR as well, then
+     * ita_old for the long s and graves, fra for æ and œ. The reread PDF and
+     * the planned word edits replace the first reading only when every pass
+     * succeeded.
      */
-    const readEarlyPrint = async (pageNumber: number, dpi: number, languages: readonly string[]) => {
+    const readEarlyPrint = async (raster: IOcrPageRaster<TImage>, dpi: number, languages: readonly string[]) => {
         earlyPrintModels ??= input.prepareEarlyPrintModels(laneSignal);
         await earlyPrintModels;
         throwIfAborted(laneSignal);
@@ -222,14 +224,9 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             dictionary.catch(() => {});
             dictionaries.set(dictionaryKey, dictionary);
         }
-        // The first request handed its raster to the engine; render the page again.
-        const raster = await input.renderPage(pageNumber, dpi, laneSignal);
         const result = await input.runEngine(
             {
                 image: raster.image,
-                models: [
-                    ...new Set([...languages, ...EARLY_PRINT_REREAD_LANGUAGES.longS, ...EARLY_PRINT_REREAD_LANGUAGES.ligatures]),
-                ] as TOcrModelCode[],
                 passes: [
                     enginePass(languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options, {
                         pdf: true,
@@ -265,13 +262,13 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             pdf: requireTesseractPdf(pdf),
             tsv: rereadTsv,
             wordEdits,
-            raster,
         };
     };
 
     const recognizePage = async (request: IOcrPageRequest): Promise<IOcrRecognizedPage> => {
         const pageNumber = requirePageNumber(request.pageNumber);
         const pageDiagnostics: IOcrDiagnostic[] = [];
+        let raster: IOcrPageRaster<TImage> | null = null;
         try {
             const dpi = resolveOcrPageDpi(input.extractionDpi, input.sourceDpiByPage.get(pageNumber));
             if (dpi < input.extractionDpi) {
@@ -282,14 +279,13 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                     message: `Used ${dpi} DPI instead of ${input.extractionDpi} DPI to avoid upscaling the embedded page image`,
                 });
             }
-            let raster = await input.renderPage(pageNumber, dpi, laneSignal);
+            raster = await input.renderPage(pageNumber, dpi, laneSignal);
             if (raster.diagnostic) {
                 pageDiagnostics.push(raster.diagnostic);
             }
             const result = await input.runEngine(
                 {
                     image: raster.image,
-                    models: [...request.languages] as TOcrModelCode[],
                     passes: [
                         enginePass(request.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options, {
                             pdf: true,
@@ -306,15 +302,10 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             let wordEdits: IOcrWordEdit[] = [];
             if (canReadEarlyPrint(request.languages) && hasLongSSignature(readWordsOrNone(tsv))) {
                 try {
-                    const early = await readEarlyPrint(pageNumber, dpi, request.languages);
+                    const early = await readEarlyPrint(raster, dpi, request.languages);
                     pdf = early.pdf;
                     tsv = early.tsv;
                     wordEdits = early.wordEdits;
-                    // The reread PDF was recognized on this raster; one diagnostic per page.
-                    if (early.raster.diagnostic && !raster.diagnostic) {
-                        pageDiagnostics.push(early.raster.diagnostic);
-                    }
-                    raster = early.raster;
                 } catch (error) {
                     if (isOcrFatalJobError(error)) {
                         throw error;
@@ -347,6 +338,10 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         } catch (error) {
             diagnostics.push(...pageDiagnostics);
             throw error;
+        } finally {
+            if (raster) {
+                input.releaseRaster?.(pageNumber, raster);
+            }
         }
     };
 

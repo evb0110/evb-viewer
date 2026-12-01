@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {createServer} from 'node:http';
+import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {existsSync} from 'node:fs';
 import {delay} from 'es-toolkit/promise';
 import {tmpdir} from 'node:os';
@@ -13,7 +13,7 @@ import {describe, expect, it, onTestFinished, vi} from 'vitest';
 import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
-import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import {readAnnotationRecoveryDraft, readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -185,14 +185,22 @@ async function waitForTextLayerWord(page: Page) {
     );
 }
 
-/** A scanned document long enough that its OCR run is still going when the user moves on. */
-async function createScannedPagesFixturePdf(filename: string, pageCount: number) {
+/**
+ * A scanned document long enough that its OCR run is still going when the
+ * user moves on. With `finerLastPage` the last page is scanned at 216 DPI
+ * rather than 144: OCR reads it at its own resolution, so Poppler renders it
+ * in a run of its own (`-f N -l N`) instead of in one batch with the pages
+ * before it, and a test can hold it while those pages finish.
+ */
+async function createScannedPagesFixturePdf(filename: string, pageCount: number, {finerLastPage = false} = {}) {
     const doc = await PDFDocument.create();
     doc.setCreationDate(new Date('2020-01-01T00:00:00Z'));
     doc.setModificationDate(new Date('2020-01-01T00:00:00Z'));
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-        const canvas = createCanvas(1224, 1584);
+        const scale = finerLastPage && pageNumber === pageCount ? 1.5 : 1;
+        const canvas = createCanvas(1224 * scale, 1584 * scale);
         const context = canvas.getContext('2d');
+        context.scale(scale, scale);
         context.fillStyle = '#ffffff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.fillStyle = '#111111';
@@ -428,6 +436,132 @@ async function installLateOcrCompletionControl(page: Page) {
         });
         testWindow.__lateOcrCompletionControl = control;
     });
+}
+
+interface IModelTransportEvent {
+    at: number;
+    event: string;
+    method: string | undefined;
+}
+
+/**
+ * Runs `body` in a session whose `deu.traineddata` downloads `serve` answers
+ * from a local server, with the workspace's German model moved aside. The
+ * model and the shared session are restored afterwards.
+ */
+async function withGermanModelTransport(
+    name: string,
+    serve: (request: IncomingMessage, response: ServerResponse, modelBytes: Buffer) => void,
+    body: (context: {
+        session: Awaited<ReturnType<typeof sessionFixture.start>>;
+        scratch: string;
+        modelPath: string;
+        modelBytes: Buffer;
+        transportEvents: IModelTransportEvent[];
+    }) => Promise<void>,
+) {
+    const scratch = await mkdtemp(join(tmpdir(), `${name}-`));
+    console.info(`Model transport evidence: ${scratch}`);
+    const modelPath = join(process.cwd(), 'resources/tesseract/tessdata/deu.traineddata');
+    const backupPath = join(scratch, 'deu-original.traineddata');
+    const modelBytes = await readFile(modelPath);
+    expect(createHash('sha256').update(modelBytes).digest('hex')).toBe(OCR_LANGUAGE_MODEL_SHA256.deu);
+    const transportEvents: IModelTransportEvent[] = [];
+    const transport = createServer((request, response) => {
+        transportEvents.push({at: Date.now(), event: 'request', method: request.method});
+        response.once('close', () => transportEvents.push({at: Date.now(), event: 'close', method: request.method}));
+        serve(request, response, modelBytes);
+    });
+    await sessionFixture.stop({preserveArtifacts: true});
+    try {
+        await rename(modelPath, backupPath);
+        await new Promise<void>((resolve) => transport.listen(0, '127.0.0.1', resolve));
+        const address = transport.address();
+        if (!address || typeof address === 'string') {
+            throw new Error('Model transport has no TCP address');
+        }
+        const transportUrl = `http://127.0.0.1:${address.port}/deu.traineddata`;
+        const hookPath = join(scratch, 'model-transport.cjs');
+        await writeFile(
+            hookPath,
+            `
+if (process.versions.electron && process.type === 'browser') {
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+        if (!String(url).endsWith('/deu.traineddata')) return fetch(url, options);
+        if (String(url) !== ${JSON.stringify(getOcrModelDownloadUrl('deu'))}) throw new Error('Unexpected model source');
+        return fetch(${JSON.stringify(transportUrl)}, options);
+    };
+}
+`,
+        );
+        const session = await sessionFixture.start({
+            sessionName: () => `e2e-${name}-${Date.now()}`,
+            extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${hookPath}`},
+        });
+        await body({session, scratch, modelPath, modelBytes, transportEvents});
+    } finally {
+        try {
+            await sessionFixture.stop({preserveArtifacts: true});
+        } finally {
+            try {
+                transport.closeAllConnections();
+                if (transport.listening) {
+                    await new Promise<void>((resolve, reject) => transport.close((error) => (error ? reject(error) : resolve())));
+                }
+                await writeFile(join(scratch, 'transport.json'), JSON.stringify(transportEvents, null, 2));
+            } finally {
+                if (existsSync(backupPath)) {
+                    await rm(modelPath, {force: true});
+                    await rename(backupPath, modelPath);
+                }
+            }
+            await sessionFixture.start({sessionName: () => `e2e-ocr-journey-restored-${Date.now()}`});
+        }
+    }
+}
+
+/** Opens `sourcePath`, runs OCR in German, and returns the page's text once the run ends. */
+async function runGermanOcr(
+    session: Awaited<ReturnType<typeof sessionFixture.start>>,
+    scratch: string,
+    sourcePath: string,
+    expectedEnd: string,
+) {
+    const {page} = session;
+    await copyFile(sourcePath, join(scratch, 'input.pdf'));
+    await openPdfInApp(page, sourcePath, 90_000);
+    await waitForViewerInteractive(page, 90_000);
+    await session.command('windowResize', [1440, 900]);
+    await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+    await page.waitForSelector('[role="dialog"]', {visible: true});
+    const german = await page.waitForFunction(
+        () =>
+            Array.from(document.querySelectorAll('[role="dialog"] .chip-code'))
+                .find((code) => code.textContent?.trim() === 'deu')
+                ?.closest('label'),
+        {timeout: 30_000},
+    );
+    await clickAsUser(page, german.asElement() as ElementHandle<HTMLLabelElement>);
+    await page.screenshot({path: join(scratch, 'before.png')});
+    const startedAt = Date.now();
+    await clickVisibleButton(page, '[role="dialog"]', 'Download and start OCR');
+    await waitForFunctionInPage(
+        page,
+        (end: string) =>
+            document.body.innerText.includes(end) ||
+            document.body.innerText.includes('operation was aborted due to timeout') ||
+            document.body.innerText.includes('Copy logs'),
+        {timeout: OCR_TIMEOUT_MS},
+        expectedEnd,
+    );
+    const text = await page.$eval('body', (body) => body.innerText);
+    await page.screenshot({path: join(scratch, 'terminal.png')});
+    await writeFile(
+        join(scratch, 'result.json'),
+        JSON.stringify({session: session.name, elapsedMs: Date.now() - startedAt, text}, null, 2),
+    );
+    return text;
 }
 
 describe('Electron E2E - OCR journey', () => {
@@ -1635,7 +1769,8 @@ if (process.versions.electron && process.type === 'browser') {
                 extraEnv: heldPage.extraEnv,
             });
             const {page} = session;
-            const sourcePath = await createScannedPagesFixturePdf('ocr-closed-view-scan.pdf', pageCount);
+            // The held last page renders in a Poppler run of its own, so page 1 can finish meanwhile.
+            const sourcePath = await createScannedPagesFixturePdf('ocr-closed-view-scan.pdf', pageCount, {finerLastPage: true});
             await openPdfInApp(page, sourcePath, 90_000);
             await waitForViewerInteractive(page, 90_000);
             await session.command('windowResize', [width, height]);
@@ -1969,154 +2104,85 @@ if (process.versions.electron && process.type === 'browser') {
     // #1018: a healthy retry may finish after two minutes. Use real model
     // bytes and real attempt deadlines; only the transport is controlled.
     it('finishes model preparation after a stalled attempt and a slow healthy retry', async () => {
-        const scratch = await mkdtemp(join(tmpdir(), 'ocr-model-preparation-'));
-        console.info(`Model preparation evidence: ${scratch}`);
-        const modelPath = join(process.cwd(), 'resources/tesseract/tessdata/deu.traineddata');
-        const backupPath = join(scratch, 'deu-original.traineddata');
-        const modelBytes = await readFile(modelPath);
-        expect(createHash('sha256').update(modelBytes).digest('hex')).toBe(OCR_LANGUAGE_MODEL_SHA256.deu);
-        const transportEvents: Array<{
-            at: number;
-            event: string;
-            method: string | undefined;
-        }> = [];
         let firstAttempt = true;
-        const transport = createServer((request, response) => {
-            transportEvents.push({
-                at: Date.now(),
-                event: 'request',
-                method: request.method,
-            });
-            response.once('close', () =>
-                transportEvents.push({
-                    at: Date.now(),
-                    event: 'close',
-                    method: request.method,
-                }),
-            );
-            response.writeHead(200, {'Content-Length': modelBytes.length});
-            if (request.method === 'HEAD') {
-                response.end();
-                return;
-            }
-            if (firstAttempt) {
-                firstAttempt = false;
-                response.write(modelBytes.subarray(0, 1024));
-                return;
-            }
-            // Model bytes arrive at 200 KiB/s, rather than adding a wait to
-            // the test or changing the owner's 90-second attempt deadline.
-            let offset = 0;
-            const stream = setInterval(() => {
-                response.write(modelBytes.subarray(offset, offset + 65_536));
-                offset += 65_536;
-                if (offset >= modelBytes.length) {
+        await withGermanModelTransport(
+            'ocr-model-preparation',
+            (request, response, modelBytes) => {
+                response.writeHead(200, {'Content-Length': modelBytes.length});
+                if (request.method === 'HEAD') {
                     response.end();
+                    return;
                 }
-            }, 320);
-            response.once('close', () => clearInterval(stream));
-        });
-        await sessionFixture.stop({preserveArtifacts: true});
-        try {
-            await rename(modelPath, backupPath);
-            await new Promise<void>((resolve) => transport.listen(0, '127.0.0.1', resolve));
-            const address = transport.address();
-            if (!address || typeof address === 'string') {
-                throw new Error('Model transport has no TCP address');
-            }
-            const transportUrl = `http://127.0.0.1:${address.port}/deu.traineddata`;
-            const sourceUrl =
-                'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/deu.traineddata';
-            const hookPath = join(scratch, 'model-transport.cjs');
-            await writeFile(
-                hookPath,
-                `
-if (process.versions.electron && process.type === 'browser') {
-    const fetch = globalThis.fetch;
-    globalThis.fetch = (url, options) => {
-        if (!String(url).endsWith('/deu.traineddata')) return fetch(url, options);
-        if (String(url) !== ${JSON.stringify(sourceUrl)}) throw new Error('Unexpected model source');
-        return fetch(${JSON.stringify(transportUrl)}, options);
-    };
-}
-`,
-            );
-            const session = await sessionFixture.start({
-                sessionName: () => `e2e-ocr-model-preparation-${Date.now()}`,
-                extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${hookPath}`},
-            });
-            const {page} = session;
-            const doc = await PDFDocument.create();
-            doc.setCreationDate(new Date('2026-10-07T00:00:00Z'));
-            doc.setModificationDate(new Date('2026-10-07T00:00:00Z'));
-            const font = await doc.embedFont(StandardFonts.Helvetica);
-            doc.addPage([612, 792]).drawText('Hafen Laterne Signal. Dieser Text bleibt unveraendert.', {
-                x: 60,
-                y: 400,
-                size: 24,
-                font,
-            });
-            const sourcePath = join(scratch, 'native-text.pdf');
-            await writeFile(sourcePath, await doc.save());
-            await openPdfInApp(page, sourcePath, 90_000);
-            await waitForViewerInteractive(page, 90_000);
-            await session.command('windowResize', [1440, 900]);
-            await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-            await page.waitForSelector('[role="dialog"]', {visible: true});
-            const german = await page.waitForFunction(
-                () =>
-                    Array.from(document.querySelectorAll('[role="dialog"] .chip-code'))
-                        .find((code) => code.textContent?.trim() === 'deu')
-                        ?.closest('label'),
-                {timeout: 30_000},
-            );
-            await clickAsUser(page, german.asElement() as ElementHandle<HTMLLabelElement>);
-            await page.screenshot({path: join(scratch, 'before.png')});
-            const startedAt = Date.now();
-            await clickVisibleButton(page, '[role="dialog"]', 'Download and start OCR');
-            await waitForFunctionInPage(
-                page,
-                () =>
-                    document.body.innerText.includes('No pages needed OCR') ||
-                    document.body.innerText.includes('operation was aborted due to timeout'),
-                {timeout: OCR_TIMEOUT_MS},
-            );
-            const text = await page.$eval('body', (body) => body.innerText);
-            await page.screenshot({path: join(scratch, 'terminal.png')});
-            await writeFile(
-                join(scratch, 'result.json'),
-                JSON.stringify(
-                    {
-                        session: session.name,
-                        elapsedMs: Date.now() - startedAt,
-                        text,
-                    },
-                    null,
-                    2,
-                ),
-            );
-            expect(text).toContain('No pages needed OCR');
-            expect(text).toContain('Page 1: existing text was preserved.');
-            expect(text).toContain('Hafen Laterne Signal.');
-            expect((await readFile(modelPath)).equals(modelBytes)).toBe(true);
-        } finally {
-            try {
-                await sessionFixture.stop({preserveArtifacts: true});
-            } finally {
-                try {
-                    transport.closeAllConnections();
-                    if (transport.listening) {
-                        await new Promise<void>((resolve, reject) => transport.close((error) => (error ? reject(error) : resolve())));
-                    }
-                    await writeFile(join(scratch, 'transport.json'), JSON.stringify(transportEvents, null, 2));
-                } finally {
-                    if (existsSync(backupPath)) {
-                        await rm(modelPath, {force: true});
-                        await rename(backupPath, modelPath);
-                    }
+                if (firstAttempt) {
+                    firstAttempt = false;
+                    response.write(modelBytes.subarray(0, 1024));
+                    return;
                 }
-                await sessionFixture.start({sessionName: () => `e2e-ocr-journey-restored-${Date.now()}`});
-            }
-        }
+                // Model bytes arrive at 200 KiB/s, rather than adding a wait to
+                // the test or changing the owner's 90-second attempt deadline.
+                let offset = 0;
+                const stream = setInterval(() => {
+                    response.write(modelBytes.subarray(offset, offset + 65_536));
+                    offset += 65_536;
+                    if (offset >= modelBytes.length) {
+                        response.end();
+                    }
+                }, 320);
+                response.once('close', () => clearInterval(stream));
+            },
+            async ({session, scratch, modelPath, modelBytes, transportEvents}) => {
+                // A scanned German page: selection keeps it for recognition, so
+                // the job needs `deu` before it reads it.
+                const sourcePath = await createScannedTextFixturePdf(
+                    'ocr-model-preparation.pdf',
+                    'Hafen Laterne Signal',
+                    '60px EvbOcrJourneySans',
+                );
+                const text = await runGermanOcr(session, scratch, sourcePath, 'OCR complete - PDF is now searchable');
+                expect(text).toContain('OCR complete - PDF is now searchable');
+                expect((await readFile(modelPath)).equals(modelBytes)).toBe(true);
+                // The first attempt stalled after 1 KiB and the retry delivered the model.
+                expect(
+                    transportEvents.filter((event) => event.event === 'request' && event.method === 'GET').length,
+                ).toBeGreaterThanOrEqual(2);
+                await clickVisibleButton(session.page, '[role="dialog"]', 'Close');
+                await waitForFunctionInPage(
+                    session.page,
+                    () => document.querySelector('.text-layer')?.textContent?.includes('Laterne') === true,
+                    {timeout: 30_000},
+                );
+                await session.page.screenshot({path: join(scratch, 'recognized.png')});
+            },
+        );
     }, 300_000);
+
+    it('downloads no German model when every page of a born-digital document already has text', async () => {
+        await withGermanModelTransport(
+            'ocr-native-text-model',
+            (_request, response) => {
+                // The test fails on any request; answering keeps the app from waiting on one.
+                response.writeHead(503).end();
+            },
+            async ({session, scratch, modelPath, transportEvents}) => {
+                const doc = await PDFDocument.create();
+                doc.setCreationDate(new Date('2026-10-07T00:00:00Z'));
+                doc.setModificationDate(new Date('2026-10-07T00:00:00Z'));
+                const font = await doc.embedFont(StandardFonts.Helvetica);
+                doc.addPage([612, 792]).drawText('Hafen Laterne Signal. Dieser Text bleibt unveraendert.', {
+                    x: 60,
+                    y: 400,
+                    size: 24,
+                    font,
+                });
+                const sourcePath = join(scratch, 'native-text.pdf');
+                await writeFile(sourcePath, await doc.save());
+                const text = await runGermanOcr(session, scratch, sourcePath, 'No pages needed OCR');
+                expect(text).toContain('No pages needed OCR');
+                expect(text).toContain('Page 1: existing text was preserved.');
+                // Preflight kept the page's text before any model was prepared.
+                expect(transportEvents.filter((event) => event.event === 'request')).toEqual([]);
+                expect(existsSync(modelPath)).toBe(false);
+            },
+        );
+    });
 });

@@ -405,6 +405,10 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 ),
             ]),
         );
+        // One Poppler run renders at one DPI and one `-scale-to` bound, the
+        // one pages of unknown geometry carry.
+        const batchRunKey = (pageNumber: number) =>
+            `${String(analysisDpi(pageNumber))}:${String(rasterLimitsByPage.get(pageNumber)?.scaleToFitPx ?? '')}`;
         const stagingPlans = rasterScope.map((pageNumber) => {
             const limits = rasterLimitsByPage.get(pageNumber)!;
             return {
@@ -555,7 +559,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
             );
             try {
                 const rendered = [];
-                for (const run of splitContiguousPageRuns(pageNumbers, analysisDpi)) {
+                for (const run of splitContiguousPageRuns(pageNumbers, batchRunKey)) {
                     operationSignal.throwIfAborted();
                     rendered.push(
                         ...(await batchRenderer({
@@ -802,7 +806,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
         if (preStagePageNumbers.length > 0) {
             try {
                 if (batchRenderer !== undefined) {
-                    for (const run of splitContiguousPageRuns(preStagePageNumbers, analysisDpi)) {
+                    for (const run of splitContiguousPageRuns(preStagePageNumbers, batchRunKey)) {
                         await renderAndRetainBatch(run);
                         for (const pageNumber of run) {
                             preStagedPages.add(pageNumber);

@@ -258,10 +258,16 @@ export async function handleOcrCreateSearchablePdfAsync(
             supersessionPolicy: options.supersessionPolicy ?? 'missing-only',
             replaceAllAcknowledged: options.replaceAllAcknowledged === true,
         };
-        // The renderer learns that the job started once its language models
-        // are ready. A job that never gets there reports through this result
-        // rather than through a completion event.
+        // The renderer learns that the job started once its selected pages'
+        // language models are ready, or once it found no page that needs
+        // them. A job that ends before then, failed or canceled, reports
+        // through this result rather than through a completion event.
         const started = Promise.withResolvers<IOcrQueueStartResult>();
+        const markStarted = () =>
+            started.resolve({
+                started: true,
+                jobId: requireJobId(requestId),
+            });
         const handle = ocrJobs.start({
             jobId: requestId,
             owner: toOcrActor(context),
@@ -280,7 +286,7 @@ export async function handleOcrCreateSearchablePdfAsync(
                 currentPage: getFirstRequestedPage(pages),
                 processedCount: 0,
                 totalPages: getOcrPageSelectionCount(pages),
-                phase: 'model-prep',
+                phase: 'pdf-prep',
                 projection,
             },
             run: async (registry) => {
@@ -295,21 +301,10 @@ export async function handleOcrCreateSearchablePdfAsync(
                         });
                     }
                 };
-                try {
-                    await prepareLanguageModelsForJob(pages, registry.signal, onModelDownloadProgress);
-                } catch (error) {
-                    started.resolve(
-                        createOcrQueueFailure(
-                            requestId,
-                            registry.signal.aborted ? 'OCR job was cancelled before it started' : getErrorMessage(error),
-                        ),
-                    );
-                    throw error;
-                }
-                started.resolve({
-                    started: true,
-                    jobId: requireJobId(requestId),
-                });
+                const prepareLanguageModels = async (languages: readonly string[], signal: AbortSignal) => {
+                    await prepareLanguageModelsForJob(languages, signal, onModelDownloadProgress);
+                    markStarted();
+                };
                 const result = await runOcrJob({
                     jobId: requestId,
                     sourcePdfPath,
@@ -319,6 +314,7 @@ export async function handleOcrCreateSearchablePdfAsync(
                     paths: resolveOcrPipelinePaths(),
                     runEngine: (request, engineSignal) => runOcrEngine(request, engineSignal, `ocr:${requestId}`),
                     engineChargesBroker: true,
+                    prepareLanguageModels,
                     prepareEarlyPrintModels: (signal) =>
                         ensureTessdataModels(EARLY_PRINT_MODEL_CODES, {
                             signal,
@@ -335,6 +331,8 @@ export async function handleOcrCreateSearchablePdfAsync(
                 });
                 // A run that wrote nothing without an error, such as one that read
                 // every page without words, completes; its diagnostics say why.
+                // A failed run that never got its models, such as a model
+                // download or a text probe that failed, fails its start instead.
                 if (!result.success && result.outcome === undefined && (result.errors.length > 0 || result.errorEnvelope !== undefined)) {
                     throw new OcrJobFailure(
                         createOcrJobError(
@@ -345,6 +343,8 @@ export async function handleOcrCreateSearchablePdfAsync(
                         ),
                     );
                 }
+                // A job whose pages all kept their text never installed a model.
+                markStarted();
                 const outcome = {
                     result: result.success
                         ? {
@@ -376,7 +376,14 @@ export async function handleOcrCreateSearchablePdfAsync(
             },
         });
         void handle.terminal.then(async (snapshot) => {
-            started.resolve(createOcrQueueFailure(requestId, 'OCR job was cancelled before it started'));
+            // A job that ended before it started reports how it ended through
+            // its start result: its own failure, such as a text probe or model
+            // download that failed, or its cancellation.
+            started.resolve(
+                snapshot.status === 'failed'
+                    ? createOcrQueueFailure(requestId, snapshot.error.message, snapshot.error.code)
+                    : createOcrQueueFailure(requestId, 'OCR job was cancelled before it started'),
+            );
             if ((await started.promise).started) {
                 sendPlatformEvent<IOcrEventMap, typeof OCR_COMPLETE_EVENT_CHANNEL>(
                     getJobWindow(context.senderId),

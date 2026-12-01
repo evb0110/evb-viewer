@@ -33,7 +33,7 @@ import {
 
 import type {atomicReplace} from '@electron/utils/atomicReplace';
 import type {renderPdfPageToPng, renderPdfPageToPpm, TElectronRenderPdfPage, TWorkerLog} from '@electron/features/ocr/publicNative';
-import type {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/createScanCleanupRasterBatchRenderer';
+import type {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import type {runScanCleanupSidecar} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 
 import type {IScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
