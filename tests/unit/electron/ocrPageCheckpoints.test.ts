@@ -18,6 +18,9 @@ import {
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
+import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
+import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 import {afterEach, describe, expect, it} from 'vitest';
 
 const tempDirs: string[] = [];
@@ -231,6 +234,44 @@ describe('createOcrCheckpointFingerprint', () => {
             Object.assign(OCR_LANGUAGE_MODEL_SHA256, {[model]: original});
         }
         expect(createOcrCheckpointFingerprint(job)).toBe(before);
+    });
+
+    it('changes the checkpoint fingerprint relative to the pre-PR-C recipe without early-print revision and pass modes', () => {
+        const earlyPrintJob = {
+            ...job,
+            pages: [{pageNumber: requirePageNumber(1), languages: ['lat']}],
+        };
+        const [plan] = describeOcrRecipePlan(earlyPrintJob.pages, earlyPrintJob.options);
+        const prePrCLegacyFingerprint = createHash('sha256')
+            .update(
+                JSON.stringify({
+                    sourcePdfPath: earlyPrintJob.sourcePdfPath,
+                    documentRevision: earlyPrintJob.documentRevision.token,
+                    pages: earlyPrintJob.pages,
+                    options: earlyPrintJob.options,
+                    recipe: {
+                        version: 6,
+                        engine: BROWSER_OCR_ENGINE_REVISION,
+                        scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
+                        pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
+                        poppler: getRuntimeToolArchiveIdentity('poppler'),
+                        qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                        plan: [{passes: plan!.passes, models: plan!.models}],
+                    },
+                }),
+            )
+            .digest('hex');
+        expect(createOcrCheckpointFingerprint(earlyPrintJob)).not.toBe(prePrCLegacyFingerprint);
+        expect(plan).toHaveProperty('earlyPrint');
+
+        // Single-language `fra` reuses the base pass instead of scheduling a duplicate `fra` pass.
+        const [fraPlan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['fra']}], earlyPrintJob.options);
+        expect(fraPlan!.passes.map((pass) => pass.languages)).toEqual([['fra'], ['ita_old']]);
+        expect(fraPlan).toMatchObject({
+            earlyPrint: {
+                passes: expect.arrayContaining([expect.objectContaining({role: 'ligatures', reusedFromBase: true})]),
+            },
+        });
     });
 });
 

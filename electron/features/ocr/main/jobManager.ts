@@ -3,7 +3,6 @@ import {resolve} from 'node:path';
 import {BrowserWindow, type WebContents} from 'electron';
 import {prepareLanguageModelsForJob} from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
 import {ensureTessdataModels} from '@electron/features/ocr/languageModels';
-import {EARLY_PRINT_MODEL_CODES} from '@contracts/ocrLanguages';
 import {createOcrQueueFailure, type IOcrQueueStartResult} from '@electron/features/ocr/main/createOcrQueueFailure';
 import type {TOcrPdfPageSelection, TWorkerLog} from '@electron/features/ocr/pipeline/types';
 import {runOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
@@ -323,8 +322,8 @@ export async function handleOcrCreateSearchablePdfAsync(
                     runEngine: (request, engineSignal) => runOcrEngine(request, engineSignal, `ocr:${requestId}`),
                     engineChargesBroker: true,
                     prepareLanguageModels,
-                    prepareEarlyPrintModels: (signal) =>
-                        ensureTessdataModels(EARLY_PRINT_MODEL_CODES, {
+                    prepareEarlyPrintModels: (codes, signal) =>
+                        ensureTessdataModels(codes, {
                             signal,
                             onProgress: onModelDownloadProgress,
                         }),

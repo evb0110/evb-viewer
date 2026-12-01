@@ -109,6 +109,44 @@ export function hocrWordText(word: IHocrWord) {
     return word.chars.map((char) => char.text).join('');
 }
 
+/**
+ * Projects a word-level hOCR hierarchy (`readHocrPages`) into line/character
+ * form for readers that align text without character boxes or LSTM choices
+ * (such as the `fra` ligature pass in early-print reading).
+ */
+export function hocrPagesToLines(pages: readonly IHocrPage[]): IHocrLine[] {
+    const lines: IHocrLine[] = [];
+    for (const page of pages) {
+        for (const block of page.blocks) {
+            for (const paragraph of block.paragraphs) {
+                for (const line of paragraph.lines) {
+                    const words: IHocrWord[] = [];
+                    for (const word of line.words) {
+                        const chars: IHocrChar[] = [...word.text.normalize('NFC')].map((text) => ({
+                            text,
+                            confidence: word.confidence,
+                            left: word.box[0],
+                            right: word.box[2],
+                            choices: new Map(),
+                        }));
+                        if (chars.length > 0) {
+                            words.push({chars});
+                        }
+                    }
+                    if (words.length > 0) {
+                        lines.push({
+                            box: line.box,
+                            letterHeight: line.box[3] - line.box[1],
+                            words,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    return lines;
+}
+
 /** A box in page pixels as hOCR's `bbox` gives it: left, top, right, bottom. */
 export type THocrBox = readonly [left: number, top: number, right: number, bottom: number];
 

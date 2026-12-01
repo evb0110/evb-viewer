@@ -297,6 +297,76 @@ describe('browser OCR job recovery', () => {
         });
     });
 
+    it('reuses the browser page-scoped raster across base, ita_old, and fra passes without re-rendering', async () => {
+        const {rendered, engineImages, ensureModel} = mockBrowserOcrJobPorts(async (pageNumber) => fakePage(pageNumber));
+        const encoder = new TextEncoder();
+        const buildLineHocr = (word: string, withCharBoxes: boolean) =>
+            encoder.encode(
+                `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 600 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 370 30; x_size 20">${Array.from(
+                    {length: 18},
+                    (_, index) => {
+                        const left = 10 + index * 20;
+                        const right = left + 18;
+                        if (!withCharBoxes) {
+                            return `<span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${word}</span>`;
+                        }
+                        const chars = [...word];
+                        const step = Math.max(1, Math.floor((right - left) / chars.length));
+                        const cSpans = chars
+                            .map((ch, cIdx) => {
+                                const cLeft = left + cIdx * step;
+                                const cRight = cIdx === chars.length - 1 ? right : cLeft + step;
+                                return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} 10 ${cRight} 30; x_conf 95'>${ch}</span>`;
+                            })
+                            .join('');
+                        return `<span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${cSpans}</span>`;
+                    },
+                ).join(' ')}</span></div></body></html>`,
+            );
+
+        const basePlain = buildLineHocr('fefto', false);
+        const baseChars = buildLineHocr('fefto', true);
+        const itaOldChars = buildLineHocr('ſeſto', true);
+        const fraPlain = buildLineHocr('fefto', false);
+        const enginePasses: string[][] = [];
+
+        const {runBrowserOcrEngine} = await import('@app/platform/browser-api/browserOcrEngineClient');
+        vi.mocked(runBrowserOcrEngine).mockImplementation(async (payload) => {
+            engineImages.push(payload.image);
+            enginePasses.push(payload.passes.map((pass) => pass.languages.join('+')));
+            return {
+                passes: payload.passes.map((pass) => {
+                    if (pass.languages[0] === 'ita_old') {
+                        return {stderr: '', outputs: [itaOldChars]};
+                    }
+                    if (pass.languages[0] === 'fra') {
+                        return {stderr: '', outputs: [fraPlain]};
+                    }
+                    return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
+                }),
+            };
+        });
+
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/early-print-raster.pdf'),
+            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        // Page 1 renders ONCE and serves all three engine requests (base, ita_old, base_chars + fra).
+        expect(rendered.map((render) => render.pageNumber)).toEqual([1]);
+        expect(enginePasses).toEqual([['eng'], ['ita_old'], ['eng', 'fra']]);
+        expect(engineImages).toHaveLength(3);
+        for (const image of engineImages) {
+            expect(image).not.toBe(rendered[0]!.image);
+            expect(image).toEqual(rendered[0]!.image);
+        }
+        expect(ensureModel.mock.calls.map(([code]) => code)).toEqual(['eng', 'ita_old', 'fra']);
+    });
+
     it('closes the tiles it already copied when copying another tile of the page fails', async () => {
         const lateCopy = {close: vi.fn()};
         // The good tile's copy settles after the bad tile's copy has failed.

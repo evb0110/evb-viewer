@@ -2450,7 +2450,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 runEngine: async (req) => ({
                     passes: [{stderr: '', outputs: [req.passes[0]!.models.includes('lat') ? longSHocr : engineHocr('ok')]}],
                 }),
-                prepareEarlyPrintModels: async (earlySignal) => {
+                prepareEarlyPrintModels: async (_codes, earlySignal) => {
                     earlyPrintStarted.resolve();
                     earlySignal?.addEventListener(
                         'abort',

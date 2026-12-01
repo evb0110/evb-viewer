@@ -580,12 +580,12 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         try {
             let lastProcessingPage = 0;
             let lastProcessingActive: readonly number[] = [];
-            let earlyPrintDownloading = false;
+            let earlyPrintDownloadsInFlight = 0;
             const progress = (currentPage: number, active: readonly number[]) => {
                 lastProcessingPage = currentPage;
                 lastProcessingActive = [...active];
                 // Keep an active Early Print model download visible while sibling pages report progress.
-                if (earlyPrintDownloading && lastPhase === 'model-prep') {
+                if (earlyPrintDownloadsInFlight > 0 && lastPhase === 'model-prep') {
                     return;
                 }
                 stage('processing', {
@@ -607,20 +607,22 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     runBrowserOcrEngine({...request, image: await copyBrowserOcrImage(request.image)}, engineSignal),
                 ),
                 releaseRaster: (_pageNumber, raster) => releaseBrowserOcrImage(raster.image),
-                prepareEarlyPrintModels: endJobWhenStorageFull(async (earlyPrintSignal: AbortSignal = signal) => {
-                    // Only switch to `model-prep` if a model actually downloads; restore
-                    // `processing` immediately once downloads settle (success or fallback)
-                    // so the reread never stays stuck showing model preparation.
-                    earlyPrintDownloading = true;
-                    try {
-                        await ensureModelsBounded(EARLY_PRINT_MODEL_CODES, earlyPrintSignal, {announceStart: false});
-                    } finally {
-                        earlyPrintDownloading = false;
-                        if (lastPhase === 'model-prep' && !earlyPrintSignal.aborted) {
-                            progress(lastProcessingPage, lastProcessingActive);
+                prepareEarlyPrintModels: endJobWhenStorageFull(
+                    async (codes: readonly TOcrModelCode[], earlyPrintSignal: AbortSignal = signal) => {
+                        // Only switch to `model-prep` if a model actually downloads; restore
+                        // `processing` immediately once downloads settle (success or fallback)
+                        // so the reread never stays stuck showing model preparation.
+                        earlyPrintDownloadsInFlight += 1;
+                        try {
+                            await ensureModelsBounded(codes, earlyPrintSignal, {announceStart: false});
+                        } finally {
+                            earlyPrintDownloadsInFlight -= 1;
+                            if (earlyPrintDownloadsInFlight === 0 && lastPhase === 'model-prep' && !earlyPrintSignal.aborted) {
+                                progress(lastProcessingPage, lastProcessingActive);
+                            }
                         }
-                    }
-                }),
+                    },
+                ),
                 readModel: endJobWhenStorageFull((code: TOcrModelCode) => readCachedOcrModel(code, signal)),
                 acceptPage: (page) => checkpoints.stagePage(page),
                 onPageStart: progress,

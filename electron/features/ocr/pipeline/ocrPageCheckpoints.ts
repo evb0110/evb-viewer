@@ -18,8 +18,8 @@ import {
     encodeOcrStructuredPageLayer,
     OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
 } from '@contracts/ocrStructuredPageLayer';
-import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
-import {EARLY_PRINT_REREAD_LANGUAGES, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
+import {canReadEarlyPrint, EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
+import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 
@@ -66,13 +66,33 @@ function selectionLanguageSets(selection: TOcrSearchablePdfPages): (readonly str
 export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options: IOcrSearchablePdfOptions) {
     return selectionLanguageSets(selection).map((languages) => {
         const earlyPrint = canReadEarlyPrint(languages);
-        const passes = [languages, ...(earlyPrint ? Object.values(EARLY_PRINT_REREAD_LANGUAGES) : [])];
+        const reuseBaseAsLigatures = earlyPrint && isSingleFraLanguage(languages);
+        const passes = [
+            languages,
+            ...(earlyPrint
+                ? [EARLY_PRINT_REREAD_LANGUAGES.longS, ...(reuseBaseAsLigatures ? [] : [EARLY_PRINT_REREAD_LANGUAGES.ligatures])]
+                : []),
+        ];
         const models = [
             ...withOcrModelSublanguages([...languages, ...(earlyPrint ? EARLY_PRINT_MODEL_CODES : [])] as TOcrModelCode[]),
         ].sort();
         return {
             passes: passes.map((passLanguages) => resolveTesseractRecipe(passLanguages, options)),
             models: models.map((model) => [model, OCR_LANGUAGE_MODEL_SHA256[model]]),
+            ...(earlyPrint
+                ? {
+                      earlyPrint: {
+                          revision: EARLY_PRINT_RECIPE_REVISION,
+                          passes: [
+                              {role: 'base', characters: true},
+                              {role: 'longS', languages: EARLY_PRINT_REREAD_LANGUAGES.longS, characters: true},
+                              reuseBaseAsLigatures
+                                  ? {role: 'ligatures', reusedFromBase: true}
+                                  : {role: 'ligatures', languages: EARLY_PRINT_REREAD_LANGUAGES.ligatures, characters: false},
+                          ],
+                      },
+                  }
+                : {}),
         };
     });
 }

@@ -18,11 +18,11 @@ It also holds hOCR reading, the structured page layer built from it
 (`ocrPageLayer.ts`), the existing-text classifier, early-print reading and the
 dictionary decoder. A host supplies the ports:
 
-| Port | Desktop | Browser |
-|---|---|---|
-| Page raster | Poppler `pdftoppm` PPM, cleaned by native `evb-scan-cleanup` | PDF.js tiles, cleaned by the scan-cleanup WASM |
-| Engine pool | worker threads in one Electron utility process (`ocrEnginePool.ts`, `ocrEngineHostClient.ts`) | Web Workers (`browserOcrEngineClient.ts`) |
-| Text-layer writer | page layer checkpoints, then `pdf-page-ops ocr-text-layer` | page layer checkpoints in OPFS or memory, then a page-ops append in the storage worker |
+| Port              | Desktop                                                                                       | Browser                                                                                |
+| ----------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Page raster       | Poppler `pdftoppm` PPM, cleaned by native `evb-scan-cleanup`                                  | PDF.js tiles, cleaned by the scan-cleanup WASM                                         |
+| Engine pool       | worker threads in one Electron utility process (`ocrEnginePool.ts`, `ocrEngineHostClient.ts`) | Web Workers (`browserOcrEngineClient.ts`)                                              |
+| Text-layer writer | page layer checkpoints, then `pdf-page-ops ocr-text-layer`                                    | page layer checkpoints in OPFS or memory, then a page-ops append in the storage worker |
 
 A desktop job runs in the main process on the shared job registry; the
 engine never runs in the main process. Each engine lane is a worker thread in
@@ -133,10 +133,12 @@ the result commits the receipt with `extend` only while its source revision
 still matches; releasing an uncommitted receipt cuts the tail. No whole-PDF
 request budget limits recognition or this append.
 
-Early print reads as on desktop: a page with the long-s signature runs the
-selected models, `ita_old` and `fra` in one engine request on the page's own raster,
-with the same dictionary (`readEarlyPrintDictionary`), and the planned word
-edits are applied to the page's layer before it is checkpointed.
+Early print reads as on desktop: a page with the long-s signature runs `ita_old`
+first on the page's own raster; only when `ita_old` confirms geometrically aligned
+`ſ` under base in-word `f` does it download and run the character-level reread and
+`fra` (omitting `fra` when the selected language is already `fra`), with the same
+dictionary (`readEarlyPrintDictionary`), and applies the planned word edits to the
+page's layer before it is checkpointed.
 
 Preprocessing runs as on desktop, with the scan-cleanup WASM engine in the
 same engine worker before Tesseract: a `preprocess` request cleans the
@@ -237,10 +239,23 @@ Every ſ, æ and œ they read on the 1677 breviary that prompted this was right.
 
 A page whose languages are all Latin-script is read with the selected models
 first. When at least 45% of its in-word f and s are f (61% to 99% on the
-breviary, 8% to 27% on modern German and English scans), the runner
-reads the raster again: the selected models writing hOCR with each letter's
-box and alternatives, then `ita_old` and `fra`. `earlyPrintReading` aligns
-each of their lines with the first reading's and:
+breviary, 8% to 27% on modern German and English scans), the runner prepares
+and runs `ita_old` first (with character boxes and `lstm_choice_mode=2`) on the
+same page raster. Unless `ita_old` reads at least one ſ per five in-word f in
+the base reading (20%, matching `planEarlyPrintWordEdits`) and aligns at least
+one ſ one-to-one as a substitution for a base in-word f with positive
+horizontal overlap on an overlapping line (checking every overlapping `ita_old`
+line candidate against the base words in its horizontal span), the runner
+returns early and keeps the first reading without preparing or running `fra`,
+`lat_dictionary` or the character-level base reread. When `ita_old` confirms
+early print, the runner reads the same raster again with the
+selected models writing hOCR with each letter's box and alternatives and, unless
+the selected language is already `fra`, with `fra` for æ and œ. Because `fra`
+only supplies ligatures and letter votes, its pass omits `lstm_choice_mode=2`
+and `hocr_char_boxes`, sharing the standard warm `fra` `initKey`; when the
+selected language is already `fra`, the runner skips the duplicate `fra` pass
+and reuses the base pass's hOCR directly. `earlyPrintReading` aligns each of
+their lines with the character reading's and:
 
 - writes ſ where `ita_old` read it, or ranked it second at 40 or more (59-85
   under a printed ſ it read as f, at most 23 under a printed f);
@@ -257,13 +272,17 @@ each of their lines with the first reading's and:
   print shows a gap and every part, at most three, is a dictionary word.
 
 The dictionary is the selected languages' own: their models' LSTM word lists,
-read from the `.traineddata` files. Latin retains upstream `lat` as the pinned
-`lat_dictionary` model, downloaded with the early-print models. The script
-recognizer's multilingual dictionary exceeds the bounded reader and is not
-used. Latin's list is web text that holds OCR of
-old books, so words with an f no Latin word has (`fefto`, `poft`) are dropped
-from it. The page keeps its first reading unless `ita_old` finds ſ under at
-least a fifth of its in-word f, so a misjudged modern page is left alone.
+read from the `.traineddata` files and cached once per language set across an
+entire job (including across desktop's 5,000-page checkpoint batches, then
+cleared when the job settles). Latin retains upstream `lat` as the pinned
+`lat_dictionary` model, downloaded only when `ita_old` confirms early print on
+a Latin page. The script recognizer's multilingual dictionary exceeds the
+bounded reader and is not used. Latin's list is web text that holds OCR of old
+books, so words with an f no Latin word has (`fefto`, `poft`) are dropped from
+it. The page keeps its first reading unless `ita_old` reads at least one ſ per
+five base in-word f and aligns at least one ſ one-to-one as a substitution
+under a base in-word f with positive horizontal overlap, so a misjudged modern
+page is left alone.
 
 Against a hand transcription of two breviary pages, `lat` alone read 72% and
 70% of the words; the three models read 92% on both, losing one word `lat` had
