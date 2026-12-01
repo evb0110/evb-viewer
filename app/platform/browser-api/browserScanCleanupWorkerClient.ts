@@ -136,14 +136,25 @@ function createClient() {
 const ENGINE_BASE_WASM_BYTES = 32 * 1024 * 1024;
 
 /**
+ * Linear-memory high-water per pixel of B&W leaves enlarged before
+ * thresholding: measured at most 9.9 (02 Whish on four threads), padded by half.
+ */
+const ENGINE_ENLARGED_BILEVEL_BYTES_PER_PIXEL = 15;
+
+/**
  * The memory one page of `pixels` takes in its lane: the engine's linear
  * memory at its high-water mark and the worker's own copies of the request.
  * Measured on 300 dpi pages, an analysis takes 34 bytes a pixel, a color
  * render 29 and a bilevel or grayscale render 20; each class is padded by
- * half. Every analysis decodes color.
+ * half. Every analysis decodes color. A page whose B&W leaves are enlarged
+ * before thresholding also holds their `enlargedPixels`.
  */
-export function estimateBrowserScanCleanupEngineBytes(pixels: number, decodesColor: boolean) {
-    return ENGINE_BASE_WASM_BYTES + Math.ceil(pixels) * (decodesColor ? 50 : 30);
+export function estimateBrowserScanCleanupEngineBytes(pixels: number, decodesColor: boolean, enlargedPixels = 0) {
+    return (
+        ENGINE_BASE_WASM_BYTES +
+        Math.ceil(pixels) * (decodesColor ? 50 : 30) +
+        Math.ceil(enlargedPixels) * ENGINE_ENLARGED_BILEVEL_BYTES_PER_PIXEL
+    );
 }
 
 let owner: BrowserWorkerRequestOwner<IPendingScanCleanupWorkerRequest> | null = null;

@@ -831,9 +831,16 @@ mod tests {
         let CleanupRaster::Bilevel(binary) = &output.image else {
             panic!("a text page renders black and white");
         };
-        assert_eq!((binary.width(), binary.height()), (648, 848));
-        let corner = (binary.height() - 124..binary.height())
-            .flat_map(|y| (0..114).map(move |x| (x, y)))
+        // The output covers the crop's 648 x 848 px at 150 dpi, on whatever
+        // grid the leaf was thresholded.
+        let scale = output.metadata.render_dpi / 150.0;
+        let at_grid = |pixels: f64| (pixels * scale).round() as usize;
+        assert_eq!(
+            (binary.width(), binary.height()),
+            (at_grid(648.0), at_grid(848.0))
+        );
+        let corner = (binary.height() - at_grid(124.0)..binary.height())
+            .flat_map(|y| (0..at_grid(114.0)).map(move |x| (x, y)))
             .filter(|&(x, y)| binary.get(x, y))
             .count();
         assert_eq!(corner, 0, "the shaded corner became {corner} ink pixels");
@@ -3121,6 +3128,12 @@ mod tests {
         let gray = output.image.to_gray();
         let minimum = gray.data().iter().copied().min().unwrap_or(255);
         assert_eq!(output.metadata.output_mode, OutputMode::Grayscale);
+        // The collapsed leaf is emitted on its own grid, not the enlarged one.
+        assert_eq!(output.metadata.render_dpi, 150.0);
+        assert_eq!(
+            (gray.width(), gray.height()),
+            (pale_photo_plate_fixture().width(), pale_photo_plate_fixture().height()),
+        );
         assert!(!output.effectively_blank);
         assert!(output.mixed_layers.is_some());
         assert!(minimum <= 232, "pale plate was whitened: minimum={minimum}");
@@ -3628,7 +3641,11 @@ mod tests {
                 CalibrationConfig::default(),
                 None,
                 None,
-                PageRenderPolicy::COMPLETE,
+                // Weigh both on one grid; Mixed never enlarges its leaf.
+                PageRenderPolicy {
+                    enlarge_bilevel: false,
+                    ..PageRenderPolicy::COMPLETE
+                },
                 &mut timings,
             )
             .unwrap()
@@ -5753,6 +5770,7 @@ mod tests {
                 recommend_output_mode: true,
                 analyze_layout: true,
                 encode_faint_stroke_masks: true,
+                enlarge_bilevel: true,
                 cancellation: None,
             },
             &mut timings,
@@ -6147,10 +6165,7 @@ mod tests {
         .unwrap()
         .outputs
         .remove(0);
-        let full = clean_page(&detail_source, &detail_options, 0)
-            .unwrap()
-            .outputs
-            .remove(0);
+        let full = clean_page_on_own_grid(&detail_source, &detail_options);
         let expected = crop_gray(&full.image.to_gray(), render_region);
         let detail_image = detail.image.to_gray();
         let mean_error = detail_image
@@ -6348,6 +6363,32 @@ mod tests {
         assert_eq!(detail.metadata.text_tone_diagnostics, Some(diagnostics));
     }
 
+    /// A page rendered on its own grid. A B&W base whose leaf was enlarged
+    /// already shows its zoom; a detail tile only refines a base that kept
+    /// its own grid, as one whose enlargement the pixel budget refused does.
+    fn clean_page_on_own_grid(source: &GrayImage, options: &CleanupOptions) -> CleanupResult {
+        clean_page_with_color_and_calibration_config(
+            source,
+            None,
+            None,
+            None,
+            None,
+            options,
+            0,
+            CalibrationConfig::default(),
+            None,
+            None,
+            PageRenderPolicy {
+                enlarge_bilevel: false,
+                ..PageRenderPolicy::COMPLETE
+            },
+            &mut PageStageTimings::default(),
+        )
+        .unwrap()
+        .outputs
+        .remove(0)
+    }
+
     fn assert_auto_detail_keeps_straight_faint_marks(horizontal: bool) {
         let mut source = GrayImage::new(800, 1000, 240);
         for top in (80..640).step_by(20) {
@@ -6389,7 +6430,7 @@ mod tests {
             manual_skew_degrees: Some(0.0),
             ..CleanupOptions::default()
         };
-        let base = clean_page(&source, &options, 0).unwrap().outputs.remove(0);
+        let base = clean_page_on_own_grid(&source, &options);
         assert_eq!(base.metadata.output_mode, OutputMode::Bw);
         let region = crate::protocol::manifest_v3::DetailPixelRect {
             x_px: 160.0,
@@ -6545,7 +6586,7 @@ mod tests {
             manual_skew_degrees: Some(0.0),
             ..CleanupOptions::default()
         };
-        let base = clean_page(&source, &options, 0).unwrap().outputs.remove(0);
+        let base = clean_page_on_own_grid(&source, &options);
         assert_eq!(base.metadata.output_mode, OutputMode::Bw);
         let region = crate::protocol::manifest_v3::DetailPixelRect {
             x_px: 1600.0,
@@ -6578,7 +6619,7 @@ mod tests {
             &CleanupOptions {
                 output_mode: OutputMode::Bw,
                 dpi: 600.0,
-                ..options
+                ..options.clone()
             },
             0,
             &plan,
@@ -6593,6 +6634,19 @@ mod tests {
             .filter(|&(x, y)| base.image.get(x, y) < 128)
             .count();
         assert!(kept > 500, "the full page must keep the pencil");
+        // The export, thresholded on its enlarged grid, keeps it too.
+        let enlarged = clean_page(&source, &options, 0).unwrap().outputs.remove(0);
+        let scale = enlarged.metadata.render_dpi / base.metadata.render_dpi;
+        assert!(scale > 1.9);
+        let at_grid = |value: usize| (value as f64 * scale).round() as usize;
+        let kept_enlarged = (at_grid(880)..at_grid(1020))
+            .flat_map(|y| (at_grid(1120)..at_grid(1570)).map(move |x| (x, y)))
+            .filter(|&(x, y)| enlarged.image.get(x, y) < 128)
+            .count();
+        assert!(
+            kept_enlarged as f64 >= kept as f64 * scale * scale * 0.9,
+            "the enlarged export kept {kept_enlarged} pencil pixels against {kept} on the source grid",
+        );
         for y in 880..1020 {
             for x in 1120..1570 {
                 assert_eq!(
@@ -6720,11 +6774,7 @@ mod tests {
             layout: crate::LayoutMode::Single,
             ..CleanupOptions::default()
         };
-        let base_metadata = clean_page(&base_source, &base_options, 0)
-            .unwrap()
-            .outputs
-            .remove(0)
-            .metadata;
+        let base_metadata = clean_page_on_own_grid(&base_source, &base_options).metadata;
         let detail_options = CleanupOptions {
             dpi: 300.0,
             requested_render_dpi: Some(300.0),
@@ -6773,10 +6823,7 @@ mod tests {
         .unwrap()
         .outputs
         .remove(0);
-        let full = clean_page(&detail_source, &detail_options, 0)
-            .unwrap()
-            .outputs
-            .remove(0);
+        let full = clean_page_on_own_grid(&detail_source, &detail_options);
         let expected = crop_gray(&full.image.to_gray(), render_region);
         assert_eq!(detail.image.width(), expected.width());
         assert_eq!(detail.image.height(), expected.height());
@@ -6964,6 +7011,7 @@ mod tests {
                 recommend_output_mode: false,
                 analyze_layout: true,
                 encode_faint_stroke_masks: true,
+                enlarge_bilevel: true,
                 cancellation: None,
             },
             &mut PageStageTimings::default(),
@@ -7007,6 +7055,7 @@ mod tests {
                     recommend_output_mode: false,
                     analyze_layout: true,
                     encode_faint_stroke_masks: true,
+                    enlarge_bilevel: true,
                     cancellation: None,
                 },
                 &mut PageStageTimings::default(),

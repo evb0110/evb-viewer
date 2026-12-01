@@ -24,6 +24,8 @@ import {
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {
     DEFAULT_SOURCE_DPI,
+    isBasePreviewEnlargedForDetail,
+    isBasePreviewOutputEnlarged,
     projectScanCleanupLosslessPreview,
     projectScanCleanupPreviewOutputMetadata,
     projectScanCleanupPreviewPageMetadata,
@@ -354,6 +356,16 @@ export async function scanCleanupPreviewRenderer(
         let fallbackDetail = false;
         if (request.detail && base) {
             const detailRequest = request as IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
+            if (isBasePreviewEnlargedForDetail(detailRequest.detail.viewports, base.outputs, base.baseRenderDpi)) {
+                return {
+                    pageNumber: request.pageNumber,
+                    totalPages: baseRaw.totalPages,
+                    rawWidthPx: baseRaw.width,
+                    rawHeightPx: baseRaw.height,
+                    pageMetadata: base.pageMetadata,
+                    outputs: [],
+                };
+            }
             const hasManualZones = (pageOverride.manualZones?.picture.length ?? 0) > 0 || (pageOverride.manualZones?.fill.length ?? 0) > 0;
             if (request.detail.outputMode !== 'mixed' && !hasManualZones) {
                 if (base.baseRenderDpi !== baseRaw.dpi) {
@@ -630,7 +642,14 @@ export async function scanCleanupPreviewRenderer(
             outputs: cleaned,
         };
         if (fallbackDetail) {
-            return result;
+            const filtered =
+                base === undefined
+                    ? cleaned
+                    : cleaned.filter((entry) => !isBasePreviewOutputEnlarged(base.outputs[entry.metadata.half], base.baseRenderDpi));
+            return {
+                ...result,
+                outputs: filtered,
+            };
         }
         signal.throwIfAborted();
         const artifacts = await persistBaseAnalysisArtifacts(nativeOutputs, canonicalRasters, signal, dependencies);

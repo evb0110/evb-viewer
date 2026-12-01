@@ -1,6 +1,7 @@
 //! Memory and worker planning for batch page processing.
 use crate::cache::{ByteLru, PageCache, SourceFingerprint, DEFAULT_CACHE_BUDGET_BYTES};
 use crate::domain::options::OutputMode;
+use crate::engine::render_plan::BILEVEL_ENLARGEMENT_PEAK_BYTES_PER_PIXEL;
 use crate::engine::staged_input::{invalid, map_raster_error};
 use crate::io::raster;
 use evb_native_support::NativeError;
@@ -34,6 +35,12 @@ pub(crate) struct CleanupOptionsView {
     pub(crate) output_mode: OutputMode,
     pub(crate) source_has_bilevel_layer: bool,
     pub(crate) thickness: i8,
+    /// Horizontal (`left + right`) and vertical (`top + bottom`) margin padding
+    /// in base raster pixels when cropping is enabled, otherwise `(0.0, 0.0)`.
+    pub(crate) margins_px: (f64, f64),
+    /// The raster resolution of a page whose B&W leaves may be enlarged
+    /// before thresholding; `None` when its options rule that out.
+    pub(crate) bilevel_enlargement_dpi: Option<f64>,
 }
 
 pub(crate) trait PlanningManifest {
@@ -326,12 +333,15 @@ fn manifest_worker_threads_on<M: PlanningManifest>(
                 options.max_dimension,
             )
             .map_err(|error| map_raster_error(error, &page.input_path, page.source_page_index))?;
-            Ok(estimate_peak_page_bytes(
-                width,
-                height,
-                manifest.operation(),
-                options.output_mode,
-            ))
+            Ok(
+                estimate_peak_page_bytes(width, height, manifest.operation(), options.output_mode)
+                    .saturating_add(enlarged_leaves_peak_bytes(
+                        width,
+                        height,
+                        manifest.operation(),
+                        options,
+                    )),
+            )
         })
         .collect::<Result<Vec<_>, NativeError>>()?
         .into_iter()
@@ -376,6 +386,53 @@ pub(crate) fn estimate_peak_page_bytes(
         operation,
         output_mode,
     )
+}
+
+/// The extra resident memory a page reaches when its B&W leaves threshold on
+/// an enlarged grid. A spread's two leaves render together, each within its
+/// own leaf budget, so the page is charged as two half-width leaves: an upper
+/// bound for a single page too.
+pub(crate) fn enlarged_leaves_peak_bytes(
+    width: usize,
+    height: usize,
+    operation: PlanningOperation,
+    options: &CleanupOptionsView,
+) -> u64 {
+    let Some(dpi) = options
+        .bilevel_enlargement_dpi
+        .filter(|_| operation == PlanningOperation::Render)
+    else {
+        return 0;
+    };
+    let target_scale = (crate::engine::render_plan::BILEVEL_ENLARGEMENT_TARGET_DPI / dpi)
+        .min(crate::engine::render_plan::BILEVEL_ENLARGEMENT_MAX_SCALE);
+    if !dpi.is_finite()
+        || dpi <= 0.0
+        || dpi >= crate::engine::render_plan::BILEVEL_ENLARGEMENT_TARGET_DPI - 1.0
+        || !target_scale.is_finite()
+        || target_scale < crate::engine::render_plan::BILEVEL_ENLARGEMENT_MIN_SCALE
+    {
+        return 0;
+    }
+    // An off-center split or a content crop can shrink a large sheet into the
+    // enlargement band, and added margins can grow a small sheet's leaves.
+    // Charge the padded sheet scaled up to the two-leaf cap.
+    let dim = u64::from(options.max_dimension);
+    let leaf_cap = options
+        .max_pixels
+        .min(crate::engine::render_plan::BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS)
+        .min(dim.saturating_mul(dim));
+    let (margin_x, margin_y) = options.margins_px;
+    let padded_w = width as f64 + 2.0 * margin_x.max(0.0);
+    let padded_h = height as f64 + margin_y.max(0.0);
+    let scaled_total = (padded_w * padded_h * target_scale * target_scale).ceil();
+    let max_total = leaf_cap.saturating_mul(2);
+    let enlarged_pixels = if scaled_total.is_finite() && scaled_total >= 0.0 {
+        (scaled_total as u64).min(max_total)
+    } else {
+        max_total
+    };
+    enlarged_pixels.saturating_mul(BILEVEL_ENLARGEMENT_PEAK_BYTES_PER_PIXEL)
 }
 
 pub(crate) fn peak_page_bytes_for_pixels(
@@ -517,6 +574,8 @@ mod tests {
                         output_mode: OutputMode::Bw,
                         source_has_bilevel_layer: false,
                         thickness: 0,
+                        margins_px: (0.0, 0.0),
+                        bilevel_enlargement_dpi: None,
                     },
                     trusted_foreground_mask_path: None,
                     trusted_mrc_background_path: None,
@@ -553,6 +612,8 @@ mod tests {
                 output_mode,
                 source_has_bilevel_layer: false,
                 thickness: 0,
+                margins_px: (0.0, 0.0),
+                bilevel_enlargement_dpi: None,
             },
             trusted_foreground_mask_path: None,
             trusted_mrc_background_path: None,
@@ -844,6 +905,8 @@ mod tests {
                         output_mode: OutputMode::Bw,
                         source_has_bilevel_layer: true,
                         thickness: 0,
+                        margins_px: (0.0, 0.0),
+                        bilevel_enlargement_dpi: None,
                     },
                     trusted_foreground_mask_path: Some(mask.clone()),
                     trusted_mrc_background_path: Some(background.clone()),
@@ -1173,6 +1236,65 @@ mod tests {
     }
 
     #[test]
+    fn enlarged_bw_leaves_are_charged_to_the_render_that_holds_them() {
+        let view = |dpi: Option<f64>| CleanupOptionsView {
+            max_pixels: 1_000_000_000,
+            max_dimension: 100_000,
+            output_mode: OutputMode::Bw,
+            source_has_bilevel_layer: false,
+            thickness: 0,
+            margins_px: (0.0, 0.0),
+            bilevel_enlargement_dpi: dpi,
+        };
+        // Measured on 02 Whish (4,284 x 3,112 at 300 dpi): its enlarged leaves
+        // raised peak RSS by 551 MB on four threads. Both leaves at once are
+        // charged at the leaf budget each.
+        let whish =
+            enlarged_leaves_peak_bytes(4_284, 3_112, PlanningOperation::Render, &view(Some(300.0)));
+        assert!(
+            whish
+                <= 2 * crate::engine::render_plan::BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS
+                    * BILEVEL_ENLARGEMENT_PEAK_BYTES_PER_PIXEL
+        );
+        assert!(whish >= 551_000_000);
+        // An 8,500 x 4,000 sheet at 300 dpi can still enlarge a leaf to 24 MP
+        // via an off-center split or a content crop, so it charges both caps.
+        assert_eq!(
+            enlarged_leaves_peak_bytes(8_500, 4_000, PlanningOperation::Render, &view(Some(300.0))),
+            2 * crate::engine::render_plan::BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS
+                * BILEVEL_ENLARGEMENT_PEAK_BYTES_PER_PIXEL
+        );
+        // Added margins expand a small sheet's enlarged peak estimate.
+        let unpadded =
+            enlarged_leaves_peak_bytes(1_000, 1_000, PlanningOperation::Render, &view(Some(200.0)));
+        let padded = enlarged_leaves_peak_bytes(
+            1_000,
+            1_000,
+            PlanningOperation::Render,
+            &CleanupOptionsView {
+                margins_px: (200.0, 200.0),
+                ..view(Some(200.0))
+            },
+        );
+        assert!(padded > unpadded);
+        // Гранде p01 (2,244 x 1,732 at 200 dpi) triples both axes.
+        assert_eq!(
+            enlarged_leaves_peak_bytes(2_244, 1_732, PlanningOperation::Render, &view(Some(200.0))),
+            2 * (3_366 * 5_196) * BILEVEL_ENLARGEMENT_PEAK_BYTES_PER_PIXEL
+        );
+        for (operation, dpi) in [
+            (PlanningOperation::Analyze, Some(200.0)),
+            (PlanningOperation::Render, None),
+            (PlanningOperation::Render, Some(600.0)),
+        ] {
+            assert_eq!(
+                enlarged_leaves_peak_bytes(2_244, 1_732, operation, &view(dpi)),
+                0
+            );
+        }
+    }
+
+    #[test]
     fn colour_and_analysis_work_never_budget_less_memory_than_a_gray_render() {
         for (width, height) in [(100, 50), (2_000, 1_500)] {
             let gray =
@@ -1341,6 +1463,8 @@ mod tests {
                         output_mode: OutputMode::Bw,
                         source_has_bilevel_layer: false,
                         thickness: 0,
+                        margins_px: (0.0, 0.0),
+                        bilevel_enlargement_dpi: None,
                     },
                     trusted_foreground_mask_path: None,
                     trusted_mrc_background_path: None,

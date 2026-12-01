@@ -58,6 +58,8 @@ import {
 import {
     createScanCleanupPreviewDocumentFacts,
     DEFAULT_SOURCE_DPI,
+    isBasePreviewEnlargedForDetail,
+    isBasePreviewOutputEnlarged,
     planScanCleanupDetailPreview,
     projectScanCleanupDetailOutputMetadata,
     projectScanCleanupLosslessPreview,
@@ -684,6 +686,9 @@ async function renderDetail(
         pageMetadata: base.pageMetadata,
         outputs: [],
     } satisfies TScanCleanupPreviewWireResult;
+    if (isBasePreviewEnlargedForDetail(request.detail.viewports, base.outputs, base.source.dpi)) {
+        return {result: emptyResult, base: null};
+    }
     if (request.detail.outputMode === 'mixed' || hasManualZones) {
         // Like desktop, a mixed page or one with manual zones refines by
         // cleaning the whole page again at the detail resolution.
@@ -692,7 +697,7 @@ async function renderDetail(
         if (fallback === null) {
             return {result: emptyResult, base: null};
         }
-        return renderBase(input, pageSize, {
+        const rendered = await renderBase(input, pageSize, {
             raw: base.raw,
             rendered: [base.source],
             renderDpi: fallback.renderDpi,
@@ -704,6 +709,18 @@ async function renderDetail(
             resolvedOutputMode: request.detail.outputMode,
             retainBase: false,
         });
+        if ('canceled' in rendered.result) {
+            return rendered;
+        }
+        return {
+            ...rendered,
+            result: {
+                ...rendered.result,
+                outputs: rendered.result.outputs.filter(
+                    (entry) => !isBasePreviewOutputEnlarged(base.outputs[entry.metadata.half], base.source.dpi),
+                ),
+            },
+        };
     }
     const plan = planScanCleanupDetailPreview({
         request,

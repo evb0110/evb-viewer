@@ -338,6 +338,47 @@ export type TScanCleanupDetailPreviewPlan =
           halves: IScanCleanupDetailHalfPlan[];
       };
 
+export function isBasePreviewOutputEnlarged(
+    metadata: TNativeScanCleanupPreviewOutputArtifactMetadataV3 | undefined,
+    baseRenderDpi: number,
+) {
+    return metadata !== undefined && metadata.renderDpi > baseRenderDpi + 1e-6;
+}
+
+/**
+ * Keeps only requested detail viewports whose base output was not already
+ * enlarged before thresholding, so DPI budgeting and refinement ignore leaves
+ * that zoom serves directly from the base preview.
+ */
+export function filterUnenlargedDetailViewports(
+    viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports'],
+    baseOutputs: TScanCleanupPreviewBaseOutputs,
+    baseRenderDpi: number,
+): NonNullable<IScanCleanupPreviewRequest['detail']>['viewports'] {
+    const pending: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports'] = {};
+    for (const half of ['full', 'left', 'right'] as const) {
+        const viewport = viewports[half];
+        if (viewport !== undefined && !isBasePreviewOutputEnlarged(baseOutputs[half], baseRenderDpi)) {
+            pending[half] = viewport;
+        }
+    }
+    return pending;
+}
+
+/**
+ * Whether every requested detail viewport already sits on a base output that
+ * enlarged its B&W leaf before thresholding. Zoom reads that base directly so
+ * neither the tile path nor the manual-zone fallback re-thresholds the leaf.
+ */
+export function isBasePreviewEnlargedForDetail(
+    viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports'],
+    baseOutputs: TScanCleanupPreviewBaseOutputs,
+    baseRenderDpi: number,
+) {
+    const requested = (['full', 'left', 'right'] as const).filter((half) => viewports[half] !== undefined);
+    return requested.length > 0 && requested.every((half) => isBasePreviewOutputEnlarged(baseOutputs[half], baseRenderDpi));
+}
+
 /**
  * The detail render a viewport over a base preview asks for: the resolution
  * it refines to and, per output half, the source tile with its processing
@@ -353,6 +394,10 @@ export function planScanCleanupDetailPreview(input: {
     rasterMaxPixels?: number;
 }): TScanCleanupDetailPreviewPlan {
     const {request, baseRaw} = input;
+    const pendingViewports = filterUnenlargedDetailViewports(request.detail.viewports, input.baseOutputs, input.baseRenderDpi);
+    if (Object.keys(pendingViewports).length === 0) {
+        return {kind: 'base-suffices'};
+    }
     const sourceDpiDetected =
         input.sourceDpiCandidate !== null &&
         input.sourceDpiCandidate !== undefined &&
@@ -364,7 +409,7 @@ export function planScanCleanupDetailPreview(input: {
         outputCarriesBinaryLayer: request.detail.outputMode === 'bw',
         sourceRasterDetected: input.sourceRasterDetected,
     });
-    const renderDpi = resolveDetailRenderDpi(request.detail.viewports, input.baseOutputs, requestedRenderDpi, input.baseRenderDpi);
+    const renderDpi = resolveDetailRenderDpi(pendingViewports, input.baseOutputs, requestedRenderDpi, input.baseRenderDpi);
     if (renderDpi <= input.baseRenderDpi) {
         return {kind: 'base-suffices'};
     }
@@ -381,7 +426,7 @@ export function planScanCleanupDetailPreview(input: {
     );
     const halves: IScanCleanupDetailHalfPlan[] = [];
     for (const half of ['full', 'left', 'right'] as const) {
-        const viewport = request.detail.viewports[half];
+        const viewport = pendingViewports[half];
         const baseMetadata = input.baseOutputs[half];
         if (!viewport || !baseMetadata) {
             continue;

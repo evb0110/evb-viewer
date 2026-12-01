@@ -11,20 +11,26 @@ pub(super) fn render_source_gray(
     width: usize,
     height: usize,
 ) -> GrayImage {
+    if !render_plan.has_dewarp() && render_plan.is_enlarged() {
+        let inverse = render_plan
+            .affine_inverse()
+            .expect("cleanup affine render plan is available");
+        return render_affine_gray_bicubic(
+            source,
+            width,
+            height,
+            inverse,
+            render_plan.region(),
+            paper_reference(source),
+        );
+    }
     let render = |image: &GrayImage| {
         if render_plan.has_dewarp() {
             rasterize_inverse_area_with(image, width, height, |point| {
                 render_plan.output_to_source(point)
             })
         } else {
-            render_affine_gray(
-                image,
-                width,
-                height,
-                render_plan
-                    .affine_inverse()
-                    .expect("cleanup affine render plan is available"),
-            )
+            render_affine_plane(image, render_plan, width, height)
         }
     };
     let mut gray = render(source);
@@ -35,4 +41,22 @@ pub(super) fn render_source_gray(
         *value = value.saturating_sub(((u16::from(outside) * paper_shortfall + 127) / 255) as u8);
     }
     gray
+}
+
+/// One gray plane through the plan's affine form: the leaf's own grid by area
+/// sampling, an enlarged lattice by the bicubic sampler.
+pub(super) fn render_affine_plane(
+    image: &GrayImage,
+    render_plan: &ComposedRenderPlan,
+    width: usize,
+    height: usize,
+) -> GrayImage {
+    let inverse = render_plan
+        .affine_inverse()
+        .expect("cleanup affine render plan is available");
+    if render_plan.is_enlarged() {
+        render_affine_gray_bicubic(image, width, height, inverse, render_plan.region(), 255)
+    } else {
+        render_affine_gray(image, width, height, inverse)
+    }
 }

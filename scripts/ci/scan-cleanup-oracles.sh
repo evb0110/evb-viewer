@@ -55,11 +55,25 @@ run_stroke_weight_oracle() {
   '
   "$scan_cleanup_tool" \
     --manifest "$PWD/.devkit/tmp/stroke-weight-oracle/render-manifest.json"
+  stroke_render_dpi=$(node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const paths = [
+      ".devkit/tmp/stroke-weight-oracle/diyarbakir-clean.json",
+      ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.json",
+      ".devkit/tmp/stroke-weight-oracle/handschrift-clean.json",
+    ];
+    const dpis = paths.map((p) => JSON.parse(readFileSync(p, "utf8")).renderDpi);
+    const first = dpis[0];
+    if (!Number.isFinite(first) || dpis.some((d) => Math.abs(d - first) > 1e-6)) {
+      throw new Error(`inconsistent stroke-weight renderDpi values: ${JSON.stringify(dpis)}`);
+    }
+    process.stdout.write(String(first));
+  ')
   "${EVB_PYTHON:-python3}" scripts/diagnostics/stroke-weight-oracle/stroke_weight_oracle.py \
     --image .devkit/tmp/stroke-weight-oracle/diyarbakir-clean.png \
     --image .devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.png \
     --image .devkit/tmp/stroke-weight-oracle/handschrift-clean.png \
-    --dpi 300 \
+    --dpi "$stroke_render_dpi" \
     --out "$stroke_output/report.json"
   node scripts/diagnostics/stroke-weight-oracle/assert-calibration.mjs \
     --report "$stroke_output/report.json" \

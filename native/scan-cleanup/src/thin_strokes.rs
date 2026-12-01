@@ -57,18 +57,31 @@ struct ValleyScale {
 impl ValleyScale {
     // The page's measured strokes set the scale. The declared DPI cannot: a
     // PDF that places a 300 DPI scan at 72 DPI would shrink every window.
+    // An enlarged leaf's lattice spans several output pixels per pixel of its
+    // own grid, and every window, floors included, spans them with it.
     fn from_calibration(calibration: PageCalibration) -> Self {
-        if !calibration.valid {
-            return Self {
+        let own_grid = if !calibration.valid {
+            Self {
                 radius: 2,
                 paper_radius: 8,
                 tail_length: 12,
-            };
+            }
+        } else {
+            Self {
+                radius: (calibration.stroke_width_px / 3.0).round().clamp(2.0, 4.0) as usize,
+                paper_radius: (calibration.x_height_px / 2.0).round().clamp(4.0, 24.0) as usize,
+                tail_length: (calibration.x_height_px * 0.4).round().max(8.0) as usize,
+            }
+        };
+        let scale = calibration.config.lattice_scale.0;
+        if scale == 1.0 {
+            return own_grid;
         }
+        let on_lattice = |pixels: usize| (pixels as f64 * scale).round() as usize;
         Self {
-            radius: (calibration.stroke_width_px / 3.0).round().clamp(2.0, 4.0) as usize,
-            paper_radius: (calibration.x_height_px / 2.0).round().clamp(4.0, 24.0) as usize,
-            tail_length: (calibration.x_height_px * 0.4).round().max(8.0) as usize,
+            radius: on_lattice(own_grid.radius),
+            paper_radius: on_lattice(own_grid.paper_radius),
+            tail_length: on_lattice(own_grid.tail_length),
         }
     }
 }

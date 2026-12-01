@@ -91,6 +91,75 @@ describe('scan-cleanup source text layer', () => {
         expect(instruction!.matrix).toEqual([1, 0, 0, 1, 0, 0]);
     });
 
+    it('keeps known glyphs on their PDF points when a B&W leaf is enlarged before thresholding', () => {
+        // A 360 x 216 pt page scanned at 200 dpi, cropped to 900 x 500 px.
+        const scannedPage = {...pageSize, widthPoints: 360, heightPoints: 216};
+        const crop = {inputWidthPx: 1_000, inputHeightPx: 600, rotationDegrees: 0 as const};
+        const atSource = resolveScanCleanupTextLayerInstruction(
+            {
+                ...output({
+                    ...crop,
+                    outputWidthPx: 900,
+                    outputHeightPx: 500,
+                    canvasWidthPx: 900,
+                    canvasHeightPx: 500,
+                    forwardTransform: {
+                        matrix: [
+                            [1, 0, -40],
+                            [0, 1, -30],
+                            [0, 0, 1],
+                        ],
+                    },
+                }),
+                dpi: 200,
+            },
+            0,
+            scannedPage,
+        );
+        // The same leaf thresholded on a 600 dpi grid: three output pixels per source pixel.
+        const enlarged = resolveScanCleanupTextLayerInstruction(
+            {
+                ...output({
+                    ...crop,
+                    outputWidthPx: 2_700,
+                    outputHeightPx: 1_500,
+                    intrinsicRasterWidthPx: 2_700,
+                    intrinsicRasterHeightPx: 1_500,
+                    canvasWidthPx: 2_700,
+                    canvasHeightPx: 1_500,
+                    forwardTransform: {
+                        matrix: [
+                            [3, 0, -120],
+                            [0, 3, -90],
+                            [0, 0, 1],
+                        ],
+                    },
+                }),
+                dpi: 600,
+            },
+            0,
+            scannedPage,
+        );
+        const place = (matrix: readonly number[], x: number, y: number) => [
+            matrix[0]! * x + matrix[2]! * y + matrix[4]!,
+            matrix[1]! * x + matrix[3]! * y + matrix[5]!,
+        ];
+        // Glyph origins in source user space, and where the crop puts them.
+        for (const [x, y] of [
+            [100, 150],
+            [14.4, 205.2],
+            [334.8, 21.6],
+        ] as const) {
+            const expected = [x - (40 / 200) * 72, y - (216 - 180 - (30 / 200) * 72)];
+            const [sourceX, sourceY] = place(atSource!.matrix, x, y);
+            const [enlargedX, enlargedY] = place(enlarged!.matrix, x, y);
+            expect(Math.abs(enlargedX! - sourceX!)).toBeLessThan(1e-9);
+            expect(Math.abs(enlargedY! - sourceY!)).toBeLessThan(1e-9);
+            expect(Math.abs(enlargedX! - expected[0]!)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(enlargedY! - expected[1]!)).toBeLessThanOrEqual(0.5);
+        }
+    });
+
     it('includes native crop translation and matched-canvas placement', () => {
         const instruction = resolveScanCleanupTextLayerInstruction(
             output({

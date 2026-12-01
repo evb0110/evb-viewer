@@ -68,6 +68,7 @@ pub(crate) fn analyze_page(
             recommend_output_mode,
             analyze_layout: true,
             encode_faint_stroke_masks: false,
+            enlarge_bilevel: false,
             cancellation,
         },
         document_prior,

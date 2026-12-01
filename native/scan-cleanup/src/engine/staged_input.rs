@@ -1,4 +1,6 @@
 //! Staged raster input coordination.
+use crate::domain::options::OutputMode;
+use crate::engine::render_plan::bilevel_enlargement_route;
 use crate::engine::resource_planning::{
     CleanupOptionsView, PageDescriptor, PlanningManifest, PlanningOperation,
 };
@@ -37,6 +39,21 @@ pub(crate) struct StagedLeaseDescriptor {
 }
 
 pub(crate) fn planning_page(page: &Page) -> PageDescriptor {
+    let margins_px = if page.options.crop_content && !page.options.ocr_mode {
+        if let Some([left, top, right, bottom]) = page.options.margins_pixels {
+            ((left + right).max(0.0), (top + bottom).max(0.0))
+        } else if let Some(margins) = page.options.margins_mm {
+            let px_per_mm = page.options.dpi.max(0.0) / 25.4;
+            (
+                ((margins.left_mm + margins.right_mm) * px_per_mm).max(0.0),
+                ((margins.top_mm + margins.bottom_mm) * px_per_mm).max(0.0),
+            )
+        } else {
+            (0.0, 0.0)
+        }
+    } else {
+        (0.0, 0.0)
+    };
     PageDescriptor {
         input_path: page.input_path.clone(),
         source_page_index: page.source_page_index,
@@ -48,6 +65,18 @@ pub(crate) fn planning_page(page: &Page) -> PageDescriptor {
             output_mode: page.options.output_mode,
             source_has_bilevel_layer: page.options.source_has_bilevel_layer,
             thickness: page.options.thickness,
+            margins_px,
+            bilevel_enlargement_dpi: (matches!(
+                page.options.output_mode,
+                OutputMode::Bw | OutputMode::Auto
+            ) && bilevel_enlargement_route(
+                page.options.binarization,
+                page.options.match_page_size,
+                page.options.ocr_mode || page.options.ocr_polarity_only,
+                page.options.source_has_bilevel_layer,
+                page.options.dewarp.is_some(),
+            ))
+            .then_some(page.options.dpi),
         },
     }
 }

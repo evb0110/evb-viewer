@@ -160,12 +160,15 @@ fn single_page_scanner_shadow_renders_as_paper_without_changing_margin_text() {
             let expected = clean_page(&control, &options, 0).unwrap().outputs.remove(0);
             assert_eq!(output.metadata.crop_rect, expected.metadata.crop_rect);
             let crop = output.metadata.crop_rect;
+            // The output may sit on a finer grid than the scan's own.
+            let scale = output.metadata.render_dpi / options.dpi;
             let start = if mirror {
-                (source.width() as f64 - 8.0 - crop.x).max(0.0) as usize
+                ((source.width() as f64 - 8.0 - crop.x) * scale).max(0.0) as usize
             } else {
-                (-crop.x).max(0.0) as usize
+                (-crop.x * scale).max(0.0) as usize
             };
-            let densest_edge_column = (start..(start + 8).min(output.image.width()))
+            let band = (8.0 * scale).ceil() as usize;
+            let densest_edge_column = (start..(start + band).min(output.image.width()))
                 .map(|x| {
                     (0..output.image.height())
                         .filter(|&y| output.image.get(x, y) == 0)

@@ -34,6 +34,9 @@ if (report.schemaVersion !== 3 || reference.schemaVersion !== 3) {
 if (report.oracle !== reference.oracle) {
     throw new Error(`stroke-weight oracle changed: ${reference.oracle} -> ${report.oracle}`);
 }
+if (report.inputs?.dpi !== reference.inputs?.dpi) {
+    throw new Error(`stroke-weight measurement DPI changed: ${reference.inputs?.dpi} -> ${report.inputs?.dpi}`);
+}
 if (!isDeepStrictEqual(report.calibration, reference.calibration)) {
     throw new Error(`stroke-weight measurement identity changed: ${JSON.stringify(report.calibration)}`);
 }
@@ -50,6 +53,9 @@ for (const page of report.pages) {
     const expected = referencePages.get(page.imageName);
     if (!expected) {
         throw new Error(`unexpected calibration page ${page.imageName}`);
+    }
+    if (!isDeepStrictEqual(page.raster, expected.raster)) {
+        throw new Error(`${page.imageName} raster geometry changed: ${JSON.stringify(expected.raster)} -> ${JSON.stringify(page.raster)}`);
     }
     if (page.offenderCount !== 0) {
         throw new Error(`${page.imageName} has ${page.offenderCount} offenders`);

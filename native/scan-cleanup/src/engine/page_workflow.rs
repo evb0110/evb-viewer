@@ -1732,6 +1732,11 @@ pub(crate) fn classify_page(
 /// are what place its pixels on the PDF page.
 fn report_in_placement_units(metadata: &mut CleanupMetadata, options: &CleanupOptions) {
     let scale = options.placement_scale;
+    // Already in placement units. A render-limit event keeps the raster
+    // resolution it was measured at, which an enlarged B&W leaf exceeds.
+    if scale == 1.0 {
+        return;
+    }
     metadata.source_dpi /= scale;
     metadata.render_dpi /= scale;
     metadata.requested_render_dpi /= scale;
@@ -1741,7 +1746,8 @@ fn report_in_placement_units(metadata: &mut CleanupMetadata, options: &CleanupOp
             requested_dpi_thousandths,
         } = event
         {
-            *applied_dpi_thousandths = quantize_decimal(metadata.render_dpi, 3);
+            *applied_dpi_thousandths =
+                quantize_decimal((*applied_dpi_thousandths as f64 / 1_000.0) / scale, 3);
             *requested_dpi_thousandths = quantize_decimal(metadata.requested_render_dpi, 3);
         }
     }
@@ -2009,5 +2015,39 @@ mod moved_tests {
         assert!(bytes.starts_with(header));
         assert_eq!(&bytes[header.len()..], &[127, 127]);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn placement_conversion_scales_dpi_limit_warning_from_base_dpi() {
+        let source = GrayImage::new(240, 240, 240);
+        let scale = 300.0 / 72.0;
+        let options = CleanupOptions {
+            dpi: 300.0,
+            requested_render_dpi: Some(100.0 * scale),
+            placement_scale: scale,
+            output_mode: OutputMode::Bw,
+            crop_content: false,
+            ..CleanupOptions::default()
+        };
+        let mut metadata = crate::engine::render::clean_page(&source, &options, 0)
+            .unwrap()
+            .outputs
+            .remove(0)
+            .metadata;
+        metadata.render_dpi = 600.0;
+        metadata.raster_scale_limited = true;
+        metadata.warning_events = vec![CleanupWarningEvent::RenderDpiLimited {
+            applied_dpi_thousandths: quantize_decimal(300.0, 3),
+            requested_dpi_thousandths: quantize_decimal(100.0 * scale, 3),
+        }];
+        report_in_placement_units(&mut metadata, &options);
+        assert!((metadata.render_dpi - 144.0).abs() < 1e-6);
+        assert_eq!(
+            metadata.warning_events,
+            vec![CleanupWarningEvent::RenderDpiLimited {
+                applied_dpi_thousandths: quantize_decimal(72.0, 3),
+                requested_dpi_thousandths: quantize_decimal(100.0, 3),
+            }]
+        );
     }
 }

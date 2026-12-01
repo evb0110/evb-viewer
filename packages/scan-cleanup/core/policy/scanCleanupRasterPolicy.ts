@@ -8,6 +8,7 @@ import {
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import type {IScanCleanupAlternateViewInput} from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
 import type {IScanCleanupManifestPageFacts} from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
+import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
 
 /*
  * Page geometry and raster resolution, decided from a page's geometry record
@@ -18,6 +19,65 @@ import type {IScanCleanupManifestPageFacts} from '@evb/scan-cleanup/core/policy/
 
 export const DETECTION_DPI = 150;
 export const PREVIEW_DPI = DETECTION_DPI;
+
+const BILEVEL_ENLARGEMENT_TARGET_DPI = 600;
+const BILEVEL_ENLARGEMENT_MIN_SCALE = 1.25;
+const BILEVEL_ENLARGEMENT_MAX_SCALE = 4;
+const BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS = 24_000_000;
+
+/**
+ * The pixels the engine thresholds when it enlarges a low-DPI continuous-tone
+ * B&W page before thresholding (native `admit_bilevel_enlargement`): towards
+ * 600 dpi, at most four times its own grid. 0 when the page's options keep it
+ * on its own grid: only the Otsu route, which Auto takes, outside OCR, matched
+ * canvases and dewarp is enlarged. A spread's two leaves render together, each
+ * within its own pixel budget, so the page is counted as two half-page leaves,
+ * an upper bound for a single page too.
+ */
+export function resolveScanCleanupBilevelEnlargementPixels(
+    pagePixels: number,
+    options: Pick<
+        INativeScanCleanupOptionsV3,
+        | 'dpi'
+        | 'outputMode'
+        | 'binarization'
+        | 'matchPageSize'
+        | 'ocrMode'
+        | 'ocrPolarityOnly'
+        | 'sourceHasBilevelLayer'
+        | 'dewarp'
+        | 'maxPixels'
+    > &
+        Partial<Pick<INativeScanCleanupOptionsV3, 'cropContent' | 'margins'>>,
+    pageDimensions?: {widthPx: number; heightPx: number},
+) {
+    const eligible =
+        (options.outputMode === 'bw' || options.outputMode === 'auto') &&
+        (options.binarization === 'auto' || options.binarization === 'otsu') &&
+        !options.matchPageSize &&
+        !options.ocrMode &&
+        options.ocrPolarityOnly !== true &&
+        options.sourceHasBilevelLayer !== true &&
+        !options.dewarp;
+    const scale = Math.min(BILEVEL_ENLARGEMENT_TARGET_DPI / options.dpi, BILEVEL_ENLARGEMENT_MAX_SCALE);
+    if (!eligible || !(options.dpi < BILEVEL_ENLARGEMENT_TARGET_DPI - 1) || !(scale >= BILEVEL_ENLARGEMENT_MIN_SCALE)) {
+        return 0;
+    }
+    const leafCap = Math.min(options.maxPixels, BILEVEL_ENLARGEMENT_MAX_LEAF_PIXELS);
+    let marginX = 0;
+    let marginY = 0;
+    if (options.cropContent !== false && options.margins) {
+        const pxPerMm = options.dpi / 25.4;
+        marginX = Math.max(0, (options.margins.leftMm + options.margins.rightMm) * pxPerMm);
+        marginY = Math.max(0, (options.margins.topMm + options.margins.bottomMm) * pxPerMm);
+    }
+    const baseWidth = pageDimensions?.widthPx ?? Math.sqrt(Math.max(0, pagePixels));
+    const baseHeight = pageDimensions?.heightPx ?? Math.sqrt(Math.max(0, pagePixels));
+    const paddedPixels = marginX > 0 || marginY > 0 ? (baseWidth + 2 * marginX) * (baseHeight + marginY) : Math.ceil(pagePixels);
+    // An off-center split or a content crop can shrink a large sheet into the
+    // enlargement band, and added margins can grow a small sheet's leaves.
+    return Math.min(Math.ceil(paddedPixels * scale * scale), 2 * Math.ceil(leafCap));
+}
 
 /**
  * The DPI of one page's canonical analysis plane. Detection classifies a page

@@ -481,15 +481,15 @@ pub(crate) fn render_page(
         canonical_regions.iter().map(|_| None).collect::<Vec<_>>()
     };
     let analysis_gray = analysis_normalized.as_deref().unwrap_or(&normalized);
-    let spread_plans = if split.classification == LayoutClassification::TwoPageSpread
+    // The joint keeps the base illumination-normalized evidence meaning,
+    // now on the fixed canonical plane. Leaf routes remain raw-canonical;
+    // full canonical leaves own intensity anchors, while established
+    // working-leaf units remain authoritative for radius/faint-ink drift.
+    let joint_routing_input = (split.classification == LayoutClassification::TwoPageSpread
         && regions.len() == 2
-        && matches!(options.output_mode, OutputMode::Bw | OutputMode::Mixed)
-    {
-        // The joint keeps the base illumination-normalized evidence meaning,
-        // now on the fixed canonical plane. Leaf routes remain raw-canonical;
-        // full canonical leaves own intensity anchors, while established
-        // working-leaf units remain authoritative for radius/faint-ink drift.
-        let joint_routing_input = crop_canonical_routing_input(
+        && matches!(options.output_mode, OutputMode::Bw | OutputMode::Mixed))
+    .then(|| {
+        crop_canonical_routing_input(
             analysis_gray,
             Rect::new(
                 0.0,
@@ -499,24 +499,27 @@ pub(crate) fn render_page(
             ),
             picture_mask.as_deref(),
             canonical_routing_dpi,
-        );
-        Some(resolve_spread_binarization_plans(
-            &joint_routing_input,
-            &canonical_routing_inputs[0],
-            &canonical_routing_inputs[1],
-            &canonical_leaf_sources[0],
-            &canonical_leaf_sources[1],
-            canonical_picture_masks[0].as_ref(),
-            canonical_picture_masks[1].as_ref(),
-            canonical_routing_dpi,
-            options,
-            calibration,
-            document_prior.and_then(|prior| prior.stroke_width_median_px),
-            document_prior.and_then(|prior| prior.x_height_median_px),
-        ))
-    } else {
-        None
+        )
+    });
+    let resolve_spread_plans = |plan_options: &CleanupOptions| {
+        joint_routing_input.as_ref().map(|joint_routing_input| {
+            resolve_spread_binarization_plans(
+                joint_routing_input,
+                &canonical_routing_inputs[0],
+                &canonical_routing_inputs[1],
+                &canonical_leaf_sources[0],
+                &canonical_leaf_sources[1],
+                canonical_picture_masks[0].as_ref(),
+                canonical_picture_masks[1].as_ref(),
+                canonical_routing_dpi,
+                plan_options,
+                calibration,
+                document_prior.and_then(|prior| prior.stroke_width_median_px),
+                document_prior.and_then(|prior| prior.x_height_median_px),
+            )
+        })
     };
+    let spread_plans = resolve_spread_plans(options);
     let mut outputs = Vec::with_capacity(regions.len());
     let encoded_faint_strokes = if render_policy.encode_faint_stroke_masks {
         let [preserved, rejected] =
@@ -534,6 +537,11 @@ pub(crate) fn render_page(
                        canonical_leaf_source: &GrayImage,
                        half_timings: &mut PageStageTimings| {
         let spread_plan = spread_plans.as_ref().map(|plans| plans.for_half(half));
+        let spread_plan_at_dpi = |dpi: f64| {
+            let mut plan_options = options.clone();
+            plan_options.dpi = dpi;
+            resolve_spread_plans(&plan_options).map(|plans| plans.for_half(half))
+        };
         run(region_rendering::Input {
             source,
             routing_source: rotated_source.as_deref().unwrap_or(&normalized),
@@ -565,6 +573,7 @@ pub(crate) fn render_page(
             source_page_index,
             split: &split,
             spread_plan: spread_plan.as_ref(),
+            spread_plan_at_dpi: &spread_plan_at_dpi,
             region,
             half,
             cache,
@@ -689,6 +698,9 @@ struct RegionAssemblyInput<'a> {
     emitted_output_mode: OutputMode,
     trusted_mrc_background_preserved: bool,
     trusted_selection_applied: bool,
+    /// The raster resolution the leaf was handed, before any bilevel
+    /// enlargement: what a render-limit warning compares with the request.
+    base_dpi: f64,
 }
 
 fn assemble_region_result(
@@ -733,6 +745,7 @@ fn assemble_region_result(
         emitted_output_mode,
         trusted_mrc_background_preserved,
         trusted_selection_applied,
+        base_dpi,
     } = input;
     timings.output_processing_ms += output_processing_started.elapsed().as_secs_f64() * 1_000.0;
     timings.render_ms += render_started.elapsed().as_secs_f64() * 1_000.0;
@@ -758,11 +771,11 @@ fn assemble_region_result(
     }
     let source_dpi = options.source_dpi();
     let requested_render_dpi = options.requested_render_dpi();
-    let raster_scale_limited = options.dpi + f64::EPSILON < requested_render_dpi;
+    let raster_scale_limited = base_dpi + f64::EPSILON < requested_render_dpi;
     let mut warning_events = Vec::new();
     if raster_scale_limited {
         warning_events.push(CleanupWarningEvent::RenderDpiLimited {
-            applied_dpi_thousandths: quantize_decimal(options.dpi, 3),
+            applied_dpi_thousandths: quantize_decimal(base_dpi, 3),
             requested_dpi_thousandths: quantize_decimal(requested_render_dpi, 3),
         });
     }
@@ -914,6 +927,7 @@ struct OutputProcessingInput<'a> {
     force_clean_blank: bool,
     normalized_width: usize,
     normalized_height: usize,
+    base_dpi: f64,
 }
 
 struct OutputModeProcessingInput<'a> {
@@ -1236,6 +1250,7 @@ fn process_region_output(
         force_clean_blank,
         normalized_width,
         normalized_height,
+        base_dpi,
     } = input;
     let output_processing_started = Instant::now();
     let BlanknessPolicyOutput {
@@ -1370,6 +1385,7 @@ fn process_region_output(
         emitted_output_mode,
         trusted_mrc_background_preserved,
         trusted_selection_applied,
+        base_dpi,
     })
 }
 
@@ -1805,6 +1821,9 @@ pub(crate) struct Input<'a, 'p> {
     pub source_page_index: usize,
     pub split: &'a SplitResult,
     pub spread_plan: Option<&'a SpreadBinarizationPlan>,
+    /// This leaf's spread plan resolved at another raster resolution: an
+    /// enlarged leaf thresholds with windows expressed on its own grid.
+    pub spread_plan_at_dpi: &'a (dyn Fn(f64) -> Option<SpreadBinarizationPlan> + Sync),
     pub region: Rect,
     pub half: PageHalf,
     pub cache: Option<&'a PageCache>,
@@ -1825,6 +1844,7 @@ struct RenderGeometryInput<'a> {
     local_deskew_forward: Affine,
     local_deskew_inverse: Affine,
     dewarp_model: Option<DewarpModel>,
+    enlarge_bilevel: bool,
 }
 
 struct RenderGeometryOutput {
@@ -1840,6 +1860,7 @@ struct RenderGeometryOutput {
     render_plan: ComposedRenderPlan,
     rendered_width: usize,
     rendered_height: usize,
+    enlargement: Option<BilevelEnlargement>,
 }
 
 fn plan_render_geometry(
@@ -1854,6 +1875,7 @@ fn plan_render_geometry(
         local_deskew_forward,
         local_deskew_inverse,
         dewarp_model,
+        enlarge_bilevel,
     } = input;
     if options.match_page_size {
         // See the analysis path above: placement owns matched margins, while
@@ -1891,14 +1913,33 @@ fn plan_render_geometry(
     } else {
         Rect::new(0.0, 0.0, working_width as f64, working_height as f64)
     };
-    let (output_width, output_height) =
+    let (base_width, base_height) =
         options.validate_derived_raster_dimensions(output_rect.width, output_rect.height)?;
+    // Admission reads the whole leaf, never a tile of it, so a preview tile
+    // and the full export always threshold on the same lattice.
+    let enlargement = if enlarge_bilevel {
+        admit_bilevel_enlargement(
+            options.dpi,
+            base_width,
+            base_height,
+            options.max_pixels,
+            options.max_dimension,
+        )
+    } else {
+        None
+    };
+    let (output_width, output_height) =
+        enlargement.map_or((base_width, base_height), |grid| (grid.width, grid.height));
     let render_region = options.resolved_render_crop(output_width, output_height);
     // Local threshold windows and connected-component cleanup need context
     // beyond the visible tile. Sample a bounded apron, process it, then trim
     // back to render_region so panning cannot change interior stroke weight.
     let sampled_region = render_region.map(|crop| {
-        if matches!(options.output_mode, OutputMode::Bw | OutputMode::Mixed) {
+        if enlargement.is_some() {
+            // Threshold the full enlarged leaf and crop afterward so a tile
+            // over blank margin shares the leaf's exact Otsu cut and mode.
+            Rect::new(0.0, 0.0, output_width as f64, output_height as f64)
+        } else if matches!(options.output_mode, OutputMode::Bw | OutputMode::Mixed) {
             const PROCESSING_APRON_PX: f64 = 256.0;
             let left = (crop.x - PROCESSING_APRON_PX).max(0.0);
             let top = (crop.y - PROCESSING_APRON_PX).max(0.0);
@@ -1909,23 +1950,39 @@ fn plan_render_geometry(
             crop
         }
     });
-    let render_rect = sampled_region.map_or(output_rect, |crop| {
-        Rect::new(
-            output_rect.x + crop.x,
-            output_rect.y + crop.y,
-            crop.width,
-            crop.height,
+    let render_plan = if let Some(grid) = enlargement {
+        ComposedRenderPlan::enlarged(
+            region,
+            local_deskew_forward,
+            local_deskew_inverse,
+            output_rect,
+            (grid.scale_x, grid.scale_y),
+            sampled_region.unwrap_or(Rect::new(
+                0.0,
+                0.0,
+                output_width as f64,
+                output_height as f64,
+            )),
         )
-    });
-    let render_plan = ComposedRenderPlan::new(
-        region,
-        local_deskew_forward,
-        local_deskew_inverse,
-        dewarp_model,
-        working_width,
-        working_height,
-        render_rect,
-    );
+    } else {
+        let render_rect = sampled_region.map_or(output_rect, |crop| {
+            Rect::new(
+                output_rect.x + crop.x,
+                output_rect.y + crop.y,
+                crop.width,
+                crop.height,
+            )
+        });
+        ComposedRenderPlan::new(
+            region,
+            local_deskew_forward,
+            local_deskew_inverse,
+            dewarp_model,
+            working_width,
+            working_height,
+            render_rect,
+        )
+    };
     let rendered_width = render_plan.output_width();
     let rendered_height = render_plan.output_height();
     Ok(RenderGeometryOutput {
@@ -1941,6 +1998,7 @@ fn plan_render_geometry(
         render_plan,
         rendered_width,
         rendered_height,
+        enlargement,
     })
 }
 
@@ -2064,16 +2122,19 @@ fn prepare_render_planes(
                 } else if skips_gray_twin {
                     GrayImage::new(rendered_width, rendered_height, 255)
                 } else {
-                    render_affine_gray(
+                    source_gray::render_affine_plane(
                         tonal_render_source,
+                        render_plan,
                         rendered_width,
                         rendered_height,
-                        inverse,
                     )
                 },
-                color_source.map(|color| {
-                    render_affine_rgb(color, rendered_width, rendered_height, inverse)
-                }),
+                // Only bilevel output is enlarged, and it publishes no colour.
+                color_source
+                    .filter(|_| !render_plan.is_enlarged())
+                    .map(|color| {
+                        render_affine_rgb(color, rendered_width, rendered_height, inverse)
+                    }),
                 Some(forward),
                 Some(inverse),
                 None,
@@ -3500,6 +3561,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         source_page_index,
         split,
         spread_plan,
+        spread_plan_at_dpi,
         region,
         half,
         cache,
@@ -3592,6 +3654,176 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
+    let enlarge_bilevel = render_policy.enlarge_bilevel
+        && resolved_output_mode == ResolvedOutputMode::Bw
+        && dewarp_model.is_none()
+        && !options.ocr_polarity_only
+        && !options.trusted_mrc_source_available
+        && bilevel_enlargement_route(
+            options.binarization,
+            options.match_page_size,
+            options.ocr_mode,
+            options.source_has_bilevel_layer,
+            options.dewarp.is_some(),
+        )
+        // A pale tonal leaf may fall back to its grayscale rendition, which
+        // the enlargement does not serve; it keeps its own grid.
+        && (source_effectively_blank || !has_pale_tonal_structure(canonical_leaf_source));
+    let mut render_leaf = |enlarge_bilevel: bool| {
+        render_leaf_output(LeafRenderInput {
+            detected: detected.clone(),
+            source,
+            routing_source,
+            normalized,
+            canonical_routing_sample,
+            canonical_leaf_source,
+            canonical_routing_dpi,
+            calibration,
+            color_source,
+            faint_core,
+            source_picture_mask,
+            halftone_zone_mask,
+            spatial_tone_mask,
+            chroma_picture_mask,
+            tone_picture_mask,
+            preserve_confirmed_photo_tones,
+            use_soft_alpha_foreground,
+            tone_preservation_alpha,
+            text_mask,
+            text_vicinity_mask,
+            trusted_foreground_mask,
+            options,
+            resolved_output_mode,
+            source_page_index,
+            split,
+            spread_plan,
+            spread_plan_at_dpi,
+            region,
+            half,
+            source_effectively_blank,
+            create_mixed_layers,
+            create_mixed_composite,
+            render_policy,
+            text_tone_diagnostics,
+            working_width,
+            working_height,
+            local_deskew_forward,
+            local_deskew_inverse,
+            dewarp_model: dewarp_model.clone(),
+            deskew,
+            effective_dewarp: effective_dewarp.clone(),
+            automatic_dewarp: automatic_dewarp.clone(),
+            enlarge_bilevel,
+            timings: &mut *timings,
+        })
+    };
+    let (output, enlarged) = render_leaf(enlarge_bilevel)?;
+    // An enlarged leaf that collapses to its grayscale rendition is emitted on
+    // its own grid: the enlargement only serves a one-bit contour.
+    if enlarged && output.metadata.output_mode != OutputMode::Bw {
+        return render_leaf(false).map(|(output, _)| output);
+    }
+    Ok(output)
+}
+
+struct LeafRenderInput<'a, 'p> {
+    detected: CachedContentDetection,
+    source: &'a GrayImage,
+    routing_source: &'a GrayImage,
+    normalized: &'a GrayImage,
+    canonical_routing_sample: &'a GrayImage,
+    canonical_leaf_source: &'a GrayImage,
+    canonical_routing_dpi: f64,
+    calibration: PageCalibration,
+    color_source: Option<&'a RgbImage>,
+    faint_core: Option<&'a BinaryImage>,
+    source_picture_mask: Option<&'a BinaryImage>,
+    halftone_zone_mask: Option<&'a BinaryImage>,
+    spatial_tone_mask: Option<&'a BinaryImage>,
+    chroma_picture_mask: Option<&'a BinaryImage>,
+    tone_picture_mask: Option<&'a BinaryImage>,
+    preserve_confirmed_photo_tones: bool,
+    use_soft_alpha_foreground: bool,
+    tone_preservation_alpha: Option<&'a GrayImage>,
+    text_mask: Option<&'a BinaryImage>,
+    text_vicinity_mask: Option<&'a BinaryImage>,
+    trusted_foreground_mask: Option<&'a BinaryImage>,
+    options: &'a CleanupOptions,
+    resolved_output_mode: ResolvedOutputMode,
+    source_page_index: usize,
+    split: &'a SplitResult,
+    spread_plan: Option<&'a SpreadBinarizationPlan>,
+    spread_plan_at_dpi: &'a (dyn Fn(f64) -> Option<SpreadBinarizationPlan> + Sync),
+    region: Rect,
+    half: PageHalf,
+    source_effectively_blank: bool,
+    create_mixed_layers: bool,
+    create_mixed_composite: bool,
+    render_policy: PageRenderPolicy<'p>,
+    text_tone_diagnostics: Option<TextToneDiagnostics>,
+    working_width: usize,
+    working_height: usize,
+    local_deskew_forward: Affine,
+    local_deskew_inverse: Affine,
+    dewarp_model: Option<DewarpModel>,
+    deskew: DeskewResult,
+    effective_dewarp: Option<DewarpOptions>,
+    automatic_dewarp: Option<AutoDewarpResult>,
+    enlarge_bilevel: bool,
+    timings: &'a mut PageStageTimings,
+}
+
+/// The leaf's geometry, rasters and output on its admitted grid, and whether
+/// that grid was enlarged.
+fn render_leaf_output(
+    input: LeafRenderInput<'_, '_>,
+) -> Result<(RegionSemanticOutput, bool), super::AnalysisError> {
+    let LeafRenderInput {
+        detected,
+        source,
+        routing_source,
+        normalized,
+        canonical_routing_sample,
+        canonical_leaf_source,
+        canonical_routing_dpi,
+        calibration,
+        color_source,
+        faint_core,
+        source_picture_mask,
+        halftone_zone_mask,
+        spatial_tone_mask,
+        chroma_picture_mask,
+        tone_picture_mask,
+        preserve_confirmed_photo_tones,
+        use_soft_alpha_foreground,
+        tone_preservation_alpha,
+        text_mask,
+        text_vicinity_mask,
+        trusted_foreground_mask,
+        options,
+        resolved_output_mode,
+        source_page_index,
+        split,
+        spread_plan,
+        spread_plan_at_dpi,
+        region,
+        half,
+        source_effectively_blank,
+        create_mixed_layers,
+        create_mixed_composite,
+        render_policy,
+        text_tone_diagnostics,
+        working_width,
+        working_height,
+        local_deskew_forward,
+        local_deskew_inverse,
+        dewarp_model,
+        deskew,
+        effective_dewarp,
+        automatic_dewarp,
+        enlarge_bilevel,
+        timings,
+    } = input;
     let RenderGeometryOutput {
         content,
         source_content_box,
@@ -3605,6 +3837,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         render_plan,
         rendered_width,
         rendered_height,
+        enlargement,
     } = plan_render_geometry(RenderGeometryInput {
         detected,
         options,
@@ -3614,8 +3847,36 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         local_deskew_forward,
         local_deskew_inverse,
         dewarp_model: dewarp_model.clone(),
+        enlarge_bilevel,
     })?;
     render_policy.check_canceled()?;
+    // Every stage after geometry measures in output pixels, so an enlarged
+    // leaf runs them at its own resolution: windows and the spread plan's
+    // threshold radius follow the final grid. The page calibration already
+    // scales its strokes by raster resolution over its own measuring one; the
+    // windows tuned in pixels of the leaf's own grid span its lattice scale.
+    // Reported source and requested resolutions stay the caller's.
+    let base_dpi = options.dpi;
+    let enlarged_options;
+    let enlarged_spread_plan;
+    let (options, spread_plan) = if let Some(grid) = enlargement {
+        let mut at_grid = options.clone();
+        at_grid.dpi = grid.render_dpi(options.dpi);
+        at_grid.source_dpi = Some(options.source_dpi());
+        at_grid.requested_render_dpi = Some(options.requested_render_dpi());
+        enlarged_options = at_grid;
+        enlarged_spread_plan = spread_plan.and_then(|_| spread_plan_at_dpi(enlarged_options.dpi));
+        (&enlarged_options, enlarged_spread_plan.as_ref())
+    } else {
+        (options, spread_plan)
+    };
+    let calibration = enlargement.map_or(calibration, |grid| PageCalibration {
+        config: CalibrationConfig {
+            lattice_scale: crate::calibration::LatticeScale(grid.scale_x),
+            ..calibration.config
+        },
+        ..calibration
+    });
 
     let render_started = Instant::now();
     let RasterPlaneOutput {
@@ -3731,14 +3992,19 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         force_clean_blank: source_effectively_blank,
         normalized_width: normalized.width(),
         normalized_height: normalized.height(),
+        base_dpi,
     });
     render_policy.check_canceled()?;
-    output
+    output.map(|output| (output, enlargement.is_some()))
 }
 
 #[cfg(test)]
 #[path = "region_rendering_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bilevel_enlargement_tests.rs"]
+mod bilevel_enlargement_tests;
 
 #[path = "source_gray.rs"]
 mod source_gray;

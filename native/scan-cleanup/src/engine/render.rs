@@ -7,7 +7,8 @@ pub use crate::domain::geometry::{AppliedMargins, PageHalf};
 use crate::engine::edge_band::{owned_ink_pixels, LEAF_EDGE_BAND_FRACTION};
 use crate::engine::prepare::{build_analysis_level, AnalysisLevel};
 use crate::engine::render_plan::{
-    content_result_for_dimensions, output_regions, ComposedRenderPlan,
+    admit_bilevel_enlargement, bilevel_enlargement_route, content_result_for_dimensions,
+    output_regions, BilevelEnlargement, ComposedRenderPlan,
 };
 use crate::engine::text_axis::{detect_text_axis, TextAxisHint};
 use crate::mode_select::{
@@ -1671,6 +1672,7 @@ fn classify_page_with_document_prior_impl(
             recommend_output_mode: true,
             analyze_layout: true,
             encode_faint_stroke_masks: false,
+            enlarge_bilevel: false,
             cancellation: None,
         },
         document_prior,
@@ -1822,6 +1824,9 @@ struct PageRenderPolicy<'a> {
     /// classification; final renders omit them because no downstream consumer
     /// reads them.
     encode_faint_stroke_masks: bool,
+    /// Whether a low-DPI continuous-tone B&W leaf may threshold on an
+    /// enlarged grid. A detail tile replays its base page's lattice instead.
+    enlarge_bilevel: bool,
     cancellation: Option<&'a AtomicBool>,
 }
 
@@ -1832,6 +1837,7 @@ impl PageRenderPolicy<'static> {
         recommend_output_mode: true,
         analyze_layout: true,
         encode_faint_stroke_masks: true,
+        enlarge_bilevel: true,
         cancellation: None,
     };
 
@@ -1841,6 +1847,7 @@ impl PageRenderPolicy<'static> {
         recommend_output_mode: false,
         analyze_layout: false,
         encode_faint_stroke_masks: false,
+        enlarge_bilevel: false,
         cancellation: None,
     };
 }
@@ -1853,6 +1860,7 @@ impl<'a> PageRenderPolicy<'a> {
             recommend_output_mode: self.recommend_output_mode,
             analyze_layout: self.analyze_layout,
             encode_faint_stroke_masks: self.encode_faint_stroke_masks,
+            enlarge_bilevel: self.enlarge_bilevel,
             cancellation: Some(cancellation),
         }
     }
@@ -2031,6 +2039,7 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
             recommend_output_mode,
             analyze_layout: true,
             encode_faint_stroke_masks,
+            enlarge_bilevel: true,
             cancellation: Some(is_canceled),
         },
         timings,
@@ -3635,8 +3644,22 @@ fn map_auxiliary_mask_point(
     mask_scale_y: f64,
     point: Point,
 ) -> Option<Point> {
-    let source = render_plan.output_to_source(point)?;
-    Some(Point::new(source.x * mask_scale_x, source.y * mask_scale_y))
+    let leaf = render_plan.region();
+    let edge = if render_plan.is_enlarged() {
+        render_plan.output_to_source(Point::new(point.x + 0.5, point.y + 0.5))?
+    } else {
+        render_plan.output_to_source(point)?
+    };
+    if edge.x < leaf.x || edge.x >= leaf.right() || edge.y < leaf.y || edge.y >= leaf.bottom() {
+        return None;
+    }
+    let source = render_plan.output_pixel_to_source(point)?;
+    let clamped_x = source.x.clamp(leaf.x, (leaf.right() - 1.0).max(leaf.x));
+    let clamped_y = source.y.clamp(leaf.y, (leaf.bottom() - 1.0).max(leaf.y));
+    Some(Point::new(
+        clamped_x * mask_scale_x,
+        clamped_y * mask_scale_y,
+    ))
 }
 
 fn render_binary_mask_preserve_ink(
@@ -4525,6 +4548,120 @@ fn render_affine_gray(
                     *sample_y += step_y;
                 }
                 *target = (sum / taps as u32) as u8;
+            }
+        });
+    output
+}
+
+/// Catmull-Rom (`a = -0.5`) weights for the four taps around a sample whose
+/// fractional offset past its second tap is `t`.
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        0.5 * (-t3 + 2.0 * t2 - t),
+        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
+        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
+        0.5 * (t3 - t2),
+    ]
+}
+
+/// Enlarges `source` onto an output grid finer than its own with a separable
+/// Catmull-Rom kernel. `inverse` maps output edge coordinates to source edge
+/// coordinates, as for [`render_affine_gray`]; each output pixel samples at its
+/// centre. Taps stay inside the leaf's source rectangle `leaf`, so a leaf never
+/// reads its sibling across a split gutter, and taps past the raster read white
+/// paper as every other sampler does.
+fn render_affine_gray_bicubic(
+    source: &GrayImage,
+    width: usize,
+    height: usize,
+    inverse: Affine,
+    leaf: Rect,
+    outside_fill: u8,
+) -> GrayImage {
+    let mut output = GrayImage::new(width, height, outside_fill);
+    let (source_width, source_height) = (source.width() as isize, source.height() as isize);
+    if source_width == 0 || source_height == 0 || width == 0 {
+        return output;
+    }
+    let leaf_span = |start: f64, end: f64, limit: isize| {
+        let first = (start.floor() as isize).clamp(0, limit - 1);
+        let last = ((end.ceil() as isize) - 1).clamp(first, limit - 1);
+        (first, last)
+    };
+    let (leaf_left, leaf_right) = leaf_span(leaf.x, leaf.right(), source_width);
+    let (leaf_top, leaf_bottom) = leaf_span(leaf.y, leaf.bottom(), source_height);
+    // A tap past the raster is paper; a tap inside the raster but past the
+    // leaf repeats the leaf's own edge sample.
+    let tap = |index: isize, first: isize, last: isize, limit: isize| {
+        (index >= 0 && index < limit).then(|| index.clamp(first, last) as usize)
+    };
+    let matrix = inverse.matrix;
+    let source_data = source.data();
+    let stride = source.stride();
+    output
+        .data_mut()
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let center_y = y as f64 + 0.5;
+            for (x, target) in row.iter_mut().enumerate() {
+                let center_x = x as f64 + 0.5;
+                let position_x =
+                    matrix[0][0] * center_x + matrix[0][1] * center_y + matrix[0][2] - 0.5;
+                let position_y =
+                    matrix[1][0] * center_x + matrix[1][1] * center_y + matrix[1][2] - 0.5;
+                if !position_x.is_finite() || !position_y.is_finite() {
+                    continue;
+                }
+                let base_x = position_x.floor();
+                let base_y = position_y.floor();
+                let weights_x = catmull_rom_weights((position_x - base_x) as f32);
+                let weights_y = catmull_rom_weights((position_y - base_y) as f32);
+                let first_x = base_x as isize - 1;
+                let first_y = base_y as isize - 1;
+                let interior = first_x >= leaf_left
+                    && first_x + 3 <= leaf_right
+                    && first_y >= leaf_top
+                    && first_y + 3 <= leaf_bottom;
+                let mut value = 0.0f32;
+                if interior {
+                    let origin = first_y as usize * stride + first_x as usize;
+                    for (line, weight_y) in weights_y.iter().enumerate() {
+                        let taps = &source_data[origin + line * stride..origin + line * stride + 4];
+                        let horizontal = weights_x[0] * f32::from(taps[0])
+                            + weights_x[1] * f32::from(taps[1])
+                            + weights_x[2] * f32::from(taps[2])
+                            + weights_x[3] * f32::from(taps[3]);
+                        value += weight_y * horizontal;
+                    }
+                } else {
+                    for (line, weight_y) in weights_y.iter().enumerate() {
+                        let row_index = tap(
+                            first_y + line as isize,
+                            leaf_top,
+                            leaf_bottom,
+                            source_height,
+                        );
+                        let mut horizontal = 0.0f32;
+                        for (column, weight_x) in weights_x.iter().enumerate() {
+                            let column_index = tap(
+                                first_x + column as isize,
+                                leaf_left,
+                                leaf_right,
+                                source_width,
+                            );
+                            let sample = match (column_index, row_index) {
+                                (Some(column), Some(row)) => source_data[row * stride + column],
+                                _ => outside_fill,
+                            };
+                            horizontal += weight_x * f32::from(sample);
+                        }
+                        value += weight_y * horizontal;
+                    }
+                }
+                *target = (value + 0.5).clamp(0.0, 255.0) as u8;
             }
         });
     output

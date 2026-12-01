@@ -93,9 +93,16 @@ fn auto_preserves_single_serifed_page_numbers_with_or_without_a_crease() {
         }
         let cleaned = clean_page(&numbered, &options, 0).unwrap();
         let output = &cleaned.outputs[0].image;
+        // Read each source pixel at its centre: the numeral may have been
+        // thresholded on a finer grid than the scan.
+        let forward = cleaned.outputs[0].metadata.forward_transform.unwrap();
+        let at_source = |x: usize, y: usize| {
+            let point = forward.apply(scan_primitives::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            output.get(point.x.floor() as usize, point.y.floor() as usize)
+        };
         let ink = (1600..1600 + height)
             .flat_map(|y| (900..900 + width).map(move |x| (x, y)))
-            .filter(|&(x, y)| output.get(x, y) < 250)
+            .filter(|&(x, y)| at_source(x, y) < 250)
             .count();
         assert_eq!(
             ink,
@@ -219,10 +226,15 @@ fn auto_keeps_faint_connected_pencil_beside_dark_print_but_removes_verso_text() 
             output.bilevel().is_some(),
             "{dpi} DPI rings changed Auto to grayscale"
         );
+        let forward = cleaned.outputs[0].metadata.forward_transform.unwrap();
+        let at_source = |x: usize, y: usize| {
+            let point = forward.apply(scan_primitives::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            output.get(point.x.floor() as usize, point.y.floor() as usize)
+        };
         for (radius, cx, cy, pixels) in rings {
             let kept = pixels
                 .iter()
-                .filter(|&&(x, y)| output.get(x, y) < 200)
+                .filter(|&&(x, y)| at_source(x, y) < 200)
                 .count();
             if dpi == 150.0 {
                 assert_eq!(kept, pixels.len(), "radius {radius}: faint ring lost ink");
@@ -231,7 +243,7 @@ fn auto_keeps_faint_connected_pencil_beside_dark_print_but_removes_verso_text() 
             // counts may differ with sampling, but every arc must remain visible.
             let mut arcs = [false; 8];
             for (x, y) in pixels {
-                if output.get(x, y) < 200 {
+                if at_source(x, y) < 200 {
                     let arc = usize::from(x >= cx) * 4
                         + usize::from(y >= cy) * 2
                         + usize::from(x.abs_diff(cx) >= y.abs_diff(cy));
@@ -242,7 +254,7 @@ fn auto_keeps_faint_connected_pencil_beside_dark_print_but_removes_verso_text() 
                 arcs.iter().all(|&kept| kept),
                 "{dpi} DPI radius {radius}: ring lost an arc"
             );
-            assert_eq!(output.get(cx, cy), 255, "radius {radius}: ring filled in");
+            assert_eq!(at_source(cx, cy), 255, "radius {radius}: ring filled in");
         }
     }
     for value in [190, 175, 160] {
@@ -400,16 +412,26 @@ fn auto_keeps_faint_connected_pencil_beside_dark_print_but_removes_verso_text() 
             output.bilevel().is_some(),
             "{case} changed Auto to grayscale"
         );
+        let forward = result.outputs[0].metadata.forward_transform.unwrap();
+        let at_source = |x: usize, y: usize| {
+            let point = forward.apply(scan_primitives::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            output.get(point.x.floor() as usize, point.y.floor() as usize)
+        };
         assert_eq!(
             (1450..1700)
                 .flat_map(|y| (750..1600).map(move |x| (x, y)))
-                .filter(|&(x, y)| output.get(x, y) < 250)
+                .filter(|&(x, y)| at_source(x, y) < 250)
                 .count(),
             0,
             "{case} kept show-through"
         );
+        // The rail band in output pixels: the leaf may sit on a finer grid.
+        let rail_columns = forward
+            .apply(scan_primitives::Point::new(5.0, 0.0))
+            .x
+            .ceil() as usize;
         assert_eq!(
-            (0..5)
+            (0..rail_columns)
                 .map(|x| (0..output.height())
                     .filter(|&y| output.get(x, y) < 250)
                     .count())
@@ -421,7 +443,7 @@ fn auto_keeps_faint_connected_pencil_beside_dark_print_but_removes_verso_text() 
         if note {
             assert_eq!(
                 (1150..=1530)
-                    .filter(|&x| (895..986).any(|y| output.get(x, y) < 250))
+                    .filter(|&x| (895..986).any(|y| at_source(x, y) < 250))
                     .count(),
                 381,
                 "{case} lost the note"

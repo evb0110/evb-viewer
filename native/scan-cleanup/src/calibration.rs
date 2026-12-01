@@ -13,6 +13,21 @@ const MIN_LOCAL_THRESHOLD_RADIUS: usize = 8;
 const MAX_MULTISCALE_THRESHOLD_RADIUS: usize = 256;
 const CONTENT_REFERENCE_DPI: f64 = 150.0;
 
+/// Output pixels per pixel of the raster a leaf was handed: 1, or the
+/// enlargement of a B&W leaf thresholded on a finer lattice. Pixel windows
+/// tuned on a leaf's own grid span this many output pixels there.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct LatticeScale(pub f64);
+
+impl PartialEq for LatticeScale {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for LatticeScale {}
+
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CalibrationConfig {
@@ -25,6 +40,7 @@ pub struct CalibrationConfig {
     pub despeckle_analysis_scale: bool,
     pub local_threshold_radius: bool,
     pub multiscale_local_threshold: bool,
+    pub lattice_scale: LatticeScale,
 }
 
 impl CalibrationConfig {
@@ -39,6 +55,7 @@ impl CalibrationConfig {
             despeckle_analysis_scale: false,
             local_threshold_radius: false,
             multiscale_local_threshold: false,
+            lattice_scale: LatticeScale(1.0),
         }
     }
 }
@@ -55,6 +72,7 @@ impl Default for CalibrationConfig {
             despeckle_analysis_scale: true,
             local_threshold_radius: true,
             multiscale_local_threshold: true,
+            lattice_scale: LatticeScale(1.0),
         }
     }
 }

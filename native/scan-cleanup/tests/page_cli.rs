@@ -2469,19 +2469,21 @@ fn final_cli_keeps_hairline_joined_letters_whole_on_the_global_route() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    let cleaned = decode_gray(&fs::read(&output).unwrap(), 8_000_000, 4_000).unwrap();
+    let cleaned = decode_gray(&fs::read(&output).unwrap(), 64_000_000, 16_000).unwrap();
+    // The page may be thresholded on a finer grid than its 300 dpi scan.
+    let area_scale = (output_render_dpi(&output_metadata) / 300.0).powi(2);
     let ink = BinaryImage::from_fn_parallel(cleaned.width(), cleaned.height(), |x, y| {
         cleaned.get(x, y) < 128
     });
     let letters = ComponentMap::from_binary(&ink)
         .components()
         .iter()
-        .filter(|component| component.area >= 50)
+        .filter(|component| component.area as f64 >= 50.0 * area_scale)
         .count();
     // One shape per letter: the shoulder still joins both stems.
     assert_eq!(letters, glyphs);
     // Whole letters, not bolder ones: the ink stays near the printed area.
-    assert!((ink.count_black() as f64) < printed * 1.1);
+    assert!((ink.count_black() as f64) < printed * area_scale * 1.1);
 }
 
 #[test]
@@ -2560,6 +2562,13 @@ fn page_plan_cli_keeps_a_discardable_speck_out_of_the_content_box() {
 /// Mean horizontal ink-run length inside a word box: the stroke-thickness
 /// proxy the weight adjudications measure. Ink is the mid-gray crossing so
 /// the same rule reads the grayscale source and the bilevel render.
+/// The resolution a CLI output reports for its raster.
+fn output_render_dpi(metadata_path: &std::path::Path) -> f64 {
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(metadata_path).unwrap()).unwrap();
+    metadata["renderDpi"].as_f64().unwrap()
+}
+
 fn word_stroke_runs(image: &GrayImage, left: usize, right: usize) -> f64 {
     let mut total = 0usize;
     let mut count = 0usize;
@@ -2674,10 +2683,14 @@ fn final_cli_keeps_every_word_stroke_run_within_source_tolerance() {
     );
 
     let source = decode_gray(&fs::read(&fixture).unwrap(), 1_000_000, 2_000).unwrap();
-    let cleaned = decode_gray(&fs::read(&output).unwrap(), 1_000_000, 2_000).unwrap();
+    let cleaned = decode_gray(&fs::read(&output).unwrap(), 16_000_000, 8_000).unwrap();
+    // The line may be thresholded on a finer grid than its 300 dpi scan;
+    // stroke weight is compared in source pixels.
+    let scale = output_render_dpi(&output_metadata) / 300.0;
+    let at_grid = |pixels: usize| (pixels as f64 * scale).round() as usize;
     assert_eq!(
         (cleaned.width(), cleaned.height()),
-        (source.width(), source.height())
+        (at_grid(source.width()), at_grid(source.height()))
     );
 
     let words = segment_words(&source);
@@ -2688,7 +2701,8 @@ fn final_cli_keeps_every_word_stroke_run_within_source_tolerance() {
     );
     for &(left, right) in &words {
         let source_runs = word_stroke_runs(&source, left, right);
-        let cleaned_runs = word_stroke_runs(&cleaned, left, right);
+        let cleaned_runs =
+            word_stroke_runs(&cleaned, at_grid(left), at_grid(right + 1) - 1) / scale;
         let ratio = cleaned_runs / source_runs;
         assert!(
             (0.95..=1.05).contains(&ratio),

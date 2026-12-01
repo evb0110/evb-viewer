@@ -926,11 +926,18 @@ fn finish_thresholded_with_line_budget(
         Some(gradient_slot),
     );
     drop(postprocessed);
-    (
-        without_exclusion(rescued, output_exclusion),
-        fallback,
-        interventions,
-    )
+    let mut output = without_exclusion(rescued, output_exclusion);
+    if line_stroke_budget_has_offenders(&output, options.dpi) {
+        let (normalized, _, final_interventions) =
+            establish_line_stroke_budget(&output, options.dpi);
+        interventions.source_components_normalized +=
+            final_interventions.source_components_normalized;
+        interventions.source_pixels_removed += final_interventions.source_pixels_removed;
+        interventions.source_components_unreachable +=
+            final_interventions.source_components_unreachable;
+        output = normalized;
+    }
+    (output, fallback, interventions)
 }
 
 fn without_exclusion(image: BinaryImage, exclusion: Option<&BinaryImage>) -> BinaryImage {

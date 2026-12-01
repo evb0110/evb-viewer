@@ -65,7 +65,12 @@ import {
     SCAN_CLEANUP_MAX_DIMENSION_PX,
     SCAN_CLEANUP_SIZE_PROBE_DPI,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {resolveScanCleanupAnalysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {
+    resolveScanCleanupAnalysisDpi,
+    resolveScanCleanupBilevelEnlargementPixels,
+    resolveScanCleanupRasterRenderLimits,
+    SCAN_CLEANUP_RASTER_MAX_PIXELS,
+} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {collectScanCleanupPageScopeBatch, iterateScanCleanupPageBatches} from '@evb/scan-cleanup/core/pageBatches';
 import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
 import {ScanCleanupContractError, ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
@@ -490,15 +495,19 @@ async function runRasterConversion(
             items: manifest.pages,
             budget,
             signal,
-            estimateItemBytes: (_manifestPage, index) => {
+            estimateItemBytes: (manifestPage, index) => {
                 const plan = planned.rasterPlans[index]!;
+                const geometry = planned.pageGeometryByNumber.get(plan.pageNumber)!;
+                const maxPixels = resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, undefined);
+                const limits = resolveScanCleanupRasterRenderLimits(geometry, plan.dpi, maxPixels);
+                const pixels = pageRasterPixels(geometry, plan.dpi, maxPixels);
                 return estimateBrowserScanCleanupEngineBytes(
-                    pageRasterPixels(
-                        planned.pageGeometryByNumber.get(plan.pageNumber)!,
-                        plan.dpi,
-                        resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, undefined),
-                    ),
+                    pixels,
                     plan.resolvedOutputMode !== 'bw' && plan.resolvedOutputMode !== 'grayscale',
+                    resolveScanCleanupBilevelEnlargementPixels(pixels, manifestPage.options, {
+                        widthPx: limits.expectedWidthPx,
+                        heightPx: limits.expectedHeightPx,
+                    }),
                 );
             },
             produce: async (manifestPage, index, pageSignal) => {

@@ -161,6 +161,10 @@ mod tests {
                                 (value * entry.image.height() as f64 / working.height() as f64)
                                     .round() as usize
                             };
+                            let working_extent = |pixels: usize| {
+                                let points = pixels as f64 / output.metadata.render_dpi * 72.0;
+                                points / 72.0 * options.dpi
+                            };
                             (
                                 output.metadata.half,
                                 output.metadata.binarization_mode,
@@ -175,9 +179,11 @@ mod tests {
                                     canonical_x(source_region.width),
                                     canonical_y(source_region.height),
                                 ),
+                                // Compare the output's physical extent: an enlarged
+                                // B&W leaf reports more pixels at a finer resolution.
                                 (
-                                    canonical_x(output.metadata.output_width as f64),
-                                    canonical_y(output.metadata.output_height as f64),
+                                    canonical_x(working_extent(output.metadata.output_width)),
+                                    canonical_y(working_extent(output.metadata.output_height)),
                                 ),
                             )
                         })
