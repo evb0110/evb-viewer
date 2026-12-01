@@ -1,12 +1,13 @@
 import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import * as v from 'valibot';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {parseDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {OCR_COMPLETE_EVENT_CHANNEL} from '@contracts/electronApiOcr';
+import {OCR_COMPLETE_EVENT_CHANNEL, OCR_COMPLETE_RESULT_SCHEMA} from '@contracts/electronApiOcr';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
 import type * as ModelPreparation from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
 import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
@@ -210,6 +211,29 @@ describe('OCR job manager on the main job registry', () => {
             outcome: 'no-pages-to-process',
         });
         expect(noPages).not.toHaveProperty('errorEnvelope');
+    });
+
+    it('completes a run that read every page without words with its reason, not as an internal error', async () => {
+        const noText = {
+            code: 'OCR_NO_TEXT_RECOGNIZED',
+            severity: 'warning',
+            pageNumber: requirePageNumber(1),
+            message: 'No text was recognized on the page; it keeps its existing text layer',
+        } as const;
+        mocks.runOcrJob.mockResolvedValueOnce({
+            success: false,
+            errors: [],
+            diagnostics: [noText],
+        });
+
+        await startJob('ocr-no-text');
+        const completion = v.parse(OCR_COMPLETE_RESULT_SCHEMA, await waitForCompletion());
+        expect(completion).toEqual({
+            requestId: 'ocr-no-text',
+            success: false,
+            errors: [],
+            diagnostics: [noText],
+        });
     });
 
     it('reports a language-model failure through the start result instead of a completion', async () => {

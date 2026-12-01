@@ -10,7 +10,7 @@ const NON_INSTALLER_SUFFIXES = ['.blockmap', '.sha256', '.sha512', '.sig', '.txt
 
 const UNSUPPORTED_BROWSER_PLATFORM_PATTERN = /(^|[^a-z0-9])(android|chrome\s*os|cros|ios|ipados|ipad|iphone|ipod|mobile)([^a-z0-9]|$)/i;
 
-function isUnsupportedBrowserPlatform(value: string) {
+export function isUnsupportedBrowserPlatform(value: string) {
     return UNSUPPORTED_BROWSER_PLATFORM_PATTERN.test(value);
 }
 

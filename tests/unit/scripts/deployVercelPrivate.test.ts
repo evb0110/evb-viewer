@@ -15,7 +15,7 @@ import path, {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {getNativeExternalBuildInputs} from '../../../scripts/native-build-id.mjs';
 import {computeWasmBuildIdentity} from '../../../scripts/ensure-wasm-artifacts.mjs';
-import {WASM_ARTIFACTS} from '../../../scripts/wasm-artifacts.mjs';
+import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from '../../../scripts/wasm-artifacts.mjs';
 import {describeReleaseVersion, resolveViewerAppVersion} from '../../../scripts/lib/release-version.mjs';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
@@ -289,15 +289,8 @@ function createProjectFixture() {
     }
     // The OCR, qpdf, and DjVuLibre engines are checked by their pinned digests, so the fixture
     // carries the fetched files (`pnpm test:unit` runs ensure-wasm-artifacts first).
-    for (const fileName of [
-        'evb-tesseract.wasm',
-        'evb-tesseract.mjs',
-        'evb-qpdf.wasm',
-        'evb-qpdf.mjs',
-        'evb-djvulibre.wasm',
-        'evb-djvulibre.mjs',
-    ]) {
-        cpSync(resolve('public', 'wasm', fileName), path.join(projectRoot, 'public', 'wasm', fileName));
+    for (const publicRelativePath of PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths)) {
+        cpSync(resolve(publicRelativePath), path.join(projectRoot, publicRelativePath));
     }
     writeFileSync(path.join(projectRoot, 'packages', 'contracts', 'index.ts'), 'export const contract = true;\n');
     writeFileSync(

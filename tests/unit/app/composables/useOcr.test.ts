@@ -8,6 +8,7 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TRequestId} from '@contracts/shared';
+import {requireEpochMs} from '@contracts/timestamps';
 import {MAX_OCR_RUN_REPORT_ITEMS} from '@app/utils/ocr/ocrTypes';
 
 const ocr = vi.hoisted(() => {
@@ -39,7 +40,9 @@ const ocr = vi.hoisted(() => {
 });
 
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => ({ocr: ocr.capability})}));
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()}}));
+const browserLogger = vi.hoisted(() => ({debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()}));
+
+vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: browserLogger}));
 vi.mock('@app/utils/asyncHelpers', async (importOriginal) => ({
     ...(await importOriginal<typeof TAsyncHelpersModule>()),
     waitForVisualFrames: async () => undefined,
@@ -158,5 +161,54 @@ describe('useOcr run state', () => {
         emitComplete({requestId: next.requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: []});
         await next.run;
         expect(state.lastRunOutcome.value).toBe('no-pages-to-process');
+    });
+
+    // The completion the desktop job manager sends when every page read without words.
+    it('tells the user a page kept its text when OCR read no words on it, without reporting a failure', async () => {
+        const state = mountOcr();
+        const {run, requestId} = await startRun(state);
+        emitComplete({
+            requestId,
+            success: false,
+            errors: [],
+            diagnostics: [
+                {
+                    code: 'OCR_NO_TEXT_RECOGNIZED',
+                    severity: 'warning',
+                    pageNumber: requirePageNumber(1),
+                    message: 'No text was recognized on the page; it keeps its existing text layer',
+                },
+            ],
+        });
+        await run;
+
+        expect(state.error.value).toBe('ocr.diagnostic.noTextRecognized:{"page":1}');
+        expect(state.results.value.searchablePdfResult).toBeNull();
+        expect(browserLogger.error).not.toHaveBeenCalled();
+    });
+
+    // Only a run that broke is reported as an error; an envelope that names an
+    // expected outcome (a model the network did not deliver) is a warning.
+    it.each([
+        {name: 'a page failure', errors: ['engine failed on page 1'], envelope: undefined, level: 'error'},
+        {name: 'an internal error', errors: [], envelope: 'OCR_INTERNAL_ERROR', level: 'error'},
+        {name: 'a model download failure', errors: [], envelope: 'OCR_MODEL_DOWNLOAD_FAILED', level: 'warn'},
+    ] as const)('logs $name at $level', async ({errors, envelope, level}) => {
+        const state = mountOcr();
+        const {run, requestId} = await startRun(state);
+        emitComplete({
+            requestId,
+            success: false,
+            errors: [...errors],
+            ...(envelope === undefined
+                ? {}
+                : {errorEnvelope: {code: envelope, message: 'OCR stopped', retryable: true, details: {timestamp: requireEpochMs(1)}}}),
+        });
+        await run;
+
+        const backendReports = (['error', 'warn'] as const).flatMap((logged) =>
+            browserLogger[logged].mock.calls.filter((call) => String(call[1]).startsWith('OCR backend reported')).map(() => logged),
+        );
+        expect(backendReports).toEqual([level]);
     });
 });

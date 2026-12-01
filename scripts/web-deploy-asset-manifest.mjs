@@ -1,10 +1,11 @@
-import {REQUIRED_WEB_WASM_ASSETS} from './wasm-artifacts.mjs';
+import {REQUIRED_WEB_WASM_ASSETS, TESSERACT_ENGINE_REVISION} from './wasm-artifacts.mjs';
 
 export {REQUIRED_WEB_WASM_ASSETS};
 
 const REQUIRED_WEB_FILE_ASSETS = [
     {relativePath: 'pdf/pdf.worker.min.mjs'},
     {relativePath: 'wasm/evb-tesseract.mjs'},
+    {relativePath: `wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.mjs`},
     {relativePath: 'wasm/evb-qpdf.mjs'},
     {relativePath: 'wasm/evb-djvulibre.mjs'},
     {relativePath: 'pdf/wasm/openjpeg.wasm'},

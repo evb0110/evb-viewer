@@ -7,8 +7,8 @@
  */
 
 import {randomUUID} from 'node:crypto';
-import {mkdir, readdir, readFile, rm, stat} from 'node:fs/promises';
-import {basename, join} from 'node:path';
+import {readdir, readFile, rm, stat} from 'node:fs/promises';
+import {join} from 'node:path';
 import {createAbortError} from '@contracts/isAbortError';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrProgressPhase} from '@contracts/electronApiOcr';
@@ -44,7 +44,7 @@ import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/sel
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
 import {createOcrPageSizeSource} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
 import {
-    cleanupStaleOcrJobDirectories,
+    claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
     iterateOcrPageCheckpoints,
     persistOcrPageCheckpoint,
@@ -59,11 +59,6 @@ import {
     sumOcrModelBytes,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
 import {mainJobBroker} from '@electron/resources/jobBroker';
-
-/** One checkpoint directory per job fingerprint; a concurrent twin gets its own. */
-const activeCheckpointFingerprints = new Set<string>();
-/** Checkpoint directories a page engine whose exit is unproven may still read. */
-const retainedMergeInputDirs = new Set<string>();
 
 interface IOcrJobProgress {
     currentPage: number;
@@ -234,7 +229,8 @@ async function recognizeOcrJobPages(stage: {
     const cleanupMode = options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(options.preprocessingMode);
     let earlyPrintModels: Promise<void> | undefined;
     let processedPageCount = 0;
-    let successfulPageCount = 0;
+    /** The pages this run restored or recognized and checkpointed: exactly the pages it writes. */
+    const acceptedPages = new Set<number>();
     let hadTargetPages = false;
     let pageSizeWarningReported = false;
 
@@ -449,14 +445,16 @@ async function recognizeOcrJobPages(stage: {
             }
             errors.push(...batch.errors.items);
             diagnostics.push(...batch.diagnostics.items);
-            successfulPageCount += batch.recognizedCount;
+            for (const pageNumber of batch.acceptedPages) {
+                acceptedPages.add(pageNumber);
+            }
             publish(requestBatch.at(-1)?.pageNumber ?? batchFirstPage, processedPageCount, {phase: 'processing'});
         }
     } finally {
         await pageSizeSource.close();
     }
 
-    return {successfulPageCount, hadTargetPages, warnings, errors, diagnostics};
+    return {acceptedPages, hadTargetPages, warnings, errors, diagnostics};
 }
 
 export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
@@ -475,7 +473,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             totalPages: requestedPageCount,
             ...extra,
         });
-    let ownedCheckpointFingerprint: string | null = null;
+    let releaseCheckpointDir: (() => void) | undefined;
     let unprovenTerminationFailure: unknown;
     let jobFailure: unknown;
     let resultPath: string | undefined;
@@ -499,27 +497,15 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             throw new Error('replace-all OCR requires explicit acknowledgement');
         }
 
-        const checkpointFingerprint = createOcrCheckpointFingerprint({...job, pages: requestedSelection});
-        const checkpointRoot = join(paths.tempDir, 'ocr-checkpoints');
-        const useSharedCheckpoint = !activeCheckpointFingerprints.has(checkpointFingerprint);
-        if (useSharedCheckpoint) {
-            activeCheckpointFingerprints.add(checkpointFingerprint);
-            ownedCheckpointFingerprint = checkpointFingerprint;
-        }
-        const checkpointDir = join(
-            checkpointRoot,
-            useSharedCheckpoint ? checkpointFingerprint : `${checkpointFingerprint}-concurrent-${randomUUID()}`,
+        const checkpoint = await claimOcrCheckpointDir(
+            join(paths.tempDir, 'ocr-checkpoints'),
+            createOcrCheckpointFingerprint({...job, pages: requestedSelection}),
         );
-        await mkdir(checkpointDir, {recursive: true});
-        // The stale sweep goes by age; directories of running jobs or retained
-        // for a page engine are kept, including ones claimed while it runs.
-        await cleanupStaleOcrJobDirectories(
-            checkpointRoot,
-            (dir) => retainedMergeInputDirs.has(dir) || activeCheckpointFingerprints.has(basename(dir)),
-        );
+        releaseCheckpointDir = checkpoint.release;
+        const checkpointDir = checkpoint.dir;
         publish(firstPage, 0, {phase: 'pdf-prep'});
 
-        const {successfulPageCount, hadTargetPages, warnings, errors, diagnostics} = await recognizeOcrJobPages({
+        const {acceptedPages, hadTargetPages, warnings, errors, diagnostics} = await recognizeOcrJobPages({
             job,
             sessionId,
             checkpointDir,
@@ -538,13 +524,13 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             ...(omitted > 0 ? [`${omitted} OCR diagnostic message(s) omitted from the completion payload`] : []),
         ];
         log('debug', 'OCR recognition finished', {
-            successfulPages: successfulPageCount,
+            successfulPages: acceptedPages.size,
             requestedPages: requestedPageCount,
             errors: errors.items.length,
         });
         const lastPage = getLastOcrSelectionPage(requestedSelection);
 
-        if (successfulPageCount === 0) {
+        if (acceptedPages.size === 0) {
             // A page skipped because its text could not be inspected still
             // needs OCR; only pages classified as text-bearing do not.
             if (!hadTargetPages && !diagnostics.items.some((diagnostic) => diagnostic.severity === 'warning')) {
@@ -555,8 +541,23 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                     ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
                 };
             }
+            // No page failed: every target page was read without words and keeps
+            // its text. Not a failure, even beside a non-fatal warning; the
+            // diagnostics say why nothing was written.
+            if (
+                errors.items.length === 0 &&
+                errors.omitted === 0 &&
+                diagnostics.items.some((diagnostic) => diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED')
+            ) {
+                log('warn', 'OCR recognized no text; existing text layers were kept', {warnings: completionMessages});
+                return {success: false, errors: [], diagnostics: diagnostics.items};
+            }
             log('error', 'OCR failed to produce searchable output', {errors: completionMessages});
-            return {success: false, errors: completionMessages};
+            return {
+                success: false,
+                errors: completionMessages.length > 0 ? completionMessages : ['No page was recognized'],
+                ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
+            };
         }
 
         throwIfAborted(jobSignal);
@@ -568,24 +569,16 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             resultPath = await writeSearchablePdf({
                 pdfPageOpsBinary: paths.pdfPageOpsBinary,
                 sourcePdfPath,
-                pages: iterateOcrPageCheckpoints(requestedSelection, checkpointDir, jobSignal),
+                pages: iterateOcrPageCheckpoints(acceptedPages, checkpointDir, jobSignal),
                 tempDir: paths.tempDir,
                 sessionId,
                 signal: jobSignal,
                 onInputsRetained: (exitProof) => {
-                    // Hold the checkpoint directory (and its fingerprint, so a
-                    // rerun writes elsewhere) until the page engine is proven gone.
-                    retainedMergeInputDirs.add(checkpointDir);
-                    const fingerprint = ownedCheckpointFingerprint;
-                    ownedCheckpointFingerprint = null;
-                    void exitProof.then((proven) => {
-                        if (proven) {
-                            retainedMergeInputDirs.delete(checkpointDir);
-                            if (fingerprint) {
-                                activeCheckpointFingerprints.delete(fingerprint);
-                            }
-                        }
-                    });
+                    // Keep the checkpoint claim, which a rerun and the stale
+                    // sweep both respect, until the page engine is proven gone.
+                    const release = releaseCheckpointDir;
+                    releaseCheckpointDir = undefined;
+                    void exitProof.then((proven) => proven && release?.());
                 },
             });
         } catch (mergeError) {
@@ -623,9 +616,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         log('error', 'Critical OCR job failure', {jobId: job.jobId, error: errMsg});
         return {success: false, errors: [`Critical error: ${errMsg}`]};
     } finally {
-        if (ownedCheckpointFingerprint) {
-            activeCheckpointFingerprints.delete(ownedCheckpointFingerprint);
-        }
+        releaseCheckpointDir?.();
         if (getUnprovenNativeTerminationDetail(jobFailure) === undefined) {
             await removeSessionFiles(paths.tempDir, sessionId, resultPath);
         }

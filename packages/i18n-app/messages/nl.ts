@@ -1091,14 +1091,13 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Pagina {page}: scan opschonen is niet beschikbaar; de oorspronkelijke afbeelding is gebruikt.',
             preprocessingFailed: 'Pagina {page}: scan opschonen is mislukt; de oorspronkelijke afbeelding is gebruikt.',
-            engineOptionUnsupported:
-                'Pagina {page}: de OCR-engine ondersteunt de gekozen herkenningsmodus niet, dus is zonder die modus herkend.',
             earlyPrintUnavailable:
                 'Pagina {page} lijkt een oude druk, maar de modellen voor oude drukken waren niet beschikbaar, dus de lange s (ſ), de æ en ligaturen kunnen verkeerd gelezen worden.',
             preprocessingGeometryChanged:
                 'Pagina {page}: scan opschonen heeft de paginageometrie gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
             sourceDpiLimited: 'Pagina {page}: de bronresolutie beperkte de effectieve OCR-DPI.',
             existingTextSkipped: 'Pagina {page}: bestaande tekst is behouden.',
+            noTextRecognized: 'Pagina {page}: er is geen tekst herkend; de pagina is niet gewijzigd.',
         },
         preparing: 'OCR voorbereiden...',
         modelDownload: {
@@ -1128,7 +1127,7 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'De brontekst is niet opgenomen. Deze compacte PDF bevat pagina-afbeeldingen. Voer OCR uit om tekst toe te voegen voor zoeken en kopiëren.',
+            'De brontekst is niet opgenomen. De geconverteerde PDF bevat alleen pagina-afbeeldingen. Voer OCR uit om tekst toe te voegen voor zoeken en kopiëren.',
         bannerHint: 'Dit DjVu-bestand is alleen-lezen – converteer het naar PDF om te bewerken',
         convertToPdf: 'Converteren naar PDF...',
         overlayConverting: 'DjVu converteren naar PDF...',

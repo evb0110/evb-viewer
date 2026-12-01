@@ -11,8 +11,11 @@ import {OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES} from '@contracts/oc
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 
 const tessdataFixtureRoot = join(process.cwd(), 'resources', 'tesseract', 'tessdata');
+// A model is a cache: no durability barrier and no working-copy mutation mark.
+const MODEL_PROMOTION_OPTIONS = {durable: false, markMutationCommitStarted: false};
 
 const mocks = vi.hoisted(() => ({
+    atomicReplace: vi.fn(),
     closeSync: vi.fn(),
     createReadStream: vi.fn(),
     createWriteStream: vi.fn(),
@@ -68,6 +71,9 @@ vi.mock('fs/promises', () => ({
     writeFile: (...args: unknown[]) => mocks.writeFile(...args),
 }));
 vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+// Model promotion goes through `atomicReplace`, whose own tests cover its file
+// steps; here it installs the destination, and a plain rename is left for the seed marker.
+vi.mock('@electron/utils/atomicReplace', () => ({atomicReplace: (...args: unknown[]) => mocks.atomicReplace(...args)}));
 vi.mock('@electron/features/ocr/main/ocrRuntimePolicy', () => ({getOcrRuntimePolicy: () => mocks.getOcrRuntimePolicy()}));
 
 // A response body that sends one chunk per interval and, after `stallAfter`
@@ -164,6 +170,9 @@ describe('ensureRuntimeTessdataSeeded', () => {
         mocks.rename.mockImplementation(async (_source: string, destination: string) => {
             mocks.installedPaths.add(destination);
         });
+        mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
+            mocks.installedPaths.add(destination);
+        });
         mocks.writeFile.mockResolvedValue(undefined);
     });
 
@@ -200,6 +209,12 @@ describe('ensureRuntimeTessdataSeeded', () => {
                 mode: 0o600,
             },
         );
+        expect(mocks.atomicReplace.mock.calls).toEqual([
+            [expect.stringContaining('eng.traineddata.seed-'), join(runtimeDir, 'eng.traineddata'), MODEL_PROMOTION_OPTIONS],
+            [expect.stringContaining('rus.traineddata.seed-'), join(runtimeDir, 'rus.traineddata'), MODEL_PROMOTION_OPTIONS],
+        ]);
+        // Only the seed marker is renamed into place.
+        expect(mocks.rename).toHaveBeenCalledOnce();
         expect(mocks.rename).toHaveBeenCalledWith(
             expect.stringMatching(/[.]tmp$/u),
             expect.stringContaining('.evb-seeded-e12c65a915945e4c28e237a9b52bc4a8f39a0cec'),
@@ -231,7 +246,7 @@ describe('ensureRuntimeTessdataSeeded', () => {
                 stagingModelPath.test(path) ||
                 (path === runtimeModelPath && installed),
         );
-        mocks.rename.mockImplementation(async (_source: string, destination: string) => {
+        mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
             if (destination === runtimeModelPath) {
                 installed = true;
             }
@@ -245,7 +260,12 @@ describe('ensureRuntimeTessdataSeeded', () => {
             join('/tmp/resources/tesseract/tessdata/eng.traineddata'),
             expect.stringMatching(stagingModelPath),
         );
-        expect(mocks.rename).toHaveBeenCalledWith(expect.stringMatching(stagingModelPath), runtimeModelPath);
+        expect(mocks.atomicReplace).toHaveBeenCalledWith(
+            expect.stringMatching(stagingModelPath),
+            runtimeModelPath,
+            MODEL_PROMOTION_OPTIONS,
+        );
+        expect(mocks.rename).not.toHaveBeenCalledWith(expect.stringMatching(stagingModelPath), expect.anything());
     });
 
     it('falls through to the validated download when the packaged model is unavailable', async () => {
@@ -262,10 +282,50 @@ describe('ensureRuntimeTessdataSeeded', () => {
         await vi.runAllTimersAsync();
         await outcome;
         expect(mocks.fetch).toHaveBeenCalled();
-        expect(mocks.rename).not.toHaveBeenCalledWith(expect.stringContaining('.traineddata.restore-'), expect.any(String));
+        expect(mocks.atomicReplace).not.toHaveBeenCalled();
     });
 
-    it('reclaims a failed seed staging file and retries the packaged copy', async () => {
+    it.each([
+        {
+            failure: 'copy',
+            arrange: () => mocks.copyFile.mockRejectedValue(Object.assign(new Error('ENOSPC: no space left on device'), {code: 'ENOSPC'})),
+        },
+        {
+            failure: 'verification',
+            arrange: () =>
+                mocks.createReadStream.mockImplementation((path: string) =>
+                    Readable.from([
+                        path.includes('.traineddata.restore-')
+                            ? Buffer.from('truncated copy')
+                            : readFileSync(join(tessdataFixtureRoot, 'eng.traineddata')),
+                    ]),
+                ),
+        },
+    ])('falls through to the download when restoring the packaged model fails its $failure', async ({arrange}) => {
+        mocks.existsSync.mockImplementation(
+            (path: string) =>
+                path === join('/tmp/resources/tesseract/tessdata') ||
+                path === join('/tmp/resources/tesseract/tessdata/eng.traineddata') ||
+                path.includes('.evb-seeded-e12c65a915945e4c28e237a9b52bc4a8f39a0cec') ||
+                path.includes('.traineddata.restore-'),
+        );
+        arrange();
+        mocks.fetch.mockRejectedValue(Object.assign(new Error('getaddrinfo EAI_AGAIN raw.githubusercontent.com'), {code: 'EAI_AGAIN'}));
+
+        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        const outcome = expect(ensureTessdataLanguages(['eng'])).rejects.toMatchObject({code: 'NETWORK_UNREACHABLE'});
+        await vi.runAllTimersAsync();
+        await outcome;
+        expect(mocks.copyFile).toHaveBeenCalledWith(
+            join('/tmp/resources/tesseract/tessdata/eng.traineddata'),
+            expect.stringContaining('eng.traineddata.restore-'),
+        );
+        expect(mocks.atomicReplace).not.toHaveBeenCalled();
+        expect(mocks.fetch).toHaveBeenCalled();
+    });
+
+    it('reclaims a failed seed staging file and restores the packaged copy for the same request', async () => {
         const runtimeModelPath = join('/tmp/electron-user-data/tessdata/eng.traineddata');
         const stagingModelPath = new RegExp(`${escapeRegExp(runtimeModelPath)}\\.(?:seed|restore)-`, 'u');
         let installed = false;
@@ -278,25 +338,92 @@ describe('ensureRuntimeTessdataSeeded', () => {
                 (path === runtimeModelPath && installed),
         );
         mocks.copyFile.mockRejectedValueOnce(new Error('copy failed'));
-        mocks.fetch.mockResolvedValue({
-            ok: false,
-            status: 404,
-        });
-
-        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
-        await expect(ensureTessdataLanguages(['eng'])).rejects.toThrow('copy failed');
-        expect(mocks.rm).toHaveBeenCalledWith(expect.stringMatching(stagingModelPath), {force: true});
-
-        mocks.fetch.mockReset();
-        mocks.rename.mockImplementation(async (_source: string, destination: string) => {
+        mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
             if (destination === runtimeModelPath) {
                 installed = true;
             }
         });
+
+        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
         await ensureTessdataLanguages(['eng']);
 
+        expect(mocks.rm).toHaveBeenCalledWith(expect.stringMatching(/eng\.traineddata\.seed-/u), {force: true});
         expect(mocks.fetch).not.toHaveBeenCalled();
-        expect(mocks.rename).toHaveBeenCalledWith(expect.stringMatching(stagingModelPath), runtimeModelPath);
+        expect(mocks.atomicReplace).toHaveBeenCalledWith(
+            expect.stringMatching(/eng\.traineddata\.restore-/u),
+            runtimeModelPath,
+            MODEL_PROMOTION_OPTIONS,
+        );
+        expect(mocks.rename).not.toHaveBeenCalledWith(expect.stringMatching(/eng\.traineddata\.restore-/u), expect.anything());
+    });
+
+    it('seeds the other bundled models past a locked one and seeds that one on a later request without network', async () => {
+        const runtimeDir = join('/tmp/electron-user-data/tessdata');
+        const rusModelPath = join(runtimeDir, 'rus.traineddata');
+        let rusLocked = true;
+        // A Windows reader holding the old file refuses its replacement.
+        mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
+            if (destination === rusModelPath && rusLocked) {
+                throw Object.assign(new Error(`EPERM: operation not permitted, rename -> '${destination}'`), {code: 'EPERM'});
+            }
+            mocks.installedPaths.add(destination);
+        });
+        mocks.fetch.mockRejectedValue(new Error('the network must not be used'));
+
+        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
+        await ensureTessdataLanguages(['eng']);
+
+        expect(mocks.installedPaths.has(join(runtimeDir, 'eng.traineddata'))).toBe(true);
+        expect(mocks.installedPaths.has(rusModelPath)).toBe(false);
+        expect(mocks.writeFile).not.toHaveBeenCalledWith(expect.stringContaining('.evb-seeded-'), expect.anything(), expect.anything());
+
+        rusLocked = false;
+        await ensureTessdataLanguages(['rus']);
+
+        expect(mocks.readdir).toHaveBeenCalledTimes(2);
+        expect(mocks.copyFile.mock.calls.filter((call) => String(call[1]).includes('eng.traineddata'))).toHaveLength(1);
+        expect(mocks.installedPaths.has(rusModelPath)).toBe(true);
+        expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it('fails a request whose bundled model stays locked without downloading it, and seeds it once the lock clears', async () => {
+        const runtimeDir = join('/tmp/electron-user-data/tessdata');
+        const rusModelPath = join(runtimeDir, 'rus.traineddata');
+        let rusLocked = true;
+        // A Windows reader holding the old file refuses its replacement on every try.
+        mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
+            if (destination === rusModelPath && rusLocked) {
+                throw Object.assign(new Error(`EPERM: operation not permitted, rename -> '${destination}'`), {code: 'EPERM'});
+            }
+            mocks.installedPaths.add(destination);
+        });
+        mocks.fetch.mockRejectedValue(new Error('the network must not be used'));
+
+        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
+        await ensureTessdataLanguages(['eng']);
+
+        // A download would wait out the retry backoff; drive any timer it sets.
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        const locked = expect(ensureTessdataLanguages(['rus'])).rejects.toMatchObject({code: 'EPERM'});
+        await vi.runAllTimersAsync();
+        await locked;
+        vi.useRealTimers();
+        expect(mocks.atomicReplace).toHaveBeenCalledWith(
+            expect.stringContaining('rus.traineddata.restore-'),
+            rusModelPath,
+            MODEL_PROMOTION_OPTIONS,
+        );
+        expect(mocks.rename).not.toHaveBeenCalledWith(expect.stringContaining('.traineddata.'), expect.anything());
+        expect(mocks.fetch).not.toHaveBeenCalled();
+        expect(mocks.installedPaths.has(rusModelPath)).toBe(false);
+
+        // Another language is unaffected while the lock holds.
+        await ensureTessdataLanguages(['eng']);
+
+        rusLocked = false;
+        await ensureTessdataLanguages(['rus']);
+        expect(mocks.installedPaths.has(rusModelPath)).toBe(true);
+        expect(mocks.fetch).not.toHaveBeenCalled();
     });
 
     it('uses Electron userData as the packaged runtime tessdata base', async () => {
@@ -397,7 +524,7 @@ describe('ensureRuntimeTessdataSeeded', () => {
             code: 'CHECKSUM_MISMATCH',
             retryable: false,
         });
-        expect(mocks.rename).not.toHaveBeenCalled();
+        expect(mocks.atomicReplace).not.toHaveBeenCalled();
     });
 
     it('destroys the model stream when checksum verification is aborted mid-stream', async () => {
@@ -463,7 +590,7 @@ describe('ensureRuntimeTessdataSeeded', () => {
         await vi.waitFor(() => {
             expect(mocks.rm).toHaveBeenCalledWith(expect.stringContaining('.traineddata.download-'), {force: true});
         });
-        expect(mocks.rename).not.toHaveBeenCalled();
+        expect(mocks.atomicReplace).not.toHaveBeenCalled();
     });
 
     it('uses the OCR runtime policy to cap downloads across concurrent callers', async () => {
@@ -592,7 +719,11 @@ describe('ensureRuntimeTessdataSeeded', () => {
             expect(Date.now() - startedAt).toBe(600_000);
             expect(getTimes).toHaveLength(1);
             expect(Buffer.concat(written).equals(modelBytes)).toBe(true);
-            expect(mocks.rename).toHaveBeenCalledWith(expect.stringContaining('.traineddata.download-'), modelPath);
+            expect(mocks.atomicReplace).toHaveBeenCalledWith(
+                expect.stringContaining('.traineddata.download-'),
+                modelPath,
+                MODEL_PROMOTION_OPTIONS,
+            );
         });
 
         it('retries an attempt 90 seconds after its body stops arriving', async () => {
@@ -619,7 +750,7 @@ describe('ensureRuntimeTessdataSeeded', () => {
             // later; retries wait 1.5 s, then 3 s.
             expect(getTimes.map((time) => time - startedAt)).toEqual([0, 271_500, 544_500]);
             expect(Date.now() - startedAt).toBe(814_500);
-            expect(mocks.rename).not.toHaveBeenCalled();
+            expect(mocks.atomicReplace).not.toHaveBeenCalled();
             expect(mocks.rm).toHaveBeenCalledWith(expect.stringContaining('.traineddata.download-'), {force: true});
         });
     });
@@ -644,6 +775,7 @@ describe('verified model download publication', () => {
         vi.resetModules();
         vi.doUnmock('fs');
         vi.doUnmock('fs/promises');
+        vi.doUnmock('@electron/utils/atomicReplace');
         files = await vi.importActual<typeof NodeFsPromises>('node:fs/promises');
         const {tmpdir} = await vi.importActual<typeof NodeOs>('node:os');
         runtimeRoot = await files.mkdtemp(join(tmpdir(), 'ocr-model-publication-'));

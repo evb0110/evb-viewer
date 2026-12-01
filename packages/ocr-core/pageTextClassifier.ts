@@ -1,7 +1,11 @@
 import type {TOcrPageTextClassification, TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 
-const OCR_TEXT_WORD_RE = /[\p{L}\p{N}]+/gu;
+// Combining marks belong to the word they sit in: Hebrew points, Arabic
+// harakat and Syriac vowels would otherwise split a vocalized word into
+// single letters that read as fragments.
+const OCR_TEXT_WORD_RE = /[\p{L}\p{N}\p{M}]+/gu;
+const OCR_TEXT_BASE_CHARACTER_RE = /[\p{L}\p{N}]/gu;
 const OCR_TEXT_SINGLE_CHARACTER_TOKEN_MAX_FRACTION = 0.6;
 const OCR_TEXT_MINIMUM_LONG_TOKEN_COUNT = 2;
 const OCR_TEXT_SHORT_PHRASE_MAX_TOKEN_COUNT = 2;
@@ -100,9 +104,13 @@ function isLikelyUsableOcrText(text: string, languages?: readonly string[]) {
     if (tokens.length === 0 || !hasLanguageScript(text, languages)) {
         return false;
     }
-    const singleCharacterTokens = tokens.filter((token) => Array.from(token).length <= 1).length;
-    const longTokens = tokens.filter((token) => Array.from(token).length >= 3).length;
-    const numericOnly = tokens.every((token) => /^\p{N}+$/u.test(token));
+    // A token's length counts its letters and digits, not the marks on them,
+    // so a mark with no letter under it is a fragment like a lone glyph.
+    const baseLengths = tokens.map((token) => token.match(OCR_TEXT_BASE_CHARACTER_RE)?.length ?? 0);
+    const singleCharacterTokens = baseLengths.filter((length) => length <= 1).length;
+    const longTokens = baseLengths.filter((length) => length >= 3).length;
+    // A numeric label stays usable beside loose marks; marks alone are not one.
+    const numericOnly = baseLengths.some((length) => length > 0) && tokens.every((token) => /^[\p{N}\p{M}]+$/u.test(token));
     if (numericOnly) {
         return true;
     }

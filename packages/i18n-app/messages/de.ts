@@ -1101,13 +1101,12 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Seite {page}: Scanbereinigung ist nicht verfügbar; das Originalbild wurde verwendet.',
             preprocessingFailed: 'Seite {page}: Scanbereinigung ist fehlgeschlagen; das Originalbild wurde verwendet.',
-            engineOptionUnsupported:
-                'Seite {page}: Die OCR-Engine unterstützt den gewählten Erkennungsmodus nicht, daher wurde ohne ihn erkannt.',
             earlyPrintUnavailable:
                 'Seite {page} sieht nach einem Frühdruck aus, aber die Frühdruck-Modelle waren nicht verfügbar, daher können langes s (ſ), æ und Ligaturen falsch gelesen werden.',
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
             sourceDpiLimited: 'Seite {page}: Die Quellauflösung hat die effektive OCR-DPI begrenzt.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
+            noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },
         preparing: 'OCR wird vorbereitet...',
         modelDownload: {
@@ -1137,7 +1136,7 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Der Quelltext wurde nicht übernommen. Diese kompakte PDF enthält Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
+            'Der Quelltext wurde nicht übernommen. Die konvertierte PDF enthält nur Seitenbilder. Führen Sie OCR aus, um Text für die Suche und das Kopieren hinzuzufügen.',
         bannerHint: 'Diese DjVu-Datei ist schreibgeschützt – zum Bearbeiten in PDF konvertieren',
         convertToPdf: 'In PDF konvertieren...',
         overlayConverting: 'DjVu wird in PDF konvertiert...',

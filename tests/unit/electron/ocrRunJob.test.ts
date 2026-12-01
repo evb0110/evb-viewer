@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -46,7 +46,6 @@ vi.mock('@electron/features/ocr/pipeline/writeSearchablePdf', () => ({
 
 const ocrRuntimePolicy = await import('@electron/features/ocr/main/ocrRuntimePolicy');
 const {runOcrJob} = await import('@electron/features/ocr/pipeline/runOcrJob');
-const {cleanupStaleOcrJobDirectories} = await import('@electron/features/ocr/pipeline/ocrPageCheckpoints');
 const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
 const {configureMainJobBroker} = await import('@electron/resources/jobBroker');
 
@@ -69,6 +68,10 @@ const FAKE_TSV = new TextEncoder().encode(
         '4\t1\t1\t1\t1\t0\t10\t10\t80\t20\t-1\t',
         '5\t1\t1\t1\t1\t1\t10\t10\t80\t20\t95\thello',
     ].join('\n'),
+);
+
+const BLANK_TSV = new TextEncoder().encode(
+    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n',
 );
 
 let tempDir: string;
@@ -207,7 +210,117 @@ describe('runOcrJob', () => {
         expect(failedResult).toEqual({
             success: false,
             errors: ['Page 1 inspection failed'],
+            diagnostics: [warningDiagnostic],
         });
+    });
+
+    it('resumes a two-page job without reading page 1 again and writes only the pages each run accepted', async () => {
+        const rendered: number[] = [];
+        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+            rendered.push(args[2] as number);
+            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        });
+        let pageTwo: 'fails' | 'blank' | 'reads' = 'fails';
+        const runEngine = vi.fn(async (request: unknown) => {
+            const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
+            if (pageNumber === 2 && pageTwo === 'fails') {
+                throw new Error('engine failed on page 2');
+            }
+            const tsv = pageNumber === 2 && pageTwo === 'blank' ? BLANK_TSV : FAKE_TSV;
+            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), tsv.slice()]}]};
+        });
+
+        const first = await runOcrJob(createJob({runEngine}));
+        expect(first.success).toBe(true);
+        expect(mergedPageNumbers).toEqual([1]);
+
+        // Page 1 restores from its checkpoint; page 2 reads without words and keeps its layer.
+        rendered.length = 0;
+        mergedPageNumbers = [];
+        pageTwo = 'blank';
+        const second = await runOcrJob(createJob({runEngine}));
+        expect(rendered).toEqual([2]);
+        expect(mergedPageNumbers).toEqual([1]);
+        expect(second.diagnostics).toContainEqual(expect.objectContaining({code: 'OCR_NO_TEXT_RECOGNIZED', pageNumber: 2}));
+
+        rendered.length = 0;
+        mergedPageNumbers = [];
+        pageTwo = 'reads';
+        const third = await runOcrJob(createJob({runEngine}));
+        expect(third.success).toBe(true);
+        expect(rendered).toEqual([2]);
+        expect(mergedPageNumbers).toEqual([1, 2]);
+    });
+
+    it('writes nothing when every page reads without words and says why', async () => {
+        const result = await runOcrJob(
+            createJob({
+                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), BLANK_TSV.slice()]}]})),
+            }),
+        );
+
+        expect(mocks.writeSearchablePdf).not.toHaveBeenCalled();
+        expect(result).toMatchObject({success: false, errors: []});
+        expect(result.diagnostics?.map((diagnostic) => [diagnostic.code, diagnostic.pageNumber]).sort()).toEqual([
+            ['OCR_NO_TEXT_RECOGNIZED', 1],
+            ['OCR_NO_TEXT_RECOGNIZED', 2],
+        ]);
+    });
+
+    it('says no text was recognized when blank pages come with a non-fatal warning', async () => {
+        mocks.selectOcrPagesForSupersession.mockImplementationOnce(async ({pages}: {pages: unknown[]}) => ({
+            pages,
+            warnings: ['Page 2 text inspection was partial'],
+            diagnostics: [],
+        }));
+
+        const result = await runOcrJob(
+            createJob({
+                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), BLANK_TSV.slice()]}]})),
+            }),
+        );
+
+        expect(mocks.writeSearchablePdf).not.toHaveBeenCalled();
+        expect(result).toMatchObject({success: false, errors: []});
+        expect(result.diagnostics?.map((diagnostic) => diagnostic.code)).toEqual(['OCR_NO_TEXT_RECOGNIZED', 'OCR_NO_TEXT_RECOGNIZED']);
+    });
+
+    it('reads a page again on the next run when its checkpoint came from a fallback', async () => {
+        const rendered: number[] = [];
+        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+            rendered.push(args[2] as number);
+            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        });
+        let degraded = true;
+        mocks.prepareOcrPageRasterFile.mockImplementation(
+            async ({renderedPath, pageNumber}: {renderedPath: string; pageNumber: number}) => ({
+                width: 100,
+                height: 100,
+                image: {kind: 'file', path: renderedPath, width: 100, height: 100},
+                ...(pageNumber === 1 && degraded
+                    ? {
+                          diagnostic: {
+                              code: 'OCR_PREPROCESSING_FAILED',
+                              severity: 'warning',
+                              pageNumber: requirePageNumber(1),
+                              message: 'cleanup failed; raw render used',
+                          } satisfies IOcrDiagnostic,
+                      }
+                    : {}),
+            }),
+        );
+
+        await runOcrJob(createJob());
+        expect(rendered.sort()).toEqual([1, 2]);
+        expect(mergedPageNumbers).toEqual([1, 2]);
+
+        rendered.length = 0;
+        mergedPageNumbers = [];
+        degraded = false;
+        const retried = await runOcrJob(createJob());
+        expect(rendered).toEqual([1]);
+        expect(mergedPageNumbers).toEqual([1, 2]);
+        expect(retried.diagnostics ?? []).not.toContainEqual(expect.objectContaining({code: 'OCR_PREPROCESSING_FAILED'}));
     });
 
     it('unlinks failed raster files on normal errors and preserves partial results, revision token, hash, and cleanup ack', async () => {
@@ -332,27 +445,6 @@ describe('runOcrJob', () => {
         await expect(runOcrJob(job())).resolves.toMatchObject({success: true});
         // Once the engine is proven gone, the job's own directory serves it again.
         expect(checkpointDirs.at(-1)).toBe(retainedDir);
-    });
-
-    it('keeps a stale checkpoint directory that a concurrent job retains while the sweep runs', async () => {
-        const root = join(tempDir, 'sweep-root');
-        const weeksAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-        const retainedLater = join(root, 'retained-later');
-        const abandoned = join(root, 'abandoned');
-        for (const dir of [retainedLater, abandoned]) {
-            await mkdir(dir, {recursive: true});
-            await writeFile(join(dir, 'page-1.pdf'), '%PDF-1.7\n%%EOF\n');
-            await utimes(dir, weeksAgo, weeksAgo);
-        }
-        const retained = new Set<string>();
-
-        const sweep = cleanupStaleOcrJobDirectories(root, (dir) => retained.has(dir));
-        // Retention registered after the sweep listed the directories.
-        retained.add(retainedLater);
-        await sweep;
-
-        await expect(stat(join(retainedLater, 'page-1.pdf'))).resolves.toBeDefined();
-        await expect(stat(abandoned)).rejects.toMatchObject({code: 'ENOENT'});
     });
 
     it('runs lazy Poppler fallback once across degraded batches, renders from the repaired PDF, and reports degraded geometry warning once', async () => {

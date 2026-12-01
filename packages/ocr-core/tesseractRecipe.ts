@@ -51,29 +51,35 @@ function buildTesseractProfileArgs(options: IOcrSearchablePdfOptions | undefined
     return args;
 }
 
-export function buildTesseractArgs(pass: ITesseractPass) {
-    const languageConfig = resolveTesseractLanguageConfig([...pass.languages], {
-        preserveDictionaries: shouldPreserveDictionaries(pass.options),
+/**
+ * What a pass recognizes with, apart from its files and resolution: the
+ * ordered languages and every configuration argument. A recipe that changes
+ * here changes what the engine reads, so OCR checkpoints are keyed by it.
+ */
+export function resolveTesseractRecipe(languages: readonly string[], options: IOcrSearchablePdfOptions | undefined) {
+    const languageConfig = resolveTesseractLanguageConfig([...languages], {
+        preserveDictionaries: shouldPreserveDictionaries(options),
     });
+    return {
+        languages: languageConfig.orderedLanguages.join('+'),
+        configArgs: [...languageConfig.extraConfigArgs, ...buildTesseractProfileArgs(options)],
+    };
+}
+
+export function buildTesseractArgs(pass: ITesseractPass) {
+    const recipe = resolveTesseractRecipe(pass.languages, pass.options);
     return [
         pass.imagePath,
         pass.outputBase,
         '-l',
-        languageConfig.orderedLanguages.join('+'),
+        recipe.languages,
         '--tessdata-dir',
         pass.tessdataPath,
         '--dpi',
         String(pass.dpi),
-        ...languageConfig.extraConfigArgs,
-        ...buildTesseractProfileArgs(pass.options),
+        ...recipe.configArgs,
         ...(pass.outputs.tsv ? ['-c', 'tessedit_create_tsv=1'] : []),
         ...(pass.outputs.pdf ? ['-c', 'tessedit_create_pdf=1', '-c', 'textonly_pdf=1'] : []),
         ...(pass.outputs.hocr ? ['-c', 'tessedit_create_hocr=1', '-c', 'hocr_char_boxes=1', '-c', 'lstm_choice_mode=2'] : []),
     ];
-}
-
-// Tesseract exits 0 when it rejects a -c parameter, so a profile whose option
-// the engine does not know would otherwise run silently without it.
-export function findUnsupportedTesseractOptions(stderrText: string) {
-    return [...stderrText.matchAll(/^Could not set option: (.+)$/gmu)].map((match) => match[1]!.trim());
 }

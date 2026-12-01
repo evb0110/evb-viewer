@@ -7,17 +7,17 @@ import {canReadEarlyPrint, hasLongSSignature, planEarlyPrintWordEdits, readEarly
 import {hocrWordText, readHocrLines} from '@ocr-core/hocrReading';
 import {resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {
-    buildTesseractArgs,
-    findUnsupportedTesseractOptions,
-    shouldNormalizeGreekMicroSign,
-    type ITesseractOutputs,
-} from '@ocr-core/tesseractRecipe';
+import {buildTesseractArgs, shouldNormalizeGreekMicroSign, type ITesseractOutputs} from '@ocr-core/tesseractRecipe';
 import {parseTsvOcrData, readTesseractWords, TESSERACT_MAX_HOCR_BYTES, TESSERACT_MAX_TSV_BYTES} from '@ocr-core/tesseractTsv';
 import type {IOcrWordEdit} from '@ocr-core/types';
 
 const LONG_S_OUTPUT_BASE = '/work/ita_old';
 const LIGATURES_OUTPUT_BASE = '/work/fra';
+/** The rereads of an early-print page: the long-s and the ligature recognizers. */
+export const EARLY_PRINT_REREAD_LANGUAGES = {
+    longS: ['ita_old'],
+    ligatures: ['fra'],
+} as const;
 const MAX_JOB_MESSAGES = 10_000;
 
 export type TOcrPreprocessInverse = NonNullable<IOcrTextLayerInstructions['pages'][number]['preprocessInverse']>;
@@ -176,6 +176,8 @@ function enginePass(
  * a page with the long-s signature is read again with the early-print models,
  * and the recognized page goes to the host's text-layer writer. Pages run in
  * `lanes` parallel lanes; a page that fails is reported and the job goes on.
+ * A page read without words is reported and keeps its existing text layer;
+ * only `acceptedPages` reach the writer.
  */
 export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<TImage>) {
     const {signal, options} = input;
@@ -188,7 +190,8 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     const queue = [...input.pages];
     const activePages = new Set<number>();
     let processedCount = 0;
-    let recognizedCount = 0;
+    /** Pages this run accepted, recognized now or restored, in the order they settled. */
+    const acceptedPages: number[] = [];
     let earlyPrintModels: Promise<void> | null = null;
     const dictionaries = new Map<string, Promise<ReadonlySet<string>>>();
 
@@ -224,15 +227,17 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         const result = await input.runEngine(
             {
                 image: raster.image,
-                models: [...new Set([...languages, 'ita_old', 'fra'])] as TOcrModelCode[],
+                models: [
+                    ...new Set([...languages, ...EARLY_PRINT_REREAD_LANGUAGES.longS, ...EARLY_PRINT_REREAD_LANGUAGES.ligatures]),
+                ] as TOcrModelCode[],
                 passes: [
                     enginePass(languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options, {
                         pdf: true,
                         tsv: true,
                         hocr: true,
                     }),
-                    enginePass(['ita_old'], LONG_S_OUTPUT_BASE, dpi, options, {hocr: true}),
-                    enginePass(['fra'], LIGATURES_OUTPUT_BASE, dpi, options, {hocr: true}),
+                    enginePass(EARLY_PRINT_REREAD_LANGUAGES.longS, LONG_S_OUTPUT_BASE, dpi, options, {hocr: true}),
+                    enginePass(EARLY_PRINT_REREAD_LANGUAGES.ligatures, LIGATURES_OUTPUT_BASE, dpi, options, {hocr: true}),
                 ],
             },
             laneSignal,
@@ -323,15 +328,6 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                     });
                 }
             }
-            const unsupported = findUnsupportedTesseractOptions(pass!.stderr);
-            if (unsupported.length > 0) {
-                pageDiagnostics.push({
-                    code: 'OCR_ENGINE_OPTION_UNSUPPORTED',
-                    severity: 'warning',
-                    pageNumber,
-                    message: `Tesseract rejected ${unsupported.join(', ')}; the page was recognized without them`,
-                });
-            }
             // The TSV parser applies its bounds and keeps each word's ink rectangle.
             const parsed = parseTsvOcrData(tsv, {normalizeGreekMicroSign: shouldNormalizeGreekMicroSign(request.languages)}, wordEdits);
             return {
@@ -361,11 +357,22 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             const restored = (await input.restorePage?.(request.pageNumber)) ?? null;
             const page = restored ?? (await recognizePage(request));
             throwIfAborted(laneSignal);
+            // A reading without words is not a reading of the page: the page
+            // keeps the text layer it has rather than losing it to a blank one.
+            if (page.wordGeometry.words.length === 0) {
+                diagnostics.push(...page.diagnostics, {
+                    code: 'OCR_NO_TEXT_RECOGNIZED',
+                    severity: 'warning',
+                    pageNumber: requirePageNumber(page.pageNumber),
+                    message: 'No text was recognized on the page; it keeps its existing text layer',
+                });
+                return;
+            }
             if (!restored) {
                 await input.acceptPage(page);
             }
             diagnostics.push(...page.diagnostics);
-            recognizedCount += 1;
+            acceptedPages.push(page.pageNumber);
         } catch (error) {
             if (signal.aborted) {
                 throwIfAborted(signal);
@@ -404,7 +411,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         throw failed.reason;
     }
     return {
-        recognizedCount,
+        acceptedPages,
         errors,
         diagnostics,
     };

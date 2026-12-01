@@ -2213,15 +2213,30 @@ fn places_words_where_the_page_leaves_a_transform_open() {
 /// One page whose resources hold a Form XObject `/Fm0` with `form_content`
 /// and an image `/Im0` the form and the page may both draw.
 fn save_ocr_page_with_form(path: &Path, contents: Vec<Vec<u8>>, form_content: &[u8]) {
+    save_ocr_page_with_image(path, contents, form_content, false);
+}
+
+/// The page `save_ocr_page_with_form` saves. With `optional_image`, the image
+/// belongs to an optional content group a reader starts with off, and the page
+/// names that group `/oc0` for marked content.
+fn save_ocr_page_with_image(
+    path: &Path,
+    contents: Vec<Vec<u8>>,
+    form_content: &[u8],
+    optional_image: bool,
+) {
     let mut document = Document::with_version("1.7");
     let pages_id = document.new_object_id();
-    let image_id = document.add_object(Stream::new(
-        dictionary! {
-            "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
-            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
-        },
-        vec![0],
-    ));
+    let group_id = document
+        .add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Scan") });
+    let mut image = dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+        "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+    };
+    if optional_image {
+        image.set("OC", group_id);
+    }
+    let image_id = document.add_object(Stream::new(image, vec![0]));
     let fonts = dictionary! { "F1" => helvetica() };
     let form_id = document.add_object(Stream::new(
         dictionary! {
@@ -2242,6 +2257,7 @@ fn save_ocr_page_with_form(path: &Path, contents: Vec<Vec<u8>>, form_content: &[
         "Resources" => dictionary! {
             "Font" => fonts,
             "XObject" => dictionary! { "Fm0" => form_id, "Im0" => image_id },
+            "Properties" => dictionary! { "oc0" => group_id },
         },
         "Contents" => content_ids,
     });
@@ -2250,7 +2266,14 @@ fn save_ocr_page_with_form(path: &Path, contents: Vec<Vec<u8>>, form_content: &[
         dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 }
             .into(),
     );
-    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "OCProperties" => dictionary! {
+            "OCGs" => vec![Object::Reference(group_id)],
+            "D" => dictionary! { "OFF" => vec![Object::Reference(group_id)] },
+        },
+    });
     document.trailer.set("Root", catalog_id);
     document.save(path).unwrap();
 }
@@ -2415,6 +2438,146 @@ fn reads_the_text_of_the_form_xobjects_a_page_draws() {
         assert_eq!(run_ocr_text_visibility(&input), expected, "{label}");
         let _ = fs::remove_file(input);
     }
+}
+
+const EARLIER_STREAM_COVERED: &str = "an opaque scan covers text an earlier content stream shows";
+
+/// A reader paints a page's content streams as one, so an opaque scan in one
+/// stream hides text an earlier stream shows. The writer rewrites each stream
+/// as it reads it and cannot take that text back, so it refuses such a page
+/// rather than misplace the indices of one stream's shows in another.
+#[test]
+fn reads_an_opaque_scan_over_text_across_content_streams() {
+    let source = path("ocr-cover-streams-source", "pdf");
+    save_ocr_page(
+        &source,
+        [0, 0, 200, 120],
+        None,
+        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
+        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
+    );
+    let text: &[u8] = b"BT /F1 12 Tf 10 30 Td (Gallica words) Tj ET";
+    let scan: &[u8] = b"q 200 0 0 120 0 0 cm /Im0 Do Q";
+    let cases: [(&str, Vec<&[u8]>, serde_json::Value); 5] = [
+        (
+            "a scan covers text an earlier stream shows",
+            vec![text, scan],
+            visibility(false, false, true, None, Some(EARLIER_STREAM_COVERED)),
+        ),
+        (
+            "a scan covers its own stream's text and an earlier stream's",
+            vec![
+                text,
+                b"BT /F1 12 Tf 10 90 Td (Own words) Tj ET q 200 0 0 120 0 0 cm /Im0 Do Q",
+            ],
+            visibility(false, false, true, None, Some(EARLIER_STREAM_COVERED)),
+        ),
+        (
+            "a scan covers text in its own stream after a stream of ink",
+            vec![
+                b"0 0 10 10 re f",
+                b"BT /F1 12 Tf 10 30 Td (Gallica words) Tj ET q 200 0 0 120 0 0 cm /Im0 Do Q",
+            ],
+            visibility(false, false, true, None, None),
+        ),
+        (
+            "text a later stream shows over the scan",
+            vec![scan, text],
+            visibility(false, true, false, None, None),
+        ),
+        (
+            "a later stream's scan that does not cover the page",
+            vec![text, b"q 100 0 0 120 0 0 cm /Im0 Do Q"],
+            visibility(false, true, false, None, None),
+        ),
+    ];
+    for (label, contents, expected) in cases {
+        let input = path("ocr-cover-streams-input", "pdf");
+        let output = path("ocr-cover-streams-output", "pdf");
+        save_ocr_page_with_form(
+            &input,
+            contents.into_iter().map(<[u8]>::to_vec).collect(),
+            b"",
+        );
+        assert_eq!(run_ocr_text_visibility(&input), expected, "{label}");
+        let result = run_ocr_text_layer(&input, &output, &source);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if expected["unsupported"].is_null() {
+            assert!(result.status.success(), "{label}: {stderr}");
+            let text = pdftotext_all(&output, &[]);
+            assert!(text.contains("Recognized words"), "{label}: {text}");
+            // Covered text goes with the scan; text left showing stays.
+            assert_eq!(
+                text.contains("Gallica words"),
+                expected["paintedText"] == true,
+                "{label}: {text}"
+            );
+        } else {
+            assert!(!result.status.success(), "{label}");
+            assert!(stderr.contains(EARLIER_STREAM_COVERED), "{label}: {stderr}");
+        }
+        for file in [input, output] {
+            let _ = fs::remove_file(file);
+        }
+    }
+    let _ = fs::remove_file(source);
+}
+
+/// An image in an optional content group, by its own `/OC` entry or inside
+/// `/OC` marked content, shows only while the group is on; a reader may hide
+/// it, so it covers nothing. Text an earlier stream shows under it stays the
+/// page's own, and the writer keeps it.
+#[test]
+fn an_optional_content_scan_does_not_cover_earlier_text() {
+    let source = path("ocr-optional-cover-source", "pdf");
+    save_ocr_page(
+        &source,
+        [0, 0, 200, 120],
+        None,
+        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
+        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
+    );
+    let text: &[u8] = b"BT /F1 12 Tf 10 30 Td (Gallica words) Tj ET";
+    let cases: [(&str, &[u8], bool); 2] = [
+        (
+            "an image with an /OC entry",
+            b"q 200 0 0 120 0 0 cm /Im0 Do Q",
+            true,
+        ),
+        (
+            "an image inside /OC marked content",
+            b"/OC /oc0 BDC q 200 0 0 120 0 0 cm /Im0 Do Q EMC",
+            false,
+        ),
+    ];
+    for (label, scan, optional_image) in cases {
+        let input = path("ocr-optional-cover-input", "pdf");
+        let output = path("ocr-optional-cover-output", "pdf");
+        save_ocr_page_with_image(
+            &input,
+            vec![text.to_vec(), scan.to_vec()],
+            b"",
+            optional_image,
+        );
+        assert_eq!(
+            run_ocr_text_visibility(&input),
+            visibility(false, true, false, None, None),
+            "{label}"
+        );
+        let result = run_ocr_text_layer(&input, &output, &source);
+        assert!(
+            result.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let text = pdftotext_all(&output, &[]);
+        assert!(text.contains("Recognized words"), "{label}: {text}");
+        assert!(text.contains("Gallica words"), "{label}: {text}");
+        for file in [input, output] {
+            let _ = fs::remove_file(file);
+        }
+    }
+    let _ = fs::remove_file(source);
 }
 
 #[test]

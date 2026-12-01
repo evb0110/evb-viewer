@@ -16,6 +16,7 @@ import {createJobId, type TJobId} from '@contracts/shared';
 import {browserDocumentStore, isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
 import type {IDjvuOutlineRawItem, IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
 import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import {browserDjvuPagesMayHaveText, detectBrowserDjvuHasText} from '@app/platform/browser-api/detectBrowserDjvuHasText';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {buildBrowserDjvuCompactPage} from '@app/platform/browser-api/buildBrowserDjvuCompactPage';
 import {BrowserLogger} from '@app/utils/browserLogger';
@@ -56,8 +57,6 @@ const DJVU_COMPACT_PAGE_BASE_BYTES = 32 * 1024 * 1024;
 const DJVU_COMPACT_PAGE_BYTES_PER_PIXEL = 32;
 const DJVU_ESTIMATE_PRESETS = [1, 2, 4] as const;
 const DJVU_ESTIMATE_SAMPLE_PAGES = 3;
-const DJVU_TEXT_SCAN_YIELD_PAGES = 16;
-const DJVU_TEXT_SCAN_CACHE_ENTRIES = 16;
 
 type TBrowserDjvuBoundaryOperation =
     'bookmarks' | 'convert' | 'estimate' | 'info' | 'open' | 'page-source-info' | 'page-sizes' | 'preview' | 'text-search' | 'worker';
@@ -631,50 +630,6 @@ function pickSamplePageNumbers(pageCount: number, maxSamples: number) {
     return uniq(candidates).slice(0, maxSamples);
 }
 
-const textScanResults = new Map<string, boolean>();
-
-/**
- * Whether any page carries a text layer. Pages are read in order until one
- * has text, as the desktop scan does, so a document whose only text is on an
- * unsampled page is still reported correctly. The answer is kept per file
- * version.
- */
-async function detectBrowserDjvuHasText(djvuPath: TDocumentRef, worker: IDjvuWorker, pageCount: number) {
-    const {size, modifiedAt} = isBrowserDocumentRef(djvuPath)
-        ? await browserDocumentStore.stat(djvuPath)
-        : {
-              size: -1,
-              modifiedAt: -1,
-          };
-    const versionKey = `${djvuPath}\u0000${size}\u0000${modifiedAt}`;
-    const cached = textScanResults.get(versionKey);
-    if (cached !== undefined) {
-        return cached;
-    }
-    let hasText = false;
-    let scanComplete = true;
-    for (let pageNumber = 1; pageNumber <= pageCount && !hasText; pageNumber += 1) {
-        try {
-            hasText = await worker.pageHasText(pageNumber);
-        } catch {
-            scanComplete = false;
-        }
-        if (pageNumber % DJVU_TEXT_SCAN_YIELD_PAGES === 0) {
-            await yieldToBrowser();
-        }
-    }
-    if (hasText || scanComplete) {
-        textScanResults.set(versionKey, hasText);
-        for (const key of textScanResults.keys()) {
-            if (textScanResults.size <= DJVU_TEXT_SCAN_CACHE_ENTRIES) {
-                break;
-            }
-            textScanResults.delete(key);
-        }
-    }
-    return hasText;
-}
-
 export async function getBrowserDjvuInfo(djvuPath: TDocumentRef): Promise<IDjvuInfo> {
     return withBrowserDjvuWorker(
         djvuPath,
@@ -748,6 +703,8 @@ export async function runBrowserDjvuConversion(
     outputPath: TDocumentRef,
     options: IDjvuConvertOptions,
     pageNumbers?: readonly number[],
+    // Only a caller that presents the source-text notice pays for the page scan.
+    {reportSourceText = false}: {reportSourceText?: boolean} = {},
 ) {
     const jobId: TJobId = options.jobId ?? createJobId('djvu-convert');
     const abortController = createDjvuJob(jobId);
@@ -820,6 +777,13 @@ export async function runBrowserDjvuConversion(
                 expected: createBrowserDjvuExpectedOutcome('validation-rejected'),
             };
         }
+        // Neither strategy writes the source text layer, so an export whose
+        // pages carry text tells the user it was left out, as desktop does.
+        const hasSourceText =
+            reportSourceText &&
+            (await browserDjvuPagesMayHaveText(djvuPath, worker, selectedPageNumbers, pageCount, abortController.signal));
+        throwIfCanceled(abortController.signal);
+
         const renderConcurrency = resolveBrowserDjvuPdfRenderConcurrency(
             pages.map((page) => page.metrics),
             undefined,
@@ -905,6 +869,7 @@ export async function runBrowserDjvuConversion(
             pdfPath,
             jobId,
             pageSizes: pages.map((page) => page.metrics),
+            ...(hasSourceText ? {notice: 'source-text-not-preserved' as const} : {}),
         };
     } catch (error) {
         const expected = classifyBrowserDjvuExpectedOutcome(error);

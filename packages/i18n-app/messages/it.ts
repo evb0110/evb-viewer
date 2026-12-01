@@ -1090,14 +1090,13 @@ export default {
         diagnostic: {
             preprocessingUnavailable: 'Pagina {page}: la pulizia della scansione non è disponibile; è stata usata l’immagine originale.',
             preprocessingFailed: 'Pagina {page}: la pulizia della scansione non è riuscita; è stata usata l’immagine originale.',
-            engineOptionUnsupported:
-                'Pagina {page}: il motore OCR non supporta la modalità di riconoscimento selezionata, quindi è stata riconosciuta senza.',
             earlyPrintUnavailable:
                 'La pagina {page} sembra una stampa antica, ma i modelli per la stampa antica non erano disponibili, quindi la s lunga (ſ), la æ e le legature possono essere lette male.',
             preprocessingGeometryChanged:
                 'Pagina {page}: la pulizia della scansione ha modificato la geometria della pagina; è stata usata l’immagine originale.',
             sourceDpiLimited: 'Pagina {page}: la risoluzione di origine ha limitato i DPI OCR effettivi.',
             existingTextSkipped: 'Pagina {page}: il testo esistente è stato mantenuto.',
+            noTextRecognized: 'Pagina {page}: nessun testo riconosciuto; la pagina non è stata modificata.',
         },
         preparing: 'Preparazione OCR...',
         modelDownload: {
@@ -1127,7 +1126,7 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Il testo originale non è stato incluso. Questo PDF compatto contiene immagini delle pagine. Esegui OCR per aggiungere testo per la ricerca e la copia.',
+            'Il testo originale non è stato incluso. Il PDF convertito contiene solo immagini delle pagine. Esegui OCR per aggiungere testo per la ricerca e la copia.',
         bannerHint: 'Questo file DjVu è di sola lettura – convertilo in PDF per modificarlo',
         convertToPdf: 'Converti in PDF...',
         overlayConverting: 'Conversione DjVu in PDF...',

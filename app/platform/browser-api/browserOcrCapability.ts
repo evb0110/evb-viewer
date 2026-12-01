@@ -148,9 +148,8 @@ function nothingWrittenResult(
         diagnostics: IOcrDiagnostic[];
     },
 ): IOcrCompleteResult {
-    const neutral =
-        !outcome.targeted && outcome.errors.length === 0 && !outcome.diagnostics.some((diagnostic) => diagnostic.severity === 'warning');
-    if (neutral) {
+    const warned = outcome.diagnostics.some((diagnostic) => diagnostic.severity === 'warning');
+    if (!outcome.targeted && outcome.errors.length === 0 && !warned) {
         return {
             requestId,
             success: false,
@@ -162,7 +161,7 @@ function nothingWrittenResult(
     return {
         requestId,
         success: false,
-        errors: outcome.errors.length > 0 ? outcome.errors : ['No page was recognized'],
+        errors: outcome.errors.length > 0 || warned ? outcome.errors : ['No page was recognized'],
         ...(outcome.diagnostics.length > 0 ? {diagnostics: outcome.diagnostics} : {}),
     };
 }

@@ -86,6 +86,18 @@ describe('latest release endpoint policy', () => {
             expect.objectContaining({
                 httpOnly: true,
                 maxAge: 7_776_000,
+                path: '/',
+                sameSite: 'lax',
+                secure: true,
+            }),
+        );
+        expect(setCookie).toHaveBeenCalledWith(
+            {},
+            'evb_release_cohort',
+            '',
+            expect.objectContaining({
+                httpOnly: true,
+                maxAge: 0,
                 path: '/api/releases/latest',
                 sameSite: 'lax',
                 secure: true,
@@ -109,6 +121,64 @@ describe('latest release endpoint policy', () => {
             'https://mirror.example.test/releases/v2.0.0/EVB-Viewer-2.0.0-x64.exe',
             'https://mirror.example.test/releases/v2.0.0/EVB-Viewer-2.0.0-arm64-setup.exe',
         ]);
+    });
+
+    it('migrates an existing cohort cookie to root path and expires the legacy endpoint-scoped cookie', async () => {
+        vi.stubEnv('NODE_ENV', 'production');
+        const existingCohort = '11111111-2222-4333-8444-555555555555';
+        const setCookie = vi.fn();
+        vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
+        vi.stubGlobal('useRuntimeConfig', () => ({
+            githubApiBase: 'https://api.github.com',
+            githubOwner: 'evb0110',
+            githubRepo: 'evb-viewer',
+            githubToken: '',
+            releaseMirrorBaseUrl: '',
+            releaseStableTags: '',
+            releaseWithdrawnTags: '',
+            releaseCanaryTag: '',
+            releaseCanaryPercent: '0',
+        }));
+        vi.stubGlobal('setHeader', vi.fn());
+        vi.stubGlobal(
+            'getCookie',
+            vi.fn(() => existingCohort),
+        );
+        vi.stubGlobal('setCookie', setCookie);
+        vi.stubGlobal(
+            '$fetch',
+            vi.fn(async () => [release]),
+        );
+        vi.stubGlobal('createError', (details: {statusMessage: string}) => new Error(details.statusMessage));
+
+        const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts');
+        const {default: handler} = await import(endpointPath);
+        await handler(eventStub);
+
+        expect(setCookie).toHaveBeenCalledWith(
+            {},
+            'evb_release_cohort',
+            existingCohort,
+            expect.objectContaining({
+                httpOnly: true,
+                maxAge: 7_776_000,
+                path: '/',
+                sameSite: 'lax',
+                secure: true,
+            }),
+        );
+        expect(setCookie).toHaveBeenCalledWith(
+            {},
+            'evb_release_cohort',
+            '',
+            expect.objectContaining({
+                httpOnly: true,
+                maxAge: 0,
+                path: '/api/releases/latest',
+                sameSite: 'lax',
+                secure: true,
+            }),
+        );
     });
 
     it('offers a mirror link only for installers whose mirror object answers', async () => {

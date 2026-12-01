@@ -1875,6 +1875,8 @@ describe('createTesseractEngine WASM memory introspection', () => {
                     });
                     const exportedMemory = instance.exports.m as WebAssembly.Memory;
                     return {
+                        stackSave: () => 0,
+                        stackRestore: () => undefined,
                         callMain: () => {
                             if (nextGrowPages > 0) {
                                 exportedMemory.grow(nextGrowPages);
@@ -1958,6 +1960,8 @@ describe('createTesseractEngine WASM memory introspection', () => {
                     mountedByInstance.push(mounted);
                     const files = new Map<string, Uint8Array>();
                     return {
+                        stackSave: () => 0,
+                        stackRestore: () => undefined,
                         callMain: (args: string[]) => {
                             const outputBase = args[1]!;
                             files.set(`${outputBase}.pdf`, new TextEncoder().encode('%PDF-1.5\n%%EOF\n'));

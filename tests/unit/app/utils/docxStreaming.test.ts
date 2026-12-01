@@ -1,8 +1,12 @@
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {crc32 as zlibCrc32, inflateRawSync} from 'node:zlib';
-import {describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import {
     createDocxFromTextChunks,
     DOCUMENT_XML_PREFIX,
+    DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
     resolveDocxParagraphDirection,
     crc32,
@@ -10,7 +14,94 @@ import {
     makeLocalHeader,
     makeCentralHeader,
     makeEndOfCentralDirectory,
+    type TDocxTextPage,
 } from '@app/utils/docxStreaming';
+import {requireDocumentRef} from '@contracts/documentRef';
+import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import type {IDocumentTextCatalogWindow} from '@contracts/documentTextCatalog';
+import {
+    PDF_OCR_TEXT_VISIBILITY_FORMAT,
+    PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
+    type IPdfOcrLayerLine,
+} from '@contracts/pdfOcrTextVisibility';
+import {MIXED_COLUMN_PAGE, MIXED_COLUMN_PARAGRAPHS, RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
+
+// Each platform's text catalog reads a page's EVB OCR layer lines from the
+// page-ops engine, the WASM worker in the browser and the native inspection on
+// desktop; these stand in for the engine and leave the catalog to the app.
+const engine = vi.hoisted(() => ({
+    lines: [] as IPdfOcrLayerLine[],
+    resolveWindow: null as
+        | null
+        | ((
+              path: string,
+              revision: TDocumentRevisionToken,
+              firstPage: number,
+              lastPage: number,
+              pageCount?: number,
+          ) => Promise<IDocumentTextCatalogWindow>),
+}));
+
+function layerPage(pageNumber: number) {
+    return {
+        pageNumber,
+        evbOcrLayer: true,
+        paintedText: false,
+        hiddenText: true,
+        uncertain: null,
+        unsupported: null,
+        evbOcrLines: engine.lines,
+    };
+}
+
+vi.mock('@app/utils/getOcrCapability', () => ({
+    getOcrCapability: () => ({resolveDocumentTextCatalogWindow: engine.resolveWindow}),
+}));
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+    runBrowserPageOpsWorkerRequest: async (_type: string, payload: {pages: number[]}) => ({
+        format: PDF_OCR_TEXT_VISIBILITY_FORMAT,
+        schemaVersion: PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
+        pages: payload.pages.map(layerPage),
+    }),
+}));
+vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
+    loadBrowserPdfjsDocument: async () => ({
+        numPages: 1,
+        getPage: async () => ({
+            getTextContent: async () => ({items: engine.lines.map((line) => ({str: line.text, hasEOL: true}))}),
+            cleanup: () => undefined,
+        }),
+        loadingTask: {destroy: async () => undefined},
+    }),
+}));
+vi.mock('@app/platform/browserDocumentStore', () => ({
+    browserDocumentStore: {
+        assertDocumentRevisionCurrent: async () => undefined,
+        readableBlob: async () => new Blob(),
+    },
+}));
+vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
+    openPdfPageTextVisibilitySession: () => ({
+        inspectPages: async (pageNumbers: readonly number[]) => ({
+            status: 'available',
+            visibility: new Map(pageNumbers.map((pageNumber) => [pageNumber, layerPage(pageNumber)])),
+        }),
+        close: async () => undefined,
+    }),
+}));
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => null}));
+vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    getAppTempDir: () => tmpdir(),
+}));
+vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    assertWorkingCopyRevisionCurrent: async () => undefined,
+}));
+
+const {prepareDocumentTextCatalogTextPages} = await import('@app/utils/ocr/loadOcrText');
+const {readBrowserDocumentTextWindow} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+const {readDocumentTextWindow} = await import('@electron/features/ocr/main/documentText');
 
 async function collectDocxBytes(pages: Parameters<typeof createDocxFromTextChunks>[0]) {
     const chunks: Uint8Array[] = [];
@@ -85,6 +176,65 @@ function documentEntry(zip: Buffer) {
 async function collectDocumentXml(pages: Parameters<typeof createDocxFromTextChunks>[0]) {
     return inflateRawSync(documentEntry(await collectDocxBytes(pages)).compressed).toString('utf8');
 }
+
+/** Each table cell's paragraphs, in document order, as the text of their runs. */
+function tableCells(xml: string) {
+    return [...xml.matchAll(/<w:tc>(.*?)<\/w:tc>/gsu)].map(([, cell]) =>
+        [...cell!.matchAll(/<w:p>(.*?)<\/w:p>/gsu)].map(([, paragraph]) =>
+            [...paragraph!.matchAll(/<w:t xml:space="preserve">([^<]*)<\/w:t>/gu)].map(([, text]) => text).join(''),
+        ),
+    );
+}
+
+/** The text of each run in document order, and whether it is marked right to left. */
+function textRuns(xml: string) {
+    return [...xml.matchAll(/<w:r>(<w:rPr><w:rtl\/><\/w:rPr>)?<w:t xml:space="preserve">([^<]*)<\/w:t><\/w:r>/gu)].map(([, rtl, text]) => [
+        text,
+        rtl === undefined ? 'ltr' : 'rtl',
+    ]);
+}
+
+let desktopScanDir = '';
+let desktopScanPath = '';
+
+beforeAll(async () => {
+    desktopScanDir = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'docx-catalog-'));
+    desktopScanPath = join(desktopScanDir, 'scan.pdf');
+    // Text extraction checks the source file stays unchanged while it reads.
+    await writeFile(desktopScanPath, '%PDF-1.7\n');
+});
+
+afterAll(async () => {
+    await rm(desktopScanDir, {recursive: true, force: true});
+});
+
+/** The pages DOCX export reads from a platform's text catalog. */
+async function readCatalogPages(resolveWindow: NonNullable<typeof engine.resolveWindow>): Promise<AsyncIterable<TDocxTextPage>> {
+    engine.resolveWindow = resolveWindow;
+    const pages = await prepareDocumentTextCatalogTextPages(requireDocumentRef('/documents/scan.pdf'), 'revision-token', 1);
+    expect(pages).not.toBeNull();
+    return pages!;
+}
+
+/**
+ * A one-page OCR layer as DOCX export reads it on each platform: the browser
+ * catalog reads the layer in the renderer; desktop reads it in the main
+ * process and sends the window through IPC, which clones it.
+ */
+const LAYOUT_PATHS: Record<string, (lines: IPdfOcrLayerLine[]) => Promise<AsyncIterable<TDocxTextPage>>> = {
+    browser: (lines) => {
+        engine.lines = lines;
+        return readCatalogPages((path, revision, firstPage, lastPage, pageCount = lastPage) =>
+            readBrowserDocumentTextWindow(requireDocumentRef(path), revision, {firstPage, lastPage, pageCount}),
+        );
+    },
+    desktop: (lines) => {
+        engine.lines = lines;
+        return readCatalogPages(async (path, revision, firstPage, lastPage, pageCount) =>
+            structuredClone(await readDocumentTextWindow(path, desktopScanPath, revision, {firstPage, lastPage, pageCount})),
+        );
+    },
+};
 
 describe('createDocxFromTextChunks', () => {
     it('gives every central directory entry the general-purpose flags of its local header', async () => {
@@ -171,7 +321,12 @@ describe('createDocxFromTextChunks', () => {
             'preface',
             {
                 text: 'Title\nleft one\nright one',
-                layout: {regions: [{columns: [['Title']]}, {columns: [['left one', 'left two'], ['right one']]}]},
+                layout: {
+                    regions: [
+                        {columns: [['Title']], direction: 'ltr'},
+                        {columns: [['left one', 'left two'], ['right one']], direction: 'ltr'},
+                    ],
+                },
             },
             'appendix',
         ]);
@@ -202,15 +357,133 @@ describe('createDocxFromTextChunks', () => {
         expect(xml).toContain('<w:tblBorders><w:top w:val="nil"/>');
     });
 
-    it("puts a right-to-left page's right column first and shows it on the right", async () => {
+    it("keeps a right-to-left region's reading order and shows its first column on the right", async () => {
         const xml = await collectDocumentXml([
             {
-                text: 'שמאל\nימין',
-                layout: {regions: [{columns: [['שמאל'], ['ימין']]}]},
+                text: 'ימין\nשמאל',
+                layout: {regions: [{columns: [['ימין'], ['שמאל']], direction: 'rtl'}]},
             },
         ]);
         expect(xml).toContain('<w:tblPr><w:bidiVisual/>');
-        expect(xml.indexOf('ימין')).toBeLessThan(xml.indexOf('שמאל'));
+        expect(tableCells(xml)).toEqual([['ימין'], ['שמאל']]);
+    });
+
+    it('sets a left-to-right region of right-to-left paragraphs without a bidi table', async () => {
+        const xml = await collectDocumentXml([
+            {
+                text: 'ראשון\nשני',
+                layout: {regions: [{columns: [['ראשון'], ['שני']], direction: 'ltr'}]},
+            },
+        ]);
+        expect(xml).not.toContain('<w:bidiVisual/>');
+        expect(tableCells(xml)).toEqual([['ראשון'], ['שני']]);
+        expect(xml).toContain('<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">ראשון</w:t>');
+    });
+
+    it.each(Object.entries(LAYOUT_PATHS))(
+        'sets a two-column Hebrew OCR page read on the %s path once, right column first',
+        async (_, deliver) => {
+            const xml = await collectDocumentXml(await deliver(RTL_TWO_COLUMN_PAGE));
+
+            // The title is a right-to-left paragraph before the columns.
+            expect(
+                xml.indexOf(
+                    `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">${RTL_TWO_COLUMN_PARAGRAPHS.title}</w:t>`,
+                ),
+            ).toBeGreaterThan(-1);
+            expect(xml.indexOf(RTL_TWO_COLUMN_PARAGRAPHS.title)).toBeLessThan(xml.indexOf('<w:tbl>'));
+            // One bidi table whose first cell, shown on the right, is the right column.
+            expect(xml.match(/<w:tbl>/gu)).toHaveLength(1);
+            expect(xml).toContain('<w:tblPr><w:bidiVisual/>');
+            expect(tableCells(xml)).toEqual([RTL_TWO_COLUMN_PARAGRAPHS.right, RTL_TWO_COLUMN_PARAGRAPHS.left]);
+            // The Latin code in a right-to-left paragraph is its own left-to-right run.
+            expect(xml).toContain(
+                '<w:p><w:pPr><w:bidi/></w:pPr>' +
+                    '<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">שורה ראשונה של הפסקה הפסקה ממשיכה (</w:t></w:r>' +
+                    '<w:r><w:t xml:space="preserve">ABC-123</w:t></w:r>' +
+                    '<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">) כאן וגומרת</w:t></w:r></w:p>',
+            );
+            expect(xml).not.toMatch(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">[^<]*ABC/u);
+        },
+    );
+
+    it.each(Object.entries(LAYOUT_PATHS))('sets an English and Hebrew page read on the %s path left to right', async (_, deliver) => {
+        const xml = await collectDocumentXml(await deliver(MIXED_COLUMN_PAGE));
+
+        expect(xml).not.toContain('<w:bidiVisual/>');
+        expect(tableCells(xml)).toEqual([MIXED_COLUMN_PARAGRAPHS.english, MIXED_COLUMN_PARAGRAPHS.hebrew]);
+        // Each paragraph keeps its own direction.
+        expect(xml).toContain(`<w:p><w:r><w:t xml:space="preserve">${MIXED_COLUMN_PARAGRAPHS.english[0]}</w:t>`);
+        expect(xml).toContain(
+            `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">${MIXED_COLUMN_PARAGRAPHS.hebrew[0]}</w:t>`,
+        );
+    });
+
+    it('splits runs where text changes strong direction, in either paragraph direction', async () => {
+        const xml = await collectDocumentXml(['מספר (ABC-123) ושם John Smith 2024 סוף\nSee ספר בראשית 3 here']);
+        expect(textRuns(xml)).toEqual([
+            ['מספר (', 'rtl'],
+            ['ABC-123', 'ltr'],
+            [') ושם ', 'rtl'],
+            ['John Smith 2024', 'ltr'],
+            [' סוף', 'rtl'],
+            ['See ', 'ltr'],
+            ['ספר בראשית 3', 'rtl'],
+            [' here', 'ltr'],
+        ]);
+    });
+
+    it('keeps combining marks with their letter and a bracket pair with the span inside it', async () => {
+        const xml = await collectDocumentXml(['מספר ABC (123) כאן\nSee שָׁמַרְתָּ here\nSee שָׁמַרְתָּ (עוד) here']);
+        expect(textRuns(xml)).toEqual([
+            ['מספר ', 'rtl'],
+            ['ABC (123)', 'ltr'],
+            [' כאן', 'rtl'],
+            ['See ', 'ltr'],
+            ['שָׁמַרְתָּ', 'rtl'],
+            [' here', 'ltr'],
+            ['See ', 'ltr'],
+            ['שָׁמַרְתָּ (עוד)', 'rtl'],
+            [' here', 'ltr'],
+        ]);
+    });
+
+    it('sets a bracket pair around an opposite-direction span in the paragraph direction, as Unicode bidi rule N0 resolves it', async () => {
+        // A pair whose only strong text opposes the paragraph takes the
+        // paragraph direction when the strong text before it does (N0 c.2),
+        // so both brackets stay in the paragraph's runs; a pair the span
+        // itself opens takes the span's direction (N0 c.1). An unpaired
+        // bracket between the directions takes the paragraph's (N1, N2).
+        const xml = await collectDocumentXml(['foo (שלום) bar\nשלום (foo) עולם\nfoo (שלום\nfoo [שלום (עוד)] bar']);
+        expect(textRuns(xml)).toEqual([
+            ['foo (', 'ltr'],
+            ['שלום', 'rtl'],
+            [') bar', 'ltr'],
+            ['שלום (', 'rtl'],
+            ['foo', 'ltr'],
+            [') עולם', 'rtl'],
+            ['foo (', 'ltr'],
+            ['שלום', 'rtl'],
+            ['foo [', 'ltr'],
+            ['שלום (עוד)', 'rtl'],
+            ['] bar', 'ltr'],
+        ]);
+    });
+
+    it.each([
+        ['a combining accent', 'a', 'e\u0301', 1],
+        ['Hebrew points', 'ש', 'שָׁ', 1],
+        ['a surrogate pair', 'a', '\u{1D400}', 1],
+        ['a mark on a surrogate pair', 'a', '\u{1D400}\u0301', 2],
+    ])('starts the next bounded run with the whole letter when %s straddles the run limit', async (_, filler, letter, unitsBeforeLimit) => {
+        // The letter's first units fit in the first run; its marks or low surrogate fall past the limit.
+        const prefix = filler.repeat(DOCX_MAX_TEXT_RUN_CHARACTERS - unitsBeforeLimit);
+        const suffix = filler.repeat(3);
+        const line = `${prefix}${letter}${suffix}`;
+        const runs = textRuns(await collectDocumentXml([line]));
+
+        expect(runs.map(([text]) => text)).toEqual([prefix, `${letter}${suffix}`]);
+        expect(runs.every(([text]) => text!.length <= DOCX_MAX_TEXT_RUN_CHARACTERS)).toBe(true);
     });
 
     it('uses an RTL language hint only when text has no detected strong direction', () => {

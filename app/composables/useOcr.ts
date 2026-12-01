@@ -314,7 +314,8 @@ export const useOcr = () => {
             errors: response.errors,
             errorCode: response.errorEnvelope?.code,
         };
-        if (response.errorEnvelope === undefined || response.errorEnvelope.code === 'OCR_INTERNAL_ERROR') {
+        // Warnings alone, such as pages read without words, are an expected outcome.
+        if (response.errorEnvelope?.code === 'OCR_INTERNAL_ERROR' || (response.errorEnvelope === undefined && response.errors.length > 0)) {
             BrowserLogger.error('ocr', 'OCR backend reported page failures', details, {code: 'RENDERER_OCR_BACKEND_FAILED'});
         } else {
             BrowserLogger.warn('ocr', 'OCR backend reported an expected outcome', details);
@@ -360,10 +361,10 @@ export const useOcr = () => {
                 return t('ocr.diagnostic.sourceDpiLimited', params);
             case 'OCR_EXISTING_TEXT_SKIPPED':
                 return t('ocr.diagnostic.existingTextSkipped', params);
-            case 'OCR_ENGINE_OPTION_UNSUPPORTED':
-                return t('ocr.diagnostic.engineOptionUnsupported', params);
             case 'OCR_EARLY_PRINT_UNAVAILABLE':
                 return t('ocr.diagnostic.earlyPrintUnavailable', params);
+            case 'OCR_NO_TEXT_RECOGNIZED':
+                return t('ocr.diagnostic.noTextRecognized', params);
         }
     }
 

@@ -59,6 +59,9 @@ export function resolveTesseractRequestModels(request: Pick<IOcrEngineRequest<un
 /** The part of the Emscripten module a pass uses (`scripts/build-tesseract-wasm.sh`). */
 interface ITesseractModule {
     callMain(args: string[]): number;
+    /** `callMain` copies argv onto the stack and never pops it, so each call restores the pointer. */
+    stackSave(): number;
+    stackRestore(pointer: number): void;
     FS: {
         mkdirTree(path: string): void;
         writeFile(path: string, data: Uint8Array, options?: {canOwn: boolean}): void;
@@ -191,20 +194,32 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
             activeInstance = null;
             const log = {stderr: ''};
             let memory: WebAssembly.Memory | null = null;
-            const module = await engine.factory({
-                instantiateWasm(imports, receive) {
-                    void WebAssembly.instantiate(engine.module, imports).then((created) => {
-                        memory = findWasmMemory(created, imports);
-                        receive(created, engine.module);
-                    });
-                    return {};
-                },
-                print: () => {},
-                printErr: (line) => {
-                    if (log.stderr.length < BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS) {
-                        log.stderr = `${log.stderr}${line}\n`.slice(0, BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS);
-                    }
-                },
+            // The factory waits for `receive` and never learns that instantiation
+            // failed, so its failure settles this promise instead of stalling it.
+            // A failed engine is not retained: the next call loads it again.
+            const module = await new Promise<ITesseractModule>((resolve, reject) => {
+                engine
+                    .factory({
+                        instantiateWasm(imports, receive) {
+                            WebAssembly.instantiate(engine.module, imports)
+                                .then((created) => {
+                                    memory = findWasmMemory(created, imports);
+                                    receive(created, engine.module);
+                                })
+                                .catch(reject);
+                            return {};
+                        },
+                        print: () => {},
+                        printErr: (line) => {
+                            if (log.stderr.length < BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS) {
+                                log.stderr = `${log.stderr}${line}\n`.slice(0, BROWSER_OCR_ENGINE_MAX_STDERR_CHARACTERS);
+                            }
+                        },
+                    })
+                    .then(resolve, reject);
+            }).catch((error: unknown) => {
+                enginePromise = null;
+                throw error;
             });
             module.FS.mkdirTree('/work');
             for (const code of mountedModels) {
@@ -221,7 +236,13 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         log.stderr = '';
         // This input can serve several early-print passes, so MEMFS borrows it.
         instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, {canOwn: true});
-        const exitCode = instance.callMain([...pass.args]);
+        const stackPointer = instance.stackSave();
+        let exitCode: number;
+        try {
+            exitCode = instance.callMain([...pass.args]);
+        } finally {
+            instance.stackRestore(stackPointer);
+        }
         if (exitCode !== 0) {
             throw new Error(`Tesseract exited with code ${exitCode}: ${log.stderr.trim()}`);
         }
