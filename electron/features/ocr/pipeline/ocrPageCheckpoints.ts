@@ -81,8 +81,12 @@ export function createOcrCheckpointFingerprint(job: {
         .digest('hex');
 }
 
-/** Removes checkpoint directories of jobs nobody resumed within a week. */
-export async function cleanupStaleOcrJobDirectories(rootDir: string, now = Date.now()) {
+/**
+ * Removes checkpoint directories of jobs nobody resumed within a week.
+ * `isProtected` is asked right before each removal, so a directory a
+ * concurrent job retains while the sweep runs is kept.
+ */
+export async function cleanupStaleOcrJobDirectories(rootDir: string, isProtected: (dir: string) => boolean, now = Date.now()) {
     const entries = await readdir(rootDir, {withFileTypes: true}).catch(() => []);
     await Promise.all(
         entries
@@ -90,7 +94,7 @@ export async function cleanupStaleOcrJobDirectories(rootDir: string, now = Date.
             .map(async (entry) => {
                 const path = join(rootDir, entry.name);
                 const info = await stat(path).catch(() => null);
-                if (info && now - info.mtimeMs > OCR_JOB_TTL_MS) {
+                if (info && now - info.mtimeMs > OCR_JOB_TTL_MS && !isProtected(path)) {
                     await rm(path, {
                         recursive: true,
                         force: true,

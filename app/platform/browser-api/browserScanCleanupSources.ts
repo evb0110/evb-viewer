@@ -208,19 +208,3 @@ export function borrowBrowserScanCleanupSource(ref: string, revision: string) {
 }
 
 export type TBrowserScanCleanupSourceBorrow = ReturnType<typeof borrowBrowserScanCleanupSource>;
-
-function abortReason(signal: AbortSignal) {
-    return signal.reason instanceof Error ? signal.reason : new DOMException('Scan cleanup was canceled.', 'AbortError');
-}
-
-/** Waits for a shared promise on behalf of one caller, who may stop waiting without canceling it. */
-export function awaitScanCleanupSource<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) {
-        return Promise.reject(abortReason(signal));
-    }
-    return new Promise<T>((resolve, reject) => {
-        const abort = () => reject(abortReason(signal));
-        signal.addEventListener('abort', abort, {once: true});
-        void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-    });
-}

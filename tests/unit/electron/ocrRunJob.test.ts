@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -46,6 +46,7 @@ vi.mock('@electron/features/ocr/pipeline/writeSearchablePdf', () => ({
 
 const ocrRuntimePolicy = await import('@electron/features/ocr/main/ocrRuntimePolicy');
 const {runOcrJob} = await import('@electron/features/ocr/pipeline/runOcrJob');
+const {cleanupStaleOcrJobDirectories} = await import('@electron/features/ocr/pipeline/ocrPageCheckpoints');
 const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
 const {configureMainJobBroker} = await import('@electron/resources/jobBroker');
 
@@ -331,6 +332,27 @@ describe('runOcrJob', () => {
         await expect(runOcrJob(job())).resolves.toMatchObject({success: true});
         // Once the engine is proven gone, the job's own directory serves it again.
         expect(checkpointDirs.at(-1)).toBe(retainedDir);
+    });
+
+    it('keeps a stale checkpoint directory that a concurrent job retains while the sweep runs', async () => {
+        const root = join(tempDir, 'sweep-root');
+        const weeksAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const retainedLater = join(root, 'retained-later');
+        const abandoned = join(root, 'abandoned');
+        for (const dir of [retainedLater, abandoned]) {
+            await mkdir(dir, {recursive: true});
+            await writeFile(join(dir, 'page-1.pdf'), '%PDF-1.7\n%%EOF\n');
+            await utimes(dir, weeksAgo, weeksAgo);
+        }
+        const retained = new Set<string>();
+
+        const sweep = cleanupStaleOcrJobDirectories(root, (dir) => retained.has(dir));
+        // Retention registered after the sweep listed the directories.
+        retained.add(retainedLater);
+        await sweep;
+
+        await expect(stat(join(retainedLater, 'page-1.pdf'))).resolves.toBeDefined();
+        await expect(stat(abandoned)).rejects.toMatchObject({code: 'ENOENT'});
     });
 
     it('runs lazy Poppler fallback once across degraded batches, renders from the repaired PDF, and reports degraded geometry warning once', async () => {

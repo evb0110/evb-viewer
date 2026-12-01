@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {waitForVisualFrames} from '@app/utils/asyncHelpers';
+import {awaitWithAbort, waitForVisualFrames} from '@app/utils/asyncHelpers';
 
 describe('waitForVisualFrames', () => {
     beforeEach(() => {
@@ -57,5 +57,49 @@ describe('waitForVisualFrames', () => {
         await vi.advanceTimersByTimeAsync(1);
         await expect(waitPromise).resolves.toBeUndefined();
         expect(requestAnimationFrame).toHaveBeenCalledOnce();
+    });
+});
+
+// A late rejection nobody handled would fail the run: Vitest reports every unhandled rejection.
+describe('awaitWithAbort', () => {
+    it('returns the value of an operation nobody aborts, and the operation itself without a signal', async () => {
+        const operation = Promise.resolve('done');
+        expect(awaitWithAbort(operation, undefined)).toBe(operation);
+        await expect(awaitWithAbort(Promise.resolve('done'), new AbortController().signal)).resolves.toBe('done');
+    });
+
+    it('rejects at once with the reason of a signal aborted before the call, and absorbs the late rejection', async () => {
+        const controller = new AbortController();
+        const reason = new Error('stopped first');
+        controller.abort(reason);
+        const operation = Promise.withResolvers<string>();
+
+        await expect(awaitWithAbort(operation.promise, controller.signal)).rejects.toBe(reason);
+        operation.reject(new Error('the operation failed later'));
+    });
+
+    it('stops waiting when aborted while the operation is pending, with an AbortError for a reason that is not an Error', async () => {
+        const controller = new AbortController();
+        const operation = Promise.withResolvers<string>();
+        const waited = awaitWithAbort(operation.promise, controller.signal);
+
+        controller.abort('not an error');
+
+        await expect(waited).rejects.toMatchObject({name: 'AbortError'});
+        // The operation's own answer, arriving afterwards, changes nothing.
+        operation.resolve('too late');
+        await expect(waited).rejects.toMatchObject({name: 'AbortError'});
+    });
+
+    it('keeps the abort when the operation rejects after it, without an unhandled rejection', async () => {
+        const controller = new AbortController();
+        const reason = new DOMException('OCR was canceled', 'AbortError');
+        const operation = Promise.withResolvers<string>();
+        const waited = awaitWithAbort(operation.promise, controller.signal);
+
+        controller.abort(reason);
+        await expect(waited).rejects.toBe(reason);
+        operation.reject(new Error('the worker failed after the cancel'));
+        await expect(waited).rejects.toBe(reason);
     });
 });

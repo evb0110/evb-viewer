@@ -2,7 +2,7 @@ import type * as TTypedI18nModule from '@app/composables/useTypedI18n';
 import type * as TAsyncHelpersModule from '@app/utils/asyncHelpers';
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope} from 'vue';
+import {effectScope, type EffectScope} from 'vue';
 import type {IOcrCompleteResult, IOcrDiagnostic, IOcrProgress} from '@contracts/electronApiOcr';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
@@ -85,14 +85,22 @@ function emitComplete(result: IOcrCompleteResult) {
 }
 
 describe('useOcr run state', () => {
-    const scope = effectScope();
+    let scope: EffectScope | null = null;
+
+    /** Runs `useOcr` in a scope of its own, which the test's end stops even when the test fails. */
+    function mountOcr() {
+        scope = effectScope();
+        return scope.run(() => useOcr())!;
+    }
 
     afterEach(() => {
+        scope?.stop();
+        scope = null;
         vi.clearAllMocks();
     });
 
     it('counts the pages the backend recognizes and keeps the finished run report with warnings beside page errors', async () => {
-        const state = scope.run(() => useOcr())!;
+        const state = mountOcr();
         const {run, requestId} = await startRun(state);
         expect(state.progress.value.totalPages).toBe(10);
 
@@ -132,7 +140,7 @@ describe('useOcr run state', () => {
     });
 
     it('keeps a bounded number of errors and diagnostics and counts the rest', async () => {
-        const state = scope.run(() => useOcr())!;
+        const state = mountOcr();
         const {run, requestId} = await startRun(state);
         const errors = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 70}, (_, index) => `Page ${index + 1}: failed`);
         const diagnostics = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 20}, (_, index) => warning(index + 1));

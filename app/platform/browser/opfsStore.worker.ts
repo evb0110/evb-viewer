@@ -13,7 +13,7 @@ type TSyncOrAsync<T> = T | Promise<T>;
 type TOpfsFileOperations = {
     [K in keyof IStoreFile]: (id: number, ...args: Parameters<IStoreFile[K]>) => TSyncOrAsync<Awaited<ReturnType<IStoreFile[K]>>>;
 };
-type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move'> &
+type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
     TOpfsFileOperations & {
         probe(): Promise<boolean>;
         open(path: string): Promise<number>;
@@ -110,8 +110,11 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>) {
 }
 
 async function* storeChunks(from: string) {
-    // The core may copy a file it holds open, such as the current revision of a document being forked.
+    // The core may copy a file it holds open, such as a forked document's current revision, once no append writes to it.
     const openId = openPaths.get(from);
+    if (openId !== undefined) {
+        await quiescent(openId);
+    }
     const source = openId === undefined ? await openHandle(from) : file(openId);
     try {
         const size = source.getSize();
@@ -301,7 +304,6 @@ const operations = {
         }
     },
     copyIn: (source: Blob | string, path: string) => writeNew(path, typeof source === 'string' ? storeChunks(source) : blobChunks(source)),
-    copy: (from: string, to: string) => writeNew(to, storeChunks(from)),
     remove,
 } satisfies TOpfsOperationsContract;
 
@@ -352,8 +354,6 @@ function invokeOperation(request: TOpfsRequest): unknown {
             return operations.close(...request.args);
         case 'copyIn':
             return operations.copyIn(...request.args);
-        case 'copy':
-            return operations.copy(...request.args);
         case 'remove':
             return operations.remove(...request.args);
         default:

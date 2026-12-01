@@ -43,9 +43,8 @@ interface IBrowserOcrStagedResult {
 
 const progressListeners = new Set<TProgressListener>();
 const completeListeners = new Set<TCompleteListener>();
-const activeJobs = new Map<TRequestId, AbortController>();
-// Document text catalog reads a caller may cancel by their request id, as on desktop.
-const activeCatalogReads = new Map<TRequestId, AbortController>();
+// OCR jobs and document text catalog reads, which a caller cancels by request id, as on desktop.
+const activeRequests = new Map<TRequestId, AbortController>();
 // Per-document admission guard while a job is running; `stagedResults` continues the guard through apply/ack.
 const activeJobsByDocument = new Map<TDocumentRef, TRequestId>();
 // Results waiting to be applied, indexed by owning document (each record also carries its unique receipt).
@@ -136,7 +135,7 @@ async function discardStagedResult(ref: TDocumentRef) {
 onBrowserWorkingCopyClose(async (ref) => {
     const activeRequestId = activeJobsByDocument.get(ref);
     if (activeRequestId !== undefined) {
-        activeJobs.get(activeRequestId)?.abort(new DOMException('OCR was canceled', 'AbortError'));
+        activeRequests.get(activeRequestId)?.abort(new DOMException('OCR was canceled', 'AbortError'));
     }
     await discardStagedResult(ref).catch(() => undefined);
 });
@@ -253,7 +252,7 @@ async function runJob(
             ...(canceled ? {} : {errorEnvelope: errorEnvelope(code, message, code === 'OCR_MODEL_DOWNLOAD_FAILED')}),
         };
     } finally {
-        activeJobs.delete(requestId);
+        activeRequests.delete(requestId);
         if (activeJobsByDocument.get(sourceRef) === requestId) {
             activeJobsByDocument.delete(sourceRef);
         }
@@ -273,14 +272,14 @@ async function readCatalog<T>(requestId: TRequestId | undefined, read: (signal: 
     if (requestId === undefined) {
         return read(controller.signal);
     }
-    if (activeJobs.has(requestId) || activeCatalogReads.has(requestId)) {
+    if (activeRequests.has(requestId)) {
         throw new Error('A request with this id is already running');
     }
-    activeCatalogReads.set(requestId, controller);
+    activeRequests.set(requestId, controller);
     try {
         return await read(controller.signal);
     } finally {
-        activeCatalogReads.delete(requestId);
+        activeRequests.delete(requestId);
     }
 }
 
@@ -308,7 +307,7 @@ export async function commitBrowserOcrResult(
 
 export const browserOcrCapability: IOcrCapability = {
     cancel(requestId) {
-        const controller = activeJobs.get(requestId) ?? activeCatalogReads.get(requestId);
+        const controller = activeRequests.get(requestId);
         if (!controller) {
             return Promise.resolve({
                 canceled: false,
@@ -388,8 +387,8 @@ export const browserOcrCapability: IOcrCapability = {
         if (!isBrowserLegacyDocumentRef(sourcePdfPath)) {
             return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', 'OCR needs a document opened in this browser workspace'));
         }
-        if (activeJobs.has(requestId)) {
-            return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', 'An OCR job with this request is already running'));
+        if (activeRequests.has(requestId)) {
+            return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', 'A request with this id is already running'));
         }
         if (activeJobsByDocument.has(sourcePdfPath) || stagedResults.has(sourcePdfPath)) {
             return Promise.resolve(refusedStart('OCR_QUEUE_BACKPRESSURE', 'An OCR job is already running for this document', true));
@@ -410,7 +409,7 @@ export const browserOcrCapability: IOcrCapability = {
         const options: IOcrSearchablePdfOptions =
             typeof renderDpiOrOptions === 'number' ? {renderDpi: renderDpiOrOptions} : (renderDpiOrOptions ?? {});
         const controller = new AbortController();
-        activeJobs.set(requestId, controller);
+        activeRequests.set(requestId, controller);
         activeJobsByDocument.set(sourcePdfPath, requestId);
         void runJob(requestId, sourcePdfPath, pages, options, controller);
         return Promise.resolve({

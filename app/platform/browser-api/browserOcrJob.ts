@@ -16,6 +16,7 @@ import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
+import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
 import {resolvePerformanceProfile} from '@app/utils/performanceProfile';
@@ -169,9 +170,7 @@ async function runBounded<TItem, TResult>(
         }),
     );
 
-    if (signal.aborted) {
-        throwIfAborted(signal);
-    }
+    throwIfAborted(signal);
     if (hasError) {
         throw firstError;
     }
@@ -194,11 +193,6 @@ async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: Ab
         });
         return undefined;
     }
-}
-
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** A page's text as `pdftotext` would read it for classification; failure is never an empty page. */
@@ -410,8 +404,11 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 finestSourceDpi = Math.max(finestSourceDpi ?? 0, probed.sourceDpi);
             }
         }
-        // Progress counts the pages being recognized; a kept page is not one of them.
-        totalPages = queue.length;
+        // Progress counts the pages being recognized, perhaps none: a kept page is not one.
+        if (totalPages !== queue.length) {
+            totalPages = queue.length;
+            stage(lastPhase);
+        }
         const extractionDpi = resolveOcrExtractionDpi(renderDpi ?? finestSourceDpi);
         const cleanupMode =
             input.options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(input.options.preprocessingMode);

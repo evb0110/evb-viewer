@@ -186,6 +186,27 @@ describe('browser OCR job recovery', () => {
         late.resolve(latePage);
         await vi.waitFor(() => expect(latePage.cleanup).toHaveBeenCalledOnce());
     });
+    it('reports zero pages to recognize when every selected page keeps its own text', async () => {
+        const text = 'This page already carries a readable text layer that OCR keeps as it is.';
+        mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(pageNumber, {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})}),
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const totals: number[] = [];
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/all-kept.pdf'),
+            pages: jobPages(3),
+            options: {},
+            signal: new AbortController().signal,
+            emit: (progress) => totals.push(progress.totalPages),
+        });
+
+        expect(outcome.kind).toBe('nothing-written');
+        expect(totals[0]).toBe(3);
+        // The capability ends the run with the last counts it saw.
+        expect(totals.at(-1)).toBe(0);
+    });
 });
 
 describe('browser OCR terminal progress', () => {
@@ -282,9 +303,14 @@ describe('browser OCR model cache self-heal', () => {
         vi.unstubAllGlobals();
     });
 
-    /** A Cache Storage holding `stored` for the model, and a GitHub that serves `served`. */
-    function stubModelStorage(stored: Uint8Array, served: Uint8Array) {
-        const entries = new Map<string, Uint8Array>([['model', stored]]);
+    /**
+     * A Cache Storage holding `stored` for the model, and a GitHub that serves
+     * `served`. `heldMatch` answers that lookup with what the entry held when
+     * it was asked, only once its gate opens.
+     */
+    function stubModelStorage(stored: Uint8Array | null, served: Uint8Array, heldMatch?: {call: number; gate: Promise<void>}) {
+        const entries = new Map<string, Uint8Array>(stored ? [['model', stored]] : []);
+        let matches = 0;
         const fetchModel = vi.fn(async () => new Response(served.slice() as Uint8Array<ArrayBuffer>));
         vi.stubGlobal('fetch', fetchModel);
         vi.stubGlobal('navigator', {});
@@ -292,6 +318,10 @@ describe('browser OCR model cache self-heal', () => {
             open: async () => ({
                 match: async () => {
                     const bytes = entries.get('model');
+                    matches += 1;
+                    if (matches === heldMatch?.call) {
+                        await heldMatch.gate;
+                    }
                     return bytes === undefined ? undefined : new Response(bytes.slice() as Uint8Array<ArrayBuffer>);
                 },
                 put: async (_url: string, response: Response) => {
@@ -346,6 +376,54 @@ describe('browser OCR model cache self-heal', () => {
         expect(fetchModel).toHaveBeenCalledOnce();
     });
 
+    it('fails a read of a model never downloaded without downloading it', async () => {
+        const {fetchModel} = stubModelStorage(null, pinned);
+        const {readCachedOcrModel, BrowserOcrModelError} = await import('@app/platform/browser-api/browserOcrModels');
+
+        const read = readCachedOcrModel(code);
+
+        await expect(read).rejects.toThrow('is not downloaded');
+        await expect(read).rejects.toBeInstanceOf(BrowserOcrModelError);
+        await expect(read).rejects.toMatchObject({retryable: true});
+        expect(fetchModel).not.toHaveBeenCalled();
+    });
+
+    it('lets a read of a missing model join the download already in flight', async () => {
+        const {fetchModel} = stubModelStorage(null, pinned);
+        const served = Promise.withResolvers<void>();
+        fetchModel.mockImplementation(async () => {
+            await served.promise;
+            return new Response(pinned.slice() as Uint8Array<ArrayBuffer>);
+        });
+        const {ensureBrowserOcrModel, readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+
+        const downloading = ensureBrowserOcrModel(code);
+        await vi.waitFor(() => expect(fetchModel).toHaveBeenCalledOnce());
+        const read = readCachedOcrModel(code);
+        served.resolve();
+
+        await downloading;
+        expect((await read).every((byte) => byte === 0)).toBe(true);
+        expect(fetchModel).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the repair a faster reader stored when a slower reader of the same damaged entry finishes', async () => {
+        const damaged = new Uint8Array(pinned.byteLength).fill(7);
+        const slowLookup = Promise.withResolvers<void>();
+        // The second reader's lookup gets the damaged bytes, answered only after the first reader's repair.
+        const {entries, fetchModel} = stubModelStorage(damaged, pinned, {call: 2, gate: slowLookup.promise});
+        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+
+        const fast = readCachedOcrModel(code);
+        const slow = readCachedOcrModel(code);
+        expect((await fast).every((byte) => byte === 0)).toBe(true);
+        slowLookup.resolve();
+
+        expect((await slow).every((byte) => byte === 0)).toBe(true);
+        expect(fetchModel).toHaveBeenCalledOnce();
+        expect(entries.get('model')!.every((byte) => byte === 0)).toBe(true);
+    });
+
     it('fails the read when the download that heals it is not the pinned model', async () => {
         const damaged = new Uint8Array(pinned.byteLength).fill(7);
         const {entries, fetchModel} = stubModelStorage(damaged, new Uint8Array(pinned.byteLength + 1));
@@ -377,6 +455,7 @@ describe('browser document text catalog requests', () => {
         getPageGate?: Promise<void>,
         // Holds the revision check that follows the last page.
         finalRevisionCheck?: {started: () => void; gate: Promise<void>},
+        pdfjs: {getTextContent?: () => Promise<unknown>; cleanup?: () => void; destroy?: () => Promise<void>} = {},
     ) {
         const opened: number[] = [];
         let revisionChecks = 0;
@@ -402,11 +481,11 @@ describe('browser document text catalog requests', () => {
                     opened.push(pageNumber);
                     await getPageGate;
                     return {
-                        getTextContent: async () => ({items: [{str: textOf(pageNumber), hasEOL: false}]}),
-                        cleanup: () => undefined,
+                        getTextContent: pdfjs.getTextContent ?? (async () => ({items: [{str: textOf(pageNumber), hasEOL: false}]})),
+                        cleanup: pdfjs.cleanup ?? (() => undefined),
                     };
                 },
-                loadingTask: {destroy: async () => undefined},
+                loadingTask: {destroy: pdfjs.destroy ?? (async () => undefined)},
             })),
         }));
         return {opened};
@@ -453,6 +532,53 @@ describe('browser document text catalog requests', () => {
             await expect(read).rejects.toMatchObject({name: 'AbortError'});
         },
     );
+
+    it('refuses an OCR job whose request id a running catalog read holds', async () => {
+        const gate = Promise.withResolvers<void>();
+        const {opened} = mockCatalogDocument(1, () => 'text', gate.promise);
+        vi.stubGlobal('caches', {open: () => Promise.resolve({match: () => Promise.resolve(undefined)})});
+        const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
+        const requestId = requireRequestId('ocr-catalog-shared-id');
+
+        const read = browserOcrCapability.resolveDocumentTextCatalog(ref, revision, undefined, requestId);
+        await vi.waitFor(() => expect(opened).toEqual([1]));
+        const started = await browserOcrCapability.createSearchablePdf(
+            requireDocumentRef('browser://documents/catalog/other.pdf'),
+            jobPages(1),
+            requestId,
+        );
+
+        expect(started).toMatchObject({started: false});
+        // The id still names the catalog read, which a cancel stops.
+        await expect(browserOcrCapability.cancel(requestId)).resolves.toEqual({canceled: true});
+        gate.resolve();
+        await expect(read).rejects.toMatchObject({name: 'AbortError'});
+    });
+
+    it('rejects a read canceled during its text extraction at once, though PDF.js never settles the text or the destroy', async () => {
+        const extracting = Promise.withResolvers<void>();
+        // As after PDF.js terminates a worker task: its text stream neither
+        // closes nor fails, and a wedged worker never answers the destroy.
+        const getTextContent = vi.fn(() => {
+            extracting.resolve();
+            return new Promise<never>(() => undefined);
+        });
+        const cleanup = vi.fn();
+        const destroy = vi.fn(() => new Promise<void>(() => undefined));
+        mockCatalogDocument(2, () => 'text', undefined, undefined, {getTextContent, cleanup, destroy});
+        const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
+        const requestId = requireRequestId('ocr-catalog-text-abort');
+
+        const read = browserOcrCapability.resolveDocumentTextCatalog(ref, revision, undefined, requestId);
+        void read.catch(() => undefined);
+        await extracting.promise;
+        await expect(browserOcrCapability.cancel(requestId)).resolves.toEqual({canceled: true});
+
+        await expect(read).rejects.toMatchObject({name: 'AbortError'});
+        expect(getTextContent).toHaveBeenCalledOnce();
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(destroy).toHaveBeenCalledOnce();
+    });
 
     it('fails a document over the text bound once its read passes the bound, without reading the rest', async () => {
         // Distinct words, so no repeated-text rule shortens a page: about 90,000 characters each.

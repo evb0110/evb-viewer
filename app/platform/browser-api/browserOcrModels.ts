@@ -57,12 +57,27 @@ export async function hasCachedOcrModel(code: TOcrModelCode) {
     return (await cache.match(getOcrModelDownloadUrl(code))) !== undefined;
 }
 
+/** This context's model repairs, each running alone among the repairs of its model. */
+const repairs = new Map<TOcrModelCode, Promise<unknown>>();
+
+function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | undefined, repair: () => Promise<T>): Promise<T> {
+    const locked = () =>
+        typeof navigator !== 'undefined' && navigator.locks
+            ? navigator.locks.request(`evb-ocr-model-repair:${code}`, signal ? {signal} : {}, repair)
+            : repair();
+    const run = (repairs.get(code) ?? Promise.resolve()).catch(() => undefined).then(locked);
+    repairs.set(code, run);
+    void run.catch(() => undefined).then(() => repairs.get(code) === run && repairs.delete(code));
+    return run;
+}
+
 /**
- * A cached model's verified bytes. A damaged entry heals once: it is removed,
- * downloaded again through the shared download and read again. A missing entry
- * may be another reader's repair in flight, so it joins that download (or, in
- * another worker, waits for its lock) the same way. Only a model still missing
- * or damaged after that fails the read.
+ * A cached model's verified bytes. A damaged entry heals once: under the
+ * model's repair lock it is read again and, if still damaged, removed,
+ * downloaded again through the shared download and read again, so a slower
+ * reader never removes the repair a faster one stored. A missing entry joins
+ * this context's download or repair in flight; with neither it is not
+ * downloaded. Only a model still missing or damaged after that fails the read.
  */
 export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSignal) {
     const cache = await caches.open(MODEL_CACHE_NAME);
@@ -71,23 +86,35 @@ export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSign
         const response = await cache.match(url);
         return response ? new Uint8Array(await response.arrayBuffer()) : null;
     };
+    const notDownloaded = () => new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
     const bytes = await read();
     if (bytes && (await isPinnedModel(code, bytes))) {
         return bytes;
     }
-    if (bytes) {
+    if (!bytes && !downloads.has(code) && !repairs.has(code)) {
+        throw notDownloaded();
+    }
+    return underRepairLock(code, signal, async () => {
+        const current = await read();
+        if (current && (await isPinnedModel(code, current))) {
+            return current;
+        }
+        if (current) {
+            await cache.delete(url);
+        }
+        if (current || downloads.has(code)) {
+            await ensureBrowserOcrModel(code, signal === undefined ? {} : {signal});
+        }
+        const healed = await read();
+        if (!healed) {
+            throw notDownloaded();
+        }
+        if (await isPinnedModel(code, healed)) {
+            return healed;
+        }
         await cache.delete(url);
-    }
-    await ensureBrowserOcrModel(code, signal === undefined ? {} : {signal});
-    const healed = await read();
-    if (!healed) {
-        throw new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
-    }
-    if (await isPinnedModel(code, healed)) {
-        return healed;
-    }
-    await cache.delete(url);
-    throw new BrowserOcrModelError(`The stored OCR model ${code} is damaged; it will be downloaded again`, true);
+        throw new BrowserOcrModelError(`The stored OCR model ${code} is damaged; it will be downloaded again`, true);
+    });
 }
 
 async function readBodyWithStallTimeout(

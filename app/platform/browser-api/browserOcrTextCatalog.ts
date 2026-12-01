@@ -157,6 +157,11 @@ async function readTextPages(
             for (let pageNumber = windowFirst; pageNumber <= windowLast; pageNumber += 1) {
                 readSignal.throwIfAborted();
                 const page = await getPdfPageWithAbort(pdf, pageNumber, readSignal);
+                // A canceled read stops waiting for the page's text and never
+                // awaits it again: once the loading task below is destroyed,
+                // PDF.js neither closes nor fails a text stream it has stopped.
+                // Cleaning the page up meanwhile is safe, since the text stream
+                // holds none of the page state cleanup frees.
                 try {
                     texts.set(pageNumber, await awaitWithAbort(readPdfjsPageText(page), readSignal));
                 } finally {
@@ -198,7 +203,12 @@ async function readTextPages(
             pages,
         };
     } finally {
-        await pdf.loadingTask.destroy().catch(() => {});
+        // PDF.js answers a destroy once its worker has stopped every task, so
+        // a canceled read rejects now and lets the destroy finish on its own.
+        const destroyed = pdf.loadingTask.destroy().catch(() => {});
+        if (!signal?.aborted) {
+            await destroyed;
+        }
     }
 }
 

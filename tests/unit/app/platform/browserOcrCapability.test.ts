@@ -634,7 +634,6 @@ describe('browser scan cleanup preview plan', () => {
                 opened: Promise.resolve({pageSizes: Array.from({length: pageCount})}),
                 release() {},
             }),
-            awaitScanCleanupSource: (promise: Promise<unknown>) => promise,
         }));
         vi.doMock('@app/platform/browser-api/runBrowserScanCleanupDetection', () => ({
             runBrowserScanCleanupDetection: async ({resultStore}: {resultStore: typeof store}) => {
@@ -737,7 +736,6 @@ describe('browser scan cleanup preview plan', () => {
                 opened: Promise.resolve({pageSizes: Array.from({length: 2000})}),
                 release() {},
             }),
-            awaitScanCleanupSource: (promise: Promise<unknown>) => promise,
         }));
         vi.doMock('@app/platform/browser-api/runBrowserScanCleanupDetection', () => ({
             runBrowserScanCleanupDetection: async () => {
@@ -797,7 +795,6 @@ describe('browser scan cleanup preview plan', () => {
                 opened: Promise.resolve({pageSizes: Array.from({length: 2000})}),
                 release() {},
             }),
-            awaitScanCleanupSource: (promise: Promise<unknown>) => promise,
         }));
         vi.doMock('@app/platform/browser-api/runBrowserScanCleanupDetection', () => ({
             runBrowserScanCleanupDetection: async ({
@@ -864,7 +861,6 @@ describe('browser scan cleanup preview plan', () => {
                 opened: Promise.resolve({pageSizes: Array.from({length: pageCount})}),
                 release() {},
             }),
-            awaitScanCleanupSource: (promise: Promise<unknown>) => promise,
         }));
         vi.doMock('@app/platform/browser-api/runBrowserScanCleanupDetection', () => ({
             runBrowserScanCleanupDetection: async ({

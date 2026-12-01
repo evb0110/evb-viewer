@@ -21,11 +21,11 @@ import {
 import {canUseBrowserPdfCombineWorker} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
 import {createBrowserScanCleanupConversionOwner} from '@app/platform/browser-api/createBrowserScanCleanupConversionOwner';
 import {
-    awaitScanCleanupSource,
     borrowBrowserScanCleanupSource,
     scanCleanupSourceKey,
     type TBrowserScanCleanupSourceBorrow,
 } from '@app/platform/browser-api/browserScanCleanupSources';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {createBrowserScanCleanupDetectionOwner} from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
 import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
 import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
@@ -174,7 +174,7 @@ async function renderPreview(request: IScanCleanupPreviewRequest, signal: AbortS
         previewSource = borrowBrowserScanCleanupSource(ref, revision);
     }
     const borrow = borrowBrowserScanCleanupSource(ref, revision);
-    return awaitScanCleanupSource(borrow.opened, signal)
+    return awaitWithAbort(borrow.opened, signal)
         .then((opened) => {
             signal.throwIfAborted();
             return renderBrowserScanCleanupWorkspacePreview({

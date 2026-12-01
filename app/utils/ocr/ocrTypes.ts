@@ -54,8 +54,8 @@ export const MAX_OCR_RUN_REPORT_ITEMS = 50;
 
 /**
  * The last finished run as the backend reported it: its counts and its
- * errors and diagnostics, bounded. The OCR panel and the assistant's OCR
- * snapshot both read it from `useOcr`, its one owner.
+ * errors and diagnostics, bounded. `useOcr` owns it; the OCR panel and the
+ * assistant's OCR snapshot read only its `outcome`, through `lastRunOutcome`.
  */
 export interface IOcrRunReport {
     requestId: TRequestId;

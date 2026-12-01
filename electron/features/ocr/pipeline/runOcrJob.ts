@@ -7,8 +7,8 @@
  */
 
 import {randomUUID} from 'node:crypto';
-import {mkdir, readdir, readFile, rm, stat, utimes} from 'node:fs/promises';
-import {join} from 'node:path';
+import {mkdir, readdir, readFile, rm, stat} from 'node:fs/promises';
+import {basename, join} from 'node:path';
 import {createAbortError} from '@contracts/isAbortError';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrProgressPhase} from '@contracts/electronApiOcr';
@@ -511,11 +511,12 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             useSharedCheckpoint ? checkpointFingerprint : `${checkpointFingerprint}-concurrent-${randomUUID()}`,
         );
         await mkdir(checkpointDir, {recursive: true});
-        // The stale sweep goes by age, so directories still retained for a
-        // page engine are marked used now and kept.
-        const now = new Date();
-        await Promise.all([...retainedMergeInputDirs].map((dir) => utimes(dir, now, now).catch(() => undefined)));
-        await cleanupStaleOcrJobDirectories(checkpointRoot);
+        // The stale sweep goes by age; directories of running jobs or retained
+        // for a page engine are kept, including ones claimed while it runs.
+        await cleanupStaleOcrJobDirectories(
+            checkpointRoot,
+            (dir) => retainedMergeInputDirs.has(dir) || activeCheckpointFingerprints.has(basename(dir)),
+        );
         publish(firstPage, 0, {phase: 'pdf-prep'});
 
         const {successfulPageCount, hadTargetPages, warnings, errors, diagnostics} = await recognizeOcrJobPages({

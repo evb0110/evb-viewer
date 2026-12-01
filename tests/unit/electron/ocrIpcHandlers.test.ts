@@ -1675,11 +1675,12 @@ describe('OCR engine pool idle shutdown', () => {
         // keepWorker must NOT release CPU; it must retain the full pass lease and
         // retire the lane via underchargedExiting, reopening admission after the
         // bounded exit wait while the lease stays charged until the lane exits.
+        // The broker has a spare core, so only the pool gate holds a next pass.
         vi.useFakeTimers();
         const fullQueueBroker = new JobBroker(
             {
                 ...POOL_CAPACITY,
-                cpuTokens: 1,
+                cpuTokens: 2,
                 estimatedResidentBytes: 1024 * MIB,
             },
             {maxQueuedJobs: 1},
@@ -1693,6 +1694,7 @@ describe('OCR engine pool idle shutdown', () => {
             exitProofTimeoutMs: 500,
         });
         const reply2 = Promise.withResolvers<void>();
+        const reply3 = Promise.withResolvers<void>();
         const exit2 = Promise.withResolvers<void>();
         const queueFillerAbort = new AbortController();
         try {
@@ -1710,7 +1712,7 @@ describe('OCR engine pool idle shutdown', () => {
                 ownerId: 'queue-filler',
                 kind: 'other',
                 priority: 'user',
-                resources: {cpuTokens: 1, estimatedResidentBytes: 0, nativeProcesses: 0, ioWeight: 0},
+                resources: {cpuTokens: 2, estimatedResidentBytes: 0, nativeProcesses: 0, ioWeight: 0},
                 signal: queueFillerAbort.signal,
             });
             void queueFiller.catch(() => undefined);
@@ -1724,13 +1726,27 @@ describe('OCR engine pool idle shutdown', () => {
                 used: {cpuTokens: 1},
             });
 
+            // With the broker queue free, a next pass waits at the pool gate alone.
+            queueFillerAbort.abort();
+            boundary.replyGate = reply3.promise;
+            const pass3 = fullQueuePool.run(
+                {image: new Uint8Array([0]), models: ['eng'], passes: ENGINE_PASSES},
+                new AbortController().signal,
+            );
+            await vi.advanceTimersByTimeAsync(400);
+            expect(fullQueueBroker.getSnapshot()).toMatchObject({active: 1, used: {cpuTokens: 1}});
+
             // The undercharged lane has not exited within exitProofTimeoutMs: the
-            // pool gate reopens, but its full lease (the core included) stays held.
-            await vi.advanceTimersByTimeAsync(500);
+            // pool gate reopens and the next pass runs on the spare core, while
+            // the stalled lane's full lease (its core included) stays held.
+            await vi.advanceTimersByTimeAsync(100);
+            expect(fullQueueBroker.getSnapshot()).toMatchObject({active: 2, used: {cpuTokens: 2}});
+            reply3.resolve();
+            await expect(pass3).resolves.toEqual({passes: []});
             expect(fullQueueBroker.getSnapshot().used.cpuTokens).toBe(1);
 
             exit2.resolve();
-            queueFillerAbort.abort();
+            fullQueuePool.terminate();
             await vi.waitFor(() =>
                 expect(fullQueueBroker.getSnapshot()).toMatchObject({
                     active: 0,
@@ -1741,6 +1757,7 @@ describe('OCR engine pool idle shutdown', () => {
         } finally {
             queueFillerAbort.abort();
             reply2.resolve();
+            reply3.resolve();
             exit2.resolve();
             fullQueuePool.terminate();
             vi.useRealTimers();

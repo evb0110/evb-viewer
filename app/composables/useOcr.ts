@@ -251,7 +251,8 @@ export const useOcr = () => {
         progress.value.phase = p.phase ?? 'processing';
         progress.value.modelDownload = p.modelDownload;
         progress.value.currentPage = p.currentPage;
-        // The backend counts only the pages it recognizes, not the pages whose own text it keeps.
+        // The browser OCR job counts only the pages it recognizes, not the pages
+        // whose own text it keeps; desktop progress counts every requested page.
         progress.value.totalPages = p.totalPages;
         progress.value.processedCount = p.processedCount;
         progress.value.phaseProgress = typeof p.phaseProgress === 'number' ? p.phaseProgress : null;
