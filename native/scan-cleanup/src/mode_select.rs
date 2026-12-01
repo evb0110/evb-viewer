@@ -2,6 +2,7 @@ use crate::coherent_edges::has_coherent_edge_structure;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
 use crate::{calibration::PageCalibration, faint_core, io::png::RgbImage, OutputMode};
 use scan_primitives::{
+    morphology::dilate,
     threshold::{otsu_from_histogram, otsu_threshold},
     BinaryImage, Component, ComponentMap, GrayImage,
 };
@@ -44,6 +45,8 @@ const BLANK_MAX_ROBUST_LUMINANCE_RANGE: f64 = 48.0;
 const BLANK_EDGE_BAND_FRACTION: f64 = 0.04;
 /// A leaf-edge strip is at least this many times longer than it is thick.
 const LEAF_EDGE_STRIP_MIN_ELONGATION: usize = 3;
+/// Reach of a glyph's color fringe beyond its neutral ink.
+const GLYPH_FRINGE_RADIUS: usize = 2;
 /// Coarse grid used to find page-scale pale continuous-tone regions without
 /// promoting isolated scanner noise.
 const PALE_TONE_GRID_SIZE: usize = 64;
@@ -1651,10 +1654,27 @@ fn chroma_evidence_and_mask(
     // A photographed book carries its fore-edge, gutter or head as a thin
     // tinted strip along the leaf border. The strip lies outside the printed
     // page and the content crop removes it, so it cannot own the page's color.
+    // Misregistered color planes fringe every black glyph; a fringe lies
+    // wholly within reach of neutral ink, while a colored mark has pixels of
+    // its own beyond it.
     let components = ComponentMap::from_binary(&chroma_mask);
+    let fringe_pixels = (text_line_count > 0).then(|| {
+        let ink_cutoff = otsu_threshold(gray).min(bright_cutoff.saturating_sub(12));
+        let neutral_ink = BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| {
+            gray.get(x, y) <= ink_cutoff && !chroma_mask.get(x, y)
+        });
+        components.mask_counts_by_component(&dilate(
+            &neutral_ink,
+            GLYPH_FRINGE_RADIUS,
+            GLYPH_FRINGE_RADIUS,
+        ))
+    });
     let mut largest_component_pixels = 0;
     for component in components.components() {
-        if !is_leaf_edge_strip(component, gray.width(), gray.height()) {
+        let fringe = fringe_pixels
+            .as_ref()
+            .is_some_and(|inside| inside[component.label as usize] == component.area);
+        if !fringe && !is_leaf_edge_strip(component, gray.width(), gray.height()) {
             largest_component_pixels = largest_component_pixels.max(component.area);
             continue;
         }
@@ -2481,6 +2501,56 @@ mod tests {
         assert_eq!(
             recommendation.reason,
             OutputModeRecommendationReason::ColorChroma
+        );
+    }
+
+    /// A camera or scanner with misregistered color planes leaves a thin red
+    /// and blue fringe on either side of every black glyph.
+    fn fringed_text_page() -> RgbImage {
+        let mut rgb = RgbImage::new(1_200, 1_600, [245; 3]);
+        for row in 0..40 {
+            for column in 0..30 {
+                let left = 40 + column * 36;
+                let top = 40 + row * 38;
+                for y in top..top + 14 {
+                    for x in left..left + 12 {
+                        if x < left + 2 || x >= left + 10 || y < top + 2 || y >= top + 12 {
+                            rgb.set(x, y, [35, 32, 28]);
+                        }
+                    }
+                    rgb.set(left - 1, y, [170, 80, 70]);
+                    rgb.set(left + 12, y, [70, 80, 170]);
+                }
+            }
+        }
+        rgb
+    }
+
+    #[test]
+    fn chromatic_fringes_on_black_text_do_not_make_a_page_color() {
+        let rgb = fringed_text_page();
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("fringed-black-text", recommendation);
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+        assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+    }
+
+    #[test]
+    fn a_red_stroke_beside_black_text_still_votes() {
+        let mut rgb = fringed_text_page();
+        for y in 816..819 {
+            for x in 40..240 {
+                rgb.set(x, y, [200, 30, 30]);
+            }
+        }
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("red-stroke-beside-fringed-text", recommendation);
+        assert!(
+            recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
         );
     }
 
