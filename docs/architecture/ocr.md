@@ -4,7 +4,7 @@ EVB Viewer recognizes text with one engine on every platform: the pinned
 Tesseract and Leptonica compiled to WebAssembly (`public/wasm/evb-tesseract.*`,
 built by `scripts/build-tesseract-wasm.sh`), reading pinned `tessdata_best`
 models. The desktop app and the browser run the same OCR job code, so the same
-raster and options produce the same words, boxes and text-only PDF.
+raster and options produce the same words, boxes and text layer.
 
 `packages/ocr-core` holds the job: `recognizeOcrPages` renders each page
 once through the host's raster port, sends it to the host's engine pool with
@@ -14,14 +14,15 @@ the raster when the page settles, and hands each recognized page to the host's
 text-layer writer; `createTesseractEngine` is the engine worker body, which
 builds each pass's command line from its plan and keeps one warm instance per
 `initKey` (see [Engine](#engine)).
-It also holds TSV and hOCR parsing, the existing-text classifier, early-print
-reading and the dictionary decoder. A host supplies the ports:
+It also holds hOCR reading, the structured page layer built from it
+(`ocrPageLayer.ts`), the existing-text classifier, early-print reading and the
+dictionary decoder. A host supplies the ports:
 
 | Port | Desktop | Browser |
 |---|---|---|
 | Page raster | Poppler `pdftoppm` PPM, cleaned by native `evb-scan-cleanup` | PDF.js tiles, cleaned by the scan-cleanup WASM |
 | Engine pool | worker threads in one Electron utility process (`ocrEnginePool.ts`, `ocrEngineHostClient.ts`) | Web Workers (`browserOcrEngineClient.ts`) |
-| Text-layer writer | page checkpoints, then native `pdf-page-ops ocr-text-layer` | page layers in memory, then a page-ops append in the storage worker |
+| Text-layer writer | page layer checkpoints, then `pdf-page-ops ocr-text-layer` | page layer checkpoints in OPFS or memory, then a page-ops append in the storage worker |
 
 A desktop job runs in the main process on the shared job registry; the
 engine never runs in the main process. Each engine lane is a worker thread in
@@ -49,8 +50,9 @@ the most any of their instances reached, and the pool charges the larger.
 Canceling, or a pass past three minutes, ends the busy
 worker from the utility process, since a worker inside Tesseract cannot read
 messages; idle workers end after a minute, and the utility process with the
-last of them. Every recognized page is checkpointed with its PDF's
-digest, so an interrupted job resumes after the pages it finished.
+last of them. Every recognized page is checkpointed as its structured layer
+with the layer's SHA-256, so an interrupted job resumes after the pages it
+finished (see [Text layer](#text-layer)).
 
 Page selection runs before any model is installed: each checkpoint batch first
 classifies its pages and validates the checkpoints of an earlier run, then
@@ -134,7 +136,7 @@ request budget limits recognition or this append.
 Early print reads as on desktop: a page with the long-s signature runs the
 selected models, `ita_old` and `fra` in one engine request on the page's own raster,
 with the same dictionary (`readEarlyPrintDictionary`), and the planned word
-edits travel with the page to the writer.
+edits are applied to the page's layer before it is checkpointed.
 
 Preprocessing runs as on desktop, with the scan-cleanup WASM engine in the
 same engine worker before Tesseract: a `preprocess` request cleans the
@@ -152,8 +154,8 @@ picks: the threaded `evb-scan-cleanup-threads.wasm` on a cross-origin
 isolated page with `SharedArrayBuffer` in a 64-bit browser with at least two
 cores and no low-memory profile, otherwise the single-threaded engine, which took up to 14 seconds on
 a 300 DPI letter page. The inverse transform travels with the
-recognized page into the `ocrTextLayer` instructions as `preprocessInverse`,
-including for an early-print reread of the same cleaned raster. Lane admission
+recognized page in its structured layer as `preprocessInverse`, including for
+an early-print reread of the same cleaned raster. Lane admission
 counts the cleanup engine's memory (16 bytes per pixel for polarity, 40 for
 clean) beside Tesseract's, since WASM memory never shrinks.
 
@@ -203,10 +205,8 @@ Recognition quality takes priority over the larger first download and slower run
 In a hidden real-app run of the same page, saved-layer character error fell
 from 1.68% to 0.13%, with all 14 æ and both œ retained instead of none.
 
-The packaged app seeds and repairs its models from bundled resources. It also
-refreshes the bundled `pdf.ttf` at startup so a stale or damaged runtime font
-cannot keep breaking searchable-PDF creation. Development uses the repository's
-resources directory. Neither the model directory nor download origin is a
+The packaged app seeds and repairs its models from bundled resources.
+Development uses the repository's resources directory. Neither the model directory nor download origin is a
 supported environment override in the app.
 
 A model's own config can ask Tesseract to load other models beside it
@@ -275,12 +275,11 @@ With `script/Latin` as the recognizer and the same Latin dictionary and
 early-print readings, faithful character error on the fixture's 26 transcribed
 lines fell from 3.91% to 3.21%, retaining the long s.
 
-The page data carries the edited words, and `ocr-text-layer` applies the same
-edits to Tesseract's PDF before copying its text: Tesseract writes one `TJ`
-per non-empty TSV word in order, except a word whose baseline has no length,
-so an edit falls back to the nearest earlier word with its text. A word that
-gains or loses glyphs keeps its box: the writer scales the word's `Tz` by the
-old glyph count over the new. Edits persist in the page checkpoint. The models
+Edits name words by their place in hOCR order, which the character reading
+and the hierarchy share (the reread fails when they list different words), and
+replace those words' text in the page's structured layer. A word that gains or
+loses glyphs keeps its box: the writer stretches whatever codes a word holds
+over it. The edited layer is what the page checkpoint stores. The models
 download the first time a page needs them; when they cannot, the page keeps
 its first reading and reports `OCR_EARLY_PRINT_UNAVAILABLE`. Digests, downloads
 and installed state are per model.
@@ -322,6 +321,33 @@ word positions. Unusable output falls back to the original raster and records a
 per-page diagnostic. There is no unpaper fallback because its output cannot
 supply the geometry needed to place selectable text over the original page.
 
+## Text layer
+
+Every pass writes hOCR only. `readHocrPages` reads its blocks, lines (with
+baseline or text angle) and words (with box and direction), and
+`buildOcrPageLayer` turns them into the page's `OcrStructuredPageLayer`
+(`@contracts/ocrStructuredPageLayer`), the one representation the checkpoint
+stores and the writer reads. A micro sign becomes μ only in a run of Greek
+letters: its other letters are all Greek, or it stands alone in a word a Greek
+model read. `10 µm`, `3Ω/µm` and `мµ` keep the sign.
+
+`pdf-page-ops ocr-text-layer` draws each layer as one invisible marked stream
+in Tesseract 5.5.3's glyphless font, the same object graph Tesseract's own page
+PDFs carried, so one font object serves layers this writer appends and layers
+earlier versions copied from Tesseract. It draws in the displayed page's
+points, so its `cm` never scales (PDF.js measures a combining mark's advance
+without it). Each word fills its ink box: upright lines stay axis-aligned
+whatever baseline slope Tesseract fitted, which reads best in PDF.js, Poppler
+and PDFKit; only a text angle turns the text matrix. `Tz` stretches the word's
+UTF-16 codes over the box, and right-to-left words are mirrored and shown one
+code at a time for PDF.js. A page read without words keeps its earlier layer. [ADR 0011](adr/0011-structured-ocr-text-layer.md)
+records the wire contract, the font graph and the geometry.
+
+A desktop checkpoint is `page-N.layer.json` beside a record naming its
+SHA-256 (checkpoint version 6); the instructions file names each layer file,
+so finalization never holds every page in memory. The browser keeps the same
+pair in OPFS (version 2) and verifies the digest as it reads pages back.
+
 ## Engine
 
 The engine is Tesseract 5.5.3 and Leptonica 1.82.0 from checksum-pinned
@@ -333,13 +359,14 @@ the OCR utility process's worker threads import and compile it by path.
 The build (`5.5.3-r3`) patches the command-line program so one instance serves
 many calls: its `TessBaseAPI` stays initialized, and every call sets a closed
 list of per-call parameters (resolution, page segmentation, thresholding, the
-PDF, TSV and hOCR switches) to that call's value or Tesseract's default, then
+PDF, TSV and hOCR switches, of which OCR passes now set only hOCR and its
+character boxes) to that call's value or Tesseract's default, then
 clears the page, adaptive classifier and document dictionary. A call that
 cannot set one of them fails. Everything else is read once, by Init, and
 `SetVariable` would not reach a sub-language (`ell` reads `grc` too), so a pass
 plan separates them: `runtime` holds the per-call parameters and the
-languages, mounted models and Init variables (`lstm_choice_mode` for hOCR
-included) make its `initKey`. A worker keeps its instance across passes with
+languages, mounted models and Init variables (`lstm_choice_mode` for the
+early-print character readings included) make its `initKey`. A worker keeps its instance across passes with
 one key and starts a fresh one for another. Alternating two recipes with one
 key on a warm instance writes byte-identical outputs to fresh instances, on
 English and on Greek with `grc` (`tests/unit/electron/tesseractEngineWasm.test.ts`).
@@ -373,8 +400,9 @@ column by column, one recognized line per line. On a skewed scan each OCR line
 has a rotated baseline that Poppler's layout analysis breaks into short, often
 reversed fragments, and only recent Poppler releases keep such lines whole in
 `-raw` mode. So `pdf-page-ops ocr-text-visibility --with-evb-ocr-text` decodes
-EVB's own layer from the Tesseract operators the writer keeps, and another
-tool's layer is reread with `-raw`. Painted text keeps the layout order, because
+EVB's own layer from its operators (a text object per block, `T*` or a `Td`
+step per line), whichever version wrote it, and another tool's layer is
+reread with `-raw`. Painted text keeps the layout order, because
 some producers omit word spaces and leave them to the gaps the analysis
 measures; `-raw` would join those words.
 

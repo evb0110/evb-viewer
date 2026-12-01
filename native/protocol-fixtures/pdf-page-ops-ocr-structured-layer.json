@@ -1,0 +1,68 @@
+{
+  "rasterWidthPx": 2480,
+  "rasterHeightPx": 3508,
+  "preprocessInverse": [0.9994, 0.0349, -0.0349, 0.9994, 61.5, -42.25],
+  "blocks": [
+    {
+      "lines": [
+        {
+          "bbox": [210, 300, 900, 360],
+          "direction": "ltr",
+          "baseline": {
+            "slope": 0.012,
+            "intercept": -11
+          },
+          "words": [
+            {
+              "text": "Ἐν",
+              "bbox": [210, 300, 290, 352],
+              "direction": "ltr",
+              "spaceAfter": true
+            },
+            {
+              "text": "10 μm",
+              "bbox": [310, 302, 900, 360],
+              "direction": "ltr",
+              "spaceAfter": true
+            }
+          ]
+        },
+        {
+          "bbox": [100, 500, 160, 1400],
+          "direction": "ltr",
+          "textAngle": 90,
+          "words": [
+            {
+              "text": "sideways",
+              "bbox": [100, 500, 160, 1400],
+              "direction": "ltr",
+              "spaceAfter": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "lines": [
+        {
+          "bbox": [1200, 300, 2000, 370],
+          "direction": "rtl",
+          "words": [
+            {
+              "text": "שָׁלוֹם",
+              "bbox": [1700, 300, 2000, 370],
+              "direction": "rtl",
+              "spaceAfter": true
+            },
+            {
+              "text": "𝑥",
+              "bbox": [1200, 310, 1260, 360],
+              "direction": "ltr",
+              "spaceAfter": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

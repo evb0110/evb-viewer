@@ -295,10 +295,11 @@ export interface IPdfAppendRequest {
     appearanceSource?: Blob;
 }
 
-/** A searchable text layer to append, from the Tesseract page PDFs its instructions name by index. */
+/** A searchable text layer to append, from the structured page layers its instructions name by index. */
 export interface IOcrTextLayerAppendRequest {
     instructions: IOcrTextLayerInstructions;
-    pagePdfs: Uint8Array[];
+    /** Each page's serialized structured layer, at the index its instruction names. */
+    pageLayers: Uint8Array[];
 }
 
 export interface IPdfAppendResult {
@@ -445,7 +446,7 @@ export async function appendPdfMutations(
                 ),
         );
     if ('instructions' in request) {
-        const written = await append(request.pagePdfs.map(bytesSource), OPERATION_CODES.ocrTextLayer, request.instructions);
+        const written = await append(request.pageLayers.map(bytesSource), OPERATION_CODES.ocrTextLayer, request.instructions);
         if (isBrowserPageOpsWasmFailure(written)) {
             return written;
         }

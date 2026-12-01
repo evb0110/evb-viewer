@@ -58,7 +58,19 @@ only after verification and the host's page-count check.
 
 `incremental.rs` applies annotation, rotation, page-label and bookmark mutations
 through the shared mutation implementation. OCR text layers and print layout
-also live in this crate. These saves, image recompression and replacement, crop
+also live in this crate.
+
+`ocr_layer.rs` writes an OCR text layer from each page's structured layer
+(raster size, optional preprocessing inverse, blocks, lines and words with
+their boxes and directions), which `@contracts/ocrStructuredPageLayer` mirrors
+and both validate alike. `ocr_layer_contents.rs` removes the page's earlier
+OCR text and draws the words in one marked stream placed first, in Tesseract
+5.5.3's glyphless `pdf.ttf` (vendored in `src/tesseract/`) with the object
+graph Tesseract's own PDFs carry, so the font fingerprint shares one font
+object with layers earlier versions copied from Tesseract. A layer without
+words leaves its page as it was. The layer readers keep reading every earlier
+layer shape. See
+[ADR 0011](../../docs/architecture/adr/0011-structured-ocr-text-layer.md). These saves, image recompression and replacement, crop
 and crop removal, page geometry and sizes, print appearances, split and
 overlay-text appends, and the annotation parse, annotation and shape indexes,
 catalog and OCR visibility reads, open the document through the same indexed
@@ -109,7 +121,7 @@ with recovery, and page counts; image-export subsets; overlay-text source
 batches above the byte budget; DjVu conversion joins; and scan-cleanup joins,
 validation and MRC mask dictionaries. Whole rewrites below the 512 MiB byte
 budget (split and overlay text) and their sources, print layout sheets,
-replacement and OCR page PDFs, and decryption still load eagerly through
+replacement page PDFs, and decryption still load eagerly through
 lopdf. Their preflight measures every physical stream, those of earlier revisions
 included, as the revision that wrote it reads it: an indirect `/Length`
 resolves through that revision's cross-references, a body ends before the

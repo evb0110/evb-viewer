@@ -19,8 +19,49 @@ import {cast} from '@tests/helpers/cast';
 import {isRecord} from '@contracts/runtimeGuards';
 import type {IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
+import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
+import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 const browserPlatformWiringTimeoutMs = 8_000;
+
+/** A recognized page holding one word, as recognition hands it to the checkpoint store. */
+function recognizedPage(pageNumber: number, word = `word${pageNumber}`): IOcrRecognizedPage {
+    return {
+        pageNumber,
+        layer: {
+            rasterWidthPx: 100,
+            rasterHeightPx: 100,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [10, 10, 30, 22],
+                            direction: 'ltr',
+                            words: [{text: word, bbox: [10, 10, 30, 22], direction: 'ltr', spaceAfter: false}],
+                        },
+                    ],
+                },
+            ],
+        },
+        diagnostics: [],
+    };
+}
+
+/** The hOCR a pass returns for a page whose one word, `text`, sits in its top-left 10 x 10 pixels. */
+function engineHocr(text: string, count = 1) {
+    return new TextEncoder().encode(
+        tesseractHocr(10, 10, [
+            {lines: [{box: [1, 1, 9, 9], words: Array.from({length: count}, () => ({text, box: [1, 1, 9, 9] as const}))}]},
+        ]),
+    );
+}
+
+/** The word a chunk's serialized page layer holds. */
+function layerWord(bytes: Uint8Array) {
+    return decodeOcrStructuredPageLayer(bytes)!.blocks[0]!.lines[0]!.words[0]!.text;
+}
 
 describe('browser OCR capability', {timeout: 20_000}, () => {
     beforeAll(async () => {
@@ -1391,7 +1432,7 @@ describe('browser OCR worker WASM split', () => {
         const recognized = await runBrowserOcrEngine(
             {
                 image: new Uint8Array([80, 53, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0]),
-                passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 150, outputs: {pdf: true}})],
+                passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 150})],
             },
             new AbortController().signal,
         );
@@ -1478,53 +1519,49 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             'ocr-checkpoints/stale-job/meta.json',
             new TextEncoder().encode(JSON.stringify({createdAt: staleCreatedAt})),
         );
-        await port.writeAtomic('ocr-checkpoints/stale-job/page-1.pdf', new Uint8Array([1, 2, 3]));
+        await port.writeAtomic('ocr-checkpoints/stale-job/page-1.layer.json', new Uint8Array([1, 2, 3]));
 
         const store = await createBrowserOcrCheckpointStore(port, 'job-active');
         expect(store.storageKind).toBe('opfs');
 
         // The store's own sweep may still hold the stale directory, so this one skips it.
         await sweepStaleBrowserOcrCheckpoints(port);
-        await vi.waitFor(() => expect(port.files.has('ocr-checkpoints/stale-job/page-1.pdf')).toBe(false));
+        await vi.waitFor(() => expect(port.files.has('ocr-checkpoints/stale-job/page-1.layer.json')).toBe(false));
         expect(port.files.has('ocr-checkpoints/job-active/meta.json')).toBe(true);
 
         // Stage pages out of order and verify sorted bounded chunk iteration.
         for (const pageNumber of [3, 1, 5, 2, 4]) {
-            await store.stagePage({
-                pageNumber,
-                languages: ['eng'],
-                pdf: new Uint8Array([37, 80, 68, 70, 45, pageNumber]),
-                text: `page ${pageNumber}`,
-                wordEdits: [],
-                wordGeometry: {
-                    rasterWidthPx: 100,
-                    rasterHeightPx: 100,
-                    words: [
-                        {
-                            text: `word${pageNumber}`,
-                            x: 10,
-                            y: 10,
-                            width: 20,
-                            height: 12,
-                        },
-                    ],
-                },
-                diagnostics: [],
-            });
+            await store.stagePage(recognizedPage(pageNumber));
         }
         expect(store.getPageCount()).toBe(5);
-        expect(port.files.has('ocr-checkpoints/job-active/page-3.pdf')).toBe(true);
-        expect(port.files.has('ocr-checkpoints/job-active/page-3.json')).toBe(true);
+        expect(port.files.has('ocr-checkpoints/job-active/page-3.layer.json')).toBe(true);
+        const record = JSON.parse(new TextDecoder().decode(port.files.get('ocr-checkpoints/job-active/page-3.json')!)) as Record<
+            string,
+            unknown
+        >;
+        expect(record).toEqual({
+            version: 2,
+            pageNumber: 3,
+            layerSha256: await sha256Hex(port.files.get('ocr-checkpoints/job-active/page-3.layer.json')!),
+        });
 
         const chunks: number[][] = [];
         for await (const chunk of store.iterateChunks({maxPages: 2})) {
-            chunks.push(chunk.records.map((record) => record.pageNumber));
-            expect(chunk.pagePdfs).toHaveLength(chunk.records.length);
-            chunk.records.forEach((record, index) => {
-                expect(chunk.pagePdfs[index]![5]).toBe(record.pageNumber);
-            });
+            chunks.push(chunk.pageNumbers);
+            expect(chunk.pageLayers.map(layerWord)).toEqual(chunk.pageNumbers.map((pageNumber) => `word${pageNumber}`));
         }
         expect(chunks).toEqual([[1, 2], [3, 4], [5]]);
+
+        // A layer whose bytes no longer have the digest its record names is not written.
+        const layerPath = 'ocr-checkpoints/job-active/page-4.layer.json';
+        const tampered = port.files.get(layerPath)!.slice();
+        tampered[tampered.indexOf(0x77)] = 0x57;
+        port.files.set(layerPath, tampered);
+        await expect(async () => {
+            for await (const _chunk of store.iterateChunks({maxPages: 5})) {
+                // Reading the chunk is what refuses it.
+            }
+        }).rejects.toThrow('page 4');
 
         await store.cleanup();
         expect([...port.files.keys()]).toEqual([]);
@@ -1627,66 +1664,42 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         let writes = 0;
         port.writeAtomic = async (path, bytes) => {
             writes += 1;
-            // Write 1 = meta.json, write 2 = page-1.pdf, write 3 = page-1.json; page 2 hits quota.
+            // Write 1 = meta.json, write 2 = page-1.layer.json, write 3 = page-1.json; page 2 hits quota.
             if (writes > 3) {
                 throw new DOMException('Quota exceeded', 'QuotaExceededError');
             }
             port.files.set(path, bytes.slice());
         };
         const store = await createBrowserOcrCheckpointStore(port, 'job-quota');
-        await store.stagePage({
-            pageNumber: 1,
-            languages: ['eng'],
-            pdf: new Uint8Array([1, 2, 3]),
-            text: 'one',
-            wordEdits: [],
-            wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-            diagnostics: [],
-        });
-        await store.stagePage({
-            pageNumber: 2,
-            languages: ['eng'],
-            pdf: new Uint8Array([4, 5, 6]),
-            text: 'two',
-            wordEdits: [],
-            wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-            diagnostics: [],
-        });
+        await store.stagePage(recognizedPage(1, 'one'));
+        await store.stagePage(recognizedPage(2, 'two'));
         const writesAfterQuota = writes;
-        await store.stagePage({
-            pageNumber: 3,
-            languages: ['eng'],
-            pdf: new Uint8Array([7, 8, 9]),
-            text: 'three',
-            wordEdits: [],
-            wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-            diagnostics: [],
-        });
+        await store.stagePage(recognizedPage(3, 'three'));
         // Page 1 stays in OPFS, page 2 tripped quota into memory, and page 3 skipped OPFS writes completely.
         expect(store.getPageCount()).toBe(3);
-        expect(port.files.has('ocr-checkpoints/job-quota/page-1.pdf')).toBe(true);
-        expect(port.files.has('ocr-checkpoints/job-quota/page-2.pdf')).toBe(false);
-        expect(port.files.has('ocr-checkpoints/job-quota/page-3.pdf')).toBe(false);
+        expect(port.files.has('ocr-checkpoints/job-quota/page-1.layer.json')).toBe(true);
+        expect(port.files.has('ocr-checkpoints/job-quota/page-2.layer.json')).toBe(false);
+        expect(port.files.has('ocr-checkpoints/job-quota/page-3.layer.json')).toBe(false);
         expect(writes).toBe(writesAfterQuota);
 
         // Mixed OPFS (page 1) + memory fallback (pages 2, 3) readback yields all 3 pages in order.
-        const readBack: Array<{page: number; pdf: number[]}> = [];
+        const readBack: Array<{page: number; word: string}> = [];
         for await (const chunk of store.iterateChunks({maxPages: 2})) {
-            chunk.records.forEach((record, index) => {
-                readBack.push({page: record.pageNumber, pdf: [...chunk.pagePdfs[index]!]});
+            chunk.pageNumbers.forEach((page, index) => {
+                readBack.push({page, word: layerWord(chunk.pageLayers[index]!)});
             });
         }
         expect(readBack).toEqual([
-            {page: 1, pdf: [1, 2, 3]},
-            {page: 2, pdf: [4, 5, 6]},
-            {page: 3, pdf: [7, 8, 9]},
+            {page: 1, word: 'one'},
+            {page: 2, word: 'two'},
+            {page: 3, word: 'three'},
         ]);
 
         const controller = new AbortController();
         const yielded: number[] = [];
         await expect(async () => {
             for await (const chunk of store.iterateChunks({maxPages: 1, signal: controller.signal})) {
-                yielded.push(...chunk.records.map((record) => record.pageNumber));
+                yielded.push(...chunk.pageNumbers);
                 controller.abort(new DOMException('Canceled', 'AbortError'));
             }
         }).rejects.toThrow('Canceled');
@@ -1700,7 +1713,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
     it('streams browser OCR finalization across bounded chunks and cleans up OPFS checkpoints on completion and abort', async () => {
         vi.resetModules();
         const opfs = createFakeOpfsPort();
-        const appendChunks: Array<{base: number; pageNumbers: number[]; pdfCount: number}> = [];
+        const appendChunks: Array<{base: number; pageNumbers: number[]; layerCount: number}> = [];
         let abortAfterFirstChunk = false;
         const jobAbort = new AbortController();
 
@@ -1714,12 +1727,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 passes: [
                     {
                         stderr: '',
-                        outputs: [
-                            new TextEncoder().encode('%PDF-1.5\n%%EOF\n'),
-                            new TextEncoder().encode(
-                                'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\thello\n',
-                            ),
-                        ],
+                        outputs: [engineHocr('hello')],
                     },
                 ],
             })),
@@ -1769,14 +1777,17 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                     _file: unknown,
                     base: number,
                     request: {
-                        instructions: {pages: Array<{pageNumber: number}>};
-                        pagePdfs: Uint8Array[];
+                        instructions: {pages: Array<{pageNumber: number; source: number}>};
+                        pageLayers: Uint8Array[];
                     },
                 ) => {
+                    // Each instruction names its page's layer by its index in the request.
+                    expect(request.instructions.pages.map((page) => page.source)).toEqual(request.pageLayers.map((_layer, index) => index));
+                    expect(new Set(request.pageLayers.map(layerWord))).toEqual(new Set(['hello']));
                     appendChunks.push({
                         base,
                         pageNumbers: request.instructions.pages.map((page) => page.pageNumber),
-                        pdfCount: request.pagePdfs.length,
+                        layerCount: request.pageLayers.length,
                     });
                     if (abortAfterFirstChunk && appendChunks.length === 1) {
                         jobAbort.abort(new DOMException('Canceled mid-merge', 'AbortError'));
@@ -1812,8 +1823,8 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             }
             // 20 pages must finalize across two bounded chunks (16 + 4), chained by base offset.
             expect(appendChunks).toEqual([
-                {base: 100, pageNumbers: Array.from({length: 16}, (_, i) => i + 1), pdfCount: 16},
-                {base: 150, pageNumbers: [17, 18, 19, 20], pdfCount: 4},
+                {base: 100, pageNumbers: Array.from({length: 16}, (_, i) => i + 1), layerCount: 16},
+                {base: 150, pageNumbers: [17, 18, 19, 20], layerCount: 4},
             ]);
             // OPFS checkpoint directory must be cleanly removed after completion.
             expect([...opfs.files.keys()]).toEqual([]);
@@ -1883,12 +1894,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 passes: [
                     {
                         stderr: '',
-                        outputs: [
-                            new TextEncoder().encode('%PDF-1.5\n%%EOF\n'),
-                            new TextEncoder().encode(
-                                'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\thello\n',
-                            ),
-                        ],
+                        outputs: [engineHocr('hello')],
                     },
                 ],
             })),
@@ -2231,14 +2237,8 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             await import('@app/platform/browser-api/browserOcrCheckpoints');
         const {recognizeOcrPages} = await import('@ocr-core/recognizeOcrPages');
 
-        const makePagePdf = (size: number) => {
-            const bytes = new Uint8Array(size);
-            bytes.set(new TextEncoder().encode('%PDF-1.5\n'));
-            return bytes;
-        };
-        const tsvBytes = new TextEncoder().encode(
-            'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\tok\n',
-        );
+        // A page's checkpoint holds its serialized layer and record: about 255 bytes and its word.
+        const wordOf = (size: number) => 'x'.repeat(size);
 
         // (a) Ordinary OPFS-unavailable job still succeeds cleanly via memory fallback.
         const noOpfsStore = await createBrowserOcrCheckpointStore(null, 'ordinary-no-opfs');
@@ -2254,7 +2254,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             lanes: 2,
             signal: new AbortController().signal,
             renderPage: async () => ({image: new Uint8Array([1]), width: 10, height: 10}),
-            runEngine: async () => ({passes: [{stderr: '', outputs: [makePagePdf(64), tsvBytes]}]}),
+            runEngine: async () => ({passes: [{stderr: '', outputs: [engineHocr('ok')]}]}),
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array([1]),
             acceptPage: (page) => noOpfsStore.stagePage(page),
@@ -2276,15 +2276,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         let siblingSawAbort = false;
         let job2Promise: Promise<unknown> | undefined;
         try {
-            await job1Store.stagePage({
-                pageNumber: 1,
-                languages: ['eng'],
-                pdf: makePagePdf(500),
-                text: 'held-by-job-1',
-                wordEdits: [],
-                wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-                diagnostics: [],
-            });
+            await job1Store.stagePage(recognizedPage(1, wordOf(300)));
             const job1Bytes = getBrowserOcrMemoryFallbackBytes();
             expect(job1Bytes).toBeGreaterThanOrEqual(500);
 
@@ -2320,11 +2312,11 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 runEngine: async (req) => {
                     const pageNumber = req.image[0]!;
                     if (pageNumber === 1) {
-                        return {passes: [{stderr: '', outputs: [makePagePdf(80), tsvBytes]}]};
+                        return {passes: [{stderr: '', outputs: [engineHocr('ok')]}]};
                     }
                     // Ensure sibling lane is actively in flight before page 3 breaches the ceiling.
                     await siblingStarted.promise;
-                    return {passes: [{stderr: '', outputs: [makePagePdf(400), tsvBytes]}]};
+                    return {passes: [{stderr: '', outputs: [engineHocr(wordOf(300))]}]};
                 },
                 prepareEarlyPrintModels: async () => undefined,
                 readModel: async () => new Uint8Array([1]),
@@ -2367,7 +2359,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         let mixedWrites = 0;
         mixedOpfs.writeAtomic = async (path, bytes) => {
             mixedWrites += 1;
-            // meta.json (1) + page-1.pdf (2) + page-1.json (3) succeed in OPFS; page 2 hits quota into memory.
+            // meta.json (1) + page-1.layer.json (2) + page-1.json (3) succeed in OPFS; page 2 hits quota into memory.
             if (mixedWrites > 3) {
                 throw new DOMException('Quota exceeded', 'QuotaExceededError');
             }
@@ -2375,37 +2367,21 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         };
         const mixedStore = await createBrowserOcrCheckpointStore(mixedOpfs, 'consume-drain', {maxMemoryFallbackBytes: ceilingBytes});
         try {
-            await mixedStore.stagePage({
-                pageNumber: 1,
-                languages: ['eng'],
-                pdf: makePagePdf(200),
-                text: 'opfs-page',
-                wordEdits: [],
-                wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-                diagnostics: [],
-            });
-            await mixedStore.stagePage({
-                pageNumber: 2,
-                languages: ['eng'],
-                pdf: makePagePdf(300),
-                text: 'memory-page',
-                wordEdits: [],
-                wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-                diagnostics: [],
-            });
+            await mixedStore.stagePage(recognizedPage(1, wordOf(200)));
+            await mixedStore.stagePage(recognizedPage(2, wordOf(300)));
             const reservedBeforeConsume = getBrowserOcrMemoryFallbackBytes();
             expect(reservedBeforeConsume).toBeGreaterThanOrEqual(300);
-            expect(mixedOpfs.files.has('ocr-checkpoints/consume-drain/page-1.pdf')).toBe(true);
+            expect(mixedOpfs.files.has('ocr-checkpoints/consume-drain/page-1.layer.json')).toBe(true);
 
             const observedDuringYield: Array<{pages: number[]; memBytes: number; opfsHasPage1: boolean}> = [];
             for await (const chunk of mixedStore.iterateChunks({maxPages: 1, consume: true})) {
                 observedDuringYield.push({
-                    pages: chunk.records.map((r) => r.pageNumber),
+                    pages: chunk.pageNumbers,
                     memBytes: getBrowserOcrMemoryFallbackBytes(),
-                    opfsHasPage1: mixedOpfs.files.has('ocr-checkpoints/consume-drain/page-1.pdf'),
+                    opfsHasPage1: mixedOpfs.files.has('ocr-checkpoints/consume-drain/page-1.layer.json'),
                 });
             }
-            // Chunk 1 (OPFS) deletes page-1.pdf right after read (before yield) so OPFS quota is freed
+            // Chunk 1 (OPFS) deletes page-1.layer.json right after read (before yield) so OPFS quota is freed
             // before the first append writes, while Chunk 2 (memory) keeps memory bytes charged during yield
             // until the consumer's append settles.
             expect(observedDuringYield).toEqual([
@@ -2420,24 +2396,8 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         // Breaking out of iterateChunks({consume: true}) early must still release the yielded chunk's memory bytes.
         const earlyCloseStore = await createBrowserOcrCheckpointStore(null, 'early-close', {maxMemoryFallbackBytes: ceilingBytes});
         try {
-            await earlyCloseStore.stagePage({
-                pageNumber: 1,
-                languages: ['eng'],
-                pdf: makePagePdf(200),
-                text: 'p1',
-                wordEdits: [],
-                wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-                diagnostics: [],
-            });
-            await earlyCloseStore.stagePage({
-                pageNumber: 2,
-                languages: ['eng'],
-                pdf: makePagePdf(200),
-                text: 'p2',
-                wordEdits: [],
-                wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-                diagnostics: [],
-            });
+            await earlyCloseStore.stagePage(recognizedPage(1, wordOf(200)));
+            await earlyCloseStore.stagePage(recognizedPage(2, wordOf(200)));
             const initialTwoPagesBytes = getBrowserOcrMemoryFallbackBytes();
             for await (const _chunk of earlyCloseStore.iterateChunks({maxPages: 1, consume: true})) {
                 break;
@@ -2453,13 +2413,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         let earlyPrintSignalAborted = false;
         const earlyPrintStarted = Promise.withResolvers<void>();
         const releaseEarlyPrint = Promise.withResolvers<void>();
-        const longSTsv = new TextEncoder().encode(
-            'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n' +
-                Array.from({length: 20}, (_, index) => `5\t1\t1\t1\t1\t${index + 1}\t${10 + index * 30}\t10\t20\t12\t95\tfeftum`).join(
-                    '\n',
-                ) +
-                '\n',
-        );
+        const longSHocr = engineHocr('feftum', 20);
         const {OcrFatalJobError} = await import('@ocr-core/recognizeOcrPages');
         let fatalEarlyPrintPromise: Promise<unknown> | undefined;
         try {
@@ -2475,7 +2429,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 signal: new AbortController().signal,
                 renderPage: async () => ({image: new Uint8Array([1]), width: 10, height: 10}),
                 runEngine: async (req) => ({
-                    passes: [{stderr: '', outputs: [makePagePdf(64), req.passes[0]!.models.includes('lat') ? longSTsv : tsvBytes]}],
+                    passes: [{stderr: '', outputs: [req.passes[0]!.models.includes('lat') ? longSHocr : engineHocr('ok')]}],
                 }),
                 prepareEarlyPrintModels: async (earlySignal) => {
                     earlyPrintStarted.resolve();
@@ -2532,23 +2486,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
             resolveBrowserOcrLanes: () => ({lanes: 2, preprocessLanes: 0}),
             preprocessBrowserOcrRaster: vi.fn(),
-            runBrowserOcrEngine: vi.fn(async () => {
-                const bigPdf = new Uint8Array(500);
-                bigPdf.set(new TextEncoder().encode('%PDF-1.5\n'));
-                return {
-                    passes: [
-                        {
-                            stderr: '',
-                            outputs: [
-                                bigPdf,
-                                new TextEncoder().encode(
-                                    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\tok\n',
-                                ),
-                            ],
-                        },
-                    ],
-                };
-            }),
+            runBrowserOcrEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [engineHocr('x'.repeat(500))]}]})),
         }));
         vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
             canStoreBrowserOcrModels: () => true,
@@ -2694,7 +2632,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
             const makePayload = () => ({
                 image: new Uint8Array([80, 53, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0]),
-                passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {pdf: true}})],
+                passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300})],
             });
 
             // Page 1 (256 MiB <= 384 MiB cap): succeeds and keeps worker 1 warm.
@@ -2770,12 +2708,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 passes: [
                     {
                         stderr: '',
-                        outputs: [
-                            new TextEncoder().encode('%PDF-1.5\n%%EOF\n'),
-                            new TextEncoder().encode(
-                                'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\tok\n',
-                            ),
-                        ],
+                        outputs: [engineHocr('ok')],
                     },
                 ],
             })),

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -26,23 +27,23 @@ async function makeCheckpointDir() {
     return dir;
 }
 
-function makeRecognizedPage(overrides: Partial<IOcrRecognizedPage> = {}): IOcrRecognizedPage {
+function makeRecognizedPage(overrides: Partial<IOcrRecognizedPage> = {}, word = 'Hello'): IOcrRecognizedPage {
     return {
         pageNumber: 1,
-        languages: ['eng'],
-        pdf: Buffer.from('%PDF-1.7\n% page 1\n%%EOF\n'),
-        text: 'Hello OCR',
-        wordEdits: [],
-        wordGeometry: {
+        layer: {
             rasterWidthPx: 100,
             rasterHeightPx: 200,
-            words: [
+            preprocessInverse: [1, 0, 0, 1, -2, 3],
+            blocks: [
                 {
-                    text: 'Hello',
-                    x: 10,
-                    y: 20,
-                    width: 40,
-                    height: 20,
+                    lines: [
+                        {
+                            bbox: [10, 20, 50, 40],
+                            direction: 'ltr',
+                            baseline: {slope: 0.01, intercept: -3},
+                            words: [{text: word, bbox: [10, 20, 50, 40], direction: 'ltr', spaceAfter: false}],
+                        },
+                    ],
                 },
             ],
         },
@@ -101,10 +102,10 @@ describe('ocrPageCheckpoints', () => {
 
         await persistOcrPageCheckpoint(dir, page);
         const jsonPath = join(dir, 'page-1.json');
-        const pdfPath = join(dir, 'page-1.pdf');
+        const layerPath = join(dir, 'page-1.layer.json');
         const stored = JSON.parse(await readFile(jsonPath, 'utf8')) as {
             version: number;
-            pdfSha256: string;
+            layerSha256: string;
             page: Record<string, unknown>;
         };
         stored.page.diagnostics = badDiagnostics;
@@ -116,24 +117,68 @@ describe('ocrPageCheckpoints', () => {
         // Restore rejects and cleans up the corrupt checkpoint pair.
         expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
         expect(existsSync(jsonPath)).toBe(false);
-        expect(existsSync(pdfPath)).toBe(false);
+        expect(existsSync(layerPath)).toBe(false);
     });
 
-    it('writes only the pages this run accepted and refuses an accepted page whose PDF changed', async () => {
+    it('stores the layer the writer reads beside a record naming its SHA-256', async () => {
+        const dir = await makeCheckpointDir();
+        const page = makeRecognizedPage();
+        await persistOcrPageCheckpoint(dir, page);
+        const layer = await readFile(join(dir, 'page-1.layer.json'));
+        expect(JSON.parse(layer.toString('utf8'))).toEqual(page.layer);
+        expect(JSON.parse(await readFile(join(dir, 'page-1.json'), 'utf8'))).toEqual({
+            version: 6,
+            layerSha256: createHash('sha256').update(layer).digest('hex'),
+            page: {pageNumber: 1, diagnostics: page.diagnostics},
+        });
+        expect(existsSync(join(dir, 'page-1.pdf'))).toBe(false);
+    });
+
+    it('writes only the pages this run accepted and refuses an accepted page whose layer changed', async () => {
         const dir = await makeCheckpointDir();
         await persistOcrPageCheckpoint(dir, makeRecognizedPage());
-        await persistOcrPageCheckpoint(dir, makeRecognizedPage({pageNumber: 2, pdf: Buffer.from('%PDF-1.7\n% page 2\n%%EOF\n')}));
+        await persistOcrPageCheckpoint(dir, makeRecognizedPage({pageNumber: 2}, 'World'));
         const signal = new AbortController().signal;
 
         // Page 1's checkpoint is an earlier run's; this run accepted page 2 only.
         const written = await collect(iterateOcrPageCheckpoints(new Set([2]), dir, signal));
-        expect(written.map((item) => item.page.pageNumber)).toEqual([2]);
+        expect(written).toEqual([{pageNumber: 2, layerPath: join(dir, 'page-2.layer.json')}]);
 
-        const pdfPath = join(dir, 'page-2.pdf');
-        const pdf = await readFile(pdfPath);
-        pdf[0] = pdf[0]! ^ 1;
-        await writeFile(pdfPath, pdf);
+        // A layer edited to another word no longer has the digest its record names.
+        const layerPath = join(dir, 'page-2.layer.json');
+        const tampered = (await readFile(layerPath, 'utf8')).replace('World', 'Wored');
+        await writeFile(layerPath, tampered);
         await expect(collect(iterateOcrPageCheckpoints(new Set([1, 2]), dir, signal))).rejects.toThrow('page 2');
+        expect(await restoreOcrPageCheckpoint(dir, 2)).toBeNull();
+        expect(existsSync(layerPath)).toBe(false);
+    });
+
+    it('refuses a layer the writer would refuse, even with a matching digest', async () => {
+        const dir = await makeCheckpointDir();
+        await persistOcrPageCheckpoint(dir, makeRecognizedPage());
+        const layerPath = join(dir, 'page-1.layer.json');
+        const jsonPath = join(dir, 'page-1.json');
+        const outside = Buffer.from(
+            (await readFile(layerPath, 'utf8')).replace(
+                '[10,20,50,40],"direction":"ltr","spaceAfter"',
+                '[10,20,500,40],"direction":"ltr","spaceAfter"',
+            ),
+        );
+        await writeFile(layerPath, outside);
+        const record = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
+        await writeFile(jsonPath, JSON.stringify({...record, layerSha256: createHash('sha256').update(outside).digest('hex')}));
+        expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
+    });
+
+    it('starts over from a version 5 checkpoint, which held a Tesseract page PDF', async () => {
+        const dir = await makeCheckpointDir();
+        await writeFile(join(dir, 'page-1.pdf'), '%PDF-1.7\n%%EOF\n');
+        await writeFile(
+            join(dir, 'page-1.json'),
+            JSON.stringify({version: 5, pdfSha256: 'a'.repeat(64), page: {pageNumber: 1, diagnostics: []}}),
+        );
+        expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
+        expect(existsSync(join(dir, 'page-1.json'))).toBe(false);
     });
 
     it.each([
@@ -151,7 +196,7 @@ describe('ocrPageCheckpoints', () => {
         expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
         // The run that wrote it still writes it.
         const written = await collect(iterateOcrPageCheckpoints(new Set([1]), dir, new AbortController().signal));
-        expect(written.map((item) => item.page.pageNumber)).toEqual([1]);
+        expect(written.map((item) => item.pageNumber)).toEqual([1]);
     });
 });
 
@@ -183,7 +228,7 @@ describe('createOcrCheckpointFingerprint', () => {
 describe('describeOcrRecipePlan', () => {
     /** What the engine's plan for a pass recognizes with, apart from its files, resolution and outputs. */
     const engineRecipe = (languages: readonly string[], options: IOcrSearchablePdfOptions) => {
-        const plan = createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, options, outputs: {tsv: true}});
+        const plan = createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, options});
         return {
             languages: plan.languages,
             initVariables: plan.initVariables,

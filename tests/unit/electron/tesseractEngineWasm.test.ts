@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {decode} from 'fast-png';
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {BROWSER_OCR_ENGINE_IMAGE_PATH, BROWSER_OCR_ENGINE_TESSDATA_PATH, type IOcrPassPlan} from '@contracts/browserOcrEngine';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
 import {encodePnm} from '@ocr-core/ppmRaster';
@@ -53,8 +53,13 @@ async function loadShippedEngine() {
     return {factory: imported.default, module};
 }
 
-function englishPass(outputs: ITesseractPassRequest['outputs'], overrides: Partial<ITesseractPassRequest> = {}) {
-    return createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs, ...overrides});
+function englishPass(overrides: Partial<ITesseractPassRequest> = {}) {
+    return createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, ...overrides});
+}
+
+/** `plan` writing each character's box, on the same warm instance: the switch is per call. */
+function withCharacterBoxes(plan: IOcrPassPlan): IOcrPassPlan {
+    return {...plan, runtime: {...plan.runtime, hocrCharBoxes: true}};
 }
 
 /** Instantiates the shipped engine as `createTesseractEngine` does, for direct calls. */
@@ -94,24 +99,10 @@ function createCountingEngine(engine: Awaited<ReturnType<typeof loadShippedEngin
     return {recognize, instances: () => instances};
 }
 
-function exists(module: TModule, path: string) {
-    try {
-        module.FS.readFile(path);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-/** A page's image XObjects: a text-only PDF has none. */
-function countImages(pdf: Uint8Array) {
-    return new TextDecoder('latin1').decode(pdf).split('/Subtype /Image').length - 1;
-}
-
 /** A request whose model is not a model: the engine starts, and Tesseract refuses to initialize. */
 const UNLOADABLE_MODEL_REQUEST: IOcrEngineRequest = {
     image: encodePnm(1, 1, 1, new Uint8Array([255])),
-    passes: [englishPass({tsv: true})],
+    passes: [englishPass()],
 };
 
 afterEach(() => {
@@ -150,7 +141,7 @@ describe('shipped Tesseract WASM engine', () => {
                     const callMain = created.callMain.bind(created);
                     created.callMain = () => {
                         const exitCode = callMain(['--version']);
-                        created.FS.writeFile('/work/out.tsv', new Uint8Array([1]));
+                        created.FS.writeFile('/work/out.hocr', new Uint8Array([1]));
                         return exitCode;
                     };
                     instance = created;
@@ -160,7 +151,7 @@ describe('shipped Tesseract WASM engine', () => {
             }),
             loadModel: async () => new Uint8Array([1, 2, 3]),
         });
-        const request: IOcrEngineRequest = {image: encodePnm(1, 1, 1, new Uint8Array([255])), passes: [englishPass({tsv: true})]};
+        const request: IOcrEngineRequest = {image: encodePnm(1, 1, 1, new Uint8Array([255])), passes: [englishPass()]};
 
         for (let call = 0; call < 100; call += 1) {
             await expect(recognize(request)).resolves.toEqual({passes: [{stderr: '', outputs: [new Uint8Array([1])]}]});
@@ -227,11 +218,11 @@ describe('shipped Tesseract WASM engine', () => {
                 }),
                 loadModel: async () => new Uint8Array(await readFile(modelPath('eng'))),
             });
-            const request: IOcrEngineRequest = {image: await readPage(), passes: [englishPass({tsv: true})]};
+            const request: IOcrEngineRequest = {image: await readPage(), passes: [englishPass()]};
 
             for (let call = 0; call < 100; call += 1) {
                 const result = await recognize(request);
-                expect(new TextDecoder().decode(result.passes[0]!.outputs[0])).toContain('\twahrscheinlich\n');
+                expect(new TextDecoder().decode(result.passes[0]!.outputs[0])).toContain('>wahrscheinlich</span>');
                 stackPointers.push(instance!.stackSave());
             }
 
@@ -243,51 +234,41 @@ describe('shipped Tesseract WASM engine', () => {
             const image = await readPage();
             const run = (module: TModule, plan: IOcrPassPlan) => {
                 module.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image);
-                return callTesseractMain(module, buildTesseractPassArgv(plan, {bilevel: false}));
+                expect(callTesseractMain(module, buildTesseractPassArgv(plan, {bilevel: false}))).toBe(0);
+                const hocr = new TextDecoder().decode(module.FS.readFile('/work/out.hocr'));
+                module.FS.unlink('/work/out.hocr');
+                return hocr;
             };
             const fresh = await instantiateShippedEngine({withEngModel: true});
-            expect(run(fresh, englishPass({pdf: true}))).toBe(0);
-            const freshPdf = fresh.FS.readFile('/work/out.pdf');
+            const freshWords = run(fresh, englishPass());
 
+            // Init does not run again on this instance, yet the character boxes
+            // end with the call that asked for them.
             const reused = await instantiateShippedEngine({withEngModel: true});
-            expect(run(reused, englishPass({tsv: true}))).toBe(0);
-            expect(exists(reused, '/work/out.tsv')).toBe(true);
-            reused.FS.unlink('/work/out.tsv');
-
-            // Init does not run again on this instance, yet the TSV request ends
-            // with its call and the text-only PDF request takes effect.
-            expect(run(reused, englishPass({pdf: true}))).toBe(0);
-            expect(exists(reused, '/work/out.tsv')).toBe(false);
-            const reusedPdf = reused.FS.readFile('/work/out.pdf');
-            expect(countImages(freshPdf)).toBe(0);
-            expect(countImages(reusedPdf)).toBe(0);
-            expect(reusedPdf.byteLength).toBe(freshPdf.byteLength);
+            expect(run(reused, withCharacterBoxes(englishPass()))).toContain('ocrx_cinfo');
+            const reusedWords = run(reused, englishPass());
+            expect(reusedWords).not.toContain('ocrx_cinfo');
+            expect(reusedWords).toBe(freshWords);
         });
     });
 
     /**
      * Two recipes with one `initKey` that differ in every per-call parameter:
-     * resolution, page segmentation, Sauvola thresholding and the outputs.
+     * resolution, page segmentation, Sauvola thresholding and character boxes.
      */
     const alternatingPlans = (languages: string[]) => {
-        const recipeA = createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, outputs: {pdf: true, tsv: true}});
+        const recipeA = withCharacterBoxes(createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300}));
         const recipeB = createTesseractPassPlan({
             outputBase: '/work/out',
             languages,
             dpi: 200,
             options: {qualityProfile: 'poor-scan', pageSegmentationMode: 6},
-            outputs: {tsv: true},
         });
         expect(recipeB.initKey).toBe(recipeA.initKey);
         return [recipeA, recipeB] as const;
     };
 
     async function expectWarmAlternationMatchesColdInstances(image: Uint8Array, languages: string[]) {
-        // Tesseract stamps each PDF with the wall clock; a fixed clock leaves every byte to the recognition.
-        vi.useFakeTimers({toFake: ['Date'], now: new Date('2026-12-01T12:00:00Z')});
-        onTestFinished(() => {
-            vi.useRealTimers();
-        });
         const engine = await loadShippedEngine();
         const [recipeA, recipeB] = alternatingPlans(languages);
         const cold = async (plan: IOcrPassPlan) => {
@@ -309,23 +290,23 @@ describe('shipped Tesseract WASM engine', () => {
         // One instance served A -> B -> A, and every output is byte-identical to a fresh instance's.
         expect(warm.instances()).toBe(1);
         expect(warmOutputs).toEqual([coldA, coldB, coldA]);
-        // Each call wrote only its own outputs: A a PDF and a TSV, B a TSV alone.
-        expect(warmOutputs.map((outputs) => outputs.length)).toEqual([2, 1, 2]);
-        return {coldA, coldB};
+        // Each call wrote only its own hOCR: A with character boxes, B down to words.
+        const hocr = (outputs: Uint8Array[]) => new TextDecoder().decode(outputs[0]);
+        expect(warmOutputs.map((outputs) => hocr(outputs).includes('ocrx_cinfo'))).toEqual([true, false, true]);
+        return {coldA: hocr(coldA), coldB: hocr(coldB)};
     }
 
     describe.runIf(HAS_ENG_MODEL)('warm A -> B -> A alternation on English', () => {
         it('reads byte-identically to fresh instances', {timeout: 240_000}, async () => {
-            const {coldA} = await expectWarmAlternationMatchesColdInstances(await readPage(), ['eng']);
-            expect(new TextDecoder().decode(coldA[1])).toContain('\twahrscheinlich\n');
-            expect(countImages(coldA[0]!)).toBe(0);
+            const {coldB} = await expectWarmAlternationMatchesColdInstances(await readPage(), ['eng']);
+            expect(coldB).toContain('>wahrscheinlich</span>');
         });
     });
 
     describe.runIf(HAS_GREEK_MODELS)('warm A -> B -> A alternation on Greek with its grc sub-language', () => {
         it('reads byte-identically to fresh instances', {timeout: 240_000}, async () => {
-            const {coldA} = await expectWarmAlternationMatchesColdInstances(await readGreekPage(), ['ell']);
-            expect(new TextDecoder().decode(coldA[1])).toContain('περιγράφει');
+            const {coldB} = await expectWarmAlternationMatchesColdInstances(await readGreekPage(), ['ell']);
+            expect(coldB).toContain('περιγράφει');
         });
     });
 });

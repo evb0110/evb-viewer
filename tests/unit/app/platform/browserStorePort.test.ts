@@ -1434,7 +1434,7 @@ describe('OPFS worker append quiescence', () => {
     });
 
     const encode = (text: string) => new TextEncoder().encode(text);
-    const request = {instructions: {pages: []}, pagePdfs: []};
+    const request = {instructions: {pages: []}, pageLayers: []};
 
     /**
      * A page engine append that writes its revision in two parts, the first

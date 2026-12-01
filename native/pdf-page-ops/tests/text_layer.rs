@@ -1758,24 +1758,58 @@ fn save_ocr_page(
     document.save(path).unwrap();
 }
 
-fn run_ocr_text_layer(input: &Path, output: &Path, source: &Path) -> std::process::Output {
-    run_ocr_text_layer_geometry(input, output, source, serde_json::Value::Null)
+/// Writes a structured OCR page layer of one line to `path`: `text`'s words
+/// on a `size` raster, the first starting at `x` with its baseline `baseline`
+/// pixels above the raster's bottom, 7 px a letter and 12 px tall.
+fn save_page_layer(path: &Path, size: [i64; 2], text: &str, x: f64, baseline: f64) {
+    let mut left = x;
+    let words = text
+        .split(' ')
+        .map(|word| {
+            let right = left + 7.0 * word.chars().count() as f64;
+            let bbox = [
+                left,
+                size[1] as f64 - baseline - 9.0,
+                right,
+                size[1] as f64 - baseline + 3.0,
+            ];
+            left = right + 4.0;
+            serde_json::json!({"text": word, "bbox": bbox, "direction": "ltr", "spaceAfter": true})
+        })
+        .collect::<Vec<_>>();
+    save_page_layer_words(path, size, words);
 }
 
-fn run_ocr_text_layer_geometry(
-    input: &Path,
-    output: &Path,
-    source: &Path,
-    geometry: serde_json::Value,
-) -> std::process::Output {
+fn save_page_layer_words(path: &Path, size: [i64; 2], words: Vec<serde_json::Value>) {
+    let bbox = words
+        .iter()
+        .fold([f64::MAX, f64::MAX, 0.0, 0.0], |union, word| {
+            let bbox = word["bbox"].as_array().unwrap();
+            let value = |index: usize| bbox[index].as_f64().unwrap();
+            [
+                union[0].min(value(0)),
+                union[1].min(value(1)),
+                union[2].max(value(2)),
+                union[3].max(value(3)),
+            ]
+        });
+    fs::write(
+        path,
+        serde_json::json!({
+            "rasterWidthPx": size[0],
+            "rasterHeightPx": size[1],
+            "blocks": [{"lines": [{"bbox": bbox, "direction": "ltr", "words": words}]}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn run_ocr_text_layer(input: &Path, output: &Path, layer: &Path) -> std::process::Output {
     let instructions = path("ocr-instructions", "json");
-    let mut page = serde_json::json!({"pageNumber": 1, "source": source});
-    if !geometry.is_null() {
-        page["wordGeometry"] = geometry;
-    }
     fs::write(
         &instructions,
-        serde_json::json!({"pages": [page]}).to_string(),
+        serde_json::json!({"pages": [{"pageNumber": 1, "source": layer}]}).to_string(),
     )
     .unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
@@ -1807,46 +1841,27 @@ fn pdftotext_all(pdf: &Path, extra_args: &[&str]) -> String {
 }
 
 #[test]
-fn ocr_keeps_separate_word_boxes_at_both_compressed_and_stretched_scales() {
-    let source = path("ocr-word-box-source", "pdf");
+fn ocr_places_each_word_box_where_recognition_found_its_ink() {
+    let source = path("ocr-word-box-source", "json");
     let input = path("ocr-word-box-input", "pdf");
     let output = path("ocr-word-box-output", "pdf");
-    let mut document = save_identity_text_source(
+    // Words of one line keep their own heights and baselines, compressed and
+    // stretched alike, on a raster of the page at one pixel per point.
+    let boxes = [
+        ("One", 10.0, 8.0, 27.0, 9.0),
+        ("Two", 65.0, 10.0, 84.0, 7.0),
+        ("Три", 180.0, 9.0, 42.0, 12.0),
+    ];
+    save_page_layer_words(
         &source,
-        "",
-        Some(Stream::new(dictionary! {}, FULL_RANGE_CMAP.to_vec())),
+        [400, 120],
+        boxes
+            .iter()
+            .map(|(text, x, y, width, height)| {
+                serde_json::json!({"text": text, "bbox": [x, y, x + width, y + height], "direction": "ltr", "spaceAfter": true})
+            })
+            .collect(),
     );
-    let page = document.get_pages()[&1];
-    let descendant = document.get_page_fonts(page).unwrap()[b"F1".as_slice()]
-        .get(b"DescendantFonts")
-        .unwrap()
-        .as_array()
-        .unwrap()[0]
-        .as_reference()
-        .unwrap();
-    let descriptor = document.add_object(dictionary! {
-        "Type" => "FontDescriptor", "FontName" => "TestOCR", "Flags" => 4,
-        "FontBBox" => vec![0.into(), (-200).into(), 1000.into(), 800.into()],
-        "Ascent" => 800, "Descent" => -200, "CapHeight" => 700, "ItalicAngle" => 0, "StemV" => 80
-    });
-    document
-        .get_dictionary_mut(descendant)
-        .unwrap()
-        .set("FontDescriptor", descriptor);
-    document
-        .get_dictionary_mut(page)
-        .unwrap()
-        .set("MediaBox", vec![0.into(), 0.into(), 400.into(), 120.into()]);
-    let content = format!(
-        "BT 3 Tr /F1 10 Tf 1 0 0 1 10 80 Tm 90 Tz [<{}>] TJ 55 0 Td 280 Tz [<{}>] TJ 115 0 Td 140 Tz [<{}>] TJ ET",
-        identity_pdf_text("One "), identity_pdf_text("Two "), identity_pdf_text("Три"),
-    );
-    let content = document.add_object(Stream::new(dictionary! {}, content.into_bytes()));
-    document
-        .get_dictionary_mut(page)
-        .unwrap()
-        .set("Contents", content);
-    document.save(&source).unwrap();
     save_ocr_page(&input, [0, 0, 400, 120], None, vec![], dictionary! {});
 
     let result = run_ocr_text_layer(&input, &output, &source);
@@ -1855,62 +1870,12 @@ fn ocr_keeps_separate_word_boxes_at_both_compressed_and_stretched_scales() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let expected = pdftotext_all(&source, &["-bbox"]);
-    let actual = pdftotext_all(&output, &["-bbox"]);
-    for (word, x, width) in [
-        ("One", 10.0, 27.0),
-        ("Two", 65.0, 84.0),
-        ("Три", 180.0, 42.0),
-    ] {
-        let word_box = |xml: &str| {
-            let tag = xml
-                .lines()
-                .find(|line| line.ends_with(&format!(">{word}</word>")))
-                .unwrap_or_else(|| panic!("missing separate word {word}: {xml}"));
-            ["xMin", "yMin", "xMax", "yMax"].map(|key| {
-                tag.split(&format!("{key}=\""))
-                    .nth(1)
-                    .unwrap()
-                    .split('"')
-                    .next()
-                    .unwrap()
-                    .parse::<f64>()
-                    .unwrap()
-            })
-        };
-        let before = word_box(&expected);
-        let after = word_box(&actual);
-        assert!(
-            (after[0] - x).abs() < 0.01 && (after[2] - after[0] - width).abs() < 0.01,
-            "{word}: {after:?}"
-        );
-        for (expected, actual) in before.into_iter().zip(after) {
-            assert!(
-                (expected - actual).abs() < 0.01,
-                "{word}: {before:?} != {after:?}"
-            );
-        }
-    }
-    // The raster word ink bounds can have different heights and baselines
-    // within the same line. Saved reader boxes must follow those rectangles.
-    let boxes = [
-        ("One", 10.0, 8.0, 27.0, 9.0),
-        ("Two", 65.0, 10.0, 84.0, 7.0),
-        ("Три", 180.0, 9.0, 42.0, 12.0),
-    ];
-    let geometry = serde_json::json!({"rasterWidthPx": 400, "rasterHeightPx": 120, "words": boxes.iter().map(|(text,x,y,width,height)| serde_json::json!({"text":text,"x":x,"y":y,"width":width,"height":height})).collect::<Vec<_>>()});
-    let fitted = run_ocr_text_layer_geometry(&input, &output, &source, geometry);
-    assert!(
-        fitted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&fitted.stderr)
-    );
     let actual = pdftotext_all(&output, &["-bbox"]);
     for (word, x, y, width, height) in boxes {
         let tag = actual
             .lines()
             .find(|line| line.ends_with(&format!(">{word}</word>")))
-            .unwrap_or_else(|| panic!("missing {word}: {actual}"));
+            .unwrap_or_else(|| panic!("missing separate word {word}: {actual}"));
         for (key, expected) in
             ["xMin", "yMin", "xMax", "yMax"]
                 .into_iter()
@@ -1931,19 +1896,6 @@ fn ocr_keeps_separate_word_boxes_at_both_compressed_and_stretched_scales() {
             );
         }
     }
-    // Rectangles that do not pair one-to-one with Tesseract's shows fit none
-    // of them: a partial fit would misplace every later word on the page.
-    let mismatched = serde_json::json!({"rasterWidthPx": 400, "rasterHeightPx": 120, "words": [
-        {"text": "One", "x": 10.0, "y": 8.0, "width": 27.0, "height": 9.0},
-        {"text": "Три", "x": 180.0, "y": 9.0, "width": 42.0, "height": 12.0},
-    ]});
-    let unfitted = run_ocr_text_layer_geometry(&input, &output, &source, mismatched);
-    assert!(
-        unfitted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&unfitted.stderr)
-    );
-    assert_eq!(pdftotext_all(&output, &["-bbox"]), expected);
     for file in [source, input, output] {
         remove_file(file).unwrap();
     }
@@ -1963,16 +1915,10 @@ fn page_content_stream_count(pdf: &Path) -> usize {
 
 #[test]
 fn replaces_previous_ocr_text_and_keeps_the_page_ink() {
-    let source = path("ocr-source", "pdf");
+    let source = path("ocr-source", "json");
     let input = path("ocr-input", "pdf");
     let output = path("ocr-output", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [200, 120], "Recognized words", 10.0, 60.0);
     save_ocr_page(
         &input,
         [0, 0, 200, 120],
@@ -2027,20 +1973,14 @@ fn replaces_previous_ocr_text_and_keeps_the_page_ink() {
 
 #[test]
 fn places_words_in_the_displayed_orientation_of_a_rotated_page() {
-    let source = path("rotated-source", "pdf");
+    let source = path("rotated-source", "json");
     let input = path("rotated-input", "pdf");
     let output = path("rotated-output", "pdf");
     // The page is 200 wide and 120 tall, shown turned a quarter clockwise.
     // Tesseract saw a raster of the displayed page: 120 wide, 200 tall, here
     // at twice the point size. A word near its top-left corner must land
     // near the top-left corner of the displayed page.
-    save_ocr_page(
-        &source,
-        [0, 0, 240, 400],
-        None,
-        vec![b"BT /F1 24 Tf 3 Tr 20 360 Td (Corner) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [240, 400], "Corner", 20.0, 360.0);
     save_ocr_page(
         &input,
         [0, 0, 200, 120],
@@ -2075,16 +2015,10 @@ fn places_words_in_the_displayed_orientation_of_a_rotated_page() {
 
 #[test]
 fn keeps_the_ink_of_a_scale_that_an_old_ocr_stream_only_sets() {
-    let source = path("state-only-source", "pdf");
+    let source = path("state-only-source", "json");
     let input = path("state-only-input", "pdf");
     let output = path("state-only-output", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [200, 120], "Recognized", 10.0, 60.0);
     // The first stream's hidden text is the only thing it paints. It scales
     // the second stream's red square to 20 by 20 points, so the square must
     // still cover 400 pixels once the old text is gone.
@@ -2121,16 +2055,10 @@ fn keeps_the_ink_of_a_scale_that_an_old_ocr_stream_only_sets() {
 
 #[test]
 fn keeps_the_spacing_a_removed_hidden_quote_show_sets_for_later_text() {
-    let source = path("quote-spacing-source", "pdf");
+    let source = path("quote-spacing-source", "json");
     let input = path("quote-spacing-input", "pdf");
     let output = path("quote-spacing-output", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [200, 120], "Recognized", 10.0, 60.0);
     // The hidden `"` sets word and character spacing that the red text after
     // it paints with. Replacing the OCR must leave that text where it was.
     save_ocr_page(
@@ -2165,14 +2093,8 @@ fn keeps_the_spacing_a_removed_hidden_quote_show_sets_for_later_text() {
 
 #[test]
 fn places_words_where_the_page_leaves_a_transform_open() {
-    let source = path("open-transform-source", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    let source = path("open-transform-source", "json");
+    save_page_layer(&source, [200, 120], "Recognized", 10.0, 60.0);
     // The page ends with a scale it never restores, as a placed image leaves it.
     // The second page holds an extra Q, which a reader ignores, after the scale.
     for (label, content) in [
@@ -2448,14 +2370,8 @@ const EARLIER_STREAM_COVERED: &str = "an opaque scan covers text an earlier cont
 /// rather than misplace the indices of one stream's shows in another.
 #[test]
 fn reads_an_opaque_scan_over_text_across_content_streams() {
-    let source = path("ocr-cover-streams-source", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    let source = path("ocr-cover-streams-source", "json");
+    save_page_layer(&source, [200, 120], "Recognized words", 10.0, 60.0);
     let text: &[u8] = b"BT /F1 12 Tf 10 30 Td (Gallica words) Tj ET";
     let scan: &[u8] = b"q 200 0 0 120 0 0 cm /Im0 Do Q";
     let cases: [(&str, Vec<&[u8]>, serde_json::Value); 5] = [
@@ -2529,14 +2445,8 @@ fn reads_an_opaque_scan_over_text_across_content_streams() {
 /// page's own, and the writer keeps it.
 #[test]
 fn an_optional_content_scan_does_not_cover_earlier_text() {
-    let source = path("ocr-optional-cover-source", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    let source = path("ocr-optional-cover-source", "json");
+    save_page_layer(&source, [200, 120], "Recognized words", 10.0, 60.0);
     let text: &[u8] = b"BT /F1 12 Tf 10 30 Td (Gallica words) Tj ET";
     let cases: [(&str, &[u8], bool); 2] = [
         (
@@ -2582,14 +2492,8 @@ fn an_optional_content_scan_does_not_cover_earlier_text() {
 
 #[test]
 fn the_writer_refuses_exactly_the_pages_the_inspection_reports_unsupported() {
-    let source = path("ocr-agreement-source", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    let source = path("ocr-agreement-source", "json");
+    save_page_layer(&source, [200, 120], "Recognized words", 10.0, 60.0);
     for (content, unsupported) in [
         (&b"BT /F1 12 Tf 7 Tr 10 30 Td (a) Tj ET"[..], Some(CLIPPING)),
         (
@@ -2646,16 +2550,10 @@ fn the_writer_refuses_exactly_the_pages_the_inspection_reports_unsupported() {
 
 #[test]
 fn keeps_page_content_that_only_mentions_the_ocr_marker() {
-    let source = path("ocr-marker-source", "pdf");
+    let source = path("ocr-marker-source", "json");
     let input = path("ocr-marker-input", "pdf");
     let output = path("ocr-marker-output", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 200, 120],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized words) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [200, 120], "Recognized words", 10.0, 60.0);
     save_ocr_page(
         &input,
         [0, 0, 200, 120],
@@ -2681,16 +2579,10 @@ fn keeps_page_content_that_only_mentions_the_ocr_marker() {
 
 #[test]
 fn keeps_page_ink_in_a_stream_that_an_evb_layer_shares() {
-    let source = path("shared-layer-source", "pdf");
+    let source = path("shared-layer-source", "json");
     let input = path("shared-layer-input", "pdf");
     let output = path("shared-layer-output", "pdf");
-    save_ocr_page(
-        &source,
-        [0, 0, 400, 240],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [400, 240], "Recognized", 10.0, 60.0);
     // qpdf --coalesce-contents joins a page's streams and keeps the layer's
     // comment lines, so one stream holds the page's ink and a whole layer. The
     // stream does not begin and end with the layer's markers, so it is not one.
@@ -2722,19 +2614,13 @@ fn keeps_page_ink_in_a_stream_that_an_evb_layer_shares() {
 
 #[test]
 fn replacing_a_written_layer_removes_it_whole_and_keeps_the_page_ink() {
-    let source = path("written-layer-source", "pdf");
+    let source = path("written-layer-source", "json");
     let input = path("written-layer-input", "pdf");
     let written = path("written-layer-written", "pdf");
     let replaced = path("written-layer-replaced", "pdf");
     // The raster is twice the page's size, so the layer maps it at one half.
     // A scale the layer left open would shrink the ink that follows it.
-    save_ocr_page(
-        &source,
-        [0, 0, 400, 240],
-        None,
-        vec![b"BT /F1 12 Tf 3 Tr 10 60 Td (Recognized) Tj ET".to_vec()],
-        dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-    );
+    save_page_layer(&source, [400, 240], "Recognized", 10.0, 60.0);
     save_ocr_page(
         &input,
         [0, 0, 200, 120],

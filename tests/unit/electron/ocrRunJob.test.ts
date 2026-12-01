@@ -3,6 +3,7 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
@@ -73,18 +74,11 @@ try {
 }
 
 const REVISION_TOKEN = parseDocumentRevisionToken('rev-original-1')!;
-const FAKE_PAGE_PDF = new TextEncoder().encode('%PDF-1.4\n%%EOF\n');
-const FAKE_TSV = new TextEncoder().encode(
-    [
-        'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
-        '4\t1\t1\t1\t1\t0\t10\t10\t80\t20\t-1\t',
-        '5\t1\t1\t1\t1\t1\t10\t10\t80\t20\t95\thello',
-    ].join('\n'),
+/** The hOCR of a 100 x 100 page raster holding one word. */
+const FAKE_HOCR = new TextEncoder().encode(
+    tesseractHocr(100, 100, [{lines: [{box: [10, 10, 90, 30], words: [{text: 'hello', box: [10, 10, 90, 30]}]}]}]),
 );
-
-const BLANK_TSV = new TextEncoder().encode(
-    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n',
-);
+const BLANK_HOCR = new TextEncoder().encode(tesseractHocr(100, 100, []));
 
 let tempDir: string;
 let sourcePdfPath: string;
@@ -122,7 +116,7 @@ function createJob(overrides: Partial<IOcrJob> = {}): IOcrJob {
         log: vi.fn(),
         engineChargesBroker: true,
         runEngine: vi.fn(async () => ({
-            passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}],
+            passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}],
         })),
         prepareLanguageModels: vi.fn(async () => undefined),
         prepareEarlyPrintModels: vi.fn(async () => undefined),
@@ -163,10 +157,10 @@ describe('runOcrJob', () => {
             image: {kind: 'file', path: renderedPath, width: 100, height: 100},
         }));
         mocks.writeSearchablePdf.mockImplementation(
-            async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{page: {pageNumber: number}}>}) => {
+            async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{pageNumber: number}>}) => {
                 await onMergeStart?.();
                 for await (const checkpoint of pages) {
-                    mergedPageNumbers.push(checkpoint.page.pageNumber);
+                    mergedPageNumbers.push(checkpoint.pageNumber);
                 }
                 if (mergedPageNumbers.length === 0) {
                     throw new Error('Cannot write searchable PDF without recognized page checkpoints');
@@ -240,7 +234,7 @@ describe('runOcrJob', () => {
         });
         const runEngine = vi.fn(async () => {
             order.push('engine');
-            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
         });
         const pages = [
             {pageNumber: requirePageNumber(1), languages: ['eng']},
@@ -287,7 +281,7 @@ describe('runOcrJob', () => {
             if (!accept(pageNumber)) {
                 throw new Error(`engine failed on page ${pageNumber}`);
             }
-            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
         });
         const job = () => createJob({pages, runEngine});
 
@@ -337,7 +331,7 @@ describe('runOcrJob', () => {
             const runEngine = vi.fn(async () => {
                 const rasters = (await readdir(tempDir)).filter((name) => name.endsWith('.ppm')).length;
                 mostRastersOnDisk = Math.max(mostRastersOnDisk, rasters);
-                return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
             });
 
             const result = await runOcrJob(createJob({pages, runEngine}));
@@ -444,7 +438,7 @@ describe('runOcrJob', () => {
                 if (pageNumber === 2) {
                     await page3Rendering.promise;
                 }
-                return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
             });
 
             const result = await runOcrJob(createJob({pages, runEngine}));
@@ -517,7 +511,7 @@ describe('runOcrJob', () => {
                 if (pageNumber === 2 || pageNumber === 3) {
                     await page1Released;
                 }
-                return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
             });
 
             const result = await runOcrJob(createJob({pages, runEngine}));
@@ -598,8 +592,8 @@ describe('runOcrJob', () => {
             if (pageNumber === 2 && pageTwo === 'fails') {
                 throw new Error('engine failed on page 2');
             }
-            const tsv = pageNumber === 2 && pageTwo === 'blank' ? BLANK_TSV : FAKE_TSV;
-            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), tsv.slice()]}]};
+            const hocr = pageNumber === 2 && pageTwo === 'blank' ? BLANK_HOCR : FAKE_HOCR;
+            return {passes: [{stderr: '', outputs: [hocr.slice()]}]};
         });
 
         const first = await runOcrJob(createJob({runEngine}));
@@ -627,7 +621,7 @@ describe('runOcrJob', () => {
     it('writes nothing when every page reads without words and says why', async () => {
         const result = await runOcrJob(
             createJob({
-                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), BLANK_TSV.slice()]}]})),
+                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [BLANK_HOCR.slice()]}]})),
             }),
         );
 
@@ -648,7 +642,7 @@ describe('runOcrJob', () => {
 
         const result = await runOcrJob(
             createJob({
-                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), BLANK_TSV.slice()]}]})),
+                runEngine: vi.fn(async () => ({passes: [{stderr: '', outputs: [BLANK_HOCR.slice()]}]})),
             }),
         );
 
@@ -799,14 +793,14 @@ describe('runOcrJob', () => {
         const checkpointDirs: string[] = [];
         type TMergeInput = {
             sessionId: string;
-            pages: AsyncIterable<{pdfPath: string}>;
+            pages: AsyncIterable<{layerPath: string}>;
             onInputsRetained?: (exitProof: Promise<boolean>) => void;
         };
         const merge =
             (retain: boolean) =>
             async ({sessionId, pages, onInputsRetained}: TMergeInput) => {
                 for await (const checkpoint of pages) {
-                    checkpointDirs.push(dirname(checkpoint.pdfPath));
+                    checkpointDirs.push(dirname(checkpoint.layerPath));
                 }
                 if (retain) {
                     onInputsRetained?.(proof.promise);
@@ -829,7 +823,7 @@ describe('runOcrJob', () => {
         await expect(runOcrJob(job())).resolves.toMatchObject({success: true});
         // The rerun wrote its checkpoints elsewhere, leaving the engine's inputs as they were.
         expect(checkpointDirs.at(-1)).not.toBe(retainedDir);
-        await expect(stat(join(retainedDir, 'page-1.pdf'))).resolves.toBeDefined();
+        await expect(stat(join(retainedDir, 'page-1.layer.json'))).resolves.toBeDefined();
 
         proof.resolve(true);
         await proof.promise;
@@ -886,18 +880,6 @@ describe('runOcrJob', () => {
         expect(pageSizeClose).toHaveBeenCalledOnce();
     });
 
-    const createLongSTsv = () => {
-        // 35 in-word 'f' characters and 0 's' characters crosses the long-s signature threshold (>= 30 letters, >= 45% f).
-        const words = Array.from({length: 18}, (_, index) => `5\t1\t1\t1\t1\t${index + 1}\t${10 + index * 20}\t10\t18\t20\t95\tfefto`);
-        return new TextEncoder().encode(
-            [
-                'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
-                '4\t1\t1\t1\t1\t0\t10\t10\t360\t20\t-1\t',
-                ...words,
-            ].join('\n'),
-        );
-    };
-
     const createEarlyPrintHocr = (word: string) => {
         const spans = Array.from(
             {length: 18},
@@ -912,7 +894,8 @@ describe('runOcrJob', () => {
     it('reuses the per-page prepared raster across Early Print reread passes and unlinks it once the page finishes', async () => {
         // Minimal 0-entry traineddata header so readEarlyPrintDictionary succeeds cleanly.
         await writeFile(join(tempDir, 'eng.traineddata'), new Uint8Array(4));
-        const longSTsv = createLongSTsv();
+        // 36 in-word 'f' characters and no 's' cross the long-s signature threshold (>= 30 letters, >= 45% f).
+        const longSHocrFirstReading = createEarlyPrintHocr('fefto');
         const baseHocr = createEarlyPrintHocr('fefto');
         const longSHocr = createEarlyPrintHocr('ſeſto');
         const engineCalls: Array<{path: string; existsDuringPass: boolean; passCount: number}> = [];
@@ -933,12 +916,12 @@ describe('runOcrJob', () => {
             });
             if (request.passes.length === 1) {
                 return {
-                    passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), longSTsv.slice()]}],
+                    passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}],
                 };
             }
             return {
                 passes: [
-                    {stderr: '', outputs: [FAKE_PAGE_PDF.slice(), longSTsv.slice(), baseHocr.slice()]},
+                    {stderr: '', outputs: [baseHocr.slice()]},
                     {stderr: '', outputs: [longSHocr.slice()]},
                     {stderr: '', outputs: [baseHocr.slice()]},
                 ],
@@ -974,7 +957,8 @@ describe('runOcrJob', () => {
 
     it('unlinks the page raster after an Early Print reread failure', async () => {
         await writeFile(join(tempDir, 'eng.traineddata'), new Uint8Array(4));
-        const longSTsv = createLongSTsv();
+        // 36 in-word 'f' characters and no 's' cross the long-s signature threshold (>= 30 letters, >= 45% f).
+        const longSHocrFirstReading = createEarlyPrintHocr('fefto');
         const failedRasterPaths: string[] = [];
 
         const failingEarlyPrintResult = await runOcrJob(
@@ -985,7 +969,7 @@ describe('runOcrJob', () => {
                         failedRasterPaths.push(request.image.path);
                     }
                     if (request.passes.length === 1) {
-                        return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), longSTsv.slice()]}]};
+                        return {passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}]};
                     }
                     throw new Error('early-print reread timed out');
                 }),
@@ -1001,7 +985,8 @@ describe('runOcrJob', () => {
 
     it('unlinks the page raster when aborted mid-Early-Print reread', async () => {
         await writeFile(join(tempDir, 'eng.traineddata'), new Uint8Array(4));
-        const longSTsv = createLongSTsv();
+        // 36 in-word 'f' characters and no 's' cross the long-s signature threshold (>= 30 letters, >= 45% f).
+        const longSHocrFirstReading = createEarlyPrintHocr('fefto');
         const controller = new AbortController();
         let abortedRasterPath = '';
 
@@ -1015,7 +1000,7 @@ describe('runOcrJob', () => {
                             abortedRasterPath = request.image.path;
                         }
                         if (request.passes.length === 1) {
-                            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), longSTsv.slice()]}]};
+                            return {passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}]};
                         }
                         controller.abort(new DOMException('user canceled', 'AbortError'));
                         throw controller.signal.reason;
@@ -1051,7 +1036,8 @@ describe('runOcrJob', () => {
 
         // Also verify unproven termination during the Early Print reread propagates and retains the raster.
         await writeFile(join(tempDir, 'eng.traineddata'), new Uint8Array(4));
-        const longSTsv = createLongSTsv();
+        // 36 in-word 'f' characters and no 's' cross the long-s signature threshold (>= 30 letters, >= 45% f).
+        const longSHocrFirstReading = createEarlyPrintHocr('fefto');
         const rereadUnproven = markUnprovenNativeTermination(new Error('reread helper still alive'), 'pid still running');
         let rereadRasterPath = '';
         await expect(
@@ -1064,7 +1050,7 @@ describe('runOcrJob', () => {
                             rereadRasterPath = request.image.path;
                         }
                         if (request.passes.length === 1) {
-                            return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), longSTsv.slice()]}]};
+                            return {passes: [{stderr: '', outputs: [longSHocrFirstReading.slice()]}]};
                         }
                         throw rereadUnproven;
                     }),

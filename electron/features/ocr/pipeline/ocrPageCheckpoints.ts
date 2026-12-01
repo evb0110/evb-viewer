@@ -5,7 +5,6 @@ import {uniqBy} from 'es-toolkit/array';
 import * as v from 'valibot';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
 import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
-import {OCR_WORD_GEOMETRY_SCHEMA} from '@contracts/browserPageOpsWorker';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import {
     OCR_DIAGNOSTIC_SCHEMA,
@@ -14,37 +13,22 @@ import {
     type TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
+import {decodeOcrStructuredPageLayer, encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
 import {EARLY_PRINT_REREAD_LANGUAGES, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 
-const CHECKPOINT_VERSION = 5;
+/** Version 6: the page's structured layer replaced Tesseract's page PDF and its word fitting. */
+const CHECKPOINT_VERSION = 6;
 const OCR_JOB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const finiteSchema = v.pipe(v.number(), v.finite());
 const checkpointSchema = v.object({
     version: v.literal(CHECKPOINT_VERSION),
-    pdfSha256: v.string(),
+    /** The SHA-256 of the page's serialized layer, the file the writer reads. */
+    layerSha256: v.pipe(v.string(), v.regex(/^[\da-f]{64}$/u)),
     page: v.object({
         pageNumber: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
-        languages: v.array(v.string()),
-        text: v.string(),
-        wordEdits: v.array(
-            v.strictObject({
-                word: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-                from: v.string(),
-                to: v.string(),
-            }),
-        ),
-        wordGeometry: OCR_WORD_GEOMETRY_SCHEMA,
-        preprocessInverse: v.optional(
-            v.object({
-                rasterWidthPx: v.pipe(finiteSchema, v.gtValue(0)),
-                rasterHeightPx: v.pipe(finiteSchema, v.gtValue(0)),
-                matrix: v.pipe(v.array(v.pipe(v.array(finiteSchema), v.length(3))), v.length(3)),
-            }),
-        ),
         diagnostics: v.array(OCR_DIAGNOSTIC_SCHEMA),
     }),
 });
@@ -108,7 +92,7 @@ export function createOcrCheckpointFingerprint(job: {
                 pages: job.pages,
                 options: job.options,
                 recipe: {
-                    version: 5,
+                    version: 6,
                     engine: BROWSER_OCR_ENGINE_REVISION,
                     scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
                     pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
@@ -180,7 +164,7 @@ export function claimOcrCheckpointDir(rootDir: string, fingerprint: string) {
 function checkpointPaths(checkpointDir: string, pageNumber: number) {
     return {
         json: join(checkpointDir, `page-${pageNumber}.json`),
-        pdf: join(checkpointDir, `page-${pageNumber}.pdf`),
+        layer: join(checkpointDir, `page-${pageNumber}.layer.json`),
     };
 }
 
@@ -190,29 +174,36 @@ function sha256(bytes: Uint8Array) {
 
 /**
  * Persists a recognized page so an interrupted job resumes after it: the
- * page PDF first, then the record naming its digest, each renamed into place.
+ * page's serialized layer first, then the record naming its digest, each
+ * renamed into place.
  */
 export async function persistOcrPageCheckpoint(checkpointDir: string, page: IOcrRecognizedPage) {
     const paths = checkpointPaths(checkpointDir, page.pageNumber);
     const suffix = `.${process.pid}.${randomUUID()}.tmp`;
-    const {pdf, ...record} = page;
+    const layer = encodeOcrStructuredPageLayer(page.layer);
     try {
-        await writeFile(`${paths.pdf}${suffix}`, pdf);
+        await writeFile(`${paths.layer}${suffix}`, layer);
         await writeFile(
             `${paths.json}${suffix}`,
             JSON.stringify({
                 version: CHECKPOINT_VERSION,
-                pdfSha256: sha256(pdf),
-                page: record,
+                layerSha256: sha256(layer),
+                page: {pageNumber: page.pageNumber, diagnostics: page.diagnostics},
             }),
         );
-        await rename(`${paths.pdf}${suffix}`, paths.pdf);
+        await rename(`${paths.layer}${suffix}`, paths.layer);
         await rename(`${paths.json}${suffix}`, paths.json);
     } finally {
-        await Promise.all([rm(`${paths.pdf}${suffix}`, {force: true}), rm(`${paths.json}${suffix}`, {force: true})]).catch(() => undefined);
+        await Promise.all([rm(`${paths.layer}${suffix}`, {force: true}), rm(`${paths.json}${suffix}`, {force: true})]).catch(
+            () => undefined,
+        );
     }
 }
 
+/**
+ * A page's checkpoint when its record parses and its layer is the one the
+ * record's digest names and a layer the writer takes; otherwise none.
+ */
 async function readCheckpoint(checkpointDir: string, pageNumber: number) {
     const paths = checkpointPaths(checkpointDir, pageNumber);
     try {
@@ -220,14 +211,14 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
         if (!parsed.success || parsed.output.page.pageNumber !== pageNumber) {
             return null;
         }
-        const pdf = await readFile(paths.pdf);
-        if (pdf.byteLength === 0 || sha256(pdf) !== parsed.output.pdfSha256) {
+        const bytes = await readFile(paths.layer);
+        const layer = sha256(bytes) === parsed.output.layerSha256 ? decodeOcrStructuredPageLayer(bytes) : null;
+        if (!layer) {
             return null;
         }
         return {
-            pdfPath: paths.pdf,
-            pdf,
-            page: parsed.output.page as Omit<IOcrRecognizedPage, 'pdf'>,
+            layerPath: paths.layer,
+            page: {...parsed.output.page, layer} satisfies IOcrRecognizedPage,
         };
     } catch {
         return null;
@@ -247,30 +238,28 @@ export async function listOcrPageCheckpointPages(checkpointDir: string) {
 }
 
 /**
- * The page an earlier run recognized, when its record and PDF are intact and
- * it was not read from a fallback; otherwise none, and the page is read again.
+ * The page an earlier run recognized, when its record and layer are intact
+ * and it was not read from a fallback; otherwise none, and the page is read again.
  */
 export async function restoreOcrPageCheckpoint(checkpointDir: string, pageNumber: number): Promise<IOcrRecognizedPage | null> {
     const checkpoint = await readCheckpoint(checkpointDir, pageNumber);
     if (!checkpoint) {
         const paths = checkpointPaths(checkpointDir, pageNumber);
-        await Promise.all([rm(paths.json, {force: true}), rm(paths.pdf, {force: true})]).catch(() => undefined);
+        await Promise.all([rm(paths.json, {force: true}), rm(paths.layer, {force: true})]).catch(() => undefined);
         return null;
     }
     if (checkpoint.page.diagnostics.some((diagnostic) => DEGRADED_DIAGNOSTIC_CODES.has(diagnostic.code))) {
         return null;
     }
-    return {
-        ...checkpoint.page,
-        pdf: checkpoint.pdf,
-    };
+    return checkpoint.page;
 }
 
 /**
  * The checkpoints of the pages this run accepted, in page order, one record
- * at a time, for the text-layer writer. A checkpoint of another run in the
- * same directory is never written; an accepted page whose record or PDF no
- * longer matches its digest fails the write rather than leaving the page out.
+ * at a time, for the text-layer writer, which reads each page's layer file.
+ * A checkpoint of another run in the same directory is never written; an
+ * accepted page whose record or layer no longer matches its digest fails the
+ * write rather than leaving the page out.
  */
 export async function* iterateOcrPageCheckpoints(acceptedPages: ReadonlySet<number>, checkpointDir: string, signal: AbortSignal) {
     for (const pageNumber of [...acceptedPages].sort((left, right) => left - right)) {
@@ -279,6 +268,6 @@ export async function* iterateOcrPageCheckpoints(acceptedPages: ReadonlySet<numb
         if (!checkpoint) {
             throw new Error(`The recognized text of page ${pageNumber} is missing or damaged; run OCR again`);
         }
-        yield {pdfPath: checkpoint.pdfPath, page: checkpoint.page};
+        yield {pageNumber, layerPath: checkpoint.layerPath};
     }
 }

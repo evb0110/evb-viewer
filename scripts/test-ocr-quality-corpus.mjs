@@ -7,6 +7,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
 import {build} from 'esbuild';
+import {PDFDocument} from 'pdf-lib';
 import {measureOcrQuality, measureUnicodeMarks, retainsFaithfulCriticalToken, retainsCriticalToken} from './ocrQualityMetrics.mjs';
 import {
     DEGRADATION_PROFILES,
@@ -103,8 +104,7 @@ async function loadProductionRunner() {
             contents: `
                 export {runProductionOcrQualityCase} from './electron/features/ocr/pipeline/runProductionOcrQualityCase.ts';
                 export {createTesseractEngine} from './packages/ocr-core/tesseractEngine.ts';
-                export {withHocrTsvParityCheck} from './packages/ocr-core/hocrTsvParity.ts';
-                export {shouldNormalizeGreekMicroSign} from './packages/ocr-core/tesseractRecipe.ts';
+                export {ocrPageLayerText} from './packages/ocr-core/ocrPageLayer.ts';
                 export {DEFAULT_OCR_RECOGNITION_OPTIONS, POOR_SCAN_OCR_RECOGNITION_OPTIONS} from './packages/contracts/electronApiOcr.ts';
                 export {readOcrEngineImage} from './electron/features/ocr/main/ocrEngineImage.ts';
             `,
@@ -155,25 +155,23 @@ async function loadProductionPipeline() {
 }
 
 /**
- * The production writer on Tesseract's own page: it removes the page's hidden
- * text and writes the repaired searchable layer in its place.
+ * The production writer on a blank page the size of the recognized raster at
+ * `dpi`: it writes the page's structured layer as the app writes it. A page
+ * read without words has no layer, so, as in the app, the page stays as it
+ * was and is measured for text that should not be there.
  */
-async function writeSinglePageTextLayer(pdfPageOpsBinary, tesseractPdfPath, directory, normalizeGreekMicroSign) {
+async function writeSinglePageTextLayer(pdfPageOpsBinary, result, dpi, directory) {
+    const inputPath = join(directory, 'page.pdf');
     const outputPath = join(directory, 'searchable.pdf');
     const instructionsPath = join(directory, 'text-layer.json');
-    await writeFile(
-        instructionsPath,
-        JSON.stringify({
-            pages: [
-                {
-                    pageNumber: 1,
-                    source: tesseractPdfPath,
-                    normalizeGreekMicroSign,
-                },
-            ],
-        }),
-    );
-    const pageOpsArgs = ['ocr-text-layer', '--input', tesseractPdfPath, '--output', outputPath, '--instructions-file', instructionsPath];
+    const page = await PDFDocument.create();
+    page.addPage([(result.imageWidth * 72) / dpi, (result.imageHeight * 72) / dpi]);
+    await writeFile(inputPath, await page.save());
+    if (result.layerPath === null) {
+        return inputPath;
+    }
+    await writeFile(instructionsPath, JSON.stringify({pages: [{pageNumber: 1, source: result.layerPath}]}));
+    const pageOpsArgs = ['ocr-text-layer', '--input', inputPath, '--output', outputPath, '--instructions-file', instructionsPath];
     if (pdfPageOpsBinary.toLowerCase().endsWith('.wasm')) {
         await execFileAsync(
             process.execPath,
@@ -250,7 +248,8 @@ async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, 
     });
 }
 
-async function collectCheckpointPageText(tempDirectory) {
+/** Each checkpointed page's recognized text, from the layer files the writer reads. */
+async function collectCheckpointPageText(tempDirectory, ocrPageLayerText) {
     const checkpointRoot = join(tempDirectory, 'ocr-checkpoints');
     const pageFiles = [];
     async function visit(directory) {
@@ -258,7 +257,7 @@ async function collectCheckpointPageText(tempDirectory) {
             const path = join(directory, entry.name);
             if (entry.isDirectory()) {
                 await visit(path);
-            } else if (/[/\\]page-\d+\.json$/u.test(path)) {
+            } else if (/[/\\]page-\d+\.layer\.json$/u.test(path)) {
                 pageFiles.push(path);
             }
         }
@@ -266,13 +265,11 @@ async function collectCheckpointPageText(tempDirectory) {
     await visit(checkpointRoot);
     const pages = new Map();
     for (const pageFile of pageFiles) {
-        const match = /^page-(\d+)\.json$/u.exec(basename(pageFile));
+        const match = /^page-(\d+)\.layer\.json$/u.exec(basename(pageFile));
         if (!match) {
             continue;
         }
-        const pageNumber = Number(match[1]);
-        const checkpoint = JSON.parse(await readFile(pageFile, 'utf8'));
-        pages.set(pageNumber, checkpoint.page?.text ?? '');
+        pages.set(Number(match[1]), ocrPageLayerText(JSON.parse(await readFile(pageFile, 'utf8'))));
     }
     return pages;
 }
@@ -788,12 +785,7 @@ async function runMeasuredDegradedCase({
     }
     const runtimeMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
     const textLayerStartedAt = process.hrtime.bigint();
-    const repairedPdfPath = await writeSinglePageTextLayer(
-        pdfPageOpsBinary,
-        result.pdfPath,
-        caseDirectory,
-        productionRunner.shouldNormalizeGreekMicroSign(selectedLanguage.split('+')),
-    );
+    const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, realized.dpi, caseDirectory);
     const textLayerRuntimeMs = Number(process.hrtime.bigint() - textLayerStartedAt) / 1_000_000;
     const searchablePdfText = (
         await execFileAsync(pdftotext, [repairedPdfPath, '-'], {
@@ -949,7 +941,7 @@ async function runDegradedLanguageBenchmark({fixture, productionRunner, scanClea
     };
 }
 
-async function runCleanLanguageBenchmark({scanCleanupBinary, pdfPageOpsBinary}) {
+async function runCleanLanguageBenchmark({productionRunner, scanCleanupBinary, pdfPageOpsBinary}) {
     const fixtureDirectory = join(workDirectory, 'ocr-language-quality');
     const fixture = await generateOcrLanguageQualityFixture({
         repositoryRoot,
@@ -978,7 +970,7 @@ async function runCleanLanguageBenchmark({scanCleanupBinary, pdfPageOpsBinary}) 
     if (!workerResult.success) {
         throw new Error(`MLOCR-02 production PDF OCR failed: ${workerResult.errors.join('; ')}`);
     }
-    const rawPages = await collectCheckpointPageText(workerTempDirectory);
+    const rawPages = await collectCheckpointPageText(workerTempDirectory, productionRunner.ocrPageLayerText);
     const pdfjsPages = await extractPdfjsPageText(workerResult.pdfPath);
     const popplerPages = await extractPopplerPageText(workerResult.pdfPath);
     const languages = scoreCleanLanguageSamples(fixture.manifest, rawPages, pdfjsPages, popplerPages);
@@ -1199,11 +1191,8 @@ try {
                 }),
                 loadModel: async (code) => new Uint8Array(await readFile(join(tessdataDirectory, `${code}.traineddata`))),
             });
-            // The OCR job hands the engine host page rasters as files, as on desktop, and every TSV
-            // pass also writes hOCR, which must hold the same words.
-            runEngine = productionRunner.withHocrTsvParityCheck(async (request) =>
-                recognize({...request, image: await productionRunner.readOcrEngineImage(request.image)}),
-            );
+            // The OCR job hands the engine host page rasters as files, as on desktop.
+            runEngine = async (request) => recognize({...request, image: await productionRunner.readOcrEngineImage(request.image)});
             const recognitionPresets = {
                 defaults: productionRunner.DEFAULT_OCR_RECOGNITION_OPTIONS,
                 'balanced-clean': {
@@ -1233,6 +1222,7 @@ try {
             } else {
                 // Asserted after the other corpora so every report is printed.
                 const cleanLanguageReport = await runCleanLanguageBenchmark({
+                    productionRunner,
                     scanCleanupBinary,
                     pdfPageOpsBinary,
                 });
@@ -1273,12 +1263,7 @@ try {
                         ...(scanCleanupBinary ? {scanCleanupBinary} : {}),
                     });
                     preprocessingCoverage.add(result.preprocessing);
-                    const repairedPdfPath = await writeSinglePageTextLayer(
-                        pdfPageOpsBinary,
-                        result.pdfPath,
-                        caseDirectory,
-                        productionRunner.shouldNormalizeGreekMicroSign(testCase.language.split('+')),
-                    );
+                    const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, 300, caseDirectory);
                     const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
                     const expected = testCase.lines.join('\n');
                     const metrics = measureOcrQuality(expected, result.text);
@@ -1332,7 +1317,7 @@ try {
                     reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
                 } else {
                     process.stdout.write(
-                        `Production coverage: runOcrFileBased profile/TSV parser/native ocr-text-layer searchable PDF; preprocessing=${[...preprocessingCoverage].join(',')} (legacy image-only diagnostic; Poppler rasterization is covered by OCR pipeline integration tests)\n`,
+                        `Production coverage: runOcrFileBased profile/hOCR structured layer/native ocr-text-layer searchable PDF; preprocessing=${[...preprocessingCoverage].join(',')} (legacy image-only diagnostic; Poppler rasterization is covered by OCR pipeline integration tests)\n`,
                     );
                     process.stdout.write(`Legacy image-only diagnostic passed (${corpus.length} degraded multilingual cases)\n`);
                 }

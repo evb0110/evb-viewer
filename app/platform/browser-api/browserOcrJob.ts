@@ -33,6 +33,7 @@ import type {
     TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_BYTES, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
+import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {assertOcrPageSelectionWithinDocument} from '@contracts/ocrRequestValidation';
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
@@ -40,13 +41,7 @@ import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
-import {
-    buildOcrTextLayerInstructions,
-    OcrFatalJobError,
-    OcrJobMessages,
-    recognizeOcrPages,
-    type IOcrPageRaster,
-} from '@ocr-core/recognizeOcrPages';
+import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import {OCR_TEXT_PROBE_UNAVAILABLE, selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
 type TBrowserOcrImage = TBrowserOcrRecognizeRequest['payload']['image'];
@@ -571,15 +566,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 return {
                     ...size,
                     image: cleaned.image,
-                    ...(cleaned.inverseMatrix
-                        ? {
-                              preprocessInverse: {
-                                  rasterWidthPx: cleaned.width,
-                                  rasterHeightPx: cleaned.height,
-                                  matrix: cleaned.inverseMatrix,
-                              },
-                          }
-                        : {}),
+                    ...(cleaned.inverseMatrix ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseMatrix)} : {}),
                 };
             } finally {
                 page.cleanup();
@@ -667,14 +654,14 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     for await (const chunk of checkpoints.iterateChunks({signal, consume: true})) {
                         throwIfAborted(signal);
                         const instructions: IOcrTextLayerInstructions = {
-                            pages: buildOcrTextLayerInstructions(chunk.records),
+                            pages: chunk.pageNumbers.map((pageNumber, source) => ({pageNumber, source})),
                         };
                         const appendResult = await appendPdfMutationsToStoreFile(
                             file,
                             currentLength,
                             {
                                 instructions,
-                                pagePdfs: chunk.pagePdfs,
+                                pageLayers: chunk.pageLayers,
                             },
                             signal,
                         );

@@ -723,6 +723,31 @@ fn first_page_content(bytes: &[u8]) -> Vec<u8> {
     document.get_page_content(*document.get_pages().get(&1).unwrap())
 }
 
+/// A structured page layer holding `word`, or none, on a 100 x 100 raster.
+fn page_layer(word: Option<&str>) -> Vec<u8> {
+    let blocks = word.map_or_else(Vec::new, |word| {
+        vec![
+            serde_json::json!({"lines": [{"bbox": [10, 40, 60, 52], "direction": "ltr", "words": [
+                {"text": word, "bbox": [10, 40, 60, 52], "direction": "ltr", "spaceAfter": true},
+            ]}]}),
+        ]
+    });
+    serde_json::to_vec(
+        &serde_json::json!({"rasterWidthPx": 100, "rasterHeightPx": 100, "blocks": blocks}),
+    )
+    .unwrap()
+}
+
+fn evb_layer_text(bytes: &[u8]) -> Option<String> {
+    let report: serde_json::Value = serde_json::from_slice(
+        &crate::ocr_text_visibility_from_source(bytes, bytes.len() as u64, &[1], true).unwrap(),
+    )
+    .unwrap();
+    report["pages"][0]["evbOcrLines"][0]["text"]
+        .as_str()
+        .map(str::to_string)
+}
+
 #[test]
 fn ocr_text_layer_without_recognized_text_leaves_the_page_painting_as_it_did() {
     let blank = image_pdf(&[(1, 1, 50, "")]);
@@ -740,7 +765,7 @@ fn ocr_text_layer_without_recognized_text_leaves_the_page_painting_as_it_did() {
         .set("Contents", streams.to_vec());
     // A page without contents, and one whose two streams paint in order.
     for target in [save(&mut bare), save(&mut layered)] {
-        let saved = ocr_text_layer_bytes(&target, OCR_PAGE_ONE, &[&blank]).unwrap();
+        let saved = ocr_text_layer_bytes(&target, OCR_PAGE_ONE, &[&page_layer(None)]).unwrap();
         assert_eq!(first_page_content(&saved), first_page_content(&target));
     }
 }
@@ -748,39 +773,51 @@ fn ocr_text_layer_without_recognized_text_leaves_the_page_painting_as_it_did() {
 #[test]
 fn ocr_text_layer_without_recognized_text_keeps_the_earlier_layer() {
     let scanned = image_pdf(&[(1, 1, 50, SCAN)]);
-    let words = image_pdf(&[(1, 1, 50, WORDS)]);
-    let first = ocr_text_layer_bytes(&scanned, OCR_PAGE_ONE, &[&words]).unwrap();
+    let first =
+        ocr_text_layer_bytes(&scanned, OCR_PAGE_ONE, &[&page_layer(Some("Words"))]).unwrap();
     let layered = first_page_content(&first);
-    assert!(String::from_utf8_lossy(&layered).contains("(Words) Tj"));
-    // A blank reading, or text objects that show nothing, is not a reading.
-    for blank in [
-        "",
-        "BT /F1 9 Tf 10 10 Td ET\n",
-        "BT /F1 9 Tf 10 10 Td () Tj ET\n",
-        "BT /F1 9 Tf 10 10 Td [-120 40] TJ ET\n",
-        "BT /F1 9 Tf 10 10 Td [() -120 ()] TJ ET\n",
-    ] {
-        let blank = image_pdf(&[(1, 1, 50, blank)]);
-        let rerun = ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&blank]).unwrap();
-        assert_eq!(first_page_content(&rerun), layered);
-    }
-    // A reading that shows text still replaces the earlier layer.
-    let replacement = image_pdf(&[(1, 1, 50, "BT /F1 9 Tf 10 10 Td (Fresh) Tj ET\n")]);
-    let replaced = ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&replacement]).unwrap();
-    let replaced = String::from_utf8_lossy(&first_page_content(&replaced)).into_owned();
-    assert!(replaced.contains("(Fresh) Tj"), "{replaced}");
-    assert!(!replaced.contains("(Words) Tj"), "{replaced}");
+    assert_eq!(evb_layer_text(&first).as_deref(), Some("Words"));
+    // A reading without words is not a reading.
+    let rerun = ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&page_layer(None)]).unwrap();
+    assert_eq!(first_page_content(&rerun), layered);
+    // A reading with words replaces the earlier layer.
+    let replaced =
+        ocr_text_layer_bytes(&first, OCR_PAGE_ONE, &[&page_layer(Some("Fresh"))]).unwrap();
+    assert_eq!(evb_layer_text(&replaced).as_deref(), Some("Fresh"));
+    assert_eq!(
+        Document::load_mem(&replaced)
+            .unwrap()
+            .get_page_contents(
+                *Document::load_mem(&replaced)
+                    .unwrap()
+                    .get_pages()
+                    .get(&1)
+                    .unwrap()
+            )
+            .len(),
+        Document::load_mem(&first)
+            .unwrap()
+            .get_page_contents(
+                *Document::load_mem(&first)
+                    .unwrap()
+                    .get_pages()
+                    .get(&1)
+                    .unwrap()
+            )
+            .len(),
+        "the earlier layer is replaced, not stacked"
+    );
 }
 
 #[test]
 fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
     let replacement = image_pdf(&[(1, 1, 50, SCAN)]);
-    let source = image_pdf(&[(1, 1, 50, WORDS)]);
     let plain = image_pdf(&[(800, 480, 95, SCAN)]);
     for width in ["-1", "2147483647"] {
         let image = format!("BI /W {width} /H 1 /BPC 8 /CS /RGB ID x EI\n");
         let input = image_pdf(&[(800, 480, 95, &format!("{SCAN}{image}"))]);
         let source_with_image = image_pdf(&[(1, 1, 50, &format!("{WORDS}{image}"))]);
+        let words_layer = page_layer(Some("Words"));
         for (operation, data, instructions, attachment) in [
             (
                 OP_RECOMPRESS_IMAGES,
@@ -800,7 +837,7 @@ fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
                 r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}]}"#,
                 Some(&replacement),
             ),
-            (OP_OCR_TEXT_LAYER, &input, OCR_PAGE_ONE, Some(&source)),
+            (OP_OCR_TEXT_LAYER, &input, OCR_PAGE_ONE, Some(&words_layer)),
         ] {
             let attachments: Vec<&[u8]> = attachment.into_iter().map(Vec::as_slice).collect();
             let error = refused(operation, data, instructions, &attachments);
@@ -816,15 +853,18 @@ fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
 fn writers_refuse_placements_their_written_numbers_make_singular() {
     let words = image_pdf(&[(1, 1, 50, WORDS)]);
     let target = with_media_box(&image_pdf(&[(1, 1, 50, "")]), [0.0, 0.0, 100.0, 100.0]);
-    let tiny = with_media_box(&words, [0.0, 0.0, 1e-38, 1e-38]);
     let catalog = catalog_source();
+    // Invertible, but singular once its entries are written as f32 reals.
+    let mut singular: serde_json::Value =
+        serde_json::from_slice(&page_layer(Some("Words"))).unwrap();
+    singular["preprocessInverse"] = serde_json::json!([1, 1, 1, 1.000_000_01, 0, 0]);
+    let singular = serde_json::to_vec(&singular).unwrap();
     for (operation, data, instructions, attachments) in [
-        // Saturated to f32: [M, -M, -M, M].
         (
             OP_OCR_TEXT_LAYER,
             &target,
-            r#"{"pages":[{"pageNumber":1,"source":0,"preprocessInverse":{"rasterWidthPx":1,"rasterHeightPx":1,"matrix":[[1,1,0],[1,2,0],[0,0,1]]}}]}"#,
-            vec![tiny.as_slice()],
+            OCR_PAGE_ONE,
+            vec![singular.as_slice()],
         ),
         // Rounded to integers: 1 1 1 1.
         (
