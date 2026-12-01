@@ -655,6 +655,7 @@ export default {
             automatic: 'Automatic',
             manual: 'Manual',
             contentPlacement: 'Content placement',
+            contentPlacementFixedHint: 'Or pick a fixed position',
             inkNeedsContentBoxes: 'Automatic dewarping replaces the detected content, so ink placement falls back to top center.',
             resetDocument: {
                 confirm: 'Reset everything to the defaults?',
@@ -759,7 +760,6 @@ export default {
             autoDewarpDepthAutomatic: 'Automatic',
         },
         thickness: {
-            label: 'Text thickness ({value})',
             control: 'Text thickness',
             thinner: 'Thinner',
             default: 'Default',
@@ -780,6 +780,7 @@ export default {
             right: 'Right (mm)',
             bottom: 'Bottom (mm)',
             all: 'All sides (mm)',
+            unit: 'mm',
             link: 'Link margins',
             linkTooltip: 'When linked, one value sets all four margins.',
         },
@@ -948,7 +949,7 @@ export default {
             'Color preserves scan color; grayscale converts it to gray. Pages are rasterized at the detected source resolution (150–600 DPI).',
         lossNotice:
             'Source text and annotations are preserved on the cleaned pages. A page whose curvature is corrected or that is otherwise reshaped (non-affine) keeps only its image, so a run that would reshape a page with annotations stops. Turn off page curvature correction or choose Original images to keep them. Forms, attachments, and vector drawings are not carried over.',
-        imageOnly: 'Pages are rebuilt as images —',
+        imageOnly: 'Pages are rebuilt as images.',
         details: 'Details',
         cleanUp: 'Clean up',
         cleanUpPage: 'Clean up page {page}',

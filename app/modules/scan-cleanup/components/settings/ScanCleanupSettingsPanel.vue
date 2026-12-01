@@ -3,7 +3,9 @@
         class="scan-cleanup-settings-content"
         :data-settings-tab-panel="tab"
     >
-        <header class="scan-cleanup-settings-header">
+        <!-- The header reserves the same balanced gutters as the scrolling
+        settings below it, so the tabs line up with every control. -->
+        <header class="scan-cleanup-settings-header app-scroll-region--balanced">
             <ScanCleanupSegmented
                 class="scan-cleanup-settings-tabs"
                 :model-value="tab"
@@ -30,50 +32,72 @@
             >
                 <h3>{{ t('scanCleanup.output.label') }}</h3>
                 <template v-if="documentTab">
-                    <USelect
-                        :model-value="documentOutputModelValue"
-                        :items="documentOutputItems"
-                        value-key="value"
-                        class="w-full"
-                        data-document-output
-                        :aria-label="t('scanCleanup.output.label')"
-                        @update:model-value="emit('update-document-output', $event)"
-                    />
-                    <p
-                        class="scan-cleanup-option-description"
-                        data-output-description
-                        >{{ outputDescription }}</p
-                    >
+                    <div class="scan-cleanup-selection-field">
+                        <USelect
+                            :model-value="documentOutputModelValue"
+                            :items="documentOutputItems"
+                            value-key="value"
+                            class="w-full"
+                            data-document-output
+                            :aria-label="t('scanCleanup.output.label')"
+                            @update:model-value="emit('update-document-output', $event)"
+                        />
+                        <p
+                            class="scan-cleanup-option-description"
+                            data-output-description
+                            >{{ outputDescription }}</p
+                        >
+                    </div>
+                    <!-- One composed note: the icon, the sentence and its Details
+                    link wrap together instead of truncating the sentence. -->
                     <div
                         v-if="!lossless"
                         class="scan-cleanup-footnote"
                         data-rasterization-notice
                     >
-                        <span>{{ t('scanCleanup.imageOnly') }}</span>
-                        <UPopover>
-                            <UButton
-                                type="button"
-                                class="scan-cleanup-details-trigger"
-                                color="primary"
-                                variant="link"
-                                size="xs"
-                                icon="i-ph-info"
-                                :label="t('scanCleanup.details')"
-                            />
-                            <template #content>
-                                <div class="scan-cleanup-details-popover">
-                                    <p>{{ t('scanCleanup.rasterNotice') }}</p>
-                                    <p>{{ t('scanCleanup.lossNotice') }}</p>
-                                </div>
-                            </template>
-                        </UPopover>
+                        <UIcon
+                            name="i-ph-info"
+                            class="scan-cleanup-footnote-icon"
+                            aria-hidden="true"
+                        />
+                        <div class="scan-cleanup-footnote-text">
+                            <span>{{ t('scanCleanup.imageOnly') }}</span>
+                            <UPopover>
+                                <UButton
+                                    type="button"
+                                    class="scan-cleanup-details-trigger"
+                                    color="primary"
+                                    variant="link"
+                                    size="xs"
+                                    :label="t('scanCleanup.details')"
+                                />
+                                <template #content>
+                                    <div class="scan-cleanup-details-popover">
+                                        <p>{{ t('scanCleanup.rasterNotice') }}</p>
+                                        <p>{{ t('scanCleanup.lossNotice') }}</p>
+                                    </div>
+                                </template>
+                            </UPopover>
+                        </div>
                     </div>
-                    <UFormField
+                    <div
                         v-if="bilevelOutput"
-                        :label="t('scanCleanup.thickness.label', {value: thicknessLabel})"
+                        class="scan-cleanup-thickness"
                     >
+                        <div class="scan-cleanup-setting-row">
+                            <span class="scan-cleanup-field-name">{{ t('scanCleanup.thickness.control') }}</span>
+                            <span
+                                class="scan-cleanup-value-readout"
+                                :class="{'is-changed': settings.thickness !== 0}"
+                                data-thickness-value
+                                aria-hidden="true"
+                                >{{ thicknessLabel }}</span
+                            >
+                        </div>
                         <USlider
+                            class="scan-cleanup-thickness-slider"
                             color="primary"
+                            size="sm"
                             :min="-5"
                             :max="5"
                             :step="1"
@@ -81,7 +105,15 @@
                             :aria-label="t('scanCleanup.thickness.control')"
                             @update:model-value="emit('thickness-input', $event ?? settings.thickness)"
                         />
-                    </UFormField>
+                        <div
+                            class="scan-cleanup-thickness-scale"
+                            aria-hidden="true"
+                        >
+                            <span>{{ t('scanCleanup.thickness.thinner') }}</span>
+                            <span class="scan-cleanup-thickness-zero" />
+                            <span>{{ t('scanCleanup.thickness.thicker') }}</span>
+                        </div>
+                    </div>
                 </template>
                 <div
                     v-else
@@ -160,9 +192,10 @@
 
                 <div
                     v-if="documentTab && !lossless"
-                    class="scan-cleanup-inline-row"
+                    class="scan-cleanup-check-field"
                 >
                     <UCheckbox
+                        class="scan-cleanup-check"
                         :model-value="settings.skipBlankPages"
                         :label="t('scanCleanup.crop.skipBlank')"
                         @update:model-value="updateDocument('skipBlankPages', $event === true)"
@@ -204,6 +237,7 @@
                 <h3>{{ t('scanCleanup.groups.cropAndSize') }}</h3>
                 <UCheckbox
                     v-if="documentTab"
+                    class="scan-cleanup-check"
                     :model-value="settings.crop"
                     :label="t('scanCleanup.crop.label')"
                     @update:model-value="updateDocument('crop', $event === true)"
@@ -227,6 +261,8 @@
                         >
                             <UButton
                                 type="button"
+                                class="scan-cleanup-margins-link"
+                                :class="{'is-linked': marginsLinked}"
                                 data-margins-link
                                 :color="marginsLinked ? 'primary' : 'neutral'"
                                 variant="ghost"
@@ -240,17 +276,28 @@
                             />
                         </AppTooltip>
                     </ScanCleanupSettingLabel>
-                    <UInputNumber
+                    <div
                         v-if="marginsLinked"
-                        data-margin-side="all"
-                        :model-value="linkedMarginValue"
-                        :min="0"
-                        :max="SCAN_CLEANUP_MARGIN_MAX_MM"
-                        :step="1"
-                        :aria-label="t('scanCleanup.margins.all')"
-                        @change="handleMarginChange('all', $event)"
-                        @update:model-value="emitMargin('all', $event)"
-                    />
+                        class="scan-cleanup-unit-field"
+                        :style="{'--scan-cleanup-value-chars': String(linkedMarginValue ?? '').length}"
+                    >
+                        <UInputNumber
+                            data-margin-side="all"
+                            :model-value="linkedMarginValue"
+                            :min="0"
+                            :max="SCAN_CLEANUP_MARGIN_MAX_MM"
+                            :step="1"
+                            :aria-label="t('scanCleanup.margins.all')"
+                            @change="handleMarginChange('all', $event)"
+                            @update:model-value="emitMargin('all', $event)"
+                        />
+                        <span
+                            v-if="linkedMarginValue !== null"
+                            class="scan-cleanup-unit-suffix"
+                            aria-hidden="true"
+                            >{{ t('scanCleanup.margins.unit') }}</span
+                        >
+                    </div>
                     <div
                         v-else
                         class="scan-cleanup-margins-grid"
@@ -275,6 +322,7 @@
 
                 <UCheckbox
                     v-if="documentTab"
+                    class="scan-cleanup-check"
                     :model-value="settings.matchPageSize"
                     :label="t('scanCleanup.pageSize.match')"
                     v-bind="lossless && settings.matchPageSize ? {description: t('scanCleanup.pageSize.matchLosslessNote')} : {}"
@@ -292,25 +340,62 @@
                         :overridden="overrideCounts.placement > 0"
                         @reset="emit('reset-control-override', 'placement')"
                     />
+                    <!-- One radio group with two kinds of answer: follow the ink,
+                    or pin the content to one of nine anchors on a page. -->
                     <div
-                        class="scan-cleanup-alignment-grid"
+                        class="scan-cleanup-placement"
                         role="radiogroup"
                         :aria-label="t('scanCleanup.settings.contentPlacement')"
                     >
-                        <UButton
-                            v-for="item in alignmentButtons"
-                            :key="item.value"
-                            :class="item.isInk ? 'scan-cleanup-alignment-ink' : undefined"
-                            :aria-label="item.label"
-                            :aria-checked="item.selected"
-                            :color="item.selected ? 'primary' : 'neutral'"
-                            :variant="item.selected ? 'soft' : 'outline'"
+                        <button
+                            v-if="inkAlignment"
+                            type="button"
+                            class="scan-cleanup-placement-ink"
+                            :class="{'is-selected': inkAlignment.selected}"
                             role="radio"
-                            size="xs"
-                            :icon="item.icon"
-                            v-bind="item.labelProps"
-                            @click="emit('update-placement', item.value)"
-                        />
+                            :aria-checked="inkAlignment.selected"
+                            :aria-label="inkAlignment.label"
+                            @click="emit('update-placement', inkAlignment.value)"
+                        >
+                            <UIcon
+                                :name="inkAlignment.icon"
+                                class="scan-cleanup-placement-ink-icon"
+                                aria-hidden="true"
+                            />
+                            <span class="scan-cleanup-placement-ink-label">{{ inkAlignment.label }}</span>
+                            <UIcon
+                                v-if="inkAlignment.selected"
+                                name="i-ph-check"
+                                class="scan-cleanup-placement-ink-check"
+                                aria-hidden="true"
+                            />
+                        </button>
+                        <div class="scan-cleanup-placement-anchors">
+                            <div class="scan-cleanup-placement-page">
+                                <button
+                                    v-for="item in anchorAlignments"
+                                    :key="item.value"
+                                    type="button"
+                                    class="scan-cleanup-placement-anchor"
+                                    :class="{'is-selected': item.selected}"
+                                    role="radio"
+                                    :aria-checked="item.selected"
+                                    :aria-label="item.label"
+                                    :data-placement-anchor="item.value"
+                                    @click="emit('update-placement', item.value)"
+                                >
+                                    <UIcon
+                                        :name="item.icon"
+                                        aria-hidden="true"
+                                    />
+                                </button>
+                            </div>
+                            <span
+                                class="scan-cleanup-placement-caption"
+                                :class="{'is-hint': !selectedAnchorLabel}"
+                                >{{ selectedAnchorLabel || t('scanCleanup.settings.contentPlacementFixedHint') }}</span
+                            >
+                        </div>
                     </div>
                     <p
                         v-if="placementHint"
@@ -364,43 +449,50 @@
                                 class="scan-cleanup-advanced-toggle"
                                 :aria-expanded="isAdvancedOpen ? 'true' : 'false'"
                             >
+                                <span>{{ t('scanCleanup.advanced.title') }}</span>
                                 <UIcon
-                                    :name="isAdvancedOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
+                                    name="i-ph-caret-right"
                                     class="scan-cleanup-advanced-icon"
+                                    :class="{'is-open': isAdvancedOpen}"
                                     aria-hidden="true"
                                 />
-                                <span>{{ t('scanCleanup.advanced.title') }}</span>
                             </button>
                         </template>
                         <template #content>
                             <div class="scan-cleanup-advanced-content">
-                                <UFormField :label="t('scanCleanup.advanced.binarization.label')">
+                                <div class="scan-cleanup-selection-field">
+                                    <ScanCleanupSettingLabel :label="t('scanCleanup.advanced.binarization.label')" />
                                     <USelect
                                         :model-value="binarizationModelValue"
                                         :items="binarizationItems"
                                         value-key="value"
                                         class="w-full"
+                                        :aria-label="t('scanCleanup.advanced.binarization.label')"
                                         @update:model-value="updateDocument('binarization', $event)"
                                     />
-                                </UFormField>
-                                <UFormField
+                                </div>
+                                <div
                                     v-if="bilevelOutput"
-                                    :label="t('scanCleanup.advanced.despeckle.label')"
+                                    class="scan-cleanup-selection-field"
                                 >
+                                    <ScanCleanupSettingLabel :label="t('scanCleanup.advanced.despeckle.label')" />
                                     <USelect
                                         :model-value="despeckleLevelModelValue"
                                         :items="despeckleItems"
                                         value-key="value"
                                         class="w-full"
+                                        :aria-label="t('scanCleanup.advanced.despeckle.label')"
                                         @update:model-value="updateDocument('despeckleLevel', $event)"
                                     />
-                                </UFormField>
+                                </div>
                                 <UCheckbox
+                                    class="scan-cleanup-check"
                                     :model-value="normalizeIlluminationModelValue"
                                     :label="t('scanCleanup.advanced.normalizeIllumination')"
                                     @update:model-value="updateDocument('normalizeIllumination', $event === true)"
                                 />
                                 <UCheckbox
+                                    class="scan-cleanup-check"
                                     :model-value="autoDewarpModelValue"
                                     :label="t('scanCleanup.advanced.autoDewarp')"
                                     @update:model-value="updateDocument('autoDewarp', $event === true)"
@@ -721,17 +813,15 @@ const documentOutputModelValue = computed(() => (lossless.value ? 'original' : s
 const pageResetLabel = computed(() =>
     selectedCount >= 2 ? t('scanCleanup.settings.resetPages', {count: selectedCount}) : t('scanCleanup.settings.resetPage'),
 );
-const alignmentButtons = computed(() =>
-    alignmentItems.map((item) => {
-        const isInk = item.value === 'ink';
-        return {
-            ...item,
-            isInk,
-            labelProps: isInk ? {label: item.label} : {},
-            selected: !placementAlignment.mixed && placementAlignment.value === item.value,
-        };
-    }),
+const alignmentChoices = computed(() =>
+    alignmentItems.map((item) => ({
+        ...item,
+        selected: !placementAlignment.mixed && placementAlignment.value === item.value,
+    })),
 );
+const inkAlignment = computed(() => alignmentChoices.value.find((item) => item.value === 'ink'));
+const anchorAlignments = computed(() => alignmentChoices.value.filter((item) => item.value !== 'ink'));
+const selectedAnchorLabel = computed(() => anchorAlignments.value.find((item) => item.selected)?.label ?? '');
 const marginSideFields = computed(() =>
     SCAN_CLEANUP_MARGIN_SIDES.map((side) => ({
         key: side.key,
@@ -909,6 +999,8 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     flex-direction: column;
 }
 
+/* The tabs sit in a bar as tall as the preview header beside it, so both
+   headers share one baseline and one hairline. */
 .scan-cleanup-settings-header {
     display: flex;
     box-sizing: border-box;
@@ -916,8 +1008,9 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     min-height: var(--app-scan-header-height);
     flex: 0 0 var(--app-scan-header-height);
     align-items: center;
-    border-block-end: var(--app-hairline-height) solid var(--ui-border);
-    padding-inline: var(--app-space-9xl);
+    overflow: hidden;
+    border-block-end: var(--app-hairline-height) solid var(--app-sidebar-border);
+    padding-inline: var(--app-space-12xl);
 }
 
 .scan-cleanup-settings-tabs {
@@ -932,43 +1025,44 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     grid-template-columns: minmax(0, 1fr);
     flex: 1;
     align-content: start;
-    gap: var(--app-space-lg);
     overflow: hidden auto;
     overscroll-behavior: contain;
-    padding: var(--app-space-3xl) var(--app-space-9xl);
+    padding: 0 var(--app-space-12xl) var(--app-space-16xl);
 }
 
+/* Sections stack with even rhythm: a caps heading, then fields spaced alike,
+   and one hairline between sections, the footer included. */
 .scan-cleanup-option-group {
     display: grid;
-    gap: var(--app-space-md);
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--app-space-9xl);
+    padding-block: var(--app-space-12xl) var(--app-space-15xl);
 }
 
-/* Each group after the first, the footer included, opens with one hairline. */
 .scan-cleanup-option-group + .scan-cleanup-option-group,
 .scan-cleanup-option-group + .scan-cleanup-settings-footer {
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
-    padding-block-start: var(--app-space-lg);
+    border-block-start: var(--app-hairline-height) solid var(--app-sidebar-border);
 }
 
 .scan-cleanup-option-group h3 {
     margin: 0;
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-bold);
+    color: var(--ui-text-dimmed);
+    font-size: var(--app-text-size-caption);
+    font-weight: var(--app-font-weight-semibold);
     letter-spacing: var(--app-letter-spacing-caps);
     line-height: var(--app-line-height-snug);
     text-transform: uppercase;
 }
 
-.scan-cleanup-option-group,
-.scan-cleanup-selection-field {
+.scan-cleanup-selection-field,
+.scan-cleanup-check-field,
+.scan-cleanup-thickness,
+.scan-cleanup-margins-control {
+    display: grid;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
-}
-
-.scan-cleanup-selection-field {
-    display: grid;
-    gap: var(--app-space-sm);
+    gap: var(--app-space-md);
 }
 
 .scan-cleanup-option-description,
@@ -979,54 +1073,337 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     line-height: var(--app-line-height-body);
 }
 
-.scan-cleanup-inline-row {
+/* Selects, steppers and checkbox labels share the inspector's text size. */
+.scan-cleanup-settings-scroll :deep(button[data-slot='base']),
+.scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
+    font-size: var(--app-text-size-body-sm);
+}
+
+/* A checkbox is optically centred on its label's first line, so a label
+   that wraps hangs under its own text rather than under the box. */
+.scan-cleanup-check :deep([data-slot='container']) {
+    height: var(--app-line-height-control);
+}
+
+.scan-cleanup-check :deep([data-slot='wrapper']) {
+    margin-inline-start: var(--app-space-3xl);
+}
+
+.scan-cleanup-check :deep([data-slot='label']) {
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-control);
+}
+
+.scan-cleanup-check :deep([data-slot='description']) {
+    margin-block-start: var(--app-space-2xs);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-body);
+}
+
+/* A note under a checkbox starts where the label's text starts. */
+.scan-cleanup-check-field > .scan-cleanup-inline-note {
+    padding-inline-start: calc(var(--app-icon-size-md) + var(--app-space-3xl));
+}
+
+/* The image-only notice: icon, sentence and Details link wrap as one note. */
+.scan-cleanup-footnote {
     display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    gap: var(--app-space-3xl);
+    border-radius: var(--app-radius-md);
+    background: var(--ui-bg-elevated);
+    padding: var(--app-space-3xl) var(--app-space-5xl);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-body);
+}
+
+.scan-cleanup-footnote-icon {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    flex: none;
+    margin-block-start: var(--app-space-2xs);
+    color: var(--ui-text-dimmed);
+}
+
+.scan-cleanup-footnote-text {
+    display: flex;
+    min-width: 0;
     flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--app-space-md);
+}
+
+.scan-cleanup-details-trigger {
+    padding: 0;
+    font-size: inherit;
+    font-weight: var(--app-font-weight-semibold);
+    line-height: inherit;
+}
+
+.scan-cleanup-details-trigger:focus-visible {
+    border-radius: var(--app-radius-xs);
+    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline-offset: var(--app-space-3xs);
+}
+
+.scan-cleanup-details-popover {
+    display: grid;
+    max-width: var(--app-scan-details-width);
+    gap: var(--app-space-9xl);
+    padding: var(--app-space-12xl);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-body-sm);
+}
+
+/* A field name with its value read out at the row's end. */
+.scan-cleanup-setting-row {
+    display: flex;
+    min-width: 0;
+    min-height: var(--app-control-height-xs);
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-sm);
 }
 
-.scan-cleanup-margins-control {
+.scan-cleanup-field-name {
+    min-width: 0;
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-secondary);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-text);
+}
+
+.scan-cleanup-value-readout {
+    display: inline-grid;
+    box-sizing: border-box;
+    min-width: var(--app-control-height-sm);
+    height: var(--app-scan-settings-affordance-height);
+    flex: none;
+    place-items: center;
+    border-radius: var(--app-radius-full);
+    background: var(--ui-bg-elevated);
+    padding-inline: var(--app-space-3xl);
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-caption);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--app-font-weight-semibold);
+}
+
+.scan-cleanup-value-readout.is-changed {
+    background: var(--app-scan-accent-soft-bg);
+    color: var(--ui-primary);
+}
+
+.scan-cleanup-thickness-slider :deep([data-slot='track']) {
+    height: var(--app-range-track-height);
+}
+
+/* The scale under the slider: its ends, and a tick under the default. */
+.scan-cleanup-thickness-scale {
     display: grid;
-    gap: var(--app-space-sm);
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: start;
+    color: var(--ui-text-dimmed);
+    font-size: var(--app-text-size-caption);
+    line-height: var(--app-line-height-snug);
+}
+
+.scan-cleanup-thickness-scale > :last-child {
+    text-align: end;
+}
+
+.scan-cleanup-thickness-zero {
+    width: var(--app-hairline-height);
+    height: var(--app-space-lg);
+    background: var(--ui-border);
+}
+
+/* The stepper's unit follows its number. The field reserves the unit's width
+   at its end, so the number and unit stay centred between the steps as one
+   reading; tabular digits are 1ch wide, which places the unit after them. */
+.scan-cleanup-unit-field {
+    --scan-cleanup-stepper-inset: calc(var(--app-control-height-sm) + var(--app-space-sm));
+    --scan-cleanup-unit-space: calc(2ch + var(--app-space-sm));
+
+    position: relative;
+    display: grid;
+    font-size: var(--app-text-size-body-sm);
+}
+
+.scan-cleanup-unit-field :deep(input[data-slot='base']) {
+    padding-inline: var(--scan-cleanup-stepper-inset) calc(var(--scan-cleanup-stepper-inset) + var(--scan-cleanup-unit-space));
+    font-variant-numeric: tabular-nums;
+}
+
+.scan-cleanup-unit-suffix {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(50% - var(--scan-cleanup-unit-space) / 2 + var(--scan-cleanup-value-chars, 1) * 0.5ch + var(--app-space-sm));
+    display: flex;
+    align-items: center;
+    color: var(--ui-text-dimmed);
+    pointer-events: none;
+}
+
+.scan-cleanup-margins-link.is-linked {
+    background: var(--app-scan-accent-soft-bg);
 }
 
 .scan-cleanup-margins-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--app-space-3xl) var(--app-space-5xl);
+}
+
+.scan-cleanup-margins-grid :deep(label[data-slot='label']) {
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
+    font-weight: var(--app-font-weight-medium);
+}
+
+.scan-cleanup-margins-grid :deep(input[data-slot='base']) {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Content placement: following the ink is one full-width choice; the nine
+   fixed anchors sit on a small page, the chosen one named beside it. */
+.scan-cleanup-placement {
+    display: grid;
+    min-width: 0;
     gap: var(--app-space-3xl);
 }
 
-/* The nine anchors form a fixed 3x3 compass beside the ink option, which is
-   not an anchor: it fills the remaining width at the compass's full height. */
-.scan-cleanup-alignment-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) repeat(3, var(--app-control-height-xs));
-    grid-auto-rows: var(--app-control-height-xs);
-    gap: var(--app-space-sm);
-}
-
-.scan-cleanup-alignment-grid > * {
-    justify-content: center;
-}
-
-.scan-cleanup-alignment-ink {
-    grid-column: 1;
-    grid-row: 1 / span 3;
-}
-
-/* The ink option has the compass's full height, so its label wraps onto a
-   second line instead of truncating in a narrow rail. */
-.scan-cleanup-alignment-ink :deep([data-slot='label']) {
-    line-height: var(--app-line-height-snug);
+.scan-cleanup-placement-ink {
+    display: flex;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: var(--app-control-height-sm);
+    align-items: center;
+    gap: var(--app-space-3xl);
+    border: var(--app-hairline-height) solid var(--ui-border);
+    border-radius: var(--app-radius-lg);
+    background: var(--ui-bg);
+    padding: var(--app-space-sm) var(--app-space-5xl);
+    color: var(--ui-text);
+    cursor: pointer;
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-text);
     text-align: start;
-    white-space: normal;
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast);
+}
+
+.scan-cleanup-placement-ink-label {
+    min-width: 0;
+    flex: 1;
+}
+
+.scan-cleanup-placement-ink-icon,
+.scan-cleanup-placement-ink-check {
+    width: var(--app-icon-size-sm);
+    height: var(--app-icon-size-sm);
+    flex: none;
+}
+
+.scan-cleanup-placement-ink-icon {
+    color: var(--ui-text-dimmed);
+}
+
+.scan-cleanup-placement-ink:hover:not(:disabled, .is-selected) {
+    border-color: var(--app-choice-selected-border);
+    background: var(--app-toolbar-control-hover-bg);
+}
+
+/* Selected reads like the app's other selected choices; the check carries
+   the accent. */
+.scan-cleanup-placement-ink.is-selected {
+    border-color: var(--app-choice-selected-border);
+    background: var(--app-choice-selected-bg);
+}
+
+.scan-cleanup-placement-ink.is-selected .scan-cleanup-placement-ink-icon,
+.scan-cleanup-placement-ink-check {
+    color: var(--ui-primary);
+}
+
+.scan-cleanup-placement-anchors {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--app-space-9xl);
+}
+
+.scan-cleanup-placement-page {
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(3, var(--app-control-height-xs));
+    grid-auto-rows: var(--app-control-height-xs);
+    gap: var(--app-space-3xs);
+    border: var(--app-hairline-height) solid var(--ui-border);
+    border-radius: var(--app-radius-lg);
+    background: var(--app-scan-segmented-track-bg);
+    padding: var(--app-space-3xs);
+}
+
+.scan-cleanup-placement-anchor {
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--app-radius-xs);
+    background: transparent;
+    padding: 0;
+    color: var(--ui-text-dimmed);
+    cursor: pointer;
+    font-size: var(--app-icon-size-xs);
+    transition:
+        background-color var(--app-transition-fast),
+        color var(--app-transition-fast);
+}
+
+.scan-cleanup-placement-anchor:hover:not(:disabled, .is-selected) {
+    background: var(--app-toolbar-control-hover-bg);
+    color: var(--ui-text);
+}
+
+.scan-cleanup-placement-anchor.is-selected {
+    background: var(--ui-primary);
+    color: var(--ui-primary-fg);
+}
+
+.scan-cleanup-placement-ink:focus-visible,
+.scan-cleanup-placement-anchor:focus-visible {
+    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline-offset: var(--app-hairline-height);
+}
+
+.scan-cleanup-placement-ink:disabled,
+.scan-cleanup-placement-anchor:disabled {
+    cursor: not-allowed;
+}
+
+.scan-cleanup-placement-caption {
+    min-width: 0;
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-kicker);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-body);
+}
+
+.scan-cleanup-placement-caption.is-hint {
+    color: var(--ui-text-dimmed);
+    font-weight: inherit;
 }
 
 .scan-cleanup-settings-footer {
     display: grid;
-    gap: var(--app-space-lg);
+    gap: var(--app-space-3xl);
+    padding-block-start: var(--app-space-sm);
 }
 
 .scan-cleanup-footer-action {
@@ -1056,28 +1433,40 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 .scan-cleanup-advanced,
 .scan-cleanup-advanced-content {
     display: grid;
+    min-width: 0;
 }
 
 .scan-cleanup-advanced-content {
-    gap: var(--app-space-3xl);
-    padding-top: var(--app-space-3xl);
+    gap: var(--app-space-9xl);
+    padding-block: var(--app-space-sm) var(--app-space-9xl);
 }
 
+/* The disclosure is a full-width row: its title, and a chevron at the end
+   that turns down while the section is open. */
 .scan-cleanup-advanced-toggle {
     display: flex;
+    width: 100%;
+    min-height: var(--app-control-height-sm);
     align-items: center;
-    gap: var(--app-space-lg);
+    justify-content: space-between;
+    gap: var(--app-space-3xl);
     border: 0;
+    border-radius: var(--app-radius-md);
     background: transparent;
     padding: 0;
-    color: var(--ui-text);
+    color: var(--ui-text-toned);
     cursor: pointer;
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-medium);
+    font-size: var(--app-text-size-caption);
+    font-weight: var(--app-font-weight-semibold);
+    letter-spacing: var(--app-letter-spacing-caps);
+    text-transform: uppercase;
+}
+
+.scan-cleanup-advanced-toggle:hover {
+    color: var(--ui-text);
 }
 
 .scan-cleanup-advanced-toggle:focus-visible {
-    border-radius: var(--app-radius-sm);
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
 }
@@ -1087,41 +1476,16 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     height: var(--app-icon-size-xs);
     flex: none;
     color: var(--ui-text-dimmed);
+    transition: transform var(--app-transition-standard);
 }
 
-/* The notice and its Details link share one line; a rail too narrow for both
-   shortens the notice, whose full text is in the Details popover. */
-.scan-cleanup-footnote {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
+.scan-cleanup-advanced-icon.is-open {
+    transform: rotate(90deg);
 }
 
-.scan-cleanup-footnote > span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.scan-cleanup-details-trigger {
-    flex: none;
-    padding-inline: var(--app-space-sm);
-}
-
-.scan-cleanup-details-trigger:focus-visible {
-    outline: var(--app-hairline-height) solid var(--ui-primary);
-    outline-offset: var(--app-space-xs);
-}
-
-.scan-cleanup-details-popover {
-    display: grid;
-    max-width: var(--app-scan-details-width);
-    gap: var(--app-space-9xl);
-    padding: var(--app-space-12xl);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-body-sm);
+@media (prefers-reduced-motion: reduce) {
+    .scan-cleanup-advanced-icon {
+        transition: none;
+    }
 }
 </style>

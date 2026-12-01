@@ -55,6 +55,7 @@ export default {
             manualSkewRange: 'de {min}° à {max}°',
             returnToAutomatic: 'Revenir au mode automatique',
             contentPlacement: 'Placement de contenu',
+            contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
                 'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « en haut, centré ».',
             resetDocument: {
@@ -160,7 +161,6 @@ export default {
             autoDewarpDepthAutomatic: 'Automatique',
         },
         thickness: {
-            label: 'Épaisseur du texte ({value})',
             control: 'Épaisseur du texte',
             thinner: 'Plus fin',
             default: 'Par défaut',
@@ -181,6 +181,7 @@ export default {
             right: 'Droite (mm)',
             bottom: 'Bas (mm)',
             all: 'Tous les côtés (mm)',
+            unit: 'mm',
             link: 'Lier les marges',
             linkTooltip: "Lorsqu'elle est liée, une valeur définit les quatre marges.",
         },
@@ -351,7 +352,7 @@ export default {
             'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont rastérisées à la résolution source détectée (150–600 DPI).',
         lossNotice:
             'Le texte source et les annotations sont conservés sur les pages nettoyées. Une page dont la courbure est corrigée ou qui est autrement déformée (non affine) ne garde que son image : un traitement qui déformerait une page annotée s’arrête donc. Désactivez la correction de la courbure de la page ou activez « Images d’origine » pour les conserver. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
-        imageOnly: 'Les pages sont reconstruites en images —',
+        imageOnly: 'Les pages sont reconstruites en images.',
         details: 'Détails',
         cleanUp: 'Nettoyer',
         cleanUpPage: 'Nettoyer la page {page}',

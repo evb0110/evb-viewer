@@ -37,7 +37,14 @@
         class="scan-cleanup-page-findings-technical"
         :data-page-technical-details="pageNumber"
     >
-        <summary>{{ t('scanCleanup.pages.technicalDetails') }}</summary>
+        <summary>
+            <span>{{ t('scanCleanup.pages.technicalDetails') }}</span>
+            <UIcon
+                name="i-ph-caret-right"
+                class="scan-cleanup-page-findings-caret"
+                aria-hidden="true"
+            />
+        </summary>
         <dl>
             <div
                 v-for="group in diagnosticGroups"
@@ -122,16 +129,20 @@ const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDia
 .scan-cleanup-page-findings {
     display: grid;
     gap: var(--app-space-3xl);
+    padding-block-start: var(--app-space-12xl);
     font-size: var(--app-text-size-body-sm);
 }
 
+/* A finding is a quiet warning card: its sentence, then the answers that
+   settle it. */
 .scan-cleanup-page-findings-notice {
     display: flex;
     align-items: start;
     gap: var(--app-space-3xl);
-    border-radius: var(--app-radius-md);
-    background: color-mix(in srgb, var(--ui-warning) 12%, var(--ui-bg));
-    padding: var(--app-space-3xl);
+    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 30%, var(--ui-border));
+    border-radius: var(--app-radius-lg);
+    background: color-mix(in oklab, var(--ui-warning) 10%, var(--ui-bg));
+    padding: var(--app-space-3xl) var(--app-space-5xl);
     margin: 0;
     color: var(--ui-text);
     line-height: var(--app-line-height-body);
@@ -159,29 +170,66 @@ const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDia
     font-size: var(--app-text-size-body-sm);
 }
 
+/* The same disclosure row as Advanced: a caps title and a turning chevron. */
 .scan-cleanup-page-findings-technical > summary {
-    color: var(--ui-text-muted);
+    display: flex;
+    min-height: var(--app-control-height-sm);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-3xl);
+    border-radius: var(--app-radius-md);
+    color: var(--ui-text-toned);
     cursor: pointer;
-    font-size: var(--app-text-size-kicker);
+    font-size: var(--app-text-size-caption);
+    font-weight: var(--app-font-weight-semibold);
+    letter-spacing: var(--app-letter-spacing-caps);
+    list-style: none;
+    text-transform: uppercase;
+}
+
+.scan-cleanup-page-findings-technical > summary::-webkit-details-marker {
+    display: none;
+}
+
+.scan-cleanup-page-findings-technical > summary:hover {
+    color: var(--ui-text);
+}
+
+.scan-cleanup-page-findings-technical > summary:focus-visible {
+    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline-offset: var(--app-space-xs);
+}
+
+.scan-cleanup-page-findings-caret {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    flex: none;
+    color: var(--ui-text-dimmed);
+    transition: transform var(--app-transition-standard);
+}
+
+.scan-cleanup-page-findings-technical[open] .scan-cleanup-page-findings-caret {
+    transform: rotate(90deg);
 }
 
 .scan-cleanup-page-findings-technical dl {
     display: grid;
-    gap: var(--app-space-5xl);
-    padding-block-start: var(--app-space-3xl);
+    gap: var(--app-space-9xl);
+    padding-block-start: var(--app-space-sm);
     margin: 0;
 }
 
 .scan-cleanup-page-findings-group {
     display: grid;
-    gap: var(--app-space-3xl);
+    gap: var(--app-space-sm);
 }
 
 .scan-cleanup-page-findings-group h4 {
     margin: 0;
-    color: var(--ui-text);
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-heading);
+    color: var(--ui-text-dimmed);
+    font-size: var(--app-text-size-caption);
+    font-weight: var(--app-font-weight-semibold);
+    letter-spacing: var(--app-letter-spacing-caps);
     text-transform: uppercase;
 }
 
@@ -190,6 +238,7 @@ const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDia
     justify-content: space-between;
     gap: var(--app-space-3xl);
     font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-body);
 }
 
 .scan-cleanup-page-findings-row dt,
@@ -200,11 +249,19 @@ const diagnosticGroups = computed(() => (part === 'details' ? scanCleanupPageDia
 .scan-cleanup-page-findings-row dd {
     max-width: 68%;
     margin: 0;
+    color: var(--ui-text);
+    font-variant-numeric: tabular-nums;
     text-align: end;
     overflow-wrap: anywhere;
 }
 
 .scan-cleanup-page-findings-note {
     font-size: var(--app-text-size-kicker);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .scan-cleanup-page-findings-caret {
+        transition: none;
+    }
 }
 </style>

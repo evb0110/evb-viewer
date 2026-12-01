@@ -55,6 +55,7 @@ export default {
             manualSkewRange: 'de {min}° a {max}°',
             returnToAutomatic: 'Voltar ao automático',
             contentPlacement: 'Posicionamento de conteúdo',
+            contentPlacementFixedHint: 'Ou escolha uma posição fixa',
             inkNeedsContentBoxes:
                 'A correção automática da curvatura substitui as caixas de conteúdo detectadas, por isso o posicionamento pela tinta passa a «Coloque próximo ao topo, centralizado».',
             resetDocument: {
@@ -160,7 +161,6 @@ export default {
             autoDewarpDepthAutomatic: 'Automática',
         },
         thickness: {
-            label: 'Espessura do texto ({value})',
             control: 'Espessura do texto',
             thinner: 'Mais fino',
             default: 'Padrão',
@@ -181,6 +181,7 @@ export default {
             right: 'Direita (mm)',
             bottom: 'Parte inferior (mm)',
             all: 'Todos os lados (mm)',
+            unit: 'mm',
             link: 'Vincular margens',
             linkTooltip: 'Quando vinculado, um valor define todas as quatro margens.',
         },
@@ -351,7 +352,7 @@ export default {
             'A cor preserva as cores da digitalização; os tons de cinza as convertem em cinza. As páginas são rasterizadas na resolução de origem detectada (150–600 DPI).',
         lossNotice:
             'O texto de origem e as anotações são preservados nas páginas limpas. Uma página cuja curvatura é corrigida ou que é deformada de outra forma (não afim) mantém apenas a imagem, então um processamento que deformaria uma página com anotações é interrompido. Desative a correção da curvatura da página ou ative “Imagens originais” para mantê-las. Formulários, anexos e desenhos vetoriais não são transferidos.',
-        imageOnly: 'As páginas são reconstruídas como imagens —',
+        imageOnly: 'As páginas são reconstruídas como imagens.',
         details: 'Detalhes',
         cleanUp: 'Limpar',
         cleanUpPage: 'Limpar página {page}',

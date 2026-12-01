@@ -93,27 +93,32 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 
 <style scoped>
 /* Options share one row while they fit and wrap rather than clip, so every
-   choice stays visible in a narrow rail or a longer language. */
+   choice stays visible in a narrow rail or a longer language. The track is the
+   same height as the zoom group beside it in the preview header. */
 .scan-cleanup-segmented {
     display: flex;
+    box-sizing: border-box;
+    min-height: var(--app-control-height-sm);
     flex-wrap: wrap;
     gap: var(--app-space-3xs);
-    border: var(--app-hairline-height) solid var(--ui-border);
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg-muted);
-    padding: var(--app-space-xs);
+    border: var(--app-hairline-height) solid var(--app-toolbar-group-border);
+    border-radius: var(--app-toolbar-segmented-radius);
+    background: var(--app-scan-segmented-track-bg);
+    padding: var(--app-space-3xs);
 }
 
 .scan-cleanup-segmented-option {
     min-width: 0;
     flex: 1 0 auto;
     border: 0;
-    border-radius: var(--app-radius-sm);
+    border-radius: var(--app-radius-md);
     background: transparent;
-    padding: var(--app-space-sm) var(--app-space-3xl);
-    color: var(--ui-text-muted);
+    padding: var(--app-space-xs) var(--app-space-3xl);
+    color: var(--app-toolbar-control-inactive-fg);
     font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-semibold);
+    font-weight: var(--app-font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--app-line-height-text);
     white-space: nowrap;
     cursor: pointer;
     transition:
@@ -122,28 +127,25 @@ function handleKeydown(event: KeyboardEvent, index: number) {
         color var(--app-transition-fast);
 }
 
-.scan-cleanup-segmented-option:hover:not(:disabled) {
+.scan-cleanup-segmented-option:hover:not(:disabled, .is-selected) {
     background: var(--app-toolbar-control-hover-bg);
     color: var(--ui-text);
 }
 
-/* Selected reads like every other selected control in the app (toolbar buttons,
-   sidebar tabs): the elevated surface plus the active border, default ink. */
+/* The selected option is a raised thumb on the track: the app's active
+   control surface and border, lifted by a hairline shadow. */
 .scan-cleanup-segmented-option.is-selected {
     background: var(--app-control-active-bg);
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-border);
+    box-shadow:
+        0 0 0 var(--app-hairline-height) var(--app-control-active-border),
+        var(--app-scan-segmented-thumb-shadow);
     color: var(--ui-text);
-}
-
-.scan-cleanup-segmented-option.is-selected:hover:not(:disabled) {
-    background: var(--app-control-active-hover-bg);
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-hover-border);
-    color: var(--ui-text);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-cleanup-segmented-option:focus-visible {
     outline: var(--app-hairline-height) solid var(--ui-primary);
-    outline-offset: calc(-1 * var(--app-hairline-height));
+    outline-offset: var(--app-hairline-height);
 }
 
 .scan-cleanup-segmented-option:disabled {
