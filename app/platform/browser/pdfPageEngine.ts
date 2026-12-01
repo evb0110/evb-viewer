@@ -274,10 +274,17 @@ export async function runPageStructureEdit(
 
 /** A file the engine reads and appends to synchronously: a store file's access handle, or bytes in memory. */
 export interface IPdfAppendFile {
-    /** Fills `into` from `at` or throws. */
-    read(into: Uint8Array, at: number): void;
+    /** Copies the file's bytes from `at` into `into`; returns how many there were. */
+    read(into: Uint8Array, at: number): number;
     /** Stores all of `bytes` at `at` or throws. */
     write(bytes: Uint8Array, at: number): void;
+}
+
+/** `IPdfAppendFile.read` over bytes in memory. */
+export function readBytesAt(bytes: Uint8Array, into: Uint8Array, at: number) {
+    const part = bytes.subarray(at, at + into.byteLength);
+    into.set(part);
+    return part.byteLength;
 }
 
 /** Native edits to append as revisions. */
@@ -403,14 +410,29 @@ export async function appendPdfMutations(
     } catch (error) {
         return createWasmLoadFailure(error);
     }
-    const document = {size: base, read: (into: Uint8Array, at: number) => file.read(into, at)};
+    const read = (into: Uint8Array, at: number) => {
+        if (file.read(into, at) !== into.byteLength) {
+            throw new Error('The document ended before its cross-reference said');
+        }
+    };
+    const document = {size: base, read};
+    // Every revision lands past the document it edits.
+    const sink = {
+        read,
+        write(bytes: Uint8Array, at: number) {
+            if (at < base) {
+                throw new Error('An append cannot write over its document');
+            }
+            file.write(bytes, at);
+        },
+    };
     const identityBindings: IPdfAppendResult['identityBindings'] = [];
     let pageCount = 0;
     const append = (sources: IPageStructureFiles['sources'], operation: number, payload: unknown) =>
         withOpenFiles(
             {
                 sources: [document, ...sources],
-                sink: file,
+                sink,
                 copy: () => Promise.reject(new Error('An appended revision copies no stream')),
             },
             async () =>
@@ -464,7 +486,7 @@ export async function appendPdfMutations(
         }
     }
     const appended = new Uint8Array(document.size - base);
-    file.read(appended, base);
+    read(appended, base);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', appended));
     return {
         pageCount,
@@ -480,16 +502,8 @@ export async function appendPdfMutationsToBytes(data: Uint8Array, request: IPdfA
     let length = data.byteLength;
     const result = await appendPdfMutations(
         {
-            read(into, at) {
-                if (at + into.byteLength > length) {
-                    throw new Error('The document ended before its cross-reference said');
-                }
-                into.set(buffer.subarray(at, at + into.byteLength));
-            },
+            read: (into, at) => readBytesAt(buffer.subarray(0, length), into, at),
             write(bytes, at) {
-                if (at < data.byteLength) {
-                    throw new Error('An append cannot write over its document');
-                }
                 if (at + bytes.byteLength > buffer.byteLength) {
                     const grown = new Uint8Array(Math.max(at + bytes.byteLength, buffer.byteLength * 2));
                     grown.set(buffer.subarray(0, length));

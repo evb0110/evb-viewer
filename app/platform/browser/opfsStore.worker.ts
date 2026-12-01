@@ -13,7 +13,7 @@ type TSyncOrAsync<T> = T | Promise<T>;
 type TOpfsFileOperations = {
     [K in keyof IStoreFile]: (id: number, ...args: Parameters<IStoreFile[K]>) => TSyncOrAsync<Awaited<ReturnType<IStoreFile[K]>>>;
 };
-type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move'> &
+type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
     TOpfsFileOperations & {
         probe(): Promise<boolean>;
         open(path: string): Promise<number>;
@@ -33,6 +33,10 @@ const COPY_BYTES = 4 * 1024 * 1024;
 const root = navigator.storage.getDirectory();
 const handles = new Map<number, FileSystemSyncAccessHandle>();
 const openPaths = new Map<string, number>();
+// The append still writing to each open file. Every other request on that
+// file waits until it has stopped: a window that stopped waiting for a
+// canceled append then truncates, reads or closes a file nothing writes to.
+const appending = new Map<number, Promise<void>>();
 let nextFileId = 1;
 
 function split(path: string) {
@@ -60,6 +64,13 @@ function writeAll(handle: FileSystemSyncAccessHandle, bytes: Uint8Array, at: num
     const written = handle.write(bytes, {at});
     if (written !== bytes.byteLength) {
         throw new DOMException(`Stored ${written} of ${bytes.byteLength} bytes: the browser's storage is full`, 'QuotaExceededError');
+    }
+}
+
+/** Resolves once no append writes to file `id`. */
+async function quiescent(id: number) {
+    for (let running = appending.get(id); running !== undefined; running = appending.get(id)) {
+        await running;
     }
 }
 
@@ -99,8 +110,11 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>) {
 }
 
 async function* storeChunks(from: string) {
-    // The core may copy a file it holds open, such as the current revision of a document being forked.
+    // The core may copy a file it holds open, such as a forked document's current revision, once no append writes to it.
     const openId = openPaths.get(from);
+    if (openId !== undefined) {
+        await quiescent(openId);
+    }
     const source = openId === undefined ? await openHandle(from) : file(openId);
     try {
         const size = source.getSize();
@@ -160,6 +174,19 @@ async function remove(path: string) {
     }
 }
 
+async function appendToFile(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest) {
+    const handle = file(id);
+    const {appendPdfMutations} = await import('@app/platform/browser/pdfPageEngine');
+    return appendPdfMutations(
+        {
+            read: (into, at) => handle.read(into, {at}),
+            write: (bytes, at) => writeAll(handle, bytes, at),
+        },
+        base,
+        request,
+    );
+}
+
 const operations = {
     async probe(): Promise<boolean> {
         await writeAtomic('probe/probe.bin', new Uint8Array([1]));
@@ -196,15 +223,20 @@ const operations = {
         openPaths.set(path, id);
         return id;
     },
-    size: (id: number) => file(id).getSize(),
-    readAt(id: number, offset: number, length: number) {
+    async size(id: number) {
+        await quiescent(id);
+        return file(id).getSize();
+    },
+    async readAt(id: number, offset: number, length: number) {
+        await quiescent(id);
         const handle = file(id);
         const bytes = new Uint8Array(Math.max(0, Math.min(length, handle.getSize() - offset)));
         const read = handle.read(bytes, {at: offset});
         return bytes.subarray(0, read);
     },
     /** The content witness of the first `length` bytes, read synchronously into one reused buffer. */
-    witness(id: number, length: number) {
+    async witness(id: number, length: number) {
+        await quiescent(id);
         const handle = file(id);
         let buffer = new Uint8Array();
         return contentWitness(length, (offset, size) => {
@@ -225,32 +257,40 @@ const operations = {
         }
         return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
     },
-    writeAt: (id: number, offset: number, bytes: Uint8Array) => writeAll(file(id), bytes, offset),
-    truncate: (id: number, length: number) => file(id).truncate(length),
-    /** Appends the revisions `request` makes past the first `base` bytes, the PDF they edit. */
-    async appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest) {
-        const handle = file(id);
-        const {appendPdfMutations} = await import('@app/platform/browser/pdfPageEngine');
-        return appendPdfMutations(
-            {
-                read(into, at) {
-                    if (handle.read(into, {at}) !== into.byteLength) {
-                        throw new Error('The document ended before its cross-reference said');
-                    }
-                },
-                write(bytes, at) {
-                    if (at < base) {
-                        throw new Error('An append cannot write over its document');
-                    }
-                    writeAll(handle, bytes, at);
-                },
-            },
-            base,
-            request,
-        );
+    async writeAt(id: number, offset: number, bytes: Uint8Array) {
+        await quiescent(id);
+        writeAll(file(id), bytes, offset);
     },
-    flush: (id: number) => file(id).flush(),
-    close(id: number) {
+    async truncate(id: number, length: number) {
+        await quiescent(id);
+        file(id).truncate(length);
+    },
+    /**
+     * Appends the revisions `request` makes past the first `base` bytes, the
+     * PDF they edit. Until it has stopped writing, every other request on the
+     * file waits, so a reply to any later request proves this append is over.
+     */
+    appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest) {
+        // Chained behind the file's current append before anything awaits, so two appends never interleave.
+        const running = (appending.get(id) ?? Promise.resolve()).then(() => appendToFile(id, base, request));
+        const settled: Promise<void> = running.then(
+            () => undefined,
+            () => undefined,
+        );
+        appending.set(id, settled);
+        void settled.then(() => {
+            if (appending.get(id) === settled) {
+                appending.delete(id);
+            }
+        });
+        return running;
+    },
+    async flush(id: number) {
+        await quiescent(id);
+        file(id).flush();
+    },
+    async close(id: number) {
+        await quiescent(id);
         const handle = handles.get(id);
         if (!handle) {
             return;
@@ -264,7 +304,6 @@ const operations = {
         }
     },
     copyIn: (source: Blob | string, path: string) => writeNew(path, typeof source === 'string' ? storeChunks(source) : blobChunks(source)),
-    copy: (from: string, to: string) => writeNew(to, storeChunks(from)),
     remove,
 } satisfies TOpfsOperationsContract;
 
@@ -315,8 +354,6 @@ function invokeOperation(request: TOpfsRequest): unknown {
             return operations.close(...request.args);
         case 'copyIn':
             return operations.copyIn(...request.args);
-        case 'copy':
-            return operations.copy(...request.args);
         case 'remove':
             return operations.remove(...request.args);
         default:

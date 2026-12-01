@@ -573,9 +573,20 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                 tempDir: paths.tempDir,
                 sessionId,
                 signal: jobSignal,
+                onInputsRetained: (exitProof) => {
+                    // Keep the checkpoint claim, which a rerun and the stale
+                    // sweep both respect, until the page engine is proven gone.
+                    const release = releaseCheckpointDir;
+                    releaseCheckpointDir = undefined;
+                    void exitProof.then((proven) => proven && release?.());
+                },
             });
         } catch (mergeError) {
-            if (isAbortError(mergeError) || jobSignal.aborted || getUnprovenNativeTerminationDetail(mergeError) !== undefined) {
+            if (getUnprovenNativeTerminationDetail(mergeError) !== undefined) {
+                recordUnprovenTermination(mergeError);
+                throw mergeError;
+            }
+            if (isAbortError(mergeError) || jobSignal.aborted) {
                 throw mergeError;
             }
             return {

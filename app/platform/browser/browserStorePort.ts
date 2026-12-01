@@ -3,16 +3,19 @@ import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
 import {
     PDF_PAGE_OPS_WASM_PATH,
+    readBytesAt,
     type IOcrTextLayerAppendRequest,
     type IPdfAppendRequest,
     type IPdfAppendResult,
 } from '@app/platform/browser/pdfPageEngine';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import type {IOpfsResponse, TOpfsOperations, TOpfsRequest, TOpfsSerializedError} from '@app/platform/browser/opfsStore.worker';
 import type {IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
 type TPdfAppendRequest = IPdfAppendRequest | IOcrTextLayerAppendRequest;
 type TWorkerStorePort = IStorePort & {probe(): Promise<boolean>; witnessBlob(blob: Blob): Promise<string>};
+type TMemoryFile = {buffer: Uint8Array; length: number; blob?: Blob};
 
 const storeError = (error: TOpfsSerializedError) => Object.assign(new Error(error.message), {name: error.name});
 const transportError = (message: string) => storeError({name: 'StoreTransportError', message});
@@ -21,7 +24,7 @@ const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
 const openFileBlobs = new WeakMap<IStoreFile, () => Promise<Blob>>();
 const pdfAppenders = new WeakMap<
     IStoreFile,
-    (base: number, request: TPdfAppendRequest) => Promise<IPdfAppendResult | IBrowserPageOpsWasmFailure>
+    (base: number, request: TPdfAppendRequest, signal?: AbortSignal) => Promise<IPdfAppendResult | IBrowserPageOpsWasmFailure>
 >();
 let storeWorkerPort: TWorkerStorePort | null = null;
 
@@ -36,12 +39,13 @@ export async function openStoreFileBlob(file: IStoreFile): Promise<Blob | null> 
     return read ? read().catch(() => null) : null;
 }
 
-export function appendPdfMutationsToStoreFile(file: IStoreFile, base: number, request: TPdfAppendRequest) {
+/** A canceled caller stops waiting; a memory file then takes no more writes. */
+export function appendPdfMutationsToStoreFile(file: IStoreFile, base: number, request: TPdfAppendRequest, signal?: AbortSignal) {
     const append = pdfAppenders.get(file);
     if (!append) {
         throw new Error('This store file cannot take a PDF edit');
     }
-    return append(base, request);
+    return awaitWithAbort(append(base, request, signal), signal);
 }
 
 export function blobContentWitness(blob: Blob) {
@@ -77,12 +81,11 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
             fail(storeError(event.data.transportError));
             return;
         }
-        const id = event.data.id;
-        const request = id === undefined ? undefined : pending.get(id);
+        const request = pending.get(event.data.id!);
         if (!request) {
             return;
         }
-        pending.delete(id!);
+        pending.delete(event.data.id!);
         if (event.data.error) {
             request.reject(storeError(event.data.error));
         } else {
@@ -126,7 +129,7 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
             return file;
         },
         copyIn: (source, path) => call('copyIn', source, path),
-        copy: (from, to) => call('copy', from, to),
+        copy: (from, to) => call('copyIn', from, to),
         remove: (path) => call('remove', path),
     };
     opfsPorts.add(port);
@@ -136,7 +139,7 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
 
 /** Non-durable memory storage port used when OPFS or Web Locks are unavailable. */
 export function createMemoryStorePort(): IStorePort {
-    const files = new Map<string, {buffer: Uint8Array; length: number; blob?: Blob}>();
+    const files = new Map<string, TMemoryFile>();
     const children = (dir: string) => [...files.keys()].filter((path) => path.startsWith(`${dir}/`));
     const entryOf = (path: string) => {
         const file = files.get(path);
@@ -145,23 +148,21 @@ export function createMemoryStorePort(): IStorePort {
         }
         return file;
     };
-    const bytesOf = (path: string) => {
-        const file = entryOf(path);
-        return file.buffer.subarray(0, file.length);
-    };
-    const blobFor = async (file: {buffer: Uint8Array; length: number; blob?: Blob}) =>
-        (file.blob ??= new Blob([file.buffer.subarray(0, file.length) as Uint8Array<ArrayBuffer>]));
+    const contents = (file: TMemoryFile) => file.buffer.subarray(0, file.length);
+    const bytesOf = (path: string) => contents(entryOf(path));
+    const blobFor = async (file: TMemoryFile) => (file.blob ??= new Blob([contents(file) as Uint8Array<ArrayBuffer>]));
     const put = (path: string, bytes: Uint8Array) => void files.set(path, {buffer: bytes.slice(), length: bytes.byteLength});
     const copyIn = async (source: Blob | string, path: string) =>
         put(path, typeof source === 'string' ? bytesOf(source) : new Uint8Array(await source.arrayBuffer()));
     const open = async (path: string) => {
         const file = files.get(path) ?? (put(path, new Uint8Array()), files.get(path)!);
-        const write = (offset: number, chunk: Uint8Array) => {
+        const write = (offset: number, chunk: Uint8Array, signal?: AbortSignal) => {
+            signal?.throwIfAborted();
             const end = offset + chunk.byteLength;
             delete file.blob;
             if (end > file.buffer.byteLength) {
                 const grown = new Uint8Array(Math.max(end, file.buffer.byteLength * 2));
-                grown.set(file.buffer.subarray(0, file.length));
+                grown.set(contents(file));
                 file.buffer = grown;
             }
             file.buffer.set(chunk, offset);
@@ -169,9 +170,8 @@ export function createMemoryStorePort(): IStorePort {
         };
         const storeFile: IStoreFile = {
             size: async () => file.length,
-            readAt: async (offset, length) => file.buffer.slice(offset, Math.min(file.length, offset + length)),
-            witness: (length) =>
-                contentWitness(length, async (offset, size) => file.buffer.subarray(offset, Math.min(file.length, offset + size))),
+            readAt: async (offset, length) => contents(file).slice(offset, offset + length),
+            witness: (length) => contentWitness(length, async (offset, size) => contents(file).subarray(offset, offset + size)),
             writeAt: async (offset, chunk) => write(offset, chunk),
             async truncate(length) {
                 if (length > file.length) {
@@ -184,21 +184,11 @@ export function createMemoryStorePort(): IStorePort {
             flush: async () => undefined,
             close: async () => void delete file.blob,
         };
-        pdfAppenders.set(storeFile, async (base, request) =>
+        pdfAppenders.set(storeFile, async (base, request, signal) =>
             (await import('@app/platform/browser/pdfPageEngine')).appendPdfMutations(
                 {
-                    read(into, at) {
-                        if (at + into.byteLength > file.length) {
-                            throw new Error('The document ended before its cross-reference said');
-                        }
-                        into.set(file.buffer.subarray(at, at + into.byteLength));
-                    },
-                    write(bytes, at) {
-                        if (at < base) {
-                            throw new Error('An append cannot write over its document');
-                        }
-                        write(at, bytes);
-                    },
+                    read: (into, at) => readBytesAt(contents(file), into, at),
+                    write: (bytes, at) => write(at, bytes, signal),
                 },
                 base,
                 request,
@@ -213,7 +203,7 @@ export function createMemoryStorePort(): IStorePort {
         writeAtomic: async (path, bytes) => put(path, bytes),
         open,
         copyIn,
-        copy: (from, to) => copyIn(from, to),
+        copy: copyIn,
         remove: async (path) => {
             files.delete(path);
             for (const child of children(path)) {

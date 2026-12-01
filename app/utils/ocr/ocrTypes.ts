@@ -2,6 +2,9 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import type {TRequestId} from '@contracts/shared';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {
+    IOcrDiagnostic,
+    TOcrCompletionOutcome,
+    TOcrErrorCode,
     TOcrProgressPhase,
     IOcrModelDownloadProgress,
     TOcrPreprocessingMode,
@@ -44,4 +47,25 @@ export interface IOcrResults {
     languages: string[];
     completedAt: number | null;
     searchablePdfResult: IOcrSearchablePdfResult | null;
+}
+
+/** How many errors and how many diagnostics a run report keeps; the rest are counted. */
+export const MAX_OCR_RUN_REPORT_ITEMS = 50;
+
+/**
+ * The last finished run as the backend reported it: its counts and its
+ * errors and diagnostics, bounded. `useOcr` owns it; the OCR panel and the
+ * assistant's OCR snapshot read only its `outcome`, through `lastRunOutcome`.
+ */
+export interface IOcrRunReport {
+    requestId: TRequestId;
+    success: boolean;
+    outcome: TOcrCompletionOutcome | null;
+    errorCode: TOcrErrorCode | null;
+    processedCount: number;
+    totalPages: number;
+    errors: string[];
+    diagnostics: IOcrDiagnostic[];
+    /** Errors and diagnostics past the bound, not kept. */
+    omittedCount: number;
 }

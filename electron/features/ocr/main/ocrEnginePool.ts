@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import * as electron from 'electron';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {createOcrEngineHost, type IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClient';
+import {createOcrEngineHost, OcrEngineHostDisplacedError, type IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClient';
 import {getRuntimeTessdataDir} from '@electron/features/ocr/languageModels';
 import {
     createOcrModelBytesReader,
@@ -26,7 +26,9 @@ const ENGINE_IDLE_TTL_MS = 60_000;
 const PASS_TIMEOUT_MS = 3 * 60 * 1000;
 // How long a canceled/timed-out/failed pass waits for its lane to confirm exit
 // before reporting unproven termination so callers do not unlink open rasters.
-const LANE_EXIT_PROOF_TIMEOUT_MS = 5_000;
+// It outlasts the OCR process's own end grace (5 s), after which a lane that
+// has not ended gets its process killed, so a killed lane still proves its exit.
+const LANE_EXIT_PROOF_TIMEOUT_MS = 10_000;
 
 interface IEngineWorker {
     worker: IOcrEngineLane | null;
@@ -86,8 +88,6 @@ export interface IOcrEnginePoolOptions {
     maxRetainedWasmBytes?: number;
     /** Max wait for lane exit acknowledgement on cancel/timeout/error before marking unproven termination. */
     exitProofTimeoutMs?: number;
-    /** Called when an undercharged retiring lane fails to exit within `exitProofTimeoutMs` (e.g. to shut down the host). */
-    onStalledUnderchargedLane?: () => void;
 }
 
 /**
@@ -153,38 +153,30 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         }
     };
 
-    // Asks the worker to stop; its memory stays charged until it has. A pass
-    // still queued for it leaves the broker now rather than when the thread
-    // exits, which a worker wedged in its engine may never do. When
-    // `keepSlotUntilExit` is set (an undercharged lane recycling after a failed
-    // top-up), the pool blocks new admissions until exit (bounded by
-    // `exitProofTimeoutMs`, after which `onStalledUnderchargedLane` escalates
-    // and the pool gate reopens while the lane's leases stay charged until exit).
+    // Asks the worker to stop; its memory stays charged until it has. It
+    // leaves admission at once, and a pass still queued for it leaves the
+    // broker now rather than when the thread exits, which a worker wedged in
+    // its engine may never do: its lane gets its process killed once its end
+    // goes unconfirmed. When `keepSlotUntilExit` is set (an undercharged lane
+    // recycling after a failed top-up), the pool also blocks new admissions
+    // until exit, bounded by `exitProofTimeoutMs`, after which the gate
+    // reopens while the lane's leases stay charged until exit.
     const end = (entry: IEngineWorker, endOptions?: {keepSlotUntilExit?: boolean}): Promise<void> => {
         if (!entry.ending) {
             entry.ending = true;
             clearTimeout(entry.idleTimer);
             const holdGate = Boolean(endOptions?.keepSlotUntilExit);
+            workers.delete(entry);
             if (holdGate) {
                 underchargedExiting.add(entry);
-            } else {
-                workers.delete(entry);
             }
             entry.admission?.controller.abort(WORKER_ENDED);
             if (entry.worker) {
                 if (holdGate) {
                     entry.underchargedExitTimer = setTimeout(() => {
                         entry.underchargedExitTimer = undefined;
-                        if (entry.exited) {
-                            return;
-                        }
-                        workers.delete(entry);
-                        const removed = underchargedExiting.delete(entry);
-                        options.onStalledUnderchargedLane?.();
-                        if (removed && underchargedExiting.size === 0) {
+                        if (underchargedExiting.delete(entry) && underchargedExiting.size === 0) {
                             wakeAllWaiters();
-                        } else {
-                            wakeWaiter();
                         }
                     }, exitProofTimeoutMs);
                     entry.underchargedExitTimer.unref();
@@ -477,69 +469,43 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         }
     };
 
-    return {
-        async run(request: TDesktopOcrEngineRequest, signal: AbortSignal, ownerId = 'ocr-engine'): Promise<IOcrEngineResult> {
-            const {capacity} = broker.getSnapshot();
-            const modelSizes = await readModelBytes(resolveTesseractRequestModels(request));
-            const workingBytes = resolveOcrLaneResources(sumOcrModelBytes(modelSizes), request.image, capacity).estimatedResidentBytes;
-            const {entry, growth, passLease} = await admitPass(signal, ownerId, modelSizes, workingBytes);
-            entry.residentBytes += growth;
-            // The worker keeps what the pass added and the models it read; the
-            // core goes back. Actual retained WASM linear memory is charged to
-            // the broker, and a worker whose WASM heap crossed the high-water
-            // cap (or cannot be charged) is recycled cleanly between pages.
-            const keepWorker = (reportedWasmBytes: number | undefined, onComplete: () => void) => {
-                for (const [code, bytes] of modelSizes) {
-                    entry.cachedModels.set(code, bytes);
-                }
-                if (reportedWasmBytes !== undefined) {
-                    entry.retainedWasmBytes = Math.max(entry.retainedWasmBytes, reportedWasmBytes);
-                }
-                // Keep the retained total unclamped so a worker whose real
-                // WASM heap + cached models exceed broker capacity cannot hide
-                // its deficit behind the capacity clamp and stay warm.
-                const retainedTotalBytes =
-                    reportedWasmBytes === undefined ? 0 : entry.retainedWasmBytes + sumOcrModelBytes(entry.cachedModels);
-                const extraBytes = Math.max(0, retainedTotalBytes - entry.residentBytes);
-                const finalizeKeep = (chargedExtra: boolean) => {
-                    const topUpFailed = extraBytes > 0 && !chargedExtra;
-                    const shouldRecycle =
-                        entry.ending ||
-                        entry.exited ||
-                        (reportedWasmBytes !== undefined && entry.retainedWasmBytes > maxRetainedWasmBytes) ||
-                        topUpFailed;
-                    if (shouldRecycle) {
-                        if (topUpFailed) {
-                            // The lane holds more memory than the broker charged; keep its
-                            // full pass lease (including CPU) until exit so the broker does
-                            // not admit replacement work while the undercharged heap is live.
-                            entry.memoryLeases.push(passLease);
-                        } else if (growth > 0) {
-                            entry.memoryLeases.push(passLease);
-                            passLease.shrink({
-                                cpuTokens: 0,
-                                estimatedResidentBytes: growth,
-                                nativeProcesses: 0,
-                                ioWeight: 0,
-                            });
-                        } else {
-                            passLease.release();
-                        }
-                        if (entry.exited) {
-                            releaseMemory(entry);
-                        } else if (!entry.ending) {
-                            void end(entry, {keepSlotUntilExit: topUpFailed});
-                        } else {
-                            wakeWaiter();
-                        }
-                        onComplete();
-                        return;
-                    }
-                    if (growth > 0) {
+    const runPass = async (request: TDesktopOcrEngineRequest, signal: AbortSignal, ownerId: string): Promise<IOcrEngineResult> => {
+        const {capacity} = broker.getSnapshot();
+        const modelSizes = await readModelBytes(resolveTesseractRequestModels(request));
+        const workingBytes = resolveOcrLaneResources(sumOcrModelBytes(modelSizes), request.image, capacity).estimatedResidentBytes;
+        const {entry, growth, passLease} = await admitPass(signal, ownerId, modelSizes, workingBytes);
+        entry.residentBytes += growth;
+        // The worker keeps what the pass added and the models it read; the
+        // core goes back. Actual retained WASM linear memory is charged to
+        // the broker, and a worker whose WASM heap crossed the high-water
+        // cap (or cannot be charged) is recycled cleanly between pages.
+        const keepWorker = (reportedWasmBytes: number | undefined, onComplete: () => void) => {
+            for (const [code, bytes] of modelSizes) {
+                entry.cachedModels.set(code, bytes);
+            }
+            if (reportedWasmBytes !== undefined) {
+                entry.retainedWasmBytes = Math.max(entry.retainedWasmBytes, reportedWasmBytes);
+            }
+            // Keep the retained total unclamped so a worker whose real
+            // WASM heap + cached models exceed broker capacity cannot hide
+            // its deficit behind the capacity clamp and stay warm.
+            const retainedTotalBytes = reportedWasmBytes === undefined ? 0 : entry.retainedWasmBytes + sumOcrModelBytes(entry.cachedModels);
+            const extraBytes = Math.max(0, retainedTotalBytes - entry.residentBytes);
+            const finalizeKeep = (chargedExtra: boolean) => {
+                const topUpFailed = extraBytes > 0 && !chargedExtra;
+                const shouldRecycle =
+                    entry.ending ||
+                    entry.exited ||
+                    (reportedWasmBytes !== undefined && entry.retainedWasmBytes > maxRetainedWasmBytes) ||
+                    topUpFailed;
+                if (shouldRecycle) {
+                    if (topUpFailed) {
+                        // The lane holds more memory than the broker charged; keep its
+                        // full pass lease (including CPU) until exit so the broker does
+                        // not admit replacement work while the undercharged heap is live.
                         entry.memoryLeases.push(passLease);
-                    }
-                    park(entry);
-                    if (growth > 0) {
+                    } else if (growth > 0) {
+                        entry.memoryLeases.push(passLease);
                         passLease.shrink({
                             cpuTokens: 0,
                             estimatedResidentBytes: growth,
@@ -549,121 +515,172 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                     } else {
                         passLease.release();
                     }
-                    onComplete();
-                };
-                if (extraBytes <= 0) {
-                    finalizeKeep(true);
-                } else {
-                    void tryAcquireRetainedMemory(entry, ownerId, extraBytes).then(finalizeKeep);
-                }
-            };
-            const discardWorker = () => {
-                entry.memoryLeases.push(passLease);
-                if (entry.exited) {
-                    releaseMemory(entry);
-                } else {
-                    void end(entry);
-                }
-            };
-            const id = nextId++;
-            const worker = entry.worker!;
-            return new Promise<IOcrEngineResult>((resolve, reject) => {
-                let settling = false;
-                const detach = () => {
-                    clearTimeout(timer);
-                    signal.removeEventListener('abort', onAbort);
-                    worker.off('message', onMessage);
-                    worker.off('error', onError);
-                    worker.off('exit', onExit);
-                };
-                const settle = (error: Error | null, result?: IOcrEngineResult) => {
-                    detach();
-                    if (error) {
-                        reject(error);
+                    if (entry.exited) {
+                        releaseMemory(entry);
+                    } else if (!entry.ending) {
+                        void end(entry, {keepSlotUntilExit: topUpFailed});
                     } else {
-                        resolve(result!);
+                        wakeWaiter();
                     }
-                };
-                const failAndAwaitLaneExit = (error: Error) => {
-                    if (settling) {
-                        return;
-                    }
-                    settling = true;
-                    detach();
-                    discardWorker();
-                    void waitForLaneExit(entry).then((exitedCleanly) => {
-                        if (!exitedCleanly) {
-                            // Always wrap into a fresh lane-owned error so a shared
-                            // AbortSignal.reason is never mutated with one lane's exit proof.
-                            const unprovenError = new Error(error.message, {cause: error});
-                            markUnprovenNativeTermination(
-                                unprovenError,
-                                `OCR engine lane did not confirm exit within ${exitProofTimeoutMs}ms; its raster input may still be open`,
-                            );
-                            unprovenLaneExitPromises.set(unprovenError, entry.exitedDeferred.promise);
-                            reject(unprovenError);
-                            return;
-                        }
-                        // If a sibling lane aborted the shared signal with its own
-                        // unproven-termination error while THIS lane exited cleanly,
-                        // reject with a clean AbortError so this page's raster is
-                        // not tied to the sibling's stuck exit promise.
-                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                            reject(createAbortError('OCR was canceled'));
-                            return;
-                        }
-                        reject(error);
-                    });
-                };
-                const onMessage = (message: IOcrEngineLaneReply) => {
-                    if (message.id !== id || settling) {
-                        return;
-                    }
-                    settling = true;
-                    detach();
-                    keepWorker(message.wasmMemoryBytes, () => {
-                        if (message.ok) {
-                            resolve(message.result);
-                        } else {
-                            reject(new Error(message.error));
-                        }
-                    });
-                };
-                const onError = (error: Error) => {
-                    failAndAwaitLaneExit(new Error(`The OCR engine stopped: ${error.message}`, {cause: error}));
-                };
-                const onExit = (code: number) => {
-                    if (settling) {
-                        return;
-                    }
-                    settling = true;
-                    discardWorker();
-                    settle(new Error(`The OCR engine exited with code ${code}`));
-                };
-                const onAbort = () => {
-                    failAndAwaitLaneExit(signal.reason instanceof Error ? signal.reason : createAbortError('OCR was canceled'));
-                };
-                const timer = setTimeout(() => {
-                    failAndAwaitLaneExit(new Error('Tesseract did not finish within its time limit'));
-                }, PASS_TIMEOUT_MS * request.passes.length);
-                worker.on('message', onMessage);
-                worker.on('error', onError);
-                worker.on('exit', onExit);
-                signal.addEventListener('abort', onAbort, {once: true});
-                if (signal.aborted) {
-                    onAbort();
+                    onComplete();
                     return;
                 }
-                const transfer =
-                    request.image instanceof Uint8Array && request.image.buffer instanceof ArrayBuffer ? [request.image.buffer] : [];
-                worker.postMessage(
-                    {
-                        id,
-                        request,
-                    },
-                    transfer,
-                );
-            });
+                if (growth > 0) {
+                    entry.memoryLeases.push(passLease);
+                }
+                park(entry);
+                if (growth > 0) {
+                    passLease.shrink({
+                        cpuTokens: 0,
+                        estimatedResidentBytes: growth,
+                        nativeProcesses: 0,
+                        ioWeight: 0,
+                    });
+                } else {
+                    passLease.release();
+                }
+                onComplete();
+            };
+            if (extraBytes <= 0) {
+                finalizeKeep(true);
+            } else {
+                void tryAcquireRetainedMemory(entry, ownerId, extraBytes).then(finalizeKeep);
+            }
+        };
+        const discardWorker = () => {
+            entry.memoryLeases.push(passLease);
+            if (entry.exited) {
+                releaseMemory(entry);
+            } else {
+                void end(entry);
+            }
+        };
+        const id = nextId++;
+        const worker = entry.worker!;
+        return new Promise<IOcrEngineResult>((resolve, reject) => {
+            let settling = false;
+            const detach = () => {
+                clearTimeout(timer);
+                signal.removeEventListener('abort', onAbort);
+                worker.off('message', onMessage);
+                worker.off('error', onError);
+                worker.off('exit', onExit);
+            };
+            const settle = (error: Error | null, result?: IOcrEngineResult) => {
+                detach();
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve(result!);
+                }
+            };
+            const failAndAwaitLaneExit = (error: Error) => {
+                if (settling) {
+                    return;
+                }
+                settling = true;
+                detach();
+                discardWorker();
+                void waitForLaneExit(entry).then((exitedCleanly) => {
+                    if (!exitedCleanly) {
+                        // Always wrap into a fresh lane-owned error so a shared
+                        // AbortSignal.reason is never mutated with one lane's exit proof.
+                        const unprovenError = new Error(error.message, {cause: error});
+                        markUnprovenNativeTermination(
+                            unprovenError,
+                            `OCR engine lane did not confirm exit within ${exitProofTimeoutMs}ms; its raster input may still be open`,
+                        );
+                        unprovenLaneExitPromises.set(unprovenError, entry.exitedDeferred.promise);
+                        reject(unprovenError);
+                        return;
+                    }
+                    // If a sibling lane aborted the shared signal with its own
+                    // unproven-termination error while THIS lane exited cleanly,
+                    // reject with a clean AbortError so this page's raster is
+                    // not tied to the sibling's stuck exit promise.
+                    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                        reject(createAbortError('OCR was canceled'));
+                        return;
+                    }
+                    reject(error);
+                });
+            };
+            const onMessage = (message: IOcrEngineLaneReply) => {
+                if (message.id !== id || settling) {
+                    return;
+                }
+                settling = true;
+                detach();
+                keepWorker(message.wasmMemoryBytes, () => {
+                    if (message.ok) {
+                        resolve(message.result);
+                    } else {
+                        reject(new Error(message.error));
+                    }
+                });
+            };
+            const onError = (error: Error) => {
+                failAndAwaitLaneExit(new Error(`The OCR engine stopped: ${error.message}`, {cause: error}));
+            };
+            const onExit = (code: number) => {
+                if (settling) {
+                    return;
+                }
+                settling = true;
+                discardWorker();
+                settle(new Error(`The OCR engine exited with code ${code}`));
+            };
+            const onAbort = () => {
+                failAndAwaitLaneExit(signal.reason instanceof Error ? signal.reason : createAbortError('OCR was canceled'));
+            };
+            const timer = setTimeout(() => {
+                failAndAwaitLaneExit(new Error('Tesseract did not finish within its time limit'));
+            }, PASS_TIMEOUT_MS * request.passes.length);
+            worker.on('message', onMessage);
+            worker.on('error', onError);
+            worker.on('exit', onExit);
+            signal.addEventListener('abort', onAbort, {once: true});
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            // A process that refused the lane's start failed it before anything
+            // listened; the pass fails with that refusal once the lane has exited.
+            if (worker.failure) {
+                onError(worker.failure);
+                return;
+            }
+            const transfer =
+                request.image instanceof Uint8Array && request.image.buffer instanceof ArrayBuffer ? [request.image.buffer] : [];
+            worker.postMessage(
+                {
+                    id,
+                    request,
+                },
+                transfer,
+            );
+        });
+    };
+
+    return {
+        /**
+         * Runs one page's passes. A pass whose lane was displaced, its process
+         * killed for another lane that would not end (often another job's
+         * canceled page), runs once more on a fresh lane instead of failing,
+         * once its own lane has exited.
+         */
+        async run(request: TDesktopOcrEngineRequest, signal: AbortSignal, ownerId = 'ocr-engine'): Promise<IOcrEngineResult> {
+            try {
+                return await runPass(request, signal, ownerId);
+            } catch (error) {
+                const displaced = error instanceof Error && error.cause instanceof OcrEngineHostDisplacedError;
+                // A transferred image has left this thread and cannot be posted again.
+                const imageAvailable = !(request.image instanceof Uint8Array) || request.image.byteLength > 0;
+                if (!displaced || signal.aborted || closed || !imageAvailable) {
+                    throw error;
+                }
+                return runPass(request, signal, ownerId);
+            }
         },
         terminate() {
             closed = true;
@@ -709,7 +726,6 @@ export function runOcrEngine(request: TDesktopOcrEngineRequest, signal: AbortSig
             size: () => getOcrRuntimePolicy().globalPageSlots,
             tessdataDir,
             startLane: () => host.startLane(),
-            onStalledUnderchargedLane: () => host.shutdown(),
         });
     }
     return appPool.run(request, signal, ownerId);

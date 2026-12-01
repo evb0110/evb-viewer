@@ -1,4 +1,5 @@
 import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {canStoreBrowserOcrModels} from '@app/utils/browserOcrSupport';
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
@@ -57,20 +58,88 @@ export async function hasCachedOcrModel(code: TOcrModelCode) {
     return (await cache.match(getOcrModelDownloadUrl(code))) !== undefined;
 }
 
-/** A cached model's verified bytes. A damaged entry is removed so the next run downloads it again. */
-export async function readCachedOcrModel(code: TOcrModelCode) {
+/** This context's model repairs, each running alone among the repairs of its model. */
+const repairs = new Map<TOcrModelCode, Promise<unknown>>();
+
+async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | undefined, repair: () => Promise<T>): Promise<T> {
+    while (true) {
+        if (signal?.aborted) {
+            throw abortError(signal);
+        }
+        const previous = repairs.get(code);
+        if (!previous) {
+            break;
+        }
+        try {
+            await awaitWithAbort(
+                previous.catch(() => undefined),
+                signal,
+            );
+        } catch (error) {
+            if (signal?.aborted) {
+                throw abortError(signal);
+            }
+            throw error;
+        }
+    }
+    const run =
+        typeof navigator !== 'undefined' && navigator.locks
+            ? navigator.locks.request(`evb-ocr-model-repair:${code}`, signal ? {signal} : {}, repair)
+            : repair();
+    repairs.set(code, run);
+    try {
+        return await run;
+    } finally {
+        if (repairs.get(code) === run) {
+            repairs.delete(code);
+        }
+    }
+}
+
+/**
+ * A cached model's verified bytes. A damaged entry heals once: under the
+ * model's repair lock it is read again and, if still damaged, removed,
+ * downloaded again through the shared download and read again, so a slower
+ * reader never removes the repair a faster one stored. A missing entry joins
+ * this context's download or repair in flight; with neither it is not
+ * downloaded. Only a model still missing or damaged after that fails the read.
+ */
+export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSignal) {
     const cache = await caches.open(MODEL_CACHE_NAME);
     const url = getOcrModelDownloadUrl(code);
-    const response = await cache.match(url);
-    if (!response) {
-        throw new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
+    const read = async () => {
+        const response = await cache.match(url);
+        return response ? new Uint8Array(await response.arrayBuffer()) : null;
+    };
+    const notDownloaded = () => new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
+    const bytes = await read();
+    if (bytes && (await isPinnedModel(code, bytes))) {
+        return bytes;
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!(await isPinnedModel(code, bytes))) {
+    if (!bytes && !downloads.has(code) && !repairs.has(code)) {
+        throw notDownloaded();
+    }
+    return underRepairLock(code, signal, async () => {
+        const current = await read();
+        if (current && (await isPinnedModel(code, current))) {
+            return current;
+        }
+        if (current) {
+            await cache.delete(url);
+        }
+        if (current || downloads.has(code)) {
+            await ensureBrowserOcrModel(code, signal === undefined ? {} : {signal});
+        }
+        const healed = await read();
+        if (!healed) {
+            throw notDownloaded();
+        }
+        if (await isPinnedModel(code, healed)) {
+            return healed;
+        }
         await cache.delete(url);
         throw new BrowserOcrModelError(`The stored OCR model ${code} is damaged; it will be downloaded again`, true);
-    }
-    return bytes;
+    });
 }
 
 async function readBodyWithStallTimeout(

@@ -43,7 +43,8 @@ interface IBrowserOcrStagedResult {
 
 const progressListeners = new Set<TProgressListener>();
 const completeListeners = new Set<TCompleteListener>();
-const activeJobs = new Map<TRequestId, AbortController>();
+// OCR jobs and document text catalog reads, which a caller cancels by request id, as on desktop.
+const activeRequests = new Map<TRequestId, AbortController>();
 // Per-document admission guard while a job is running; `stagedResults` continues the guard through apply/ack.
 const activeJobsByDocument = new Map<TDocumentRef, TRequestId>();
 // Results waiting to be applied, indexed by owning document (each record also carries its unique receipt).
@@ -134,7 +135,7 @@ async function discardStagedResult(ref: TDocumentRef) {
 onBrowserWorkingCopyClose(async (ref) => {
     const activeRequestId = activeJobsByDocument.get(ref);
     if (activeRequestId !== undefined) {
-        activeJobs.get(activeRequestId)?.abort(new DOMException('OCR was canceled', 'AbortError'));
+        activeRequests.get(activeRequestId)?.abort(new DOMException('OCR was canceled', 'AbortError'));
     }
     await discardStagedResult(ref).catch(() => undefined);
 });
@@ -172,8 +173,9 @@ async function runJob(
     options: IOcrSearchablePdfOptions,
     controller: AbortController,
 ) {
-    const progressBase = {
-        currentPage: 0,
+    // The job counts the pages it recognizes, not the selection; the terminal
+    // event reports the last counts it gave.
+    const counts = {
         processedCount: 0,
         totalPages: pages.length,
     };
@@ -186,11 +188,14 @@ async function runJob(
             pages,
             options,
             signal: controller.signal,
-            emit: (progress) =>
+            emit: (progress) => {
+                counts.processedCount = progress.processedCount;
+                counts.totalPages = progress.totalPages;
                 emitProgress({
                     requestId,
                     ...progress,
-                }),
+                });
+            },
         });
         if (outcome.kind === 'nothing-written') {
             terminal = nothingWrittenResult(requestId, outcome);
@@ -246,18 +251,35 @@ async function runJob(
             ...(canceled ? {} : {errorEnvelope: errorEnvelope(code, message, code === 'OCR_MODEL_DOWNLOAD_FAILED')}),
         };
     } finally {
-        activeJobs.delete(requestId);
+        activeRequests.delete(requestId);
         if (activeJobsByDocument.get(sourceRef) === requestId) {
             activeJobsByDocument.delete(sourceRef);
         }
     }
     emitProgress({
         requestId,
-        ...progressBase,
-        processedCount: pages.length,
+        currentPage: 0,
+        ...counts,
         status: terminal.success ? 'success' : controller.signal.aborted ? 'canceled' : 'failed',
     });
     emitComplete(terminal);
+}
+
+/** Runs a text catalog read that `cancel(requestId)` stops, when the caller gave a request id. */
+async function readCatalog<T>(requestId: TRequestId | undefined, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    if (requestId === undefined) {
+        return read(controller.signal);
+    }
+    if (activeRequests.has(requestId)) {
+        throw new Error('A request with this id is already running');
+    }
+    activeRequests.set(requestId, controller);
+    try {
+        return await read(controller.signal);
+    } finally {
+        activeRequests.delete(requestId);
+    }
 }
 
 /**
@@ -284,7 +306,7 @@ export async function commitBrowserOcrResult(
 
 export const browserOcrCapability: IOcrCapability = {
     cancel(requestId) {
-        const controller = activeJobs.get(requestId);
+        const controller = activeRequests.get(requestId);
         if (!controller) {
             return Promise.resolve({
                 canceled: false,
@@ -310,23 +332,25 @@ export const browserOcrCapability: IOcrCapability = {
             })),
         );
     },
-    async resolveDocumentTextCatalog(workingCopyPath, documentRevision, pageCount?: number, _requestId?: TRequestId) {
-        const {readBrowserDocumentTextSnapshot} = await import('@app/platform/browser-api/browserOcrTextCatalog');
-        return readBrowserDocumentTextSnapshot(workingCopyPath, documentRevision, pageCount);
+    resolveDocumentTextCatalog(workingCopyPath, documentRevision, pageCount?: number, requestId?: TRequestId) {
+        return readCatalog(requestId, async (signal) => {
+            const {readBrowserDocumentTextSnapshot} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+            return readBrowserDocumentTextSnapshot(workingCopyPath, documentRevision, pageCount, signal);
+        });
     },
-    async resolveDocumentTextCatalogWindow(
-        workingCopyPath,
-        documentRevision,
-        firstPage,
-        lastPage,
-        pageCount = lastPage,
-        _requestId?: TRequestId,
-    ) {
-        const {readBrowserDocumentTextWindow} = await import('@app/platform/browser-api/browserOcrTextCatalog');
-        return readBrowserDocumentTextWindow(workingCopyPath, documentRevision, {
-            firstPage,
-            lastPage,
-            pageCount,
+    resolveDocumentTextCatalogWindow(workingCopyPath, documentRevision, firstPage, lastPage, pageCount = lastPage, requestId?: TRequestId) {
+        return readCatalog(requestId, async (signal) => {
+            const {readBrowserDocumentTextWindow} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+            return readBrowserDocumentTextWindow(
+                workingCopyPath,
+                documentRevision,
+                {
+                    firstPage,
+                    lastPage,
+                    pageCount,
+                },
+                signal,
+            );
         });
     },
     async acknowledgeResultFile(
@@ -362,8 +386,8 @@ export const browserOcrCapability: IOcrCapability = {
         if (!isBrowserLegacyDocumentRef(sourcePdfPath)) {
             return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', 'OCR needs a document opened in this browser workspace'));
         }
-        if (activeJobs.has(requestId)) {
-            return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', 'An OCR job with this request is already running'));
+        if (activeRequests.has(requestId)) {
+            return Promise.resolve(refusedStart('OCR_INVALID_PAYLOAD', 'A request with this id is already running'));
         }
         if (activeJobsByDocument.has(sourcePdfPath) || stagedResults.has(sourcePdfPath)) {
             return Promise.resolve(refusedStart('OCR_QUEUE_BACKPRESSURE', 'An OCR job is already running for this document', true));
@@ -384,7 +408,7 @@ export const browserOcrCapability: IOcrCapability = {
         const options: IOcrSearchablePdfOptions =
             typeof renderDpiOrOptions === 'number' ? {renderDpi: renderDpiOrOptions} : (renderDpiOrOptions ?? {});
         const controller = new AbortController();
-        activeJobs.set(requestId, controller);
+        activeRequests.set(requestId, controller);
         activeJobsByDocument.set(sourcePdfPath, requestId);
         void runJob(requestId, sourcePdfPath, pages, options, controller);
         return Promise.resolve({

@@ -28,7 +28,8 @@ import {createBrowserScanCleanupJobRegistry} from '@app/platform/browser-api/cre
 import {classifyBrowserScanCleanupError} from '@app/platform/browser-api/classifyBrowserScanCleanupError';
 import {createIndexedDbScanCleanupDetectionResultStore} from '@app/platform/browser-api/createIndexedDbScanCleanupDetectionResultStore';
 import {runBrowserScanCleanupDetection} from '@app/platform/browser-api/runBrowserScanCleanupDetection';
-import {awaitScanCleanupSource, borrowBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupSources';
+import {borrowBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupSources';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 
 type TDetectionListener = Parameters<IScanCleanupCapability['onDetectionJobState']>[0];
 
@@ -183,7 +184,7 @@ export function createBrowserScanCleanupDetectionOwner() {
     ): Promise<IScanCleanupDetectionJobResult> => {
         const borrow = borrowBrowserScanCleanupSource(request.sourcePdfPath, request.documentRevision);
         try {
-            const source = await awaitScanCleanupSource(borrow.opened, context.signal);
+            const source = await awaitWithAbort(borrow.opened, context.signal);
             attachScanCleanupPageOverrideDefaults(
                 request.options.pageOverrides,
                 request.options.pageOverrideDefaults,

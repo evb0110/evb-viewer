@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdtemp, readdir, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
@@ -400,6 +400,51 @@ describe('runOcrJob', () => {
         const files = await readdir(tempDir);
         expect(files.some((name) => name.endsWith('.ppm'))).toBe(true);
         expect(pageSizeClose).toHaveBeenCalledOnce();
+    });
+
+    it('holds the checkpoint directory a page engine of unproven exit may read until its exit is proven', async () => {
+        const proof = Promise.withResolvers<boolean>();
+        const checkpointDirs: string[] = [];
+        type TMergeInput = {
+            sessionId: string;
+            pages: AsyncIterable<{pdfPath: string}>;
+            onInputsRetained?: (exitProof: Promise<boolean>) => void;
+        };
+        const merge =
+            (retain: boolean) =>
+            async ({sessionId, pages, onInputsRetained}: TMergeInput) => {
+                for await (const checkpoint of pages) {
+                    checkpointDirs.push(dirname(checkpoint.pdfPath));
+                }
+                if (retain) {
+                    onInputsRetained?.(proof.promise);
+                    throw markUnprovenNativeTermination(new Error('canceled'), 'page engine did not confirm exit');
+                }
+                const mergedPath = join(tempDir, `${sessionId}-merged.pdf`);
+                await writeFile(mergedPath, '%PDF-1.7\nmerged\n%%EOF\n');
+                return mergedPath;
+            };
+        const job = () => createJob({pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}]});
+
+        mocks.writeSearchablePdf.mockImplementationOnce(merge(true));
+        await expect(runOcrJob(job())).rejects.toThrow('canceled');
+        const retainedDir = checkpointDirs.at(-1)!;
+        // Old enough for the stale sweep, which still keeps it.
+        const weeksAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        await utimes(retainedDir, weeksAgo, weeksAgo);
+
+        mocks.writeSearchablePdf.mockImplementationOnce(merge(false));
+        await expect(runOcrJob(job())).resolves.toMatchObject({success: true});
+        // The rerun wrote its checkpoints elsewhere, leaving the engine's inputs as they were.
+        expect(checkpointDirs.at(-1)).not.toBe(retainedDir);
+        await expect(stat(join(retainedDir, 'page-1.pdf'))).resolves.toBeDefined();
+
+        proof.resolve(true);
+        await proof.promise;
+        mocks.writeSearchablePdf.mockImplementationOnce(merge(false));
+        await expect(runOcrJob(job())).resolves.toMatchObject({success: true});
+        // Once the engine is proven gone, the job's own directory serves it again.
+        expect(checkpointDirs.at(-1)).toBe(retainedDir);
     });
 
     it('runs lazy Poppler fallback once across degraded batches, renders from the repaired PDF, and reports degraded geometry warning once', async () => {

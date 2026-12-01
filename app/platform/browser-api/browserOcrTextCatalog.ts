@@ -1,7 +1,9 @@
 import type {IPdfPage} from '@app/types/pdfDocument';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -121,6 +123,16 @@ export function createEvbLayerTextReader(path: string, pageCount: number) {
     return readText;
 }
 
+// Pages read before their text counts toward the bound: at most this many
+// pages' text is held beyond the pages already kept.
+const CATALOG_READ_WINDOW_PAGES = MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES;
+
+/**
+ * The catalog pages of `range`, read a window of pages at a time: each
+ * window's PDF.js text and EVB layer text count toward `maxTextLength` before
+ * the next window is read, so a document over the bound fails once it is
+ * over, without its whole text in memory.
+ */
 async function readTextPages(
     ref: TDocumentRef,
     documentRevision: TDocumentRevisionToken,
@@ -132,47 +144,58 @@ async function readTextPages(
     signal?: AbortSignal,
 ) {
     await browserDocumentStore.assertDocumentRevisionCurrent(ref, documentRevision);
+    signal?.throwIfAborted();
     const pdf = await loadBrowserPdfjsDocument(ref);
     try {
         const lastPage = Math.min(range.lastPage ?? pdf.numPages, pdf.numPages);
-        const texts = new Map<number, string>();
-        for (let pageNumber = range.firstPage; pageNumber <= lastPage; pageNumber += 1) {
-            signal?.throwIfAborted();
-            const page = await pdf.getPage(pageNumber);
-            try {
-                texts.set(pageNumber, await readPdfjsPageText(page));
-            } finally {
-                page.cleanup();
-            }
-        }
-        const layers = await readEvbLayerLines(
-            ref,
-            [...texts].filter(([, text]) => text.length > 0).map(([pageNumber]) => pageNumber),
-            signal,
-        );
+        const readSignal = signal ?? new AbortController().signal;
         let textLength = 0;
         const pages: IDocumentTextCatalogPage[] = [];
-        for (const [pageNumber, pdfText] of texts) {
-            const layer = layers.get(pageNumber);
-            const text = layer?.text ?? pdfText;
-            if (!text.trim()) {
-                continue;
+        for (let windowFirst = range.firstPage; windowFirst <= lastPage; windowFirst += CATALOG_READ_WINDOW_PAGES) {
+            const windowLast = Math.min(windowFirst + CATALOG_READ_WINDOW_PAGES - 1, lastPage);
+            const texts = new Map<number, string>();
+            for (let pageNumber = windowFirst; pageNumber <= windowLast; pageNumber += 1) {
+                readSignal.throwIfAborted();
+                const page = await getPdfPageWithAbort(pdf, pageNumber, readSignal);
+                // A canceled read stops waiting for the page's text and never
+                // awaits it again: once the loading task below is destroyed,
+                // PDF.js neither closes nor fails a text stream it has stopped.
+                // Cleaning the page up meanwhile is safe, since the text stream
+                // holds none of the page state cleanup frees.
+                try {
+                    texts.set(pageNumber, await awaitWithAbort(readPdfjsPageText(page), readSignal));
+                } finally {
+                    page.cleanup();
+                }
             }
-            textLength +=
-                text.length +
-                (layer?.layout.regions
-                    .flatMap((region) => region.columns.flat())
-                    .reduce((length, paragraph) => length + paragraph.length, 0) ?? 0);
-            if (textLength > maxTextLength) {
-                throw new RangeError(`Document text exceeds ${maxTextLength} characters; export it in page windows`);
+            const layers = await readEvbLayerLines(
+                ref,
+                [...texts].filter(([, text]) => text.length > 0).map(([pageNumber]) => pageNumber),
+                signal,
+            );
+            readSignal.throwIfAborted();
+            for (const [pageNumber, pdfText] of texts) {
+                const layer = layers.get(pageNumber);
+                const text = layer?.text ?? pdfText;
+                if (!text.trim()) {
+                    continue;
+                }
+                textLength +=
+                    text.length +
+                    (layer?.layout.regions
+                        .flatMap((region) => region.columns.flat())
+                        .reduce((length, paragraph) => length + paragraph.length, 0) ?? 0);
+                if (textLength > maxTextLength) {
+                    throw new RangeError(`Document text exceeds ${maxTextLength} characters; export it in page windows`);
+                }
+                pages.push({
+                    pageNumber: requirePageNumber(pageNumber),
+                    text,
+                    source: 'pdf-native',
+                    ...(layer === undefined ? {} : {layout: layer.layout}),
+                    contentDigest: await digest([String(pageNumber), text]),
+                });
             }
-            pages.push({
-                pageNumber: requirePageNumber(pageNumber),
-                text,
-                source: 'pdf-native',
-                ...(layer === undefined ? {} : {layout: layer.layout}),
-                contentDigest: await digest([String(pageNumber), text]),
-            });
         }
         await browserDocumentStore.assertDocumentRevisionCurrent(ref, documentRevision);
         return {
@@ -180,7 +203,12 @@ async function readTextPages(
             pages,
         };
     } finally {
-        await pdf.loadingTask.destroy().catch(() => {});
+        // PDF.js answers a destroy once its worker has stopped every task, so
+        // a canceled read rejects now and lets the destroy finish on its own.
+        const destroyed = pdf.loadingTask.destroy().catch(() => {});
+        if (!signal?.aborted) {
+            await destroyed;
+        }
     }
 }
 
@@ -188,6 +216,7 @@ export async function readBrowserDocumentTextSnapshot(
     ref: TDocumentRef,
     documentRevision: TDocumentRevisionToken,
     pageCount: number | undefined,
+    signal?: AbortSignal,
 ): Promise<IDocumentTextSnapshot> {
     const read = await readTextPages(
         ref,
@@ -197,12 +226,16 @@ export async function readBrowserDocumentTextSnapshot(
             lastPage: pageCount,
         },
         MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH,
+        signal,
     );
+    const contentDigest = await digest(read.pages.map((page) => page.contentDigest));
+    // A cancel that arrived during the last awaits still cancels the read.
+    signal?.throwIfAborted();
     return {
         documentRevision,
         pageCount: pageCount ?? read.pageCount,
         pages: read.pages,
-        contentDigest: await digest(read.pages.map((page) => page.contentDigest)),
+        contentDigest,
     };
 }
 
@@ -214,6 +247,7 @@ export async function readBrowserDocumentTextWindow(
         lastPage: number;
         pageCount: number;
     },
+    signal?: AbortSignal,
 ): Promise<IDocumentTextCatalogWindow> {
     const lastPage = Math.min(window.lastPage, window.pageCount);
     if (window.firstPage < 1 || lastPage - window.firstPage + 1 > MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES) {
@@ -227,13 +261,16 @@ export async function readBrowserDocumentTextWindow(
             lastPage,
         },
         MAX_DOCUMENT_TEXT_CATALOG_WINDOW_TOTAL_TEXT_LENGTH,
+        signal,
     );
+    const contentDigest = await digest(read.pages.map((page) => page.contentDigest));
+    signal?.throwIfAborted();
     return {
         documentRevision,
         pageCount: window.pageCount,
         firstPage: window.firstPage,
         lastPage,
         pages: read.pages,
-        contentDigest: await digest(read.pages.map((page) => page.contentDigest)),
+        contentDigest,
     };
 }

@@ -20,11 +20,8 @@ import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRef
 import {createBrowserScanCleanupJobRegistry} from '@app/platform/browser-api/createBrowserScanCleanupJobRegistry';
 import type {createBrowserScanCleanupDetectionOwner} from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
 import {classifyBrowserScanCleanupError} from '@app/platform/browser-api/classifyBrowserScanCleanupError';
-import {
-    awaitScanCleanupSource,
-    borrowBrowserScanCleanupSource,
-    readBoundedRevisionBlobBytes,
-} from '@app/platform/browser-api/browserScanCleanupSources';
+import {borrowBrowserScanCleanupSource, readBoundedRevisionBlobBytes} from '@app/platform/browser-api/browserScanCleanupSources';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 
 type TJobListener = Parameters<IScanCleanupCapability['onJobState']>[0];
 
@@ -134,7 +131,7 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
         };
         const borrow = borrowBrowserScanCleanupSource(request.sourcePdfPath, request.documentRevision);
         try {
-            const source = await awaitScanCleanupSource(borrow.opened, signal);
+            const source = await awaitWithAbort(borrow.opened, signal);
             const token = requireDocumentRevisionToken(request.documentRevision);
             const {runBrowserScanCleanupConversion, BrowserScanCleanupEngineChangedError} =
                 await import('@app/platform/browser-api/runBrowserScanCleanupConversion');

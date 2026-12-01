@@ -48,3 +48,36 @@ export async function waitForVisualFrames(options: IWaitForVisualFramesOptions =
         });
     }
 }
+
+function abortReason(signal: AbortSignal) {
+    return signal.reason instanceof Error ? signal.reason : new DOMException('The operation was canceled', 'AbortError');
+}
+
+/**
+ * Races an operation that cannot be aborted itself (a PDF.js RPC, a store
+ * worker request) against `signal`, so the caller stops waiting at once. The
+ * operation keeps running; whoever owns what it touches waits for it.
+ */
+export function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (signal === undefined) {
+        return promise;
+    }
+    if (signal.aborted) {
+        promise.catch(() => undefined);
+        return Promise.reject(abortReason(signal));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(abortReason(signal));
+        signal.addEventListener('abort', onAbort, {once: true});
+        promise.then(
+            (value) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+            },
+        );
+    });
+}
