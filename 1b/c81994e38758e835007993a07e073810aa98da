@@ -1,0 +1,32 @@
+packages/ocr-core/multilingualFusion.ts
+  s_fcd122cfc3e914::t_e0a23a77101e33 1-1059
+tests/unit/electron/multilingualFusion.test.ts
+  s_fcd122cfc3e914::t_cfb143f90762d2 1-747,1052-1054,1071-1072,1076-1807
+  s_15a3c6181bf8ab::t_43a6c92e2efcf9 748-1051,1056-1070,1073
+docs/architecture/adr/0012-multilingual-ocr-fusion.md
+  s_fcd122cfc3e914::t_f2bbc7f78f1029 1-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1bc81994e38758e835007993a07e073810aa98da",
+  "prompts": {},
+  "sessions": {
+    "s_15a3c6181bf8ab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "16dedad5-cbf6-4e3d-9377-9567bd66f5f1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_fcd122cfc3e914": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d8caddb1-ba98-49d0-b0b2-b70ed63d06b0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
