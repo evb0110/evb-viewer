@@ -316,19 +316,19 @@ pub(crate) struct Input<'a, 'p> {
     pub timings: &'a mut PageStageTimings,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn prepare_analysis_page_impl(
-    source: &GrayImage,
-    color_source: Option<&RgbImage>,
-    options: &CleanupOptions,
-    prepare_quality_raster: bool,
-    render_policy: PageRenderPolicy<'_>,
-    document_prior: Option<DocumentPrior>,
-    calibration_config: CalibrationConfig,
-    cache: Option<&PageCache>,
-    trusted_mrc_background: Option<&GrayImage>,
-    timings: &mut PageStageTimings,
-) -> Result<PreparedAnalysis, super::AnalysisError> {
+pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::AnalysisError> {
+    let Input {
+        source,
+        color_source,
+        options,
+        prepare_quality_raster,
+        render_policy,
+        document_prior,
+        calibration_config,
+        cache,
+        trusted_mrc_background,
+        timings,
+    } = input;
     render_policy.check_canceled()?;
     debug_assert!(
         render_policy.analyze_layout
@@ -629,7 +629,6 @@ struct LayoutPictureEvidenceOutput {
     layout_normalized: Option<GrayImage>,
     calibration: PageCalibration,
     continuous_tone_mask: Option<Arc<BinaryImage>>,
-    detected_picture_mask: Option<Arc<BinaryImage>>,
     automatic_picture_mask: Option<Arc<BinaryImage>>,
     picture_mask: Option<Arc<BinaryImage>>,
     trusted_mrc_tone_mask: Option<Arc<BinaryImage>>,
@@ -728,7 +727,7 @@ fn prepare_layout_picture_evidence(
     // The detector returns an owner that has already passed the
     // artifact/size vetoes, so every downstream consumer sees exactly the
     // same vetted owner. Tone evidence only corroborates its candidates.
-    let detected_picture_mask = compute_picture_mask.then(|| {
+    let automatic_picture_mask = compute_picture_mask.then(|| {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
         } else {
@@ -742,7 +741,6 @@ fn prepare_layout_picture_evidence(
             )
         })
     });
-    let automatic_picture_mask = detected_picture_mask.clone();
     let picture_mask = automatic_picture_mask.as_deref().map(|automatic| {
         let mut mask = automatic.clone();
         apply_manual_zones(&mut mask, options);
@@ -757,7 +755,7 @@ fn prepare_layout_picture_evidence(
     // of photo ownership. Keep it separate until text geometry is known;
     // the existing flattened-page detector may cover only the darkest
     // lobe of the same photograph.
-    let corroborated_picture_owner_pixels = detected_picture_mask
+    let corroborated_picture_owner_pixels = automatic_picture_mask
         .as_deref()
         .map_or(0, BinaryImage::count_black);
     let trusted_mrc_tone_mask = trusted_mrc_background
@@ -785,9 +783,8 @@ fn prepare_layout_picture_evidence(
         layout_normalized,
         calibration,
         continuous_tone_mask,
-        detected_picture_mask,
         automatic_picture_mask,
-        picture_mask: picture_mask.clone(),
+        picture_mask,
         trusted_mrc_tone_mask,
         content_evidence_complete,
     }
@@ -1024,15 +1021,10 @@ struct TonalEvidenceInput<'a> {
 
 struct TonalEvidenceOutput {
     outside_tone: OutsideTonalEvidence,
-    tonal_seed_mask: BinaryImage,
     continuous_tone_mask: Option<Arc<BinaryImage>>,
-    destructive_tone_mask: Option<Arc<BinaryImage>>,
-    structural_tone_mask: Option<Arc<BinaryImage>>,
     spatial_tone_mask: Option<Arc<BinaryImage>>,
     picture_tone_evidence: bool,
     independent_picture_evidence: bool,
-    ordinary_tonal_protection_mask: Option<Arc<BinaryImage>>,
-    trusted_tonal_protection_mask: Option<Arc<BinaryImage>>,
     tonal_protection_mask: Option<Arc<BinaryImage>>,
     tone_semantic_preservation_alpha: Option<Arc<GrayImage>>,
     semantic_preservation_alpha: Option<Arc<GrayImage>>,
@@ -1056,10 +1048,8 @@ struct TonalCandidateInput<'a> {
 
 struct TonalCandidateOutput {
     outside_tone: OutsideTonalEvidence,
-    tonal_seed_mask: BinaryImage,
     flat_graphic_preservation_alpha: Option<Arc<GrayImage>>,
     destructive_tone_mask: Option<Arc<BinaryImage>>,
-    structural_tone_mask: Option<Arc<BinaryImage>>,
     spatial_tone_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
 }
@@ -1079,10 +1069,8 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     if !compute_picture_mask && (!options.crop_content || content_evidence_complete) {
         return TonalCandidateOutput {
             outside_tone: OutsideTonalEvidence::default(),
-            tonal_seed_mask: BinaryImage::new(rotated.width(), rotated.height()),
             flat_graphic_preservation_alpha: None,
             destructive_tone_mask: None,
-            structural_tone_mask: None,
             spatial_tone_mask: None,
             content_picture_mask,
         };
@@ -1159,10 +1147,8 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     }
     TonalCandidateOutput {
         outside_tone,
-        tonal_seed_mask,
         flat_graphic_preservation_alpha,
         destructive_tone_mask,
-        structural_tone_mask,
         spatial_tone_mask,
         content_picture_mask,
     }
@@ -1189,10 +1175,8 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
     } = input;
     let TonalCandidateOutput {
         outside_tone,
-        tonal_seed_mask,
         flat_graphic_preservation_alpha,
         destructive_tone_mask,
-        structural_tone_mask,
         spatial_tone_mask,
         content_picture_mask,
     } = prepare_tonal_candidates(TonalCandidateInput {
@@ -1294,15 +1278,10 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
 
     TonalEvidenceOutput {
         outside_tone,
-        tonal_seed_mask,
         continuous_tone_mask,
-        destructive_tone_mask,
-        structural_tone_mask,
         spatial_tone_mask,
         picture_tone_evidence,
         independent_picture_evidence,
-        ordinary_tonal_protection_mask,
-        trusted_tonal_protection_mask,
         tonal_protection_mask,
         tone_semantic_preservation_alpha,
         semantic_preservation_alpha,
@@ -1392,13 +1371,9 @@ struct QualityNormalizationInput<'a> {
     mode: ModePreservationOutput,
 }
 
-struct QualityNormalizationOutput {
-    artifact: Arc<AnalysisArtifact>,
-}
-
 fn normalize_and_assemble_analysis_artifact(
     input: QualityNormalizationInput<'_>,
-) -> QualityNormalizationOutput {
+) -> Arc<AnalysisArtifact> {
     let QualityNormalizationInput {
         analysis_key,
         source,
@@ -1562,7 +1537,7 @@ fn normalize_and_assemble_analysis_artifact(
             shared.insert(key, Arc::clone(&artifact), bytes);
         }
     }
-    QualityNormalizationOutput { artifact }
+    artifact
 }
 
 fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePreservationOutput {
@@ -1853,7 +1828,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         layout_normalized,
         calibration,
         continuous_tone_mask,
-        detected_picture_mask: _detected_picture_mask,
         automatic_picture_mask,
         picture_mask,
         trusted_mrc_tone_mask,
@@ -1937,15 +1911,10 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     });
     let TonalEvidenceOutput {
         outside_tone,
-        tonal_seed_mask: _tonal_seed_mask,
         continuous_tone_mask,
-        destructive_tone_mask: _destructive_tone_mask,
-        structural_tone_mask: _structural_tone_mask,
         spatial_tone_mask,
         picture_tone_evidence,
         independent_picture_evidence,
-        ordinary_tonal_protection_mask: _ordinary_tonal_protection_mask,
-        trusted_tonal_protection_mask: _trusted_tonal_protection_mask,
         tonal_protection_mask,
         tone_semantic_preservation_alpha,
         semantic_preservation_alpha,
@@ -1991,70 +1960,42 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         text_soft_edge_ratio,
     });
     timings.mode_recommendation_ms += mode_recommendation_started.elapsed().as_secs_f64() * 1_000.0;
-    let QualityNormalizationOutput { artifact } =
-        normalize_and_assemble_analysis_artifact(QualityNormalizationInput {
-            analysis_key,
-            source,
-            options,
-            prepare_quality_raster,
-            cache,
-            timings,
-            normalization_started,
-            evidence: NormalizationEvidence {
-                illumination_preparation,
-                rotated,
-                layout_normalized,
-                picture_mask,
-                tonal_protection_mask,
-                semantic_preservation_alpha,
-                text_vicinity_mask,
-            },
-            artifact_evidence: ArtifactEvidence {
-                continuous_tone_mask,
-                spatial_tone_mask,
-                text_mask,
-                content_picture_mask,
-                source_effectively_blank,
-                analysis_threshold,
-                text_axis,
-            },
-            metadata: ArtifactAssemblyMetadata {
-                scale_x,
-                scale_y,
-                full_width,
-                full_height,
-                calibration,
-                effective_dpi,
-            },
-            mode,
-        });
-    artifact
-}
-pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::AnalysisError> {
-    let Input {
+    normalize_and_assemble_analysis_artifact(QualityNormalizationInput {
+        analysis_key,
         source,
-        color_source,
         options,
         prepare_quality_raster,
-        render_policy,
-        document_prior,
-        calibration_config,
         cache,
-        trusted_mrc_background,
         timings,
-    } = input;
-    prepare_analysis_page_impl(
-        source,
-        color_source,
-        options,
-        prepare_quality_raster,
-        render_policy,
-        document_prior,
-        calibration_config,
-        cache,
-        trusted_mrc_background,
-        timings,
-    )
+        normalization_started,
+        evidence: NormalizationEvidence {
+            illumination_preparation,
+            rotated,
+            layout_normalized,
+            picture_mask,
+            tonal_protection_mask,
+            semantic_preservation_alpha,
+            text_vicinity_mask,
+        },
+        artifact_evidence: ArtifactEvidence {
+            continuous_tone_mask,
+            spatial_tone_mask,
+            text_mask,
+            content_picture_mask,
+            source_effectively_blank,
+            analysis_threshold,
+            text_axis,
+        },
+        metadata: ArtifactAssemblyMetadata {
+            scale_x,
+            scale_y,
+            full_width,
+            full_height,
+            calibration,
+            effective_dpi,
+        },
+        mode,
+    })
 }
 
 #[cfg(test)]
