@@ -235,9 +235,10 @@ describe('extractBrowserSearchPageText', () => {
             ['שָׁל֑וֹם', 'שלום', true],
             ['السَّلَام', 'السلام', true],
             ['ܫܠܵܡܵܐ', 'ܫܠܡܐ', true],
+            ['λόγος', 'λογος', true],
         ] as const) {
             expect(normalizeSearchText(pointed)).toBe(pointed.normalize('NFC'));
-            // An unpointed Semitic query folds the page's points; Latin accents stay.
+            // An unpointed Semitic or unaccented Greek query folds the page's marks; Latin accents stay.
             expect(findPdfSearchMatches(pointed, unpointed)).toEqual(
                 folds
                     ? [

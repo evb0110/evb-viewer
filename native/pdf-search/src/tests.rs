@@ -416,19 +416,24 @@ fn builds_excerpt_with_javascript_whitespace_rules() {
 fn context_keeps_the_original_utf16_surrogate_boundary_rules() {
     let mut search_options = options("x");
     search_options.context_chars = 1;
-    let response = search_index(&mut build_index(1, &[(1, "😀x😀")]), &search_options)
-        .expect("search surrogate context");
-    assert_eq!(offsets(&response), vec![(1, 2, 3)]);
-    assert_eq!(
-        response.results[0].excerpt,
-        SearchExcerpt {
-            prefix: true,
-            suffix: true,
-            before: "😀".to_string(),
-            matched_text: "x".to_string(),
-            after: String::new(),
-        }
-    );
+    // Rounding down to keep the leading pair whole reaches the text start, so
+    // there is no prefix; one more unit before it leaves a prefix.
+    for (text, prefix) in [("😀x😀", false), ("a😀x😀", true)] {
+        let response = search_index(&mut build_index(1, &[(1, text)]), &search_options)
+            .expect("search surrogate context");
+        let start = text.encode_utf16().count() - 3;
+        assert_eq!(offsets(&response), vec![(1, start, start + 1)]);
+        assert_eq!(
+            response.results[0].excerpt,
+            SearchExcerpt {
+                prefix,
+                suffix: true,
+                before: "😀".to_string(),
+                matched_text: "x".to_string(),
+                after: String::new(),
+            }
+        );
+    }
 }
 
 #[test]

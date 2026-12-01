@@ -638,6 +638,7 @@ const SEARCH_MARK_SCRIPT = {
 } as const;
 const ALL_SEARCH_MARK_SCRIPTS = 15;
 const SEARCH_COMBINING_MARK = /\p{M}/u;
+const SEARCH_ASCII_ONLY = /^\p{ASCII}*$/u;
 // Greek spacing accents such as `῍` are symbols, so their marks never fold.
 const SEARCH_GREEK_LETTER = /^(?=\p{Alphabetic})\p{Script=Greek}$/u;
 
@@ -683,7 +684,8 @@ export function searchMarkFolds(query: string) {
  * Mirrors `fold_search_marks` in `native/pdf-search/src/lib.rs`.
  */
 export function foldSearchMarks(text: string, folds: number) {
-    if (folds === 0) {
+    // ASCII has no decomposition and no combining marks, so it folds to itself.
+    if (folds === 0 || SEARCH_ASCII_ONLY.test(text)) {
         return text;
     }
     let base: string | undefined;
@@ -810,14 +812,15 @@ export function buildPdfSearchExcerpt(
     endOffset: TPdfSearchUtf16Offset,
     contextChars: number,
 ) {
-    const excerptStart = Math.max(0, startOffset - contextChars);
+    // Context boundaries round down to a code point, as the desktop excerpt
+    // does, so a surrogate pair is never split. `prefix` reads the rounded
+    // start, which reaches the text start when it keeps a leading pair whole.
+    const excerptStart = roundDownToCodePoint(text, Math.max(0, startOffset - contextChars));
     const excerptEnd = Math.min(text.length, endOffset + contextChars);
     return {
         prefix: excerptStart > 0,
         suffix: excerptEnd < text.length,
-        // Context boundaries round down to a code point, as the desktop
-        // excerpt does, so a surrogate pair is never split.
-        before: text.slice(roundDownToCodePoint(text, excerptStart), startOffset).replace(/\s+/g, ' ').trimStart(),
+        before: text.slice(excerptStart, startOffset).replace(/\s+/g, ' ').trimStart(),
         match: text.slice(startOffset, endOffset),
         after: text.slice(endOffset, roundDownToCodePoint(text, excerptEnd)).replace(/\s+/g, ' ').trimEnd(),
     };

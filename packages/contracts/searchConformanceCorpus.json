@@ -3367,7 +3367,7 @@
     },
     {
       "id": "mark-fold-excerpt-keeps-surrogate-pairs-whole",
-      "description": "Excerpt context boundaries round down to a code point, so an emoji whose surrogate pair straddles either boundary is never split: one straddling the start is kept whole and one straddling the end is left out.",
+      "description": "Excerpt context boundaries round down to a code point, so an emoji whose surrogate pair straddles either boundary is never split: one straddling the start is kept whole and one straddling the end is left out. Keeping the leading emoji reaches the text start, so there is no prefix.",
       "text": "😀In the beginning God created the heaven and the earth. בָּרָא In the beginning God created the heaven and the earth.😀",
       "query": "ברא",
       "options": {},
@@ -3378,7 +3378,7 @@
           "startOffset": 57,
           "endOffset": 63,
           "excerpt": {
-            "prefix": true,
+            "prefix": false,
             "suffix": true,
             "before": "😀In the beginning God created the heaven and the earth. ",
             "match": "בָּרָא",

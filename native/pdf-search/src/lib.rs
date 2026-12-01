@@ -873,7 +873,6 @@ fn collapse_whitespace(value: &str) -> String {
 fn build_excerpt(
     text: &str,
     (start_byte, end_byte): (usize, usize),
-    start_utf16: usize,
     context_chars: usize,
 ) -> SearchExcerpt {
     // Context boundaries round down in UTF-16, including a scalar whose
@@ -901,7 +900,9 @@ fn build_excerpt(
     let before = collapse_whitespace(&text[excerpt_start_byte..start_byte]);
     let after = collapse_whitespace(&text[end_byte..excerpt_end_byte]);
     SearchExcerpt {
-        prefix: start_utf16 > context_chars,
+        // The rounded start, which reaches the text start when it keeps a
+        // leading surrogate pair whole.
+        prefix: excerpt_start_byte > 0,
         suffix: text[end_byte..]
             .encode_utf16()
             .take(context_chars + 1)
@@ -992,7 +993,7 @@ pub fn search_index<R: Read + Seek>(
                 match_index,
                 start_offset: utf16.0,
                 end_offset: utf16.1,
-                excerpt: build_excerpt(text, bytes, utf16.0, options.context_chars),
+                excerpt: build_excerpt(text, bytes, options.context_chars),
             });
         }
         Ok(true)
