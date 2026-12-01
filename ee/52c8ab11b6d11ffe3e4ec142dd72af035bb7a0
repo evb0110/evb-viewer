@@ -1,0 +1,44 @@
+tests/unit/app/platform/browserOcrStorageQuota.test.ts
+  s_65264db1317ec2::t_51a9491be7aa75 5,8,10-12,14-32,35-36,39-43,48-70,75-87,90-174,179-191,196-198,209-217,221-234,236-299,301-358,360,362
+  s_a4a94361133f58::t_2afb775a9b020f 1-4,6-7,9,13,33-34,37-38,44-47,71-74,88-89,175-178,192-195,199-208,218-220,235,300,359,361,363-365
+tests/unit/app/utils/docxStreaming.test.ts
+  s_29b97a9297a7a7::t_c741b508a2b0d7 436-445
+tests/unit/contracts/ocrLanguages.test.ts
+  s_a4a94361133f58::t_7006d18f4fecb4 1-91
+tests/unit/electron/ocrPageTextClassifier.test.ts
+  s_a4a94361133f58::t_d3abde41bf27c8 166-187
+scripts/test-ocr-quality-corpus.mjs
+  s_a4a94361133f58::t_e3f84f0acc840d 1014-1104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ee52c8ab11b6d11ffe3e4ec142dd72af035bb7a0",
+  "prompts": {},
+  "sessions": {
+    "s_29b97a9297a7a7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5f114dea-a46d-401e-ac4f-044270fb087d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_65264db1317ec2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6caf4ad5-fa42-4988-a924-ae56bc0a5c6c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_a4a94361133f58": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1c964880-6fe4-4813-a34d-c8c732c938a3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
