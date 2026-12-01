@@ -4756,3 +4756,79 @@ fn assembly_keeps_a_hundred_sibling_bookmarks() {
         .enumerate()
         .all(|(index, (_, page, _))| *page == Some(index as u32 % 2 + 1)));
 }
+
+#[test]
+fn split_pages_clips_blank_pages_with_direct_and_indirect_null_contents() {
+    let input = path("split-null-contents-input", "pdf");
+    let output = path("split-null-contents-output", "pdf");
+    let instructions = path("split-null-contents-instructions", "json");
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let null_contents_id = document.add_object(Object::Null);
+    let direct_null_page = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Contents" => Object::Null,
+    });
+    let indirect_null_page = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Contents" => Object::Reference(null_contents_id),
+    });
+    document.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![
+                Object::Reference(direct_null_page),
+                Object::Reference(indirect_null_page),
+            ],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    document.trailer.set("Root", catalog_id);
+    document.save(&input).unwrap();
+    write(
+        &instructions,
+        r#"{"pages":[
+            {"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":7.5,"y":0,"width":100,"height":100},"sourceClipRect":{"x":20,"y":0,"width":75,"height":100}}]},
+            {"sourcePageIndex":1,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":7.5,"y":0,"width":100,"height":100},"sourceClipRect":{"x":20,"y":0,"width":75,"height":100}}]}
+        ]}"#,
+    )
+    .unwrap();
+
+    run_split_pages(&input, &output, &instructions);
+
+    let split = Document::load(&output).unwrap();
+    let pages = split.get_pages();
+    assert_eq!(pages.len(), 2);
+    for page_number in [1_u32, 2] {
+        let page = split.get_dictionary(pages[&page_number]).unwrap();
+        let streams = page.get(b"Contents").unwrap().as_array().unwrap();
+        assert_eq!(streams.len(), 2);
+        let prefix = split
+            .get_object(streams[0].as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .clone();
+        let suffix = split
+            .get_object(streams[1].as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .clone();
+        assert_eq!(prefix, b"q 20 0 75 100 re\nW\nn\n".to_vec());
+        assert_eq!(suffix, b"\nQ\n".to_vec());
+    }
+
+    let _ = remove_file(input);
+    let _ = remove_file(output);
+    let _ = remove_file(instructions);
+}

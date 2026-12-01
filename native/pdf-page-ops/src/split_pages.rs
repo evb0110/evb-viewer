@@ -319,6 +319,7 @@ fn collect_content_streams_from_base(
         return Err("split-pages found a Contents entry nested past any legal shape".into());
     }
     let object_id = match object {
+        Object::Null => return Ok(()),
         Object::Stream(stream) => {
             ids.push(target.add_object(Object::Stream(stream)));
             return Ok(());
@@ -333,6 +334,7 @@ fn collect_content_streams_from_base(
         _ => return Err("split-pages found an unsupported Contents entry".into()),
     };
     match base.dereference(&Object::Reference(object_id)) {
+        Ok((_, Object::Null)) => {}
         Ok((resolved_id, Object::Stream(_))) => {
             ids.push(resolved_id.unwrap_or(object_id));
         }
