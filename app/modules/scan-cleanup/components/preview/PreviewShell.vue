@@ -1049,7 +1049,19 @@ watch(
     {immediate: true},
 );
 const widestStageLabel = computed(() => resolveScanCleanupStageWidestText(t));
-const liveStageStatus = computed(() => {
+const LIVE_STAGE_MIN_DWELL_MS = 1_200;
+type TLiveStageKey =
+    | {
+          step: NonNullable<typeof activity>['step'];
+          kind: 'subPage';
+          stage: NonNullable<NonNullable<typeof activity>['activeSubPageStage']>;
+      }
+    | {
+          step: NonNullable<typeof activity>['step'];
+          kind: 'detail';
+          stage: NonNullable<typeof activity>['detail'];
+      };
+const rawLiveStage = computed<TLiveStageKey | null>(() => {
     const currentActivity = activity;
     if (!currentActivity) {
         return null;
@@ -1057,16 +1069,102 @@ const liveStageStatus = computed(() => {
     if (!currentActivity.run && (currentActivity.activeSubPageStage === undefined || canvasNotice.value !== '')) {
         return null;
     }
-    const stage = currentActivity.activeSubPageStage ?? currentActivity.detail;
+    const subPageStage = currentActivity.activeSubPageStage;
+    return subPageStage === undefined
+        ? {
+              step: currentActivity.step,
+              kind: 'detail',
+              stage: currentActivity.detail,
+          }
+        : {
+              step: currentActivity.step,
+              kind: 'subPage',
+              stage: subPageStage,
+          };
+});
+// Parallel worker pages report sub-page stages faster than a user can read,
+// and clear the sub-page stage momentarily between pages within the same step.
+// Hold each displayed label for a calm minimum dwell within the same step,
+// then settle onto the latest active stage; step transitions and idle update
+// immediately. Keep only the stage key so locale switches translate on render.
+const settledLiveStage = ref<TLiveStageKey | null>(null);
+const liveStageDwellDelayMs = ref(LIVE_STAGE_MIN_DWELL_MS);
+let liveStageShownAtMs = 0;
+const liveStageDwellTimer = useTimeoutFn(
+    () => {
+        const latest = rawLiveStage.value;
+        settledLiveStage.value = latest;
+        liveStageShownAtMs = latest === null ? 0 : performance.now();
+    },
+    liveStageDwellDelayMs,
+    {immediate: false},
+);
+watch(
+    [rawLiveStage, () => activity?.step ?? null, () => activity?.run ?? false, canvasNotice],
+    ([next]) => {
+        const shown = settledLiveStage.value;
+        if (next === null) {
+            const currentActivity = activity;
+            const sameBackgroundStepGap =
+                shown !== null &&
+                currentActivity !== null &&
+                currentActivity !== undefined &&
+                !currentActivity.run &&
+                canvasNotice.value === '' &&
+                currentActivity.step === shown.step;
+            if (sameBackgroundStepGap) {
+                const elapsedMs = performance.now() - liveStageShownAtMs;
+                if (elapsedMs < LIVE_STAGE_MIN_DWELL_MS) {
+                    if (!liveStageDwellTimer.isPending.value) {
+                        liveStageDwellDelayMs.value = Math.max(0, LIVE_STAGE_MIN_DWELL_MS - elapsedMs);
+                        liveStageDwellTimer.start();
+                    }
+                    return;
+                }
+            }
+            liveStageDwellTimer.stop();
+            settledLiveStage.value = null;
+            liveStageShownAtMs = 0;
+            return;
+        }
+        if (shown === null || (shown.step === next.step && shown.kind === next.kind && shown.stage === next.stage)) {
+            liveStageDwellTimer.stop();
+            settledLiveStage.value = next;
+            if (shown === null) {
+                liveStageShownAtMs = performance.now();
+            }
+            return;
+        }
+        const nowMs = performance.now();
+        const elapsedMs = nowMs - liveStageShownAtMs;
+        if (shown.step !== next.step || elapsedMs >= LIVE_STAGE_MIN_DWELL_MS) {
+            liveStageDwellTimer.stop();
+            settledLiveStage.value = next;
+            liveStageShownAtMs = nowMs;
+            return;
+        }
+        if (!liveStageDwellTimer.isPending.value) {
+            liveStageDwellDelayMs.value = Math.max(0, LIVE_STAGE_MIN_DWELL_MS - elapsedMs);
+            liveStageDwellTimer.start();
+        }
+    },
+    {immediate: true},
+);
+const liveStageStatus = computed(() => {
+    const currentActivity = activity;
+    const displayed = settledLiveStage.value;
+    if (!currentActivity || !displayed) {
+        return null;
+    }
     const label =
-        currentActivity.activeSubPageStage === undefined
-            ? t(`scanCleanup.activity.detail.${currentActivity.detail}`)
-            : t(`scanCleanup.activity.subPageStage.${currentActivity.activeSubPageStage}`);
+        displayed.kind === 'subPage'
+            ? t(`scanCleanup.activity.subPageStage.${displayed.stage}`)
+            : t(`scanCleanup.activity.detail.${displayed.stage}`);
     const startedAtMs = activityTimeline?.steps[currentActivity.step]?.startedAtMs ?? activityTimeline?.startedAtMs;
     const elapsedMs = startedAtMs === undefined ? null : Math.max(0, liveClock.value.getTime() - startedAtMs);
     const elapsed = elapsedMs === null ? '' : formatScanCleanupDuration(elapsedMs);
     return {
-        stage,
+        stage: displayed.stage,
         label,
         elapsed,
     };

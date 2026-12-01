@@ -4667,6 +4667,151 @@ describe('Scan cleanup components', () => {
         }
     });
 
+    it('holds rapid sub-page stage changes for a calm dwell before settling on the latest stage', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-01T10:00:00.000Z'));
+        try {
+            const makeRunActivity = (
+                activeSubPageStage: 'decode' | 'analyze' | 'background' | 'render' | undefined,
+                stage: 'rendering' | 'assembling' = 'rendering',
+            ) =>
+                resolveScanCleanupActivity({
+                    detection: {
+                        pending: false,
+                        progress: null,
+                        analyzedPages: 10,
+                        totalPages: 10,
+                        calibrating: false,
+                    },
+                    run: {
+                        waitingForDetection: false,
+                        starting: false,
+                        progress: {
+                            stage,
+                            completedUnits: 4,
+                            totalUnits: 10,
+                            percent: 40,
+                            ...(activeSubPageStage === undefined ? {} : {activeSubPageStage}),
+                        },
+                        committing: false,
+                    },
+                });
+            const activity = ref<ReturnType<typeof resolveScanCleanupActivity> | null>(makeRunActivity('decode'));
+            const activityTimeline = ref({
+                startedAtMs: Date.now(),
+                steps: {
+                    clean: {
+                        startedAtMs: Date.now(),
+                    },
+                },
+            });
+            const harness = mount(
+                defineComponent({
+                    setup: () => () =>
+                        h(ScanCleanupPreviewPane, {
+                            result: spreadPreviewResult(1),
+                            loading: false,
+                            error: '',
+                            viewMode: 'cleaned',
+                            matchPageSize: true,
+                            alignment: 'top-center',
+                            pageNumber: 1,
+                            totalPages: 10,
+                            manualSplit: null,
+                            readingOrder: 'ltr',
+                            activity: activity.value,
+                            activityTimeline: activityTimeline.value,
+                        }),
+                }),
+            );
+            await nextTick();
+
+            const caption = harness.host.querySelector<HTMLElement>('.preview-viewport-caption');
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Decoding page');
+
+            // Rapid sub-page churn from parallel worker threads does not flash intermediate labels.
+            await vi.advanceTimersByTimeAsync(200);
+            activity.value = makeRunActivity('analyze');
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Decoding page');
+
+            await vi.advanceTimersByTimeAsync(300);
+            activity.value = makeRunActivity('background');
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Decoding page');
+
+            await vi.advanceTimersByTimeAsync(400);
+            activity.value = makeRunActivity('render');
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Decoding page');
+
+            // Clearing the sub-page stage momentarily inside the same `clean` step also respects dwell.
+            await vi.advanceTimersByTimeAsync(100);
+            activity.value = makeRunActivity(undefined, 'rendering');
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Decoding page');
+
+            // Re-entering a sub-page stage before dwell expires settles cleanly once 1.2 s elapses.
+            activity.value = makeRunActivity('render');
+            await nextTick();
+            await vi.advanceTimersByTimeAsync(250);
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Rendering cleaned page');
+
+            // A major step transition (`clean` -> `build`) updates immediately without waiting for dwell.
+            await vi.advanceTimersByTimeAsync(100);
+            activity.value = makeRunActivity(undefined, 'assembling');
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Building PDF');
+
+            // Background detection holds the caption through a brief same-step gap and clears when detection finishes.
+            activity.value = resolveScanCleanupActivity({
+                detection: {
+                    pending: true,
+                    progress: {
+                        stage: 'detecting',
+                        completedUnits: 1,
+                        totalUnits: 10,
+                        percent: 10,
+                        activeSubPageStage: 'analyze',
+                    },
+                    analyzedPages: 1,
+                    totalPages: 10,
+                    calibrating: false,
+                },
+                run: null,
+            });
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Analyzing page layout');
+
+            await vi.advanceTimersByTimeAsync(150);
+            activity.value = resolveScanCleanupActivity({
+                detection: {
+                    pending: true,
+                    progress: {
+                        stage: 'detecting',
+                        completedUnits: 2,
+                        totalUnits: 10,
+                        percent: 20,
+                    },
+                    analyzedPages: 2,
+                    totalPages: 10,
+                    calibrating: false,
+                },
+                run: null,
+            });
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')?.textContent).toBe('Analyzing page layout');
+
+            // Finishing detection clears the held background caption immediately.
+            activity.value = null;
+            await nextTick();
+            expect(caption?.querySelector('.preview-viewport-stage')).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps the preview skeleton loading caption while background detection reports sub-page stages', () => {
         const detectionActivity = resolveScanCleanupActivity({
             detection: {
