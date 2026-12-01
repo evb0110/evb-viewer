@@ -478,6 +478,9 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
     let unprovenTerminationFailure: unknown;
     let jobFailure: unknown;
     let resultPath: string | undefined;
+    // What the bounded collectors dropped, so the run's report can still count it,
+    // even when the job fails after recognition.
+    let omittedCount = 0;
     const recordUnprovenTermination = (error: unknown) => {
         unprovenTerminationFailure ??= error;
     };
@@ -519,8 +522,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         });
 
         const omitted = warnings.omitted + errors.omitted;
-        // What the bounded collectors dropped, so the run's report can still count it.
-        const omittedCount = omitted + diagnostics.omitted;
+        omittedCount = omitted + diagnostics.omitted;
         const omittedReport = omittedCount > 0 ? {omittedCount} : {};
         const completionMessages = [
             ...warnings.items,
@@ -622,7 +624,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         }
         const errMsg = getErrorMessage(error);
         log('error', 'Critical OCR job failure', {jobId: job.jobId, error: errMsg});
-        return {success: false, errors: [`Critical error: ${errMsg}`]};
+        return {success: false, errors: [`Critical error: ${errMsg}`], ...(omittedCount > 0 ? {omittedCount} : {})};
     } finally {
         releaseCheckpointDir?.();
         if (getUnprovenNativeTerminationDetail(jobFailure) === undefined) {

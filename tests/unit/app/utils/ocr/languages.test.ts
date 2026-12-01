@@ -1,5 +1,10 @@
 import {describe, expect, it} from 'vitest';
-import {OCR_PAGE_SELECTION_EXPANSION_LIMIT, parseOcrPageSelection, parsePageRange} from '@app/utils/ocr/parsePageRange';
+import {
+    findOcrCustomRangeProblem,
+    OCR_PAGE_SELECTION_EXPANSION_LIMIT,
+    parseOcrPageSelection,
+    parsePageRange,
+} from '@app/utils/ocr/parsePageRange';
 
 describe('parsePageRange', () => {
     it.each([100_001, 1_000_001])('keeps all-page selection scalar for %i pages', (totalPages) => {
@@ -108,5 +113,23 @@ describe('parsePageRange', () => {
         it('rejects malformed and reversed ranges instead of partially parsing them', () => {
             expect(parsePageRange('custom', '1-3-5, 7 - 4, 8', 1, 10)).toEqual([8]);
         });
+    });
+});
+
+describe('findOcrCustomRangeProblem', () => {
+    it.each([Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 1.5])(
+        'refuses every custom range when the document page count is %s, before reading the range',
+        (totalPages) => {
+            for (const customRange of ['1', '1-2', '1-999999', ' , ']) {
+                expect(findOcrCustomRangeProblem(customRange, totalPages)).toBe(
+                    `customRange cannot be checked: the document's page count ${totalPages} is not a positive whole number`,
+                );
+            }
+        },
+    );
+
+    it('accepts pages of a document with a whole page count', () => {
+        expect(findOcrCustomRangeProblem('1, 2-3', 3)).toBeNull();
+        expect(findOcrCustomRangeProblem('1-4', 3)).toBe('customRange part "1-4" is outside the document\'s pages 1-3');
     });
 });

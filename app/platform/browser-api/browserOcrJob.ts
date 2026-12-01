@@ -30,10 +30,12 @@ import type {
     IOcrSearchablePdfOptions,
     IOcrSearchablePdfPage,
     TOcrProgressPhase,
+    TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_BYTES, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {assertOcrPageSelectionWithinDocument} from '@contracts/ocrRequestValidation';
+import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {resolveOcrExtractionDpi} from '@ocr-core/ocrRenderDpi';
@@ -50,7 +52,8 @@ type TBrowserOcrImage = TBrowserOcrRecognizeRequest['payload']['image'];
 
 export interface IBrowserOcrJobInput {
     sourceRef: TDocumentRef;
-    pages: readonly IOcrSearchablePdfPage[];
+    /** The normalized selection; it expands into pages only once the document holds them all. */
+    selection: TOcrSearchablePdfPages;
     options: IOcrSearchablePdfOptions;
     signal: AbortSignal;
     emit: (progress: Omit<IOcrProgress, 'requestId'>) => void;
@@ -272,7 +275,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
     const {signal, emit} = input;
     const errors = new OcrJobMessages<string>();
     const diagnostics = new OcrJobMessages<IOcrDiagnostic>();
-    let totalPages = input.pages.length;
+    let totalPages = getOcrPageSelectionCount(input.selection);
     let processedCount = 0;
     let lastPhase: TOcrProgressPhase = 'preparing';
     const stage = (phase: TOcrProgressPhase, extra: Partial<IOcrProgress> = {}) => {
@@ -352,9 +355,11 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
     let stagedLease: string | null = null;
     let outcome: TBrowserOcrJobOutcome;
     try {
-        // A page past the document's end is refused before any model downloads for it.
-        assertOcrPageSelectionWithinDocument([...input.pages], pdf.numPages);
-        const modelCodes = withOcrModelSublanguages(input.pages.flatMap((page) => page.languages) as TOcrModelCode[]);
+        // A page past the document's end is refused before the selection expands
+        // or any model downloads for it.
+        assertOcrPageSelectionWithinDocument(input.selection, pdf.numPages);
+        const pages = [...iterateOcrPageRequestBatches(input.selection)].flat();
+        const modelCodes = withOcrModelSublanguages(pages.flatMap((page) => page.languages) as TOcrModelCode[]);
         try {
             await ensureModelsBounded(modelCodes, signal);
         } catch (error) {
@@ -368,7 +373,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         stage('pdf-prep');
         const visibility = await readVisibility(
             source,
-            input.pages.map((page) => page.pageNumber),
+            pages.map((page) => page.pageNumber),
             signal,
         );
         if (visibility.warning) {
@@ -383,7 +388,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         if (renderDpi === undefined) {
             stage('dpi-inspection');
         }
-        const probedPages = await runBounded(input.pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
+        const probedPages = await runBounded(pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
             throwIfAborted(probeSignal);
             // A page PDF.js cannot open reads as unknown text, never as an empty page.
             let page: IPdfPage | null = null;
@@ -591,6 +596,8 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             });
             errors.push(...result.errors.items);
             diagnostics.push(...result.diagnostics.items);
+            // Messages dropped here or already by recognition's own bounded collectors.
+            const omittedCount = errors.omitted + diagnostics.omitted + result.errors.omitted + result.diagnostics.omitted;
 
             if (checkpoints.getPageCount() === 0) {
                 outcome = {
@@ -598,7 +605,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     targeted,
                     errors: errors.items,
                     diagnostics: diagnostics.items,
-                    omittedCount: errors.omitted + diagnostics.omitted,
+                    omittedCount,
                 };
             } else {
                 stage('merging');
@@ -652,7 +659,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     sourceRevisionToken: revision.token,
                     errors: errors.items,
                     diagnostics: diagnostics.items,
-                    omittedCount: errors.omitted + diagnostics.omitted,
+                    omittedCount,
                 };
             }
         } finally {

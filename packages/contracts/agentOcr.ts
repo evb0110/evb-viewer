@@ -154,7 +154,7 @@ export const AGENT_OCR_RUN_OPTIONS_SCHEMA = v.pipe(
             addIssue({message: languageSelection.problem});
             return NEVER;
         }
-        const pageSegmentationMode = options.pageSegmentationMode ?? undefined;
+        const {pageSegmentationMode} = options;
         if (pageSegmentationMode !== undefined && !isSupportedPageSegmentationMode(pageSegmentationMode)) {
             addIssue({message: `pageSegmentationMode ${UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM}`});
             return NEVER;

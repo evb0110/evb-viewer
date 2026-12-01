@@ -187,10 +187,10 @@ describe('OCR request validation parity across desktop, browser and the assistan
     });
 
     async function loadEntryPoints() {
-        const recognized: Array<{pages: unknown; options: unknown}> = [];
+        const recognized: Array<{selection: unknown; options: unknown}> = [];
         vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({
-            runBrowserOcrJob: vi.fn(async (input: {pages: unknown; options: unknown}) => {
-                recognized.push({pages: input.pages, options: input.options});
+            runBrowserOcrJob: vi.fn(async (input: {selection: unknown; options: unknown}) => {
+                recognized.push({selection: input.selection, options: input.options});
                 return {kind: 'nothing-written', targeted: false, errors: [], diagnostics: []};
             }),
         }));
@@ -280,8 +280,8 @@ describe('OCR request validation parity across desktop, browser and the assistan
         }
         await vi.waitFor(() => expect(entry.recognized).toHaveLength(2));
         expect(entry.recognized).toEqual([
-            {pages, options: {renderDpi: 300}},
-            {pages, options: {renderDpi: 300}},
+            {selection: pages, options: {renderDpi: 300}},
+            {selection: pages, options: {renderDpi: 300}},
         ]);
     });
 
@@ -305,7 +305,7 @@ describe('OCR request validation parity across desktop, browser and the assistan
         expect(entry.desktop(unordered)).toMatchObject({pages: ordered});
         await expect(entry.browser(unordered)).resolves.toMatchObject({started: true});
         await vi.waitFor(() => expect(entry.recognized).toHaveLength(1));
-        expect(entry.recognized[0]?.pages).toEqual(ordered);
+        expect(entry.recognized[0]?.selection).toEqual(ordered);
     });
 
     it('reads only options the request itself carries, and refuses a non-boolean acknowledgement everywhere', async () => {
@@ -351,6 +351,9 @@ describe('OCR request validation parity across desktop, browser and the assistan
             expect(entry.agent({pageSegmentationMode})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
             expect(entry.mcp({pageSegmentationMode})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
         }
+        // The assistant's advertised schema has no null mode, and its parser agrees.
+        expect(entry.agent({pageSegmentationMode: null})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
+        expect(entry.mcp({pageSegmentationMode: null})).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
         for (const options of [{supersessionPolicy: 'replace-all'}, {supersessionPolicy: 'replace-all', replaceAllAcknowledged: false}]) {
             expect(entry.desktop(selection, options)).toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
             await expect(entry.browser(selection, options)).resolves.toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
@@ -389,7 +392,14 @@ describe('OCR request validation parity across desktop, browser and the assistan
         await expect(entry.browser(selection, options)).resolves.toMatchObject({started: true});
         await vi.waitFor(() => expect(entry.recognized).toHaveLength(1));
         expect(entry.recognized[0]).toEqual({
-            pages: [1, 2, 3, 4, 5, 6, 9].map((pageNumber) => ({pageNumber, languages: ['eng']})),
+            selection: {
+                kind: 'ranges',
+                ranges: [
+                    {firstPage: 1, lastPage: 6},
+                    {firstPage: 9, lastPage: 9},
+                ],
+                languages: ['eng'],
+            },
             options,
         });
         expect(entry.agent({languages: ['eng'], ...options})).toEqual({languages: ['eng'], ...options});
@@ -1792,7 +1802,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
             const outcome = await runBrowserOcrJob({
                 sourceRef: requireDocumentRef('browser://documents/a/book.pdf'),
-                pages,
+                selection: pages,
                 options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 signal: new AbortController().signal,
                 emit: () => undefined,
@@ -1816,7 +1826,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             await expect(
                 runBrowserOcrJob({
                     sourceRef: requireDocumentRef('browser://documents/a/book.pdf'),
-                    pages,
+                    selection: pages,
                     options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                     signal: jobAbort.signal,
                     emit: () => undefined,
@@ -2904,7 +2914,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             const modelProgressEvents: Array<{code: string; receivedBytes: number; totalBytes: number}> = [];
             const outcome = await runBrowserOcrJob({
                 sourceRef: requireDocumentRef('browser://documents/o11/book.pdf'),
-                pages,
+                selection: pages,
                 options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 signal: new AbortController().signal,
                 emit: (progress) => {
@@ -2949,7 +2959,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             resetProbeGates();
             const highTierOutcome = await runBrowserOcrJob({
                 sourceRef: requireDocumentRef('browser://documents/o11/book.pdf'),
-                pages,
+                selection: pages,
                 options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                 signal: new AbortController().signal,
                 emit: () => undefined,
@@ -2997,7 +3007,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             await expect(
                 runAbortJob({
                     sourceRef: requireDocumentRef('browser://documents/o11/abort.pdf'),
-                    pages,
+                    selection: pages,
                     options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                     signal: abortController.signal,
                     emit: () => undefined,
@@ -3033,7 +3043,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             await expect(
                 runSiblingErrorJob({
                     sourceRef: requireDocumentRef('browser://documents/o11/sibling-err.pdf'),
-                    pages,
+                    selection: pages,
                     options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
                     signal: new AbortController().signal,
                     emit: () => undefined,

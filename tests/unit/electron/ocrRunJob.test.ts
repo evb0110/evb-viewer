@@ -379,6 +379,26 @@ describe('runOcrJob', () => {
         expect(pageSizeClose).toHaveBeenCalledOnce();
     });
 
+    it('still counts the messages its collectors dropped when the job fails after recognition', async () => {
+        // Two warnings past the collector's 10,000-message bound.
+        const warnings = Array.from({length: 10_002}, (_, index) => `Page text inspection warning ${index + 1}`);
+        mocks.selectOcrPagesForSupersession.mockImplementationOnce(async ({pages}: {pages: unknown[]}) => ({
+            pages,
+            warnings,
+            diagnostics: [],
+        }));
+        // The merge names a file that is not there, so hashing the result fails.
+        mocks.writeSearchablePdf.mockImplementationOnce(async ({sessionId}: {sessionId: string}) =>
+            join(tempDir, `${sessionId}-missing.pdf`),
+        );
+
+        const result = await runOcrJob(createJob());
+
+        expect(result.success).toBe(false);
+        expect(result.errors).toEqual([expect.stringMatching(/^Critical error: .*ENOENT/)]);
+        expect(result.omittedCount).toBe(2);
+    });
+
     it('aborts and retains rendered rasters and session files when raster preparation has unproven native termination', async () => {
         const unprovenError = markUnprovenNativeTermination(new Error('native helper still running'), 'pid still alive');
         let renderedPath = '';

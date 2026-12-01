@@ -290,6 +290,30 @@ describe('OCR platform feature main bindings', () => {
         expect(mocks.handleOcrCreateSearchablePdfAsync).not.toHaveBeenCalled();
     });
 
+    it('cancels a searchable PDF whose working copy closes while its pages are counted, before any OCR job starts', async () => {
+        const logicalPath = '/tmp/working-copy.pdf';
+        let closed: ReturnType<typeof cancelMainOperationsForClosingWorkingCopy> = null;
+        mocks.getPdfPageCount.mockImplementationOnce(async (_path, options) => {
+            // The close sees the count as a dependent of the working copy and stops it.
+            expect(snapshotCancellableWorkingCopyDependents(logicalPath)).toHaveLength(1);
+            closed = cancelMainOperationsForClosingWorkingCopy(logicalPath, 'working copy closed', {isRegistrationCurrent: () => true});
+            options?.signal?.throwIfAborted();
+            return 10;
+        });
+
+        await expect(
+            getHandler('ocr:createSearchablePdf')(
+                {sender: createMockSender(52)},
+                logicalPath,
+                {kind: 'all', pageCount: 2, languages: ['eng']},
+                'ocr-close-while-counting',
+            ),
+        ).resolves.toMatchObject({started: false, error: 'working copy closed'});
+        expect(closed).toHaveLength(1);
+        expect(mocks.handleOcrCreateSearchablePdfAsync).not.toHaveBeenCalled();
+        expect(snapshotMainOperations()).toEqual([]);
+    });
+
     it('rejects unmanaged OCR catalog paths', async () => {
         mocks.requireManagedWorkingCopyPath.mockRejectedValue(new Error('not managed'));
 
@@ -574,7 +598,10 @@ describe('OCR platform feature main bindings', () => {
                 {kind: 'range', firstPage: 1, lastPage: 3, languages: ['eng']},
                 'job-range-past-end',
             ),
-        ).resolves.toMatchObject(invalidPayload);
+        ).resolves.toMatchObject({
+            ...invalidPayload,
+            error: 'pages: page 3 is outside the document, which has 2 pages',
+        });
         await expect(
             handler(
                 {sender: createMockSender(26)},

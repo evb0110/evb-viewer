@@ -141,6 +141,10 @@ const CUSTOM_RANGE_SPAN_PATTERN = /^(\d+)\s*-\s*(\d+)$/u;
  * comma-separated part must be a page or an ascending span within 1..totalPages.
  */
 export function findOcrCustomRangeProblem(customRange: string, totalPages: number): string | null {
+    // A page count that is not a whole number of pages bounds no range: every part would pass it.
+    if (!Number.isSafeInteger(totalPages) || totalPages < 1) {
+        return `customRange cannot be checked: the document's page count ${totalPages} is not a positive whole number`;
+    }
     const parts = customRange.split(',').map((part) => part.trim());
     if (parts.every((part) => part === '')) {
         return 'customRange names no pages';

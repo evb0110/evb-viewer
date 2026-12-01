@@ -660,6 +660,29 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
+    it.each([0, Number.NaN])(
+        'refuses a custom range while the document page count is %s, before any draft setting changes',
+        async (totalPages) => {
+            const harness = createPresenterHarness();
+            harness.totalPages.value = totalPages;
+            const draft = createSettings();
+
+            try {
+                await expect(
+                    harness.presenter.runOcrForAgent({pageRange: 'custom', customRange: '1', languages: ['eng']}),
+                ).resolves.toMatchObject({
+                    ok: false,
+                    error: `customRange cannot be checked: the document's page count ${totalPages} is not a positive whole number`,
+                    ocr: {draftSettings: draft},
+                });
+                expect(harness.ocr.settings.value).toEqual(draft);
+                expect(harness.ocr.runOcr).not.toHaveBeenCalled();
+            } finally {
+                stopHarness(harness.scope);
+            }
+        },
+    );
+
     it("refuses the dialog's own malformed custom range when the agent runs it, and runs a valid one", async () => {
         const ocr = createOcrMock();
         ocr.settings.value = {...createSettings(), pageRange: 'custom', customRange: '1-40'};

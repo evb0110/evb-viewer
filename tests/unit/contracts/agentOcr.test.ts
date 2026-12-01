@@ -84,7 +84,6 @@ describe('agent OCR contract', () => {
                 selectedLanguages: ['deu'],
                 qualityProfile: 'stock',
                 preprocessingMode: 'maybe',
-                pageSegmentationMode: null,
                 open: 'yes',
             }),
         ).toEqual({});
@@ -100,9 +99,12 @@ describe('agent OCR contract', () => {
         expect(() => parseAgentOcrRunOptions({languages: []})).toThrow('Choose an OCR language to recognize');
         expect(() => parseAgentOcrRunOptions({languages: 'eng'})).toThrow('Choose an OCR language to recognize');
         expect(() => parseAgentOcrRunOptions({languages: ['eng', null]})).toThrow('Unsupported OCR language: object');
-        expect(() => parseAgentOcrRunOptions({pageSegmentationMode: 14})).toThrow(
-            'pageSegmentationMode must be one of the output-capable Tesseract modes',
-        );
+        // The advertised schema has no null; the parser refuses it instead of reading it as automatic.
+        for (const pageSegmentationMode of [14, null]) {
+            expect(() => parseAgentOcrRunOptions({pageSegmentationMode})).toThrow(
+                'pageSegmentationMode must be one of the output-capable Tesseract modes',
+            );
+        }
         expect(() => parseAgentOcrRunOptions({supersessionPolicy: 'replace-all'})).toThrow(
             'replace-all OCR requires replaceAllAcknowledged=true',
         );

@@ -5,8 +5,8 @@ import type {
     IOcrJobStartResult,
     IOcrProgress,
     IOcrSearchablePdfOptions,
-    IOcrSearchablePdfPage,
     TOcrErrorCode,
+    TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {isAbortError} from '@contracts/isAbortError';
 import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
@@ -16,7 +16,7 @@ import {isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef} from 
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {createEpochMs} from '@contracts/timestamps';
 import {normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
-import {iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
+import {getOcrPageSelectionCount} from '@ocr-core/ocrPageSelection';
 import {isOcrFatalJobError} from '@ocr-core/recognizeOcrPages';
 import {hasCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
@@ -94,14 +94,10 @@ function emitComplete(result: IOcrCompleteResult) {
     }
 }
 
-/** Validates the request with the desktop's rules, then expands its pages for the job. */
+/** Validates the request with the desktop's rules; the job expands its pages once the document bounds them. */
 function prepareRequest(selection: unknown, renderDpiOrOptions: unknown) {
-    const pages: IOcrSearchablePdfPage[] = [];
-    for (const batch of iterateOcrPageRequestBatches(normalizeOcrPageSelection(selection))) {
-        pages.push(...batch);
-    }
     return {
-        pages,
+        selection: normalizeOcrPageSelection(selection),
         options: normalizeOcrSearchablePdfOptions(renderDpiOrOptions),
     };
 }
@@ -170,7 +166,7 @@ function nothingWrittenResult(
 async function runJob(
     requestId: TRequestId,
     sourceRef: TDocumentRef,
-    pages: IOcrSearchablePdfPage[],
+    selection: TOcrSearchablePdfPages,
     options: IOcrSearchablePdfOptions,
     controller: AbortController,
 ) {
@@ -178,7 +174,7 @@ async function runJob(
     // event reports the last counts it gave.
     const counts = {
         processedCount: 0,
-        totalPages: pages.length,
+        totalPages: getOcrPageSelectionCount(selection),
     };
     let terminal: IOcrCompleteResult;
     try {
@@ -186,7 +182,7 @@ async function runJob(
         const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
         const outcome = await runBrowserOcrJob({
             sourceRef,
-            pages,
+            selection,
             options,
             signal: controller.signal,
             emit: (progress) => {
@@ -408,7 +404,7 @@ export const browserOcrCapability: IOcrCapability = {
         const controller = new AbortController();
         activeRequests.set(requestId, controller);
         activeJobsByDocument.set(sourcePdfPath, requestId);
-        void runJob(requestId, sourcePdfPath, request.pages, request.options, controller);
+        void runJob(requestId, sourcePdfPath, request.selection, request.options, controller);
         return Promise.resolve({
             started: true,
             jobId: createJobId('browser-ocr'),

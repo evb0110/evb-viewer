@@ -55,7 +55,8 @@ export const MAX_OCR_RUN_REPORT_ITEMS = 50;
 /**
  * The last finished run as the backend reported it: its counts and its
  * errors and diagnostics, bounded. `useOcr` owns it and clears it when the
- * next run starts. The assistant's `ocr.status` snapshot reads it whole from
+ * next run starts; the OCR panel presenter clears it through `useOcr` when
+ * the working-copy path changes. The assistant's `ocr.status` snapshot reads it whole from
  * `useOcr`, through the OCR panel presenter, as `lastRun` (`outcome`, counts,
  * bounded `errors` and `diagnostics`, `omittedCount`) beside the model
  * download counters of `IOcrUiProgress.modelDownload`.
