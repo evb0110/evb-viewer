@@ -4,7 +4,7 @@ import type {IPdfOcrLayerLine} from '@contracts/pdfOcrTextVisibility';
 // Letters of the scripts written right to left, and of the left-to-right
 // scripts OCR reads beside them. Other letters, digits and marks are neutral.
 export const RTL_STRONG_CHARACTER_RE = /(?=\p{L})[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
-export const LTR_STRONG_CHARACTER_RE = /(?=\p{L})[A-Za-z\u00C0-\u02AF\u0370-\u052F\u1E00-\u1EFF]/u;
+export const LTR_STRONG_CHARACTER_RE = /(?=\p{L})[A-Za-z\u00C0-\u02AF\u0370-\u052F\u1E00-\u1EFF\p{Script=Georgian}]/u;
 
 /** The direction of the first strongly directional letter of `text`, or null when it has none. */
 export function strongTextDirection(text: string): TDocumentTextDirection | null {

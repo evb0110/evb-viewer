@@ -1,7 +1,7 @@
 import type {WebContents} from 'electron';
 import {extname} from 'path';
 import type {IOcrCancelResult, IOcrJobStartResult} from '@contracts/electronApiOcr';
-import {createJobId, parseJobId, requireJobId} from '@contracts/shared';
+import {createJobId, parseJobId, requireJobId, type IOcrLanguage} from '@contracts/shared';
 import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
 import {AVAILABLE_OCR_LANGUAGES} from '@electron/features/ocr/availableLanguages';
 import {
@@ -75,9 +75,11 @@ function cancelOcrRequest(senderId: number, requestId: string) {
 
 export async function handleOcrGetLanguages() {
     const modelStates = new Map((await getOcrLanguageModelStates()).map((item) => [item.code, item.state]));
-    return AVAILABLE_OCR_LANGUAGES.map((language) => ({
-        ...language,
-        modelState: modelStates.get(language.code) ?? 'missing',
+    return AVAILABLE_OCR_LANGUAGES.map(({code, script, direction}): IOcrLanguage => ({
+        code,
+        script,
+        direction,
+        modelState: modelStates.get(code) ?? 'missing',
     }));
 }
 

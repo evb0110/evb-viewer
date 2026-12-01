@@ -205,7 +205,8 @@ and Web Workers. `pdf-page-ops` writes the recognized text into the PDF. Search,
 text export and the assistant read that layer; the search index is a
 revision-bound cache.
 
-`packages/contracts/ocrLanguages.ts` owns model digests and the
+`packages/contracts/ocrLanguages.ts` owns each language's script, reading
+direction and model source, the model digests and the
 `OCR_MODEL_SUBLANGUAGES` table. Download, packaging and engine mounts use the
 same dependency closure. English and Russian are bundled; other models download
 from the pinned `tessdata_best` revision and are verified before use.

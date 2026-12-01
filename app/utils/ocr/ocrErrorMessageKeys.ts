@@ -26,6 +26,7 @@ export const ocrErrorMessageKeys = [
     'errors.ocr.errorCode.browserUnsupported',
     'errors.ocr.errorCode.documentTooLarge',
     'errors.ocr.errorCode.modelDownloadFailed',
+    'errors.ocr.errorCode.storageQuotaExceeded',
 ] as const satisfies readonly TTranslationKey[];
 
 export const ocrErrorCodeMessageKeys = {
@@ -38,6 +39,7 @@ export const ocrErrorCodeMessageKeys = {
     OCR_BROWSER_UNSUPPORTED: 'errors.ocr.errorCode.browserUnsupported',
     OCR_DOCUMENT_TOO_LARGE: 'errors.ocr.errorCode.documentTooLarge',
     OCR_MODEL_DOWNLOAD_FAILED: 'errors.ocr.errorCode.modelDownloadFailed',
+    OCR_STORAGE_QUOTA_EXCEEDED: 'errors.ocr.errorCode.storageQuotaExceeded',
 } as const satisfies Record<TOcrErrorCode, TTranslationKey>;
 
 export type TOcrErrorFallbackKey = (typeof ocrErrorMessageKeys)[number];

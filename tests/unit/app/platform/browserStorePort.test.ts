@@ -221,7 +221,7 @@ describe('browserStorePort typed worker RPC', () => {
     });
 });
 
-function createFakeOpfsRoot(backing = new Map<string, Uint8Array>()) {
+function createFakeOpfsRoot(backing = new Map<string, Uint8Array>(), writeError?: () => unknown) {
     const dirHandle = (prefix: string): FileSystemDirectoryHandle => {
         const keyOf = (name: string) => (prefix ? `${prefix}/${name}` : name);
         return {
@@ -265,6 +265,9 @@ function createFakeOpfsRoot(backing = new Map<string, Uint8Array>()) {
                                 return slice.byteLength;
                             },
                             write(buf: ArrayBufferView, opts?: {at?: number}) {
+                                if (writeError) {
+                                    throw writeError();
+                                }
                                 const at = opts?.at ?? 0;
                                 const src = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
                                 const prev = backing.get(currentPath) ?? new Uint8Array(0);
@@ -335,7 +338,7 @@ function withTimeout<T>(promise: Promise<T>, label: string, ms = 250): Promise<T
 
 async function createPairedOpfsWorker(
     backing: Map<string, Uint8Array>,
-    options: {failReplyOn?: (message: unknown) => boolean; onWriteAtomic?: (path: string) => void} = {},
+    options: {failReplyOn?: (message: unknown) => boolean; onWriteAtomic?: (path: string) => void; writeError?: () => unknown} = {},
 ) {
     const workerBus = new EventTarget();
     const hostBus = new EventTarget();
@@ -369,7 +372,7 @@ async function createPairedOpfsWorker(
             });
         },
     });
-    const {root} = createFakeOpfsRoot(backing);
+    const {root} = createFakeOpfsRoot(backing, options.writeError);
     const existingLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     vi.stubGlobal('self', workerSelf);
     vi.stubGlobal('navigator', {
@@ -414,6 +417,20 @@ describe('G-4 OPFS worker transport fault handling', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
+    });
+
+    it('names a full store QuotaExceededError across the worker boundary, whichever name the engine gave it', async () => {
+        for (const writeError of [
+            () => new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
+            () => Object.assign(new Error('Persistent storage maximum size reached'), {name: 'NS_ERROR_DOM_QUOTA_REACHED'}),
+        ]) {
+            const worker = await createPairedOpfsWorker(new Map(), {writeError});
+            const port = createWorkerStorePort(worker as unknown as Worker);
+            await expect(port.writeAtomic('ocr-checkpoints/job/page-1.pdf', new Uint8Array([1]))).rejects.toMatchObject({
+                name: 'QuotaExceededError',
+            });
+            worker.terminate();
+        }
     });
 
     it('removes only the unsent request on synchronous postMessage throw without poisoning in-flight or later calls', async () => {

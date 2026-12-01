@@ -1,6 +1,7 @@
 import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {canStoreBrowserOcrModels} from '@app/utils/browserOcrSupport';
+import {isStorageQuotaError} from '@app/utils/storageQuotaError';
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
 
@@ -38,9 +39,38 @@ export class BrowserOcrModelError extends Error {
     public constructor(
         message: string,
         public readonly retryable: boolean,
+        /** The browser's storage for this site is full, so the model could not be kept. */
+        public readonly storageFull = false,
     ) {
         super(message);
         this.name = 'BrowserOcrModelError';
+    }
+}
+
+function storageFullError(code: TOcrModelCode) {
+    return new BrowserOcrModelError(`OCR model ${code} could not be stored: the browser's storage is full`, false, true);
+}
+
+/**
+ * Whether OCR stopped because this site's storage is full: a model that could
+ * not be kept, a store write the browser refused, or either reported by a
+ * worker under the `OCR_STORAGE_QUOTA_EXCEEDED` code. A full store stays full
+ * for every page, so this ends the job.
+ */
+export function isBrowserOcrStorageFullError(error: unknown) {
+    return (
+        (error instanceof BrowserOcrModelError && error.storageFull) ||
+        isStorageQuotaError(error) ||
+        (error instanceof Error && 'code' in error && error.code === 'OCR_STORAGE_QUOTA_EXCEEDED')
+    );
+}
+
+/** The model cache; a full store fails it as storage, not as a download to retry. */
+async function openModelCache(code: TOcrModelCode) {
+    try {
+        return await caches.open(MODEL_CACHE_NAME);
+    } catch (error) {
+        throw isStorageQuotaError(error) ? storageFullError(code) : error;
     }
 }
 
@@ -54,7 +84,7 @@ async function isPinnedModel(code: TOcrModelCode, bytes: Uint8Array<ArrayBuffer>
 
 /** Whether a model is in the cache; its bytes are verified when read. */
 export async function hasCachedOcrModel(code: TOcrModelCode) {
-    const cache = await caches.open(MODEL_CACHE_NAME);
+    const cache = await openModelCache(code);
     return (await cache.match(getOcrModelDownloadUrl(code))) !== undefined;
 }
 
@@ -105,7 +135,7 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
  * downloaded. Only a model still missing or damaged after that fails the read.
  */
 export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSignal) {
-    const cache = await caches.open(MODEL_CACHE_NAME);
+    const cache = await openModelCache(code);
     const url = getOcrModelDownloadUrl(code);
     const read = async () => {
         const response = await cache.match(url);
@@ -272,8 +302,16 @@ async function downloadAndStore(code: TOcrModelCode, signal: AbortSignal, report
         for (let attempt = 1; ; attempt += 1) {
             try {
                 const bytes = await downloadAttempt(code, attempt, signal, report);
-                const cache = await caches.open(MODEL_CACHE_NAME);
-                await cache.put(getOcrModelDownloadUrl(code), new Response(bytes, {headers: {'content-type': 'application/octet-stream'}}));
+                const cache = await openModelCache(code);
+                try {
+                    await cache.put(
+                        getOcrModelDownloadUrl(code),
+                        new Response(bytes, {headers: {'content-type': 'application/octet-stream'}}),
+                    );
+                } catch (error) {
+                    // A full store stays full however often the model downloads again.
+                    throw isStorageQuotaError(error) ? storageFullError(code) : error;
+                }
                 return;
             } catch (error) {
                 const retryable = error instanceof BrowserOcrModelError && error.retryable;

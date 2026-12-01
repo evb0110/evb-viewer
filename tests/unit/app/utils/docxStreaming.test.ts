@@ -433,6 +433,16 @@ describe('createDocxFromTextChunks', () => {
         ]);
     });
 
+    it('sets Georgian paragraphs left to right, alone or before Arabic', async () => {
+        const xml = await collectDocumentXml(['მშვიდი არქივი\nმშვიდი არქივი يسجل الأرشيف']);
+        expect(xml).not.toContain('<w:bidi/>');
+        expect(textRuns(xml)).toEqual([
+            ['მშვიდი არქივი', 'ltr'],
+            ['მშვიდი არქივი ', 'ltr'],
+            ['يسجل الأرشيف', 'rtl'],
+        ]);
+    });
+
     it('keeps combining marks with their letter and a bracket pair with the span inside it', async () => {
         const xml = await collectDocumentXml(['מספר ABC (123) כאן\nSee שָׁמַרְתָּ here\nSee שָׁמַרְתָּ (עוד) here']);
         expect(textRuns(xml)).toEqual([

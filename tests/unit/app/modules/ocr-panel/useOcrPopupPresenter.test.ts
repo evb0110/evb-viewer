@@ -85,18 +85,22 @@ function createLanguages(): IOcrLanguage[] {
         {
             code: 'eng',
             script: 'latin',
+            direction: 'ltr',
         },
         {
             code: 'rus',
             script: 'cyrillic',
+            direction: 'ltr',
         },
         {
             code: 'ell',
             script: 'greek',
+            direction: 'ltr',
         },
         {
             code: 'ara',
-            script: 'rtl',
+            script: 'arabic',
+            direction: 'rtl',
         },
     ];
 }

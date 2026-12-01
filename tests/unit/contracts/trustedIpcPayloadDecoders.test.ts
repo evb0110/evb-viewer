@@ -225,26 +225,31 @@ describe('trusted IPC payload decoders', () => {
                 {
                     code: 'eng',
                     script: 'latin',
+                    direction: 'ltr',
                 },
                 {
                     code: 'ara',
-                    script: 'rtl',
+                    script: 'arabic',
+                    direction: 'rtl',
                 },
             ]),
         ).toEqual([
             {
                 code: 'eng',
                 script: 'latin',
+                direction: 'ltr',
             },
             {
                 code: 'ara',
-                script: 'rtl',
+                script: 'arabic',
+                direction: 'rtl',
             },
         ]);
         expect(
             decodeOcrLanguages({
                 code: 'eng',
                 script: 'latin',
+                direction: 'ltr',
             }),
         ).toBeNull();
         expect(decodeOcrLanguages([])).toBeNull();
@@ -253,14 +258,43 @@ describe('trusted IPC payload decoders', () => {
                 {
                     code: 'ENG',
                     script: 'latin',
+                    direction: 'ltr',
                 },
             ]),
         ).toBeNull();
+        for (const direction of [undefined, 'rtl-ish']) {
+            expect(
+                decodeOcrLanguages([
+                    {
+                        code: 'eng',
+                        script: 'latin',
+                        direction,
+                    },
+                ]),
+            ).toBeNull();
+        }
+        expect(
+            decodeOcrLanguages([
+                {
+                    code: 'eng',
+                    script: 'rtl',
+                    direction: 'rtl',
+                },
+            ]),
+        ).toBeNull();
+        for (const mismatched of [
+            {code: 'eng', script: 'latin', direction: 'rtl'},
+            {code: 'eng', script: 'arabic', direction: 'ltr'},
+            {code: 'ara', script: 'latin', direction: 'rtl'},
+        ]) {
+            expect(decodeOcrLanguages([mismatched]), JSON.stringify(mismatched)).toBeNull();
+        }
         expect(
             decodeOcrLanguages([
                 {
                     code: 'eng',
                     script: 'unknown',
+                    direction: 'ltr',
                 },
             ]),
         ).toBeNull();
@@ -269,10 +303,12 @@ describe('trusted IPC payload decoders', () => {
                 {
                     code: 'eng',
                     script: 'latin',
+                    direction: 'ltr',
                 },
                 {
                     code: 'eng',
                     script: 'latin',
+                    direction: 'ltr',
                 },
             ]),
         ).toBeNull();
@@ -281,6 +317,7 @@ describe('trusted IPC payload decoders', () => {
                 Array.from({length: 129}, (_, index) => ({
                     code: `lang_${index}`,
                     script: 'latin',
+                    direction: 'ltr',
                 })),
             ),
         ).toBeNull();
@@ -289,6 +326,7 @@ describe('trusted IPC payload decoders', () => {
                 {
                     code: `a${'b'.repeat(32)}`,
                     script: 'latin',
+                    direction: 'ltr',
                 },
             ]),
         ).toBeNull();

@@ -23,6 +23,7 @@ import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkin
 import {canUseBrowserOcr, findBrowserOcrUnsupportedReason} from '@app/utils/browserOcrSupport';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {getErrorMessage} from '@app/utils/error';
+import {isStorageQuotaError} from '@app/utils/storageQuotaError';
 
 export {canUseBrowserOcr};
 
@@ -55,7 +56,11 @@ function createOcrResultReceiptRef(sourceRef: TDocumentRef, lease: string): TDoc
 }
 
 /** The workspace localizes these codes; the message stays the code so the user sees only that text. */
-const LOCALIZED_BROWSER_ERROR_CODES = new Set<TOcrErrorCode>(['OCR_BROWSER_UNSUPPORTED', 'OCR_MODEL_DOWNLOAD_FAILED']);
+const LOCALIZED_BROWSER_ERROR_CODES = new Set<TOcrErrorCode>([
+    'OCR_BROWSER_UNSUPPORTED',
+    'OCR_MODEL_DOWNLOAD_FAILED',
+    'OCR_STORAGE_QUOTA_EXCEEDED',
+]);
 
 function errorEnvelope(code: TOcrErrorCode, message: string, retryable = false): IOcrErrorEnvelope {
     return {
@@ -241,9 +246,11 @@ async function runJob(
             'code' in error &&
             LOCALIZED_BROWSER_ERROR_CODES.has(error.code as TOcrErrorCode)
                 ? (error.code as TOcrErrorCode)
-                : isOcrFatalJobError(error) && error.code !== undefined
-                  ? error.code
-                  : 'OCR_INTERNAL_ERROR';
+                : isStorageQuotaError(error)
+                  ? 'OCR_STORAGE_QUOTA_EXCEEDED'
+                  : isOcrFatalJobError(error) && error.code !== undefined
+                    ? error.code
+                    : 'OCR_INTERNAL_ERROR';
         terminal = {
             requestId,
             success: false,
@@ -324,6 +331,7 @@ export const browserOcrCapability: IOcrCapability = {
             AVAILABLE_OCR_LANGUAGES.map(async (language): Promise<IOcrLanguage> => ({
                 code: language.code,
                 script: language.script,
+                direction: language.direction,
                 modelState: (
                     await Promise.all(withOcrModelSublanguages([language.code]).map((code) => hasCachedOcrModel(code).catch(() => false)))
                 ).every(Boolean)

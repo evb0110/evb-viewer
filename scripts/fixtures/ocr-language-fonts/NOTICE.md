@@ -15,7 +15,9 @@ at <https://github.com/notofonts/noto-fonts> and
 | `NotoSansHebrew-Regular.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansHebrew/NotoSansHebrew-Regular.ttf> | `a7fa16fffb27bedb060a0866267c29e9859aeb9c21cc33f5b3aaf6eb062eca85` |
 | `NotoSerifHebrew-Regular.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSerifHebrew/NotoSerifHebrew-Regular.ttf> | `972cfce9bad925c350e0e1a0e79457543fcdc44adab1aa8adeae7b55985cf74b` |
 | `NotoSansSyriac-Regular.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansSyriac/NotoSansSyriac-Regular.ttf> | `7e05622602dd5333006807f61b30452a94cca0a0791047a120edff00cf189082` |
-| `NotoSansSyriac-Black.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansSyriac/NotoSansSyriac-Black.ttf> | `1bf2c84760dbfa247c80c5ff348917dd99d16494c222f83fde6df899d04e3b5f8` |
+| `NotoSansSyriac-Black.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansSyriac/NotoSansSyriac-Black.ttf> | `1bf2c84760dbfa247c80c5ff348917dd99d16494c222f83fde6df899d04e3b5f` |
+| `NotoSansGeorgian-Regular.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSansGeorgian/NotoSansGeorgian-Regular.ttf> | `b36ab61cbdd820ffd32f957f704f5bf0c53655e820b7a64001091058919a11a6` |
+| `NotoSerifGeorgian-Regular.ttf` | <https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSerifGeorgian/NotoSerifGeorgian-Regular.ttf> | `8a5614430701ffaa134cf7745468c75cfe6b3c849c5a526cbb92312ec07fc26e` |
 
 The reference passages are original text written for this benchmark. They are
 released under CC0-1.0 and have no external publication or translator
