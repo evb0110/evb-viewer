@@ -30,6 +30,7 @@ import {
     type TBrowserHeavyWorkerCategory,
     type TBrowserWorkerCategoryLimit,
 } from '@app/platform/browser-api/browserWorkerAdmission';
+import {OCR_RASTER_BATCH_CHUNK_SIZE} from '@ocr-core/ocrRasterBatches';
 import {resolveBrowserEstimatedMemoryGiB, resolvePerformanceProfile} from '@app/utils/performanceProfile';
 import * as v from 'valibot';
 
@@ -106,6 +107,11 @@ export interface IBrowserOcrLanes {
     lanes: number;
     /** Pages preprocessed at once; zero for a job that does not preprocess. */
     preprocessLanes: number;
+    /**
+     * Maximum un-restored multi-script pages whose page-owned rasters may be
+     * held simultaneously in one chunk (`1..OCR_RASTER_BATCH_CHUNK_SIZE`).
+     */
+    maxChunkPages: number;
 }
 
 /** A page's own raster, which it keeps (RGBA tiles at most) while its engine reads a copy. */
@@ -115,37 +121,68 @@ const PAGE_OWNED_RASTER_BYTES_PER_PIXEL = 4;
  * Reserve a core for interaction, a second when pages are preprocessed, and at
  * most half of reported memory for OCR. A lane holds its Tesseract engine,
  * models (early-print rereading models included when a page may need them)
- * and raster scratch, plus the raster its page owns across passes; each
- * preprocessing worker holds a cleanup heap. Of the splits that fit, the one
- * recognizing the most pages at once wins, counting a preprocessing worker
- * for as many lanes as it can feed.
+ * and raster scratch, plus the page-owned rasters held across passes (one per
+ * lane for single-script pages, or up to `heldRasterPages` for a multi-script
+ * chunk); each preprocessing worker holds a cleanup heap. When even one lane
+ * cannot fit `heldRasterPages` (including on `<= 4 GiB` devices), `maxChunkPages`
+ * shrinks to the largest chunk (`>= 1`) that fits within the memory budget.
+ * Of the splits that fit, the one recognizing the most pages at once wins,
+ * counting a preprocessing worker for as many lanes as it can feed.
  * Browsers omit or round deviceMemory; an unknown device gets a 4 GiB budget.
  */
-export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?: TOcrScanCleanupMode): IBrowserOcrLanes {
+export function resolveBrowserOcrLanes(
+    pagePixels = 0,
+    modelBytes = 0,
+    cleanup?: TOcrScanCleanupMode,
+    heldRasterPages = 1,
+): IBrowserOcrLanes {
     const cores = typeof navigator === 'undefined' ? 2 : navigator.hardwareConcurrency || 2;
     const memoryGb = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & {deviceMemory?: number}).deviceMemory;
-    const single = {
+    const effectiveMemoryGb = memoryGb ?? resolveBrowserEstimatedMemoryGiB();
+    const totalBudget = (effectiveMemoryGb * 1024 ** 3) / 2;
+    const requestedChunkPages = Math.max(
+        1,
+        Math.min(OCR_RASTER_BATCH_CHUNK_SIZE, Number.isFinite(heldRasterPages) ? Math.floor(heldRasterPages) : 1),
+    );
+    const perLaneEngine = 192 * 1024 * 1024 + pagePixels * 12 + modelBytes * 3;
+    const pageRasterBytes = pagePixels * PAGE_OWNED_RASTER_BYTES_PER_PIXEL;
+    const perPreprocess = cleanup ? PREPROCESS_BASE_WASM_BYTES + pagePixels * CLEANUP_BYTES_PER_PIXEL[cleanup] : 0;
+    const affordableChunkPages = (lanes: number, preprocessLanes: number) => {
+        if (requestedChunkPages <= 1 || pageRasterBytes <= 0) {
+            return requestedChunkPages;
+        }
+        const remainingForRasters = totalBudget - lanes * perLaneEngine - preprocessLanes * perPreprocess;
+        if (remainingForRasters <= 0) {
+            return 1;
+        }
+        return Math.max(1, Math.min(requestedChunkPages, Math.floor(remainingForRasters / pageRasterBytes)));
+    };
+    const single: IBrowserOcrLanes = {
         lanes: 1,
         preprocessLanes: cleanup ? 1 : 0,
+        maxChunkPages: affordableChunkPages(1, cleanup ? 1 : 0),
     };
     if (memoryGb !== undefined && memoryGb <= 4) {
         return single;
     }
-    const effectiveMemoryGb = memoryGb ?? resolveBrowserEstimatedMemoryGiB();
-    const totalBudget = (effectiveMemoryGb * 1024 ** 3) / 2;
-    const perLane = 192 * 1024 * 1024 + pagePixels * (12 + PAGE_OWNED_RASTER_BYTES_PER_PIXEL) + modelBytes * 3;
+    const usedByLanes = (lanes: number) => lanes * perLaneEngine + Math.max(lanes, requestedChunkPages) * pageRasterBytes;
     if (!cleanup) {
-        return {
-            lanes: Math.max(1, Math.min(cores - 1, Math.floor(totalBudget / perLane))),
-            preprocessLanes: 0,
-        };
+        for (let lanes = Math.max(1, cores - 1); lanes >= 1; lanes -= 1) {
+            if (usedByLanes(lanes) <= totalBudget) {
+                return {
+                    lanes,
+                    preprocessLanes: 0,
+                    maxChunkPages: requestedChunkPages,
+                };
+            }
+        }
+        return single;
     }
-    const perPreprocess = PREPROCESS_BASE_WASM_BYTES + pagePixels * CLEANUP_BYTES_PER_PIXEL[cleanup];
     const share = PREPROCESS_TIME_SHARE[cleanup];
     let best = single;
     let bestFedLanes = 0;
     for (let lanes = cores > 2 ? cores - 2 : 1; lanes >= 1; lanes -= 1) {
-        const affordable = Math.min(lanes, Math.floor((totalBudget - lanes * perLane) / perPreprocess));
+        const affordable = Math.min(lanes, Math.floor((totalBudget - usedByLanes(lanes)) / perPreprocess));
         const fedLanes = Math.min(lanes, affordable / share);
         if (affordable < 1 || fedLanes <= bestFedLanes) {
             continue;
@@ -154,6 +191,7 @@ export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?:
         best = {
             lanes,
             preprocessLanes: Math.min(affordable, Math.ceil(lanes * share)),
+            maxChunkPages: requestedChunkPages,
         };
     }
     return best;
