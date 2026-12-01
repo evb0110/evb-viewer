@@ -166,8 +166,8 @@ const GZIP_EXTENSIONS = new Set(['.html', '.js', '.mjs', '.json', '.css', '.wasm
 const storedEncoding = (key: string) => (GZIP_EXTENSIONS.has(path.extname(key)) ? 'gzip' : null);
 
 // Build output the mirror does not take. No page here can load the threaded engine without the isolation headers.
-// The desktop's OCR engine pair keeps the bytes an earlier deploy left: tabs opened before this deploy read that
-// module and binary together from these mutable keys, while this build's pages load its revisioned pair.
+// The canonical OCR engine keys keep the bytes an earlier deploy left: browser tabs opened before this deploy read
+// that module and binary together from these mutable keys, while this build's pages load its revisioned pair.
 const UNPUBLISHED_KEYS = new Set(['wasm/evb-scan-cleanup-threads.wasm', 'wasm/evb-tesseract.mjs', 'wasm/evb-tesseract.wasm']);
 
 export const isPublishedToMirror = (key: string) => !UNPUBLISHED_KEYS.has(key);

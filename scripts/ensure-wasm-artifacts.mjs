@@ -105,17 +105,24 @@ function sha256Hex(bytes) {
 }
 
 /**
+ * The public paths of a prebuilt browser file that are missing or differ from its pinned digest.
+ * @param {string} root
+ * @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file
+ */
+function findStalePrebuiltWasmPaths(root, file) {
+    return getPrebuiltWasmPublicPaths(file).filter((publicRelativePath) => {
+        const filePath = path.join(root, publicRelativePath);
+        return !existsSync(filePath) || sha256Hex(readFileSync(filePath)) !== file.sha256;
+    });
+}
+
+/**
  * The prebuilt browser files that are missing or differ from their pinned
  * digest at any of their public paths.
  * @param {string} [root]
  */
 export function findPrebuiltWasmFilesToFetch(root = projectRoot) {
-    return PREBUILT_WASM_FILES.filter((file) =>
-        getPrebuiltWasmPublicPaths(file).some((publicRelativePath) => {
-            const filePath = path.join(root, publicRelativePath);
-            return !existsSync(filePath) || sha256Hex(readFileSync(filePath)) !== file.sha256;
-        }),
-    );
+    return PREBUILT_WASM_FILES.filter((file) => findStalePrebuiltWasmPaths(root, file).length > 0);
 }
 
 /** @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
@@ -132,7 +139,7 @@ async function fetchPrebuiltWasmFile(file) {
     for (const publicRelativePath of getPrebuiltWasmPublicPaths(file)) {
         const filePath = path.join(projectRoot, publicRelativePath);
         mkdirSync(path.dirname(filePath), {recursive: true});
-        const partialPath = `${filePath}.partial`;
+        const partialPath = `${filePath}.${process.pid}.partial`;
         writeFileSync(partialPath, bytes);
         renameSync(partialPath, filePath);
     }
@@ -146,7 +153,7 @@ async function fetchPrebuiltWasmFile(file) {
 export function assertWasmArtifactsCurrent(root) {
     const stale = [
         ...findWasmArtifactsToBuild(root).map(({artifact}) => artifact.publicRelativePath),
-        ...findPrebuiltWasmFilesToFetch(root).map((file) => file.publicRelativePath),
+        ...PREBUILT_WASM_FILES.flatMap((file) => findStalePrebuiltWasmPaths(root, file)),
     ];
     if (stale.length > 0) {
         throw new Error(
