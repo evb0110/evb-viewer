@@ -298,9 +298,11 @@
     --app-progress-card-radius: var(--app-radius-3xl);
     --app-scan-preview-message-width: 22rem;
     --app-scan-preview-skeleton-height: 18rem;
-    --app-scan-dialog-rail-width: 20rem;
     --app-scan-header-height: 3.5rem;
     --app-scan-settings-affordance-height: var(--app-control-height-xs);
+    --app-scan-segmented-track-bg: color-mix(in oklab, var(--ui-bg-elevated) 78%, var(--ui-border) 22%);
+    --app-scan-segmented-thumb-shadow: 0 1px 2px color-mix(in srgb, var(--ui-bg-inverted) 12%, transparent);
+    --app-scan-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 12%, var(--ui-bg));
     --app-scan-page-list-width: 12rem;
     --app-scan-page-list-collapsed-width: 3rem;
     --app-scan-reset-confirmation-width: 17rem;
@@ -987,6 +989,9 @@
 }
 
 .dark {
+    --app-scan-segmented-track-bg: color-mix(in oklab, var(--ui-bg) 50%, var(--ui-bg-elevated) 50%);
+    --app-scan-segmented-thumb-shadow: 0 1px 2px rgb(0 0 0 / 45%);
+    --app-scan-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 16%, var(--ui-bg));
     --ui-primary: var(--color-brand-200);
     --ui-primary-hover: var(--color-brand-100);
     --ui-primary-fg: var(--ui-bg);

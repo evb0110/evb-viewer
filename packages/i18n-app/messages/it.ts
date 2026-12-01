@@ -55,6 +55,7 @@ export default {
             manualSkewRange: 'da {min}° a {max}°',
             returnToAutomatic: 'Torna alla modalità automatica',
             contentPlacement: 'Posizionamento dei contenuti',
+            contentPlacementFixedHint: 'Oppure scegli una posizione fissa',
             inkNeedsContentBoxes:
                 'Il raddrizzamento automatico sostituisce il contenuto rilevato, quindi la posizione dell’inchiostro passa a «In alto al centro».',
             resetDocument: {
@@ -160,7 +161,6 @@ export default {
             autoDewarpDepthAutomatic: 'Automatica',
         },
         thickness: {
-            label: 'Spessore del testo ({value})',
             control: 'Spessore del testo',
             thinner: 'Più sottile',
             default: 'Predefinito',
@@ -181,6 +181,7 @@ export default {
             right: 'Destra (mm)',
             bottom: 'Inferiore (mm)',
             all: 'Tutti i lati (mm)',
+            unit: 'mm',
             link: 'Collega i margini',
             linkTooltip: 'Quando i margini sono collegati, un valore li imposta tutti e quattro.',
         },
@@ -350,7 +351,7 @@ export default {
             'Il colore conserva il colore della scansione; la scala di grigi lo converte in grigio. Le pagine vengono rasterizzate alla risoluzione sorgente rilevata (150–600 DPI).',
         lossNotice:
             'Il testo di origine e le annotazioni vengono conservati sulle pagine pulite. Una pagina di cui si corregge la curvatura o che viene altrimenti deformata (non affine) conserva solo la sua immagine, quindi un’elaborazione che deformerebbe una pagina con annotazioni si interrompe. Disattiva la correzione della curvatura della pagina o attiva «Immagini originali» per mantenerle. Moduli, allegati e disegni vettoriali non vengono trasferiti.',
-        imageOnly: 'Le pagine vengono ricostruite come immagini —',
+        imageOnly: 'Le pagine vengono ricostruite come immagini.',
         details: 'Dettagli',
         cleanUp: 'Pulisci',
         cleanUpPage: 'Pulisci pagina {page}',

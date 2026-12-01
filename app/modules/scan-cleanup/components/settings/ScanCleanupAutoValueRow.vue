@@ -70,9 +70,10 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-sm);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-secondary);
     font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-text);
 }
 
 /* The automatic and manual tags are the same box: only the manual one carries a
@@ -86,11 +87,12 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     align-items: center;
     gap: var(--app-space-xs);
     border-radius: var(--app-radius-full);
-    background: color-mix(in srgb, var(--ui-primary) 16%, var(--ui-bg));
-    padding-inline: var(--app-space-xl);
+    background: var(--app-scan-accent-soft-bg);
+    padding-inline: var(--app-space-3xl);
     color: var(--ui-primary);
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-bold);
+    font-size: var(--app-text-size-caption);
+    font-weight: var(--app-font-weight-semibold);
+    font-variant-numeric: tabular-nums;
 }
 
 /* Automatic is the quiet default: plain text, no chip. */
@@ -99,6 +101,11 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     padding-inline: 0;
     color: var(--ui-text-dimmed);
     font-weight: var(--app-font-weight-medium);
+}
+
+.scan-cleanup-auto-value-state.is-mixed {
+    background: var(--ui-bg-elevated);
+    color: var(--ui-text-muted);
 }
 
 .scan-cleanup-auto-value-reset {
@@ -119,7 +126,9 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     outline-offset: var(--app-space-xs);
 }
 
+/* The entry spans the row, like every other control in the rail. */
 .scan-cleanup-auto-value-entry {
+    display: grid;
     min-width: 0;
 }
 </style>

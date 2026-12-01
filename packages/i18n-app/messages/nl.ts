@@ -55,6 +55,7 @@ export default {
             manualSkewRange: '{min}° tot {max}°',
             returnToAutomatic: 'Terug naar automatisch',
             contentPlacement: 'Plaatsing van inhoud',
+            contentPlacementFixedHint: 'Of kies een vaste positie',
             inkNeedsContentBoxes:
                 'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op “boven, gecentreerd”.',
             resetDocument: {
@@ -160,7 +161,6 @@ export default {
             autoDewarpDepthAutomatic: 'Automatisch',
         },
         thickness: {
-            label: 'Tekstdikte ({value})',
             control: 'Tekstdikte',
             thinner: 'Dunner',
             default: 'Standaard',
@@ -181,6 +181,7 @@ export default {
             right: 'Rechts (mm)',
             bottom: 'Onder (mm)',
             all: 'Alle zijden (mm)',
+            unit: 'mm',
             link: 'Marges koppelen',
             linkTooltip: 'Indien gekoppeld, stelt één waarde alle vier de marges in.',
         },
@@ -352,7 +353,7 @@ export default {
             "Kleur behoudt de scankleur; grijswaarden converteert het naar grijs. Pagina's worden gerasterd met de gedetecteerde bronresolutie (150–600 DPI).",
         lossNotice:
             'Brontekst en annotaties blijven behouden op de opgeschoonde pagina’s. Een pagina waarvan de kromming wordt gecorrigeerd of die anders wordt vervormd (niet-affien) behoudt alleen haar afbeelding, dus een verwerking die een pagina met annotaties zou vervormen, stopt. Zet de correctie van paginakromming uit of ‘Originele afbeeldingen’ aan om ze te behouden. Formulieren, bijlagen en vectortekeningen worden niet overgedragen.',
-        imageOnly: 'Pagina’s worden opnieuw opgebouwd als afbeeldingen —',
+        imageOnly: 'Pagina’s worden opnieuw opgebouwd als afbeeldingen.',
         details: 'Details',
         cleanUp: 'Opschonen',
         cleanUpPage: 'Pagina {page} opschonen',

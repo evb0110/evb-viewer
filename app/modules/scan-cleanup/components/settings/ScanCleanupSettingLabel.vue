@@ -50,6 +50,8 @@ const {t} = useTypedI18n();
 </script>
 
 <style scoped>
+/* A field's name on the left, its affordances (mixed, link, reset) on the
+   right; the row keeps the height of those buttons whether or not they show. */
 .scan-cleanup-setting-label {
     display: flex;
     min-width: 0;
@@ -57,9 +59,10 @@ const {t} = useTypedI18n();
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-sm);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-secondary);
     font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-text);
 }
 
 .scan-cleanup-setting-label-text,
@@ -75,8 +78,8 @@ const {t} = useTypedI18n();
 }
 
 .scan-cleanup-setting-label-dot {
-    width: var(--app-space-3xl);
-    height: var(--app-space-3xl);
+    width: var(--app-space-md);
+    height: var(--app-space-md);
     flex: none;
     border-radius: var(--app-radius-full);
     background: var(--ui-primary);
@@ -84,5 +87,7 @@ const {t} = useTypedI18n();
 
 .scan-cleanup-setting-label-mixed {
     color: var(--ui-text-dimmed);
+    font-size: var(--app-text-size-caption);
+    font-weight: var(--app-font-weight-medium);
 }
 </style>

@@ -2382,9 +2382,11 @@ describe('Electron E2E - Viewer Smoke', () => {
         await sweptGeometryHandle.dispose();
         expect(sweptGeometry?.contained).toBe(true);
 
+        // The settings scroll inside the rail; their gutters stay reserved so
+        // a scrollbar appearing never shifts the controls sideways.
         const railGutter = await session.page.evaluate(() => {
-            const rail = document.querySelector<HTMLElement>('.scan-cleanup-options-rail');
-            return rail ? getComputedStyle(rail).scrollbarGutter : null;
+            const scroller = document.querySelector<HTMLElement>('.scan-cleanup-settings-scroll');
+            return scroller ? getComputedStyle(scroller).scrollbarGutter : null;
         });
         expect(railGutter).toBe('stable both-edges');
         await clickAsUser(session.page, '[data-margins-link][role="switch"]');

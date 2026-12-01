@@ -56,6 +56,7 @@ export default {
             manualSkewRange: '{min}° bis {max}°',
             returnToAutomatic: 'Auf automatisch zurücksetzen',
             contentPlacement: 'Inhaltsplatzierung',
+            contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
                 'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „oben mittig“ aus.',
             resetDocument: {
@@ -161,7 +162,6 @@ export default {
             autoDewarpDepthAutomatic: 'Automatisch',
         },
         thickness: {
-            label: 'Textstärke ({value})',
             control: 'Textstärke',
             thinner: 'Dünner',
             default: 'Standard',
@@ -182,6 +182,7 @@ export default {
             right: 'Rechts (mm)',
             bottom: 'Unten (mm)',
             all: 'Alle Ränder (mm)',
+            unit: 'mm',
             link: 'Ränder verknüpfen',
             linkTooltip: 'Bei einer Verknüpfung legt ein Wert alle vier Ränder fest.',
         },
@@ -352,7 +353,7 @@ export default {
             'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden mit der erkannten Quellauflösung (150–600 DPI) gerastert.',
         lossNotice:
             'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Eine Seite, deren Krümmung korrigiert oder die anders umgeformt wird (nicht affin), behält nur ihr Bild; ein Lauf, der eine Seite mit Anmerkungen umformen würde, bricht daher ab. Schalten Sie die Korrektur der Seitenkrümmung aus oder „Originalbilder“ ein, um sie zu behalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
-        imageOnly: 'Seiten werden als Bilder neu aufgebaut –',
+        imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
         details: 'Details',
         cleanUp: 'Bereinigen',
         cleanUpPage: 'Seite {page} bereinigen',
