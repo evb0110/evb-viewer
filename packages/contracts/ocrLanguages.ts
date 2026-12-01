@@ -56,6 +56,10 @@ export function decodeOcrLanguages(value: unknown): IOcrLanguage[] | null {
         ) {
             return null;
         }
+        const entry = findOcrLanguage(candidate.code);
+        if (!entry || candidate.script !== entry.script || candidate.direction !== entry.direction) {
+            return null;
+        }
         codes.add(candidate.code);
         languages.push({
             code: candidate.code,

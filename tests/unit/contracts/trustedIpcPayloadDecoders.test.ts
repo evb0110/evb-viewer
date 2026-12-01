@@ -282,6 +282,13 @@ describe('trusted IPC payload decoders', () => {
                 },
             ]),
         ).toBeNull();
+        for (const mismatched of [
+            {code: 'eng', script: 'latin', direction: 'rtl'},
+            {code: 'eng', script: 'arabic', direction: 'ltr'},
+            {code: 'ara', script: 'latin', direction: 'rtl'},
+        ]) {
+            expect(decodeOcrLanguages([mismatched]), JSON.stringify(mismatched)).toBeNull();
+        }
         expect(
             decodeOcrLanguages([
                 {
