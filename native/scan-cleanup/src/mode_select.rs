@@ -578,209 +578,140 @@ pub(crate) fn recommend_output_mode_with_tone(
     (result, faint_strokes, chroma_mask)
 }
 
-/// Total order over every field of `OutputModeDiagnostics` so equal-confidence,
+/// Exhaustive total order over `OutputModeDiagnostics` so equal-confidence,
 /// equal-area leaves break ties identically regardless of slice order.
-/// Exhaustive destructuring makes the compiler reject any omitted field.
 fn diagnostics_tie_break_cmp(
     a: &OutputModeDiagnostics,
     b: &OutputModeDiagnostics,
 ) -> std::cmp::Ordering {
     let OutputModeDiagnostics {
-        rule: a_rule,
-        fallback_used: a_fallback_used,
-        analysis_width: a_analysis_width,
-        analysis_height: a_analysis_height,
-        otsu_threshold: a_otsu_threshold,
-        dark_mean: a_dark_mean,
-        light_mean: a_light_mean,
-        midtone_lower: a_midtone_lower,
-        midtone_upper: a_midtone_upper,
-        p01: a_p01,
-        p50: a_p50,
-        p99: a_p99,
-        bimodality: a_bimodality,
-        midtone_fraction: a_midtone_fraction,
-        relative_midtone_fraction: a_relative_midtone_fraction,
-        mode_distance: a_mode_distance,
-        ink_fraction: a_ink_fraction,
-        edge_fraction: a_edge_fraction,
-        robust_luminance_range: a_robust_luminance_range,
-        colored_fraction: a_colored_fraction,
-        largest_color_component_pixels: a_largest_color_component_pixels,
-        mean_saturation: a_mean_saturation,
-        picture_fraction: a_picture_fraction,
-        text_line_count: a_text_line_count,
-        significant_color: a_significant_color,
-        significant_picture: a_significant_picture,
-        picture_gate_margin: a_picture_gate_margin,
-        tonal_midtone_gate_margin: a_tonal_midtone_gate_margin,
-        strong_bimodality_gate_margin: a_strong_bimodality_gate_margin,
-        confident_text_bimodality_margin: a_confident_text_bimodality_margin,
-        confident_text_mode_distance_margin: a_confident_text_mode_distance_margin,
-        confident_text_midtone_margin: a_confident_text_midtone_margin,
-        dense_text_line_margin: a_dense_text_line_margin,
-        dense_text_bimodality_margin: a_dense_text_bimodality_margin,
-        dense_text_mode_distance_margin: a_dense_text_mode_distance_margin,
-        dense_text_midtone_margin: a_dense_text_midtone_margin,
-        outside_tonal_fraction: a_outside_tonal_fraction,
-        outside_tonal_largest_component_fraction: a_outside_tonal_largest_component_fraction,
-        outside_tonal_largest_component_width_fraction:
-            a_outside_tonal_largest_component_width_fraction,
-        outside_tonal_largest_component_height_fraction:
-            a_outside_tonal_largest_component_height_fraction,
-        coherent_outside_tonal_region: a_coherent_outside_tonal_region,
-        destructive_mode_tonal_veto: a_destructive_mode_tonal_veto,
-        protected_text_block_count: a_protected_text_block_count,
-        protected_text_block_picture_overlap_pixels: a_protected_text_block_picture_overlap_pixels,
-        protected_text_block_picture_overlap_fraction:
-            a_protected_text_block_picture_overlap_fraction,
-        mixed_ownership_independent_picture_evidence: a_mixed_ownership_independent_picture_evidence,
-        mixed_ownership_veto: a_mixed_ownership_veto,
-        source_dpi: a_source_dpi,
-        analysis_dpi: a_analysis_dpi,
-        calibrated_source_stroke_width_px: a_calibrated_source_stroke_width_px,
-        calibrated_source_x_height_px: a_calibrated_source_x_height_px,
-        soft_edge_to_ink_ratio: a_soft_edge_to_ink_ratio,
-        bilevel_fidelity_veto: a_bilevel_fidelity_veto,
-    } = *a;
-    let OutputModeDiagnostics {
-        rule: b_rule,
-        fallback_used: b_fallback_used,
-        analysis_width: b_analysis_width,
-        analysis_height: b_analysis_height,
-        otsu_threshold: b_otsu_threshold,
-        dark_mean: b_dark_mean,
-        light_mean: b_light_mean,
-        midtone_lower: b_midtone_lower,
-        midtone_upper: b_midtone_upper,
-        p01: b_p01,
-        p50: b_p50,
-        p99: b_p99,
-        bimodality: b_bimodality,
-        midtone_fraction: b_midtone_fraction,
-        relative_midtone_fraction: b_relative_midtone_fraction,
-        mode_distance: b_mode_distance,
-        ink_fraction: b_ink_fraction,
-        edge_fraction: b_edge_fraction,
-        robust_luminance_range: b_robust_luminance_range,
-        colored_fraction: b_colored_fraction,
-        largest_color_component_pixels: b_largest_color_component_pixels,
-        mean_saturation: b_mean_saturation,
-        picture_fraction: b_picture_fraction,
-        text_line_count: b_text_line_count,
-        significant_color: b_significant_color,
-        significant_picture: b_significant_picture,
-        picture_gate_margin: b_picture_gate_margin,
-        tonal_midtone_gate_margin: b_tonal_midtone_gate_margin,
-        strong_bimodality_gate_margin: b_strong_bimodality_gate_margin,
-        confident_text_bimodality_margin: b_confident_text_bimodality_margin,
-        confident_text_mode_distance_margin: b_confident_text_mode_distance_margin,
-        confident_text_midtone_margin: b_confident_text_midtone_margin,
-        dense_text_line_margin: b_dense_text_line_margin,
-        dense_text_bimodality_margin: b_dense_text_bimodality_margin,
-        dense_text_mode_distance_margin: b_dense_text_mode_distance_margin,
-        dense_text_midtone_margin: b_dense_text_midtone_margin,
-        outside_tonal_fraction: b_outside_tonal_fraction,
-        outside_tonal_largest_component_fraction: b_outside_tonal_largest_component_fraction,
-        outside_tonal_largest_component_width_fraction:
-            b_outside_tonal_largest_component_width_fraction,
-        outside_tonal_largest_component_height_fraction:
-            b_outside_tonal_largest_component_height_fraction,
-        coherent_outside_tonal_region: b_coherent_outside_tonal_region,
-        destructive_mode_tonal_veto: b_destructive_mode_tonal_veto,
-        protected_text_block_count: b_protected_text_block_count,
-        protected_text_block_picture_overlap_pixels: b_protected_text_block_picture_overlap_pixels,
-        protected_text_block_picture_overlap_fraction:
-            b_protected_text_block_picture_overlap_fraction,
-        mixed_ownership_independent_picture_evidence: b_mixed_ownership_independent_picture_evidence,
-        mixed_ownership_veto: b_mixed_ownership_veto,
-        source_dpi: b_source_dpi,
-        analysis_dpi: b_analysis_dpi,
-        calibrated_source_stroke_width_px: b_calibrated_source_stroke_width_px,
-        calibrated_source_x_height_px: b_calibrated_source_x_height_px,
-        soft_edge_to_ink_ratio: b_soft_edge_to_ink_ratio,
-        bilevel_fidelity_veto: b_bilevel_fidelity_veto,
-    } = *b;
-    (a_rule as u8)
-        .cmp(&(b_rule as u8))
-        .then(a_fallback_used.cmp(&b_fallback_used))
-        .then(a_analysis_width.cmp(&b_analysis_width))
-        .then(a_analysis_height.cmp(&b_analysis_height))
-        .then(a_otsu_threshold.cmp(&b_otsu_threshold))
-        .then_with(|| a_dark_mean.total_cmp(&b_dark_mean))
-        .then_with(|| a_light_mean.total_cmp(&b_light_mean))
-        .then_with(|| a_midtone_lower.total_cmp(&b_midtone_lower))
-        .then_with(|| a_midtone_upper.total_cmp(&b_midtone_upper))
-        .then_with(|| a_p01.total_cmp(&b_p01))
-        .then_with(|| a_p50.total_cmp(&b_p50))
-        .then_with(|| a_p99.total_cmp(&b_p99))
-        .then_with(|| a_bimodality.total_cmp(&b_bimodality))
-        .then_with(|| a_midtone_fraction.total_cmp(&b_midtone_fraction))
-        .then_with(|| a_relative_midtone_fraction.total_cmp(&b_relative_midtone_fraction))
-        .then_with(|| a_mode_distance.total_cmp(&b_mode_distance))
-        .then_with(|| a_ink_fraction.total_cmp(&b_ink_fraction))
-        .then_with(|| a_edge_fraction.total_cmp(&b_edge_fraction))
-        .then_with(|| a_robust_luminance_range.total_cmp(&b_robust_luminance_range))
-        .then_with(|| a_colored_fraction.total_cmp(&b_colored_fraction))
-        .then(a_largest_color_component_pixels.cmp(&b_largest_color_component_pixels))
-        .then_with(|| a_mean_saturation.total_cmp(&b_mean_saturation))
-        .then_with(|| a_picture_fraction.total_cmp(&b_picture_fraction))
-        .then(a_text_line_count.cmp(&b_text_line_count))
-        .then(a_significant_color.cmp(&b_significant_color))
-        .then(a_significant_picture.cmp(&b_significant_picture))
-        .then_with(|| a_picture_gate_margin.total_cmp(&b_picture_gate_margin))
-        .then_with(|| a_tonal_midtone_gate_margin.total_cmp(&b_tonal_midtone_gate_margin))
-        .then_with(|| a_strong_bimodality_gate_margin.total_cmp(&b_strong_bimodality_gate_margin))
-        .then_with(|| {
-            a_confident_text_bimodality_margin.total_cmp(&b_confident_text_bimodality_margin)
-        })
-        .then_with(|| {
-            a_confident_text_mode_distance_margin.total_cmp(&b_confident_text_mode_distance_margin)
-        })
-        .then_with(|| a_confident_text_midtone_margin.total_cmp(&b_confident_text_midtone_margin))
-        .then_with(|| a_dense_text_line_margin.total_cmp(&b_dense_text_line_margin))
-        .then_with(|| a_dense_text_bimodality_margin.total_cmp(&b_dense_text_bimodality_margin))
-        .then_with(|| {
-            a_dense_text_mode_distance_margin.total_cmp(&b_dense_text_mode_distance_margin)
-        })
-        .then_with(|| a_dense_text_midtone_margin.total_cmp(&b_dense_text_midtone_margin))
-        .then_with(|| a_outside_tonal_fraction.total_cmp(&b_outside_tonal_fraction))
-        .then_with(|| {
-            a_outside_tonal_largest_component_fraction
-                .total_cmp(&b_outside_tonal_largest_component_fraction)
-        })
-        .then_with(|| {
-            a_outside_tonal_largest_component_width_fraction
-                .total_cmp(&b_outside_tonal_largest_component_width_fraction)
-        })
-        .then_with(|| {
-            a_outside_tonal_largest_component_height_fraction
-                .total_cmp(&b_outside_tonal_largest_component_height_fraction)
-        })
-        .then(a_coherent_outside_tonal_region.cmp(&b_coherent_outside_tonal_region))
-        .then(a_destructive_mode_tonal_veto.cmp(&b_destructive_mode_tonal_veto))
-        .then(a_protected_text_block_count.cmp(&b_protected_text_block_count))
-        .then(
-            a_protected_text_block_picture_overlap_pixels
-                .cmp(&b_protected_text_block_picture_overlap_pixels),
+        rule: _,
+        fallback_used: _,
+        analysis_width: _,
+        analysis_height: _,
+        otsu_threshold: _,
+        dark_mean: _,
+        light_mean: _,
+        midtone_lower: _,
+        midtone_upper: _,
+        p01: _,
+        p50: _,
+        p99: _,
+        bimodality: _,
+        midtone_fraction: _,
+        relative_midtone_fraction: _,
+        mode_distance: _,
+        ink_fraction: _,
+        edge_fraction: _,
+        robust_luminance_range: _,
+        colored_fraction: _,
+        largest_color_component_pixels: _,
+        mean_saturation: _,
+        picture_fraction: _,
+        text_line_count: _,
+        significant_color: _,
+        significant_picture: _,
+        picture_gate_margin: _,
+        tonal_midtone_gate_margin: _,
+        strong_bimodality_gate_margin: _,
+        confident_text_bimodality_margin: _,
+        confident_text_mode_distance_margin: _,
+        confident_text_midtone_margin: _,
+        dense_text_line_margin: _,
+        dense_text_bimodality_margin: _,
+        dense_text_mode_distance_margin: _,
+        dense_text_midtone_margin: _,
+        outside_tonal_fraction: _,
+        outside_tonal_largest_component_fraction: _,
+        outside_tonal_largest_component_width_fraction: _,
+        outside_tonal_largest_component_height_fraction: _,
+        coherent_outside_tonal_region: _,
+        destructive_mode_tonal_veto: _,
+        protected_text_block_count: _,
+        protected_text_block_picture_overlap_pixels: _,
+        protected_text_block_picture_overlap_fraction: _,
+        mixed_ownership_independent_picture_evidence: _,
+        mixed_ownership_veto: _,
+        source_dpi: _,
+        analysis_dpi: _,
+        calibrated_source_stroke_width_px: _,
+        calibrated_source_x_height_px: _,
+        soft_edge_to_ink_ratio: _,
+        bilevel_fidelity_veto: _,
+    } = a;
+    let key = |d: &OutputModeDiagnostics| {
+        (
+            (
+                d.rule as u8,
+                d.fallback_used,
+                d.analysis_width,
+                d.analysis_height,
+                d.otsu_threshold,
+                d.largest_color_component_pixels,
+                d.text_line_count,
+                d.significant_color,
+            ),
+            (
+                d.significant_picture,
+                d.coherent_outside_tonal_region,
+                d.destructive_mode_tonal_veto,
+                d.protected_text_block_count,
+                d.protected_text_block_picture_overlap_pixels,
+                d.mixed_ownership_independent_picture_evidence,
+                d.mixed_ownership_veto,
+                d.bilevel_fidelity_veto,
+            ),
         )
-        .then_with(|| {
-            a_protected_text_block_picture_overlap_fraction
-                .total_cmp(&b_protected_text_block_picture_overlap_fraction)
-        })
-        .then(
-            a_mixed_ownership_independent_picture_evidence
-                .cmp(&b_mixed_ownership_independent_picture_evidence),
-        )
-        .then(a_mixed_ownership_veto.cmp(&b_mixed_ownership_veto))
-        .then_with(|| a_source_dpi.total_cmp(&b_source_dpi))
-        .then_with(|| a_analysis_dpi.total_cmp(&b_analysis_dpi))
-        .then_with(|| {
-            a_calibrated_source_stroke_width_px.total_cmp(&b_calibrated_source_stroke_width_px)
-        })
-        .then_with(|| a_calibrated_source_x_height_px.total_cmp(&b_calibrated_source_x_height_px))
-        .then_with(|| a_soft_edge_to_ink_ratio.total_cmp(&b_soft_edge_to_ink_ratio))
-        .then(a_bilevel_fidelity_veto.cmp(&b_bilevel_fidelity_veto))
+    };
+    let floats = |d: &OutputModeDiagnostics| {
+        [
+            d.dark_mean,
+            d.light_mean,
+            d.midtone_lower,
+            d.midtone_upper,
+            d.p01,
+            d.p50,
+            d.p99,
+            d.bimodality,
+            d.midtone_fraction,
+            d.relative_midtone_fraction,
+            d.mode_distance,
+            d.ink_fraction,
+            d.edge_fraction,
+            d.robust_luminance_range,
+            d.colored_fraction,
+            d.mean_saturation,
+            d.picture_fraction,
+            d.picture_gate_margin,
+            d.tonal_midtone_gate_margin,
+            d.strong_bimodality_gate_margin,
+            d.confident_text_bimodality_margin,
+            d.confident_text_mode_distance_margin,
+            d.confident_text_midtone_margin,
+            d.dense_text_line_margin,
+            d.dense_text_bimodality_margin,
+            d.dense_text_mode_distance_margin,
+            d.dense_text_midtone_margin,
+            d.outside_tonal_fraction,
+            d.outside_tonal_largest_component_fraction,
+            d.outside_tonal_largest_component_width_fraction,
+            d.outside_tonal_largest_component_height_fraction,
+            d.protected_text_block_picture_overlap_fraction,
+            d.source_dpi,
+            d.analysis_dpi,
+            d.calibrated_source_stroke_width_px,
+            d.calibrated_source_x_height_px,
+            d.soft_edge_to_ink_ratio,
+        ]
+    };
+    key(a).cmp(&key(b)).then_with(|| {
+        floats(a)
+            .into_iter()
+            .zip(floats(b))
+            .map(|(x, y)| x.total_cmp(&y))
+            .find(|ord| *ord != std::cmp::Ordering::Equal)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })
 }
 
 /// Joins per-leaf Auto recommendations into one page recommendation.
@@ -829,12 +760,20 @@ pub(crate) fn join_leaf_recommendations(
         .filter(|leaf| leaf.mode == mode)
         .max_by(strongest)
         .or_else(|| voters.iter().max_by(strongest))?;
+    let reason = if source.mode == mode {
+        source.reason
+    } else if mode == OutputMode::Color {
+        OutputModeRecommendationReason::ColorChroma
+    } else {
+        OutputModeRecommendationReason::UncertainTonal
+    };
     Some(OutputModeRecommendation {
         mode,
         confidence: voters
             .iter()
             .map(|leaf| leaf.confidence)
             .fold(f64::INFINITY, f64::min),
+        reason,
         ..**source
     })
 }
@@ -2934,7 +2873,8 @@ mod tests {
         let rgb = glossed_text_page([200, 90, 90]);
         let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
         report("separated-red-pen-glosses", recommendation);
-        assert_ne!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+        assert_eq!(recommendation.mode, OutputMode::Color, "{recommendation:?}");
+        assert!(recommendation.diagnostics.significant_color);
     }
 
     #[test]
@@ -4139,6 +4079,7 @@ mod tests {
             ])
             .expect("two leaves join");
             assert_eq!(joined.mode, Color);
+            assert_eq!(joined.reason, OutputModeRecommendationReason::ColorChroma);
             assert_eq!(joined.confidence, 0.6);
         }
         // A single leaf is its own page recommendation, and no leaf is none.

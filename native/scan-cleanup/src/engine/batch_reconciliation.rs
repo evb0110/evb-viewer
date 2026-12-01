@@ -116,6 +116,7 @@ pub(crate) enum PageReconciliation {
         tier1: Tier1Provenance,
     },
     /// Take the document's layout decision without analyzing again.
+    /// Never changes layout or evidence domains (those always emit `Rerun`).
     #[serde(rename_all = "camelCase")]
     Update {
         prior: crate::split::DocumentPrior,
@@ -123,7 +124,6 @@ pub(crate) enum PageReconciliation {
         confidence: f64,
         cutter_x: Option<f64>,
         tier1_verdict: LayoutClassification,
-        reconciled: bool,
         cluster_agreement: f64,
         output_count: usize,
     },
@@ -143,7 +143,6 @@ impl PageReconciliation {
                 confidence,
                 cutter_x,
                 tier1_verdict,
-                reconciled,
                 cluster_agreement,
                 output_count,
             } => {
@@ -151,15 +150,12 @@ impl PageReconciliation {
                 metadata.layout_confidence = confidence;
                 metadata.cutter_x_px = cutter_x;
                 metadata.tier1_verdict = tier1_verdict;
-                metadata.reconciled = reconciled;
+                metadata.reconciled = false;
                 metadata.cluster_agreement = cluster_agreement;
                 metadata.document_prior = Some(prior);
                 metadata.output_count = output_count;
                 if classification != LayoutClassification::TwoPageSpread {
                     metadata.split_seam = None;
-                }
-                if reconciled {
-                    metadata.outputs.clear();
                 }
             }
         }
@@ -337,7 +333,6 @@ pub(crate) fn reconcile_classification_batch(
                     confidence: decision.confidence,
                     cutter_x: decision.cutter_x,
                     tier1_verdict: decision.reconciliation.tier1_verdict,
-                    reconciled: decision.reconciliation.reconciled,
                     cluster_agreement: decision.reconciliation.cluster_agreement,
                     output_count: if metadata.excluded {
                         0
@@ -438,31 +433,18 @@ mod tests {
                                 classification,
                                 cutter_x,
                                 output_count,
-                                reconciled,
                                 ..
                             } => {
                                 assert_eq!(classification, minority);
                                 assert_eq!(cutter_x, cutter);
                                 assert_eq!(output_count, usize::from(cutter.is_some()) + 1);
-                                assert!(!reconciled);
                             }
                             PageReconciliation::Rerun { .. } => {
                                 panic!("confident minority must not rerun")
                             }
                         }
-                    } else if majority == LayoutClassification::TwoPageSpread
-                        || minority != majority
-                    {
-                        assert!(matches!(change, PageReconciliation::Rerun { .. }));
                     } else {
-                        assert!(matches!(
-                            change,
-                            PageReconciliation::Update {
-                                classification: LayoutClassification::SingleUncutPage,
-                                reconciled: false,
-                                ..
-                            }
-                        ));
+                        assert!(matches!(change, PageReconciliation::Rerun { .. }));
                     }
                 }
             }
@@ -512,7 +494,6 @@ mod tests {
     ) -> (
         LayoutClassification,
         Option<f64>,
-        bool,
         crate::split::DocumentPrior,
     ) {
         let actions = reconcile_classification_batch(candidates, MANIFEST_RECONCILIATION_POLICY);
@@ -525,10 +506,9 @@ mod tests {
             PageReconciliation::Update {
                 classification,
                 cutter_x,
-                reconciled,
                 prior,
                 ..
-            } => (classification, cutter_x, reconciled, prior),
+            } => (classification, cutter_x, prior),
             PageReconciliation::Rerun { .. } => panic!("the page must not rerun"),
         }
     }
@@ -548,20 +528,18 @@ mod tests {
         // A cohort of offcut pages agrees with each of its members.
         let cohort = [offcut(0.9), offcut(0.9), offcut(0.9)];
         for index in 0..cohort.len() {
-            let (classification, cutter_x, reconciled, prior) = update_of(&cohort, index);
+            let (classification, cutter_x, prior) = update_of(&cohort, index);
             assert_eq!(prior.dominant_layout, LayoutClassification::PageWithOffcut);
             assert_eq!(classification, LayoutClassification::PageWithOffcut);
             assert_eq!(cutter_x, Some(200.0));
-            assert!(!reconciled);
         }
 
         // A confident offcut page among single pages keeps its own verdict.
         let minority = [single(), single(), offcut(0.9)];
-        let (classification, cutter_x, reconciled, prior) = update_of(&minority, 2);
+        let (classification, cutter_x, prior) = update_of(&minority, 2);
         assert_eq!(prior.dominant_layout, LayoutClassification::SingleUncutPage);
         assert_eq!(classification, LayoutClassification::PageWithOffcut);
         assert_eq!(cutter_x, Some(200.0));
-        assert!(!reconciled);
 
         // A doubtful one becomes a single page, so its evidence domain grows
         // back to the full raster and reconciliation must rerun analysis.
@@ -608,7 +586,7 @@ mod tests {
         ];
 
         let median =
-            |candidates: &[ReconciliationCandidate]| update_of(candidates, 0).3.cutter_ratio_median;
+            |candidates: &[ReconciliationCandidate]| update_of(candidates, 0).2.cutter_ratio_median;
         assert_eq!(median(&spreads), Some(0.5));
         assert_eq!(median(&with_offcut), Some(0.5));
         let (classification, cutter_x, ..) = update_of(&with_offcut, 3);

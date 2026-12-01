@@ -1328,7 +1328,7 @@ struct ModePreservationOutput {
     tone_preservation_alpha: Option<Arc<GrayImage>>,
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
-    protect_tonal_text_vicinity: bool,
+    tonal_semantic_alpha: Option<Arc<GrayImage>>,
 }
 
 /// The preservation half of mode resolution for one leaf, under the page's
@@ -1526,14 +1526,13 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     } else {
         expanded_photo_preservation_alpha
     };
-    let tone_preservation_alpha = if protect_tonal_text_vicinity {
-        photo_preservation_alpha.clone()
-    } else {
-        union_optional_gray_fields(
-            leaf.semantic_preservation_alpha.as_ref(),
-            photo_preservation_alpha.as_ref(),
-        )
-    };
+    let tonal_semantic_alpha = (!protect_tonal_text_vicinity)
+        .then(|| leaf.semantic_preservation_alpha.clone())
+        .flatten();
+    let tone_preservation_alpha = union_optional_gray_fields(
+        tonal_semantic_alpha.as_ref(),
+        photo_preservation_alpha.as_ref(),
+    );
 
     ModePreservationOutput {
         faint_stroke_masks,
@@ -1547,7 +1546,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
         tone_preservation_alpha,
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
-        protect_tonal_text_vicinity,
+        tonal_semantic_alpha,
     }
 }
 
@@ -1837,61 +1836,54 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         })
     });
     let significant_picture = modes.iter().any(|mode| mode.significant_picture);
-    let protect_tonal_text_vicinity = modes.iter().any(|mode| mode.protect_tonal_text_vicinity);
     let rotated = Arc::new(rotated);
     let canonical_routing_source = canonical_routing_source.unwrap_or_else(|| Arc::clone(&rotated));
     let quality_normalization_started = Instant::now();
     // Planes with the same pixels share one allocation.
     let layout_normalized = layout_normalized.map_or_else(|| Arc::clone(&rotated), Arc::new);
-    let normalized = if options.normalize_illumination {
-        if prepare_quality_raster {
-            let grayscale_normalization_exclusion = if resolved_output_mode
-                == ResolvedOutputMode::Grayscale
-                && coherent_photo_mask.is_some()
-            {
-                photographic_picture_mask.clone()
-            } else {
-                union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
-            };
-            let normalization_model_exclusion = match resolved_output_mode {
-                ResolvedOutputMode::Grayscale => grayscale_normalization_exclusion.as_deref(),
-                ResolvedOutputMode::Mixed => photographic_picture_mask.as_deref(),
-                ResolvedOutputMode::Color if significant_picture => {
-                    grayscale_normalization_exclusion.as_deref()
-                }
-                ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
-            };
-            let semantic_alpha = match resolved_output_mode {
-                ResolvedOutputMode::Grayscale if protect_tonal_text_vicinity => None,
-                ResolvedOutputMode::Grayscale => semantic_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Mixed if protect_tonal_text_vicinity => None,
-                ResolvedOutputMode::Mixed => semantic_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Color if significant_picture => {
-                    semantic_preservation_alpha.as_deref()
-                }
-                ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
-            };
-            let photo_alpha = match resolved_output_mode {
-                ResolvedOutputMode::Grayscale => photo_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Mixed => photo_preservation_alpha.as_deref(),
-                ResolvedOutputMode::Color if significant_picture => {
-                    photo_preservation_alpha.as_deref()
-                }
-                ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
-            };
-            let preparation = illumination_preparation
-                .expect("illumination preparation exists when normalization is enabled");
-            Arc::new(normalize_illumination_prepared_with_masks(
-                &rotated,
-                normalization_model_exclusion,
-                semantic_alpha,
-                photo_alpha,
-                text_vicinity_mask.as_deref(),
-                preparation,
-            ))
+    let normalized = if options.normalize_illumination && prepare_quality_raster {
+        let grayscale_exclusion = if resolved_output_mode == ResolvedOutputMode::Grayscale
+            && coherent_photo_mask.is_some()
+        {
+            photographic_picture_mask.clone()
         } else {
-            Arc::clone(&layout_normalized)
-        }
+            union_optional_masks(picture_mask.as_ref(), tonal_protection_mask.as_ref())
+        };
+        let model_exclusion = match resolved_output_mode {
+            ResolvedOutputMode::Grayscale => grayscale_exclusion.as_deref(),
+            ResolvedOutputMode::Mixed => photographic_picture_mask.as_deref(),
+            ResolvedOutputMode::Color if significant_picture => grayscale_exclusion.as_deref(),
+            ResolvedOutputMode::Color | ResolvedOutputMode::Bw => None,
+        };
+        let tonal_mode = matches!(
+            resolved_output_mode,
+            ResolvedOutputMode::Grayscale | ResolvedOutputMode::Mixed
+        );
+        let color_picture =
+            resolved_output_mode == ResolvedOutputMode::Color && significant_picture;
+        let tonal_semantic_alpha = tonal_mode
+            .then(|| paste_domains(&domains, size, &modes, |m| m.tonal_semantic_alpha.as_ref()))
+            .flatten();
+        let semantic_alpha = if tonal_mode {
+            tonal_semantic_alpha.as_deref()
+        } else if color_picture {
+            semantic_preservation_alpha.as_deref()
+        } else {
+            None
+        };
+        let photo_alpha = (tonal_mode || color_picture)
+            .then_some(photo_preservation_alpha.as_deref())
+            .flatten();
+        Arc::new(normalize_illumination_prepared_with_masks(
+            &rotated,
+            model_exclusion,
+            semantic_alpha,
+            photo_alpha,
+            text_vicinity_mask.as_deref(),
+            illumination_preparation.expect("illumination preparation when normalizing"),
+        ))
+    } else if options.normalize_illumination {
+        Arc::clone(&layout_normalized)
     } else {
         Arc::clone(&rotated)
     };

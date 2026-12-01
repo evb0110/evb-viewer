@@ -485,7 +485,7 @@ describe('scan cleanup of a born-digital spread export', () => {
         expect(images.length).toBeGreaterThanOrEqual(2);
         expect(images.map((entry) => entry.page)).toEqual([1, 2]);
         expect(
-            images.every((entry) => entry.bpc === 1),
+            images.every((entry) => entry.bpc === 1 && entry.color === 'gray'),
             JSON.stringify(images),
         ).toBe(true);
     });
