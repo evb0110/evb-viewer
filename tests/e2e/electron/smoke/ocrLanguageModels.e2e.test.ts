@@ -30,6 +30,82 @@ async function clickButton(page: Page, scope: string, label: string) {
     await clickAsUser(page, button.asElement() as ElementHandle<HTMLButtonElement>);
 }
 
+async function toggleLanguageChip(page: Page, languageCode: string, expectedChecked: boolean) {
+    const checkbox = await page.waitForFunction(
+        (code: string) => {
+            const candidate = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
+                .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility())
+                ?.querySelector<HTMLButtonElement>('[role="checkbox"]');
+            return candidate && !candidate.disabled ? candidate : null;
+        },
+        {timeout: 30_000},
+        languageCode,
+    );
+    await clickAsUser(page, checkbox.asElement() as ElementHandle<HTMLButtonElement>);
+    await waitForFunctionInPage(
+        page,
+        (code: string, checked: string) =>
+            Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
+                (item) =>
+                    item.querySelector('.chip-code')?.textContent?.trim() === code &&
+                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === checked,
+            ),
+        {timeout: 10_000},
+        languageCode,
+        expectedChecked ? 'true' : 'false',
+    );
+}
+
+/** Picks a single recognition language in the OCR dialog without toggling off an already-selected target. */
+async function chooseSingleLanguage(page: Page, languageCode: string) {
+    await page.waitForFunction(
+        (code: string) =>
+            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).some(
+                (item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility(),
+            ),
+        {timeout: 30_000},
+        languageCode,
+    );
+    const {alreadyChecked, othersChecked} = await page.$$eval(
+        '[role="dialog"] [data-slot="item"]',
+        (items, targetCode) => {
+            let targetChecked = false;
+            const otherCodes: string[] = [];
+            for (const item of items) {
+                const itemCode = item.querySelector('.chip-code')?.textContent?.trim() ?? '';
+                if (!itemCode) {
+                    continue;
+                }
+                const checked = item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true';
+                if (itemCode === targetCode) {
+                    targetChecked = checked;
+                } else if (checked) {
+                    otherCodes.push(itemCode);
+                }
+            }
+            return {alreadyChecked: targetChecked, othersChecked: otherCodes};
+        },
+        languageCode,
+    );
+    if (!alreadyChecked) {
+        // Free capacity below the 4-language cap while keeping one non-target selected
+        // until the target is checked, then deselect the final non-target language.
+        const othersToUncheckBefore = othersChecked.length > 1 ? othersChecked.slice(0, -1) : [];
+        const remainingOther = othersChecked.at(-1);
+        for (const otherCode of othersToUncheckBefore) {
+            await toggleLanguageChip(page, otherCode, false);
+        }
+        await toggleLanguageChip(page, languageCode, true);
+        if (remainingOther) {
+            await toggleLanguageChip(page, remainingOther, false);
+        }
+        return;
+    }
+    for (const otherCode of othersChecked) {
+        await toggleLanguageChip(page, otherCode, false);
+    }
+}
+
 /** OCRs a one-page scan with one language in the app, then reads the text layer and the saved PDF. */
 async function recognizeScan(scanPath: string, ppi: number, languageCode: string, minTextLength: number) {
     const session = sessionFixture.getSession();
@@ -52,51 +128,8 @@ async function recognizeScan(scanPath: string, ppi: number, languageCode: string
     await session.command('windowResize', [1440, 900]);
     await clickButton(page, '#editor-global-toolbar-host', 'OCR');
     await page.waitForSelector('[role="dialog"]', {visible: true});
-    const language = await page.waitForFunction(
-        (code: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
-                .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility())
-                ?.querySelector<HTMLButtonElement>('[role="checkbox"]'),
-        {timeout: 30_000},
-        languageCode,
-    );
-    await clickAsUser(page, language.asElement() as ElementHandle<HTMLButtonElement>);
-    await waitForFunctionInPage(
-        page,
-        (code: string) =>
-            Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
-                (item) =>
-                    item.querySelector('.chip-code')?.textContent?.trim() === code &&
-                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true',
-            ),
-        {timeout: 10_000},
-        languageCode,
-    );
-    // Deselect other languages (such as default English) so this test measures the single target model.
-    const othersToUncheck = await page.$$eval(
-        '[role="dialog"] [data-slot="item"]',
-        (items, targetCode) =>
-            items
-                .filter(
-                    (item) =>
-                        item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true' &&
-                        item.querySelector('.chip-code')?.textContent?.trim() !== targetCode,
-                )
-                .map((item) => item.querySelector('.chip-code')?.textContent?.trim() ?? '')
-                .filter(Boolean),
-        languageCode,
-    );
-    for (const otherCode of othersToUncheck) {
-        const other = await page.waitForFunction(
-            (code: string) =>
-                Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
-                    .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility())
-                    ?.querySelector<HTMLButtonElement>('[role="checkbox"]'),
-            {timeout: 10_000},
-            otherCode,
-        );
-        await clickAsUser(page, other.asElement() as ElementHandle<HTMLButtonElement>);
-    }
+    // Select only the target language (deselecting default English or any prior selection) so this test measures one model.
+    await chooseSingleLanguage(page, languageCode);
     await clickButton(page, '[role="dialog"]', 'Start OCR');
     await waitForFunctionInPage(
         page,

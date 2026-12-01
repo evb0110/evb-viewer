@@ -360,7 +360,7 @@
                                             >
                                                 <UIcon
                                                     name="i-ph-arrow-up"
-                                                    class="size-3"
+                                                    class="size-3 shrink-0"
                                                     aria-hidden="true"
                                                 />
                                                 <span>{{ t('ocr.languagePicker.makePrimary') }}</span>
@@ -1063,12 +1063,14 @@ function getLanguageModelStateIcon(state: string) {
 
 .language-chip {
     display: inline-flex;
-    flex: none;
-    align-items: center;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: stretch;
+    min-width: 0;
     width: auto;
     max-width: 100%;
     border: var(--app-hairline-height) solid var(--ui-border);
-    border-radius: var(--app-radius-full);
+    border-radius: var(--app-radius-2xl);
     background: var(--ui-bg);
     overflow: hidden;
 
@@ -1091,8 +1093,12 @@ function getLanguageModelStateIcon(state: string) {
 
 .language-chip-toggle {
     display: inline-flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--app-space-sm);
+    min-width: 0;
+    max-width: 100%;
     padding: var(--app-space-md) var(--app-space-9xl);
     border: 0;
     background: transparent;
@@ -1100,8 +1106,14 @@ function getLanguageModelStateIcon(state: string) {
     font-size: var(--app-text-size-kicker);
     font-weight: normal;
     line-height: var(--app-line-height-text);
-    white-space: nowrap;
+    text-align: start;
+    white-space: normal;
     cursor: pointer;
+}
+
+.chip-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .language-chip.is-selected .language-chip-toggle {
@@ -1136,18 +1148,26 @@ function getLanguageModelStateIcon(state: string) {
 
 .chip-promote-button {
     display: inline-flex;
+    flex: 1 1 auto;
     align-items: center;
     gap: var(--app-space-3xs);
     align-self: stretch;
+    min-width: 0;
+    max-width: calc(100% + var(--app-hairline-height));
+    margin-block-start: calc(var(--app-hairline-height) * -1);
+    margin-inline-start: calc(var(--app-hairline-height) * -1);
     padding: var(--app-space-md) var(--app-space-6xl);
     border: 0;
+    border-block-start: var(--app-hairline-height) solid var(--app-choice-selected-border);
     border-inline-start: var(--app-hairline-height) solid var(--app-choice-selected-border);
     background: transparent;
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-micro);
     font-weight: var(--app-font-weight-medium);
-    line-height: var(--app-line-height-tight);
-    white-space: nowrap;
+    line-height: var(--app-line-height-snug);
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
     cursor: pointer;
 
     @include transition-properties($ease-quick, color, background-color);

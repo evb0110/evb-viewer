@@ -299,10 +299,12 @@ async function createEarlyPrintFixturePdf(filename: string) {
 /** Toggles one language chip in the OCR dialog and waits until its checkbox reflects `expectedChecked`. */
 async function toggleOcrLanguageChip(page: Page, code: string, expectedChecked: boolean) {
     const toggle = await page.waitForFunction(
-        (languageCode: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
+        (languageCode: string) => {
+            const checkbox = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
                 .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === languageCode && item.checkVisibility())
-                ?.querySelector<HTMLButtonElement>('[role="checkbox"]'),
+                ?.querySelector<HTMLButtonElement>('[role="checkbox"]');
+            return checkbox && !checkbox.disabled ? checkbox : null;
+        },
         {timeout: 30_000},
         code,
     );
@@ -323,33 +325,50 @@ async function toggleOcrLanguageChip(page: Page, code: string, expectedChecked: 
 
 /** Picks a single recognition language in the OCR dialog, deselecting any other checked languages. */
 async function chooseOcrLanguage(page: Page, code: string) {
-    const alreadyChecked = await page.$$eval(
-        '[role="dialog"] [data-slot="item"]',
-        (items, targetCode) =>
-            items.some(
-                (item) =>
-                    item.querySelector('.chip-code')?.textContent?.trim() === targetCode &&
-                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true',
+    await page.waitForFunction(
+        (languageCode: string) =>
+            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).some(
+                (item) => item.querySelector('.chip-code')?.textContent?.trim() === languageCode && item.checkVisibility(),
             ),
+        {timeout: 30_000},
+        code,
+    );
+    const {alreadyChecked, othersChecked} = await page.$$eval(
+        '[role="dialog"] [data-slot="item"]',
+        (items, targetCode) => {
+            let targetChecked = false;
+            const otherCodes: string[] = [];
+            for (const item of items) {
+                const itemCode = item.querySelector('.chip-code')?.textContent?.trim() ?? '';
+                if (!itemCode) {
+                    continue;
+                }
+                const checked = item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true';
+                if (itemCode === targetCode) {
+                    targetChecked = checked;
+                } else if (checked) {
+                    otherCodes.push(itemCode);
+                }
+            }
+            return {alreadyChecked: targetChecked, othersChecked: otherCodes};
+        },
         code,
     );
     if (!alreadyChecked) {
+        // Free capacity below the 4-language cap while keeping one non-target selected
+        // until the target is checked, then uncheck the last non-target.
+        const othersToUncheckBefore = othersChecked.length > 1 ? othersChecked.slice(0, -1) : [];
+        const remainingOther = othersChecked.at(-1);
+        for (const otherCode of othersToUncheckBefore) {
+            await toggleOcrLanguageChip(page, otherCode, false);
+        }
         await toggleOcrLanguageChip(page, code, true);
+        if (remainingOther) {
+            await toggleOcrLanguageChip(page, remainingOther, false);
+        }
+        return;
     }
-    const othersToUncheck = await page.$$eval(
-        '[role="dialog"] [data-slot="item"]',
-        (items, targetCode) =>
-            items
-                .filter(
-                    (item) =>
-                        item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true' &&
-                        item.querySelector('.chip-code')?.textContent?.trim() !== targetCode,
-                )
-                .map((item) => item.querySelector('.chip-code')?.textContent?.trim() ?? '')
-                .filter(Boolean),
-        code,
-    );
-    for (const otherCode of othersToUncheck) {
+    for (const otherCode of othersChecked) {
         await toggleOcrLanguageChip(page, otherCode, false);
     }
 }
@@ -372,6 +391,79 @@ async function promoteOcrLanguageChip(page: Page, code: string) {
         {timeout: 10_000},
         code,
     );
+}
+
+/** Asserts that `document.activeElement` is the checkbox toggle button of the given language chip. */
+async function expectFocusedOcrLanguageChip(page: Page, code: string) {
+    await expect
+        .poll(
+            () =>
+                page.evaluate((languageCode: string) => {
+                    const expected = document.querySelector<HTMLButtonElement>(
+                        `[role="dialog"] [data-language-code="${languageCode}"] .language-chip-toggle`,
+                    );
+                    return expected !== null && document.activeElement === expected;
+                }, code),
+            {timeout: 5_000},
+        )
+        .toBe(true);
+}
+
+/** Asserts that no language chip overflows horizontally and every visible promote button fits within its chip and dialog. */
+async function expectOcrLanguageChipsWithinBounds(page: Page) {
+    const layoutReport = await page.$eval('[role="dialog"]', (dialog) => {
+        const dialogRect = dialog.getBoundingClientRect();
+        const chips = Array.from(dialog.querySelectorAll<HTMLElement>('.language-chip')).filter((chip) => chip.checkVisibility());
+        const overflowingChips = chips
+            .filter((chip) => chip.scrollWidth > chip.clientWidth)
+            .map((chip) => ({
+                code: chip.getAttribute('data-language-code'),
+                scrollWidth: chip.scrollWidth,
+                clientWidth: chip.clientWidth,
+            }));
+        const promoteButtons = chips.flatMap((chip) => {
+            const button = chip.querySelector<HTMLButtonElement>('.chip-promote-button');
+            if (!button || !button.checkVisibility()) {
+                return [];
+            }
+            const chipRect = chip.getBoundingClientRect();
+            const buttonRect = button.getBoundingClientRect();
+            const fitsChip =
+                buttonRect.width > 0 &&
+                buttonRect.height > 0 &&
+                buttonRect.left >= chipRect.left - 0.5 &&
+                buttonRect.right <= chipRect.right + 0.5 &&
+                buttonRect.top >= chipRect.top - 0.5 &&
+                buttonRect.bottom <= chipRect.bottom + 0.5;
+            const fitsDialog =
+                buttonRect.left >= dialogRect.left - 0.5 &&
+                buttonRect.right <= dialogRect.right + 0.5 &&
+                buttonRect.top >= dialogRect.top - 0.5 &&
+                buttonRect.bottom <= dialogRect.bottom + 0.5;
+            return [
+                {
+                    code: chip.getAttribute('data-language-code'),
+                    fitsChip,
+                    fitsDialog,
+                },
+            ];
+        });
+        return {
+            chipCount: chips.length,
+            overflowingChips,
+            promoteButtons,
+        };
+    });
+    expect(layoutReport.chipCount).toBeGreaterThan(0);
+    expect(layoutReport.overflowingChips).toEqual([]);
+    expect(layoutReport.promoteButtons.length).toBeGreaterThan(0);
+    for (const button of layoutReport.promoteButtons) {
+        expect(button).toEqual({
+            code: button.code,
+            fitsChip: true,
+            fitsDialog: true,
+        });
+    }
 }
 
 /** Reads word/document.xml from a saved DOCX archive. */
@@ -2353,10 +2445,12 @@ if (process.versions.electron && process.type === 'browser') {
             ).toEqual({primary: 'true', badge: 'Primary'});
             expect(await page.$('[role="dialog"] .language-multilingual-note')).toBeNull();
 
-            // Select Hebrew, Ancient Greek, and Russian (4 languages total).
+            // Select Hebrew, Ancient Greek, and Russian (4 languages total) and verify real DOM focus follows selection.
             await toggleOcrLanguageChip(page, 'heb', true);
+            await expectFocusedOcrLanguageChip(page, 'heb');
             await toggleOcrLanguageChip(page, 'grc', true);
             await toggleOcrLanguageChip(page, 'rus', true);
+            await expectFocusedOcrLanguageChip(page, 'rus');
 
             // Non-blocking note appears, counter reads 4 of 4, and a 5th unselected chip is disabled.
             await page.waitForSelector('[role="dialog"] .language-multilingual-note[role="note"]', {visible: true});
@@ -2373,9 +2467,11 @@ if (process.versions.electron && process.type === 'browser') {
             expect(pickerStateAtCap.note).toContain('writing system');
             expect(pickerStateAtCap.deuDisabled).toBe(true);
             expect(pickerStateAtCap.selectedCodes).toEqual(['eng', 'heb', 'grc', 'rus']);
+            await expectOcrLanguageChipsWithinBounds(page);
 
-            // One-click promote Hebrew to Primary, then promote English back to Primary (preserving remaining order).
+            // One-click promote Hebrew to Primary, then promote English back to Primary (preserving remaining order and focus).
             await promoteOcrLanguageChip(page, 'heb');
+            await expectFocusedOcrLanguageChip(page, 'heb');
             expect(
                 await page.$$eval('[role="dialog"] [data-slot="item"].is-selected', (items) =>
                     items.map((item) => ({
@@ -2389,7 +2485,9 @@ if (process.versions.electron && process.type === 'browser') {
                 {code: 'grc', primary: false},
                 {code: 'rus', primary: false},
             ]);
+            await expectOcrLanguageChipsWithinBounds(page);
             await promoteOcrLanguageChip(page, 'eng');
+            await expectFocusedOcrLanguageChip(page, 'eng');
             expect(
                 await page.$$eval('[role="dialog"] [data-slot="item"].is-selected', (items) =>
                     items.map((item) => item.getAttribute('data-language-code')),
