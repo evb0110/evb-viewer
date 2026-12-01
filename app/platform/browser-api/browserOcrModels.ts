@@ -1,4 +1,5 @@
 import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {canStoreBrowserOcrModels} from '@app/utils/browserOcrSupport';
 import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
@@ -60,15 +61,39 @@ export async function hasCachedOcrModel(code: TOcrModelCode) {
 /** This context's model repairs, each running alone among the repairs of its model. */
 const repairs = new Map<TOcrModelCode, Promise<unknown>>();
 
-function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | undefined, repair: () => Promise<T>): Promise<T> {
-    const locked = () =>
+async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | undefined, repair: () => Promise<T>): Promise<T> {
+    while (true) {
+        if (signal?.aborted) {
+            throw abortError(signal);
+        }
+        const previous = repairs.get(code);
+        if (!previous) {
+            break;
+        }
+        try {
+            await awaitWithAbort(
+                previous.catch(() => undefined),
+                signal,
+            );
+        } catch (error) {
+            if (signal?.aborted) {
+                throw abortError(signal);
+            }
+            throw error;
+        }
+    }
+    const run =
         typeof navigator !== 'undefined' && navigator.locks
             ? navigator.locks.request(`evb-ocr-model-repair:${code}`, signal ? {signal} : {}, repair)
             : repair();
-    const run = (repairs.get(code) ?? Promise.resolve()).catch(() => undefined).then(locked);
     repairs.set(code, run);
-    void run.catch(() => undefined).then(() => repairs.get(code) === run && repairs.delete(code));
-    return run;
+    try {
+        return await run;
+    } finally {
+        if (repairs.get(code) === run) {
+            repairs.delete(code);
+        }
+    }
 }
 
 /**

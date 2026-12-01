@@ -407,6 +407,29 @@ describe('browser OCR model cache self-heal', () => {
         expect(fetchModel).toHaveBeenCalledOnce();
     });
 
+    it('lets a canceled reader queued behind an active repair abort immediately without waiting for it', async () => {
+        const damaged = new Uint8Array(pinned.byteLength).fill(7);
+        const {fetchModel} = stubModelStorage(damaged, pinned);
+        const served = Promise.withResolvers<void>();
+        fetchModel.mockImplementation(async () => {
+            await served.promise;
+            return new Response(pinned.slice() as Uint8Array<ArrayBuffer>);
+        });
+        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+
+        const repairing = readCachedOcrModel(code);
+        await vi.waitFor(() => expect(fetchModel).toHaveBeenCalledOnce());
+
+        const canceled = new AbortController();
+        const queued = readCachedOcrModel(code, canceled.signal);
+        canceled.abort();
+        await expect(queued).rejects.toMatchObject({name: 'AbortError'});
+
+        served.resolve();
+        expect((await repairing).every((byte) => byte === 0)).toBe(true);
+        expect(fetchModel).toHaveBeenCalledOnce();
+    });
+
     it('keeps the repair a faster reader stored when a slower reader of the same damaged entry finishes', async () => {
         const damaged = new Uint8Array(pinned.byteLength).fill(7);
         const slowLookup = Promise.withResolvers<void>();
