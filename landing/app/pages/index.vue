@@ -41,7 +41,7 @@
           color="neutral"
           variant="ghost"
           size="md"
-          icon="i-simple-icons-googlechrome"
+          icon="i-ph-google-chrome-logo"
           :ui="{label: 'max-sm:hidden'}"
         />
 
@@ -59,7 +59,7 @@
           color="neutral"
           variant="ghost"
           size="md"
-          icon="i-simple-icons-github"
+          icon="i-ph-github-logo"
           square
           :aria-label="t('footer.viewSource')"
         />
@@ -223,7 +223,7 @@
                   </div>
                   <span class="installer-item-chip">
                     <UIcon
-                      name="i-simple-icons-googlechrome"
+                      name="i-ph-google-chrome-logo"
                       class="installer-item-icon"
                     />
                   </span>
