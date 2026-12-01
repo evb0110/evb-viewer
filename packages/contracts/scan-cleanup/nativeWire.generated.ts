@@ -281,6 +281,12 @@ export type LayoutMode = "auto" | "force-single" | "page-with-offcut" | "keep-le
 
 export type LosslessPlacement = { cropRect: PdfRect, contentTransform?: ContentTransform, 
 /**
+ * The crop this output owns, in the source page's unrotated user space,
+ * when the page box is a canvas around it. `split-pages` clips the
+ * page's paint to it, so the canvas margin stays paper.
+ */
+sourceClipRect?: PdfRect, 
+/**
  * The content changed scale to reach the canvas.
  */
 contentScaled: boolean, warningEvents?: Array<CleanupWarningEvent>, preview?: PreviewPlacement, };

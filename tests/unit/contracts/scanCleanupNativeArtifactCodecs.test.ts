@@ -723,6 +723,56 @@ describe('scan-cleanup native artifact codecs', () => {
         ).toThrow('length does not match its grid');
     });
 
+    it('decodes the source clip of a lossless placement and rejects an empty one', () => {
+        const sourceClipRect = {
+            x: 20,
+            y: 0,
+            width: 75,
+            height: 100,
+        };
+        const placement = {
+            cropRect: {
+                x: 7.5,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            sourceClipRect,
+            contentScaled: false,
+        };
+        const page = (pdfPlacement: typeof placement) => ({
+            ...pageMetadata(),
+            outputs: [
+                {
+                    ...pageMetadata().outputs[0],
+                    pdfPlacement,
+                },
+            ],
+        });
+        const emptyClip = {
+            ...placement,
+            sourceClipRect: {
+                ...sourceClipRect,
+                width: 0,
+            },
+        };
+
+        expect(decodeNativeScanCleanupPageMetadata(page(placement)).outputs?.[0]?.pdfPlacement?.sourceClipRect).toEqual(sourceClipRect);
+        expect(
+            decodeNativeScanCleanupOutputMetadata({
+                ...outputMetadata(),
+                sourcePdfPlacement: placement,
+            }).sourcePdfPlacement?.sourceClipRect,
+        ).toEqual(sourceClipRect);
+        expect(() => decodeNativeScanCleanupPageMetadata(page(emptyClip))).toThrow(InvalidScanCleanupNativeArtifactError);
+        expect(() =>
+            decodeNativeScanCleanupOutputMetadata({
+                ...outputMetadata(),
+                sourcePdfPlacement: emptyClip,
+            }),
+        ).toThrow(InvalidScanCleanupNativeArtifactError);
+    });
+
     it('validates persisted spread binarization decisions', () => {
         const output = {
             ...outputMetadata(),

@@ -218,6 +218,7 @@ const previewPlacementSchema = v.looseObject({
 const losslessPlacementSchema = v.looseObject({
     cropRect: pdfRectSchema,
     contentTransform: v.optional(contentTransformSchema),
+    sourceClipRect: v.optional(pdfRectSchema),
     contentScaled: v.boolean(),
     warningEvents: v.optional(SCAN_CLEANUP_WARNING_EVENTS_SCHEMA),
     preview: v.optional(previewPlacementSchema),

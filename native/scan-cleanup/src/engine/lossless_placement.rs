@@ -79,6 +79,11 @@ pub struct LosslessPlacement {
     pub crop_rect: PdfRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_transform: Option<ContentTransform>,
+    /// The crop this output owns, in the source page's unrotated user space,
+    /// when the page box is a canvas around it. `split-pages` clips the
+    /// page's paint to it, so the canvas margin stays paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_clip_rect: Option<PdfRect>,
     /// The content changed scale to reach the canvas.
     #[serde(default)]
     pub content_scaled: bool,
@@ -343,6 +348,7 @@ pub(crate) fn plan_lossless_page(
             output.pdf_placement = Some(LosslessPlacement {
                 crop_rect: crop,
                 content_transform: None,
+                source_clip_rect: None,
                 content_scaled: false,
                 warning_events: Vec::new(),
                 preview: preview.then_some(PreviewPlacement {
@@ -581,6 +587,7 @@ pub(crate) fn plan_lossless_page(
         output.pdf_placement = Some(LosslessPlacement {
             crop_rect,
             content_transform,
+            source_clip_rect: Some(crop),
             content_scaled,
             warning_events,
             preview,
@@ -703,6 +710,7 @@ fn plan_source_preservation(
             translate_x: -placed.x,
             translate_y: -placed.y,
         }),
+        source_clip_rect: Some(crop),
         content_scaled: true,
         warning_events: Vec::new(),
         preview: None,
@@ -962,6 +970,163 @@ mod tests {
         assert!(placement.content_scaled);
         assert!((transform.scale - 2.0).abs() < 1e-12);
         assert!(placement.preview.is_none());
+    }
+
+    fn points(width: f64, height: f64) -> DocumentCanvas {
+        DocumentCanvas {
+            width_points: width,
+            height_points: height,
+            width_px: width as usize,
+            height_px: height as usize,
+        }
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> PdfRect {
+        PdfRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_leaf_centred_on_the_canvas_is_clipped_to_the_crop_it_owns() {
+        // A 200 pt spread whose leaves are cropped to 20..95 and 105..180.
+        let mut outputs = [
+            output(
+                PageHalf::Left,
+                Rect::new(20.0, 0.0, 75.0, 100.0),
+                (200, 100),
+            ),
+            output(
+                PageHalf::Right,
+                Rect::new(105.0, 0.0, 75.0, 100.0),
+                (200, 100),
+            ),
+        ];
+        plan_lossless_page(
+            &mut outputs,
+            &page(200.0, 100.0, 0),
+            OrthogonalRotation::None,
+            &options([0.0; 4], PageAlignment::Center),
+            Some(points(100.0, 100.0)),
+            false,
+        );
+        let [left, right] = outputs.map(|output| output.pdf_placement.unwrap());
+        // The 100 pt page box reaches 12.5 pt past the crop on both sides, onto
+        // the facing leaf; the clip stays the crop.
+        assert_eq!(left.content_transform, None);
+        assert_eq!(left.crop_rect, rect(7.5, 0.0, 100.0, 100.0));
+        assert_eq!(left.source_clip_rect, Some(rect(20.0, 0.0, 75.0, 100.0)));
+        assert_eq!(right.crop_rect, rect(92.5, 0.0, 100.0, 100.0));
+        assert_eq!(right.source_clip_rect, Some(rect(105.0, 0.0, 75.0, 100.0)));
+        assert_eq!(
+            serde_json::to_value(&left).unwrap()["sourceClipRect"],
+            serde_json::json!({"x": 20.0, "y": 0.0, "width": 75.0, "height": 100.0})
+        );
+    }
+
+    #[test]
+    fn a_scaled_leaf_is_clipped_in_source_space() {
+        let mut outputs = [output(
+            PageHalf::Full,
+            Rect::new(53.0, 48.0, 200.0, 300.0),
+            (306, 396),
+        )];
+        plan_lossless_page(
+            &mut outputs,
+            &page(306.0, 396.0, 0),
+            OrthogonalRotation::None,
+            &options([0.0; 4], PageAlignment::Center),
+            Some(letter()),
+            false,
+        );
+        let placement = outputs[0].pdf_placement.clone().unwrap();
+        let transform = placement.content_transform.unwrap();
+        assert!((transform.scale - 2.0).abs() < 1e-12);
+        assert_eq!(placement.crop_rect, rect(0.0, 0.0, 612.0, 792.0));
+        // The crop as the source page has it, not as the canvas shows it.
+        let clip = placement.source_clip_rect.unwrap();
+        assert!((clip.x - 53.0).abs() < 1e-9 && (clip.y - 48.0).abs() < 1e-9);
+        assert!((clip.width - 200.0).abs() < 1e-9 && (clip.height - 300.0).abs() < 1e-9);
+        // The transform puts it in the middle of the canvas, 400 x 600 pt.
+        assert!((clip.x * transform.scale + transform.translate_x - 106.0).abs() < 1e-9);
+        assert!((clip.y * transform.scale + transform.translate_y - 96.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_quarter_turned_page_is_clipped_in_its_unrotated_space() {
+        // Displayed 100 x 200, stored 200 x 100 with /Rotate 90.
+        let geometry = page(200.0, 100.0, 90);
+        let crop = Rect::new(10.0, 20.0, 60.0, 150.0);
+        let mut outputs = [output(PageHalf::Full, crop, (100, 200))];
+        plan_lossless_page(
+            &mut outputs,
+            &geometry,
+            OrthogonalRotation::None,
+            &options([0.0; 4], PageAlignment::Center),
+            Some(points(100.0, 200.0)),
+            false,
+        );
+        let placement = outputs[0].pdf_placement.clone().unwrap();
+        assert_eq!(placement.content_transform, None);
+        assert_eq!(placement.crop_rect, rect(-5.0, -10.0, 200.0, 100.0));
+        assert_eq!(
+            placement.source_clip_rect,
+            Some(rect(20.0, 10.0, 150.0, 60.0))
+        );
+        assert_eq!(
+            placement.source_clip_rect,
+            Some(analysis_rect_to_pdf(
+                crop,
+                100.0,
+                200.0,
+                OrthogonalRotation::None,
+                &geometry
+            ))
+        );
+    }
+
+    #[test]
+    fn an_output_without_a_canvas_has_no_clip() {
+        let mut outputs = [output(
+            PageHalf::Left,
+            Rect::new(20.0, 0.0, 75.0, 100.0),
+            (200, 100),
+        )];
+        plan_lossless_page(
+            &mut outputs,
+            &page(200.0, 100.0, 0),
+            OrthogonalRotation::None,
+            &options([0.0; 4], PageAlignment::Center),
+            None,
+            false,
+        );
+        let placement = outputs[0].pdf_placement.clone().unwrap();
+        // The page box is the crop, so there is nothing outside it to clip.
+        assert_eq!(placement.crop_rect, rect(20.0, 0.0, 75.0, 100.0));
+        assert_eq!(placement.source_clip_rect, None);
+        assert!(serde_json::to_value(&placement)
+            .unwrap()
+            .get("sourceClipRect")
+            .is_none());
+    }
+
+    #[test]
+    fn a_preserved_source_page_is_clipped_to_its_crop() {
+        let crop = rect(20.0, 10.0, 75.0, 80.0);
+        let placement = plan_source_preservation(
+            crop,
+            100.0,
+            100.0,
+            &options([0.0; 4], PageAlignment::Center),
+        )
+        .unwrap();
+        // The crop fills the height and leaves 3.125 pt of canvas at each side.
+        assert_eq!(placement.crop_rect, rect(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(placement.content_transform.unwrap().scale, 1.25);
+        assert_eq!(placement.source_clip_rect, Some(crop));
     }
 
     #[test]

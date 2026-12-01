@@ -53,6 +53,13 @@ export interface IScanCleanupPageOpsInstruction {
             translateX: number;
             translateY: number;
         };
+        /** The part of the source page the output owns, in unrotated source user space. */
+        sourceClipRect?: {
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+        };
     }>;
 }
 
