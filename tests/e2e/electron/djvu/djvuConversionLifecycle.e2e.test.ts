@@ -485,7 +485,7 @@ describe('DjVu conversion lifecycle', () => {
                 elements.map((element) => (element as HTMLElement).innerText).join('\n'),
             );
         await waitForPdfLoaded(session.page, 120_000);
-        expect(await readNotices()).not.toContain(notice);
+        expect(await readNotices()).toContain(notice);
         const loadingTask = getDocument({data: new Uint8Array(readFileSync(savePath))});
         try {
             const savedPdf = await loadingTask.promise;

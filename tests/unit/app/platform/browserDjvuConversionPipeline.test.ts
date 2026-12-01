@@ -826,14 +826,18 @@ describe('browserDjvuConversionPipeline', () => {
             pageHasText.mockImplementation(async () => {
                 throw new Error('corrupt_text: DjVu text layer could not be decoded');
             });
-            vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
+            const stat = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
                 size: 6,
                 modifiedAt: 6,
             });
-            await expect(getBrowserDjvuInfo(requireDocumentRef('browser://documents/all-unreadable.djvu'))).resolves.toMatchObject({
-                pageCount: 3,
-                hasText: false,
-            });
+            try {
+                await expect(getBrowserDjvuInfo(requireDocumentRef('browser://documents/all-unreadable.djvu'))).resolves.toMatchObject({
+                    pageCount: 3,
+                    hasText: false,
+                });
+            } finally {
+                stat.mockRestore();
+            }
         } finally {
             mocks.getWorkerSource.mockReset();
             mocks.getPageSizes.mockReset();
