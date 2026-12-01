@@ -30,19 +30,17 @@
             >
                 <slot name="sidebar" />
             </div>
-            <div
+            <AppResizeSash
                 v-show="showSidebar || isSliding"
                 class="sidebar-resizer"
-                :class="{'is-active': isResizingSidebar}"
-                role="separator"
-                tabindex="0"
-                aria-orientation="vertical"
-                :aria-label="resizeAriaLabel"
-                :aria-valuemin="SIDEBAR.MIN_WIDTH"
-                :aria-valuemax="Math.round(sidebarMaxWidth)"
-                :aria-valuenow="Math.round(sidebarContentWidth)"
-                @pointerdown.prevent="handleResizeStart"
-                @keydown="handleResizeKeyDown"
+                edge="end"
+                :active="isResizingSidebar"
+                :label="resizeAriaLabel"
+                :value-min="SIDEBAR.MIN_WIDTH"
+                :value-max="sidebarMaxWidth"
+                :value-now="sidebarContentWidth"
+                @resize-start="emit('resize-start', $event)"
+                @resize-by="emit('resize-by', $event)"
             />
         </div>
         <div class="workspace-main__viewer">
@@ -57,6 +55,7 @@ import {useResizeObserver, useTimeoutFn} from '@vueuse/core';
 import {SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS} from '@app/constants/timeouts';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {SIDEBAR} from '@app/constants/pdfLayout';
+import AppResizeSash from '@app/components/AppResizeSash.vue';
 
 const {
     isResizingSidebar,
@@ -195,26 +194,6 @@ useResizeObserver(workspaceMainRef, (entries) => {
     }
 });
 
-function handleResizeStart(event: PointerEvent) {
-    emit('resize-start', event);
-}
-
-// Arrows step the width as a drag would; Home and End reach its bounds.
-const RESIZE_KEY_DELTAS: Readonly<Record<string, number>> = {
-    ArrowLeft: -SIDEBAR.KEYBOARD_STEP,
-    ArrowRight: SIDEBAR.KEYBOARD_STEP,
-    Home: Number.NEGATIVE_INFINITY,
-    End: Number.POSITIVE_INFINITY,
-};
-function handleResizeKeyDown(event: KeyboardEvent) {
-    const delta = RESIZE_KEY_DELTAS[event.key];
-    if (delta === undefined || event.altKey || event.ctrlKey || event.metaKey) {
-        return;
-    }
-    event.preventDefault();
-    emit('resize-by', delta);
-}
-
 watch(
     () => [showSidebar, sidebarWrapperStyle?.width, isResizingSidebar] as const,
     ([nextShowSidebar, nextWidth, nextResizing], previousState) => {
@@ -305,17 +284,6 @@ watch(
     position: absolute;
     inset-block: 0;
     inset-inline-end: 0;
-    width: var(--app-editor-sash-width);
-    cursor: col-resize;
-    user-select: none;
-    touch-action: none;
-    background: var(--app-editor-sash-bg);
-    transition: background-color var(--app-transition-quick);
-}
-
-.sidebar-resizer:hover,
-.sidebar-resizer.is-active {
-    background: var(--app-editor-sash-bg-hover);
 }
 
 .sidebar-scrim {
