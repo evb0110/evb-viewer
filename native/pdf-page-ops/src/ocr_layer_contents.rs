@@ -1,6 +1,7 @@
 //! Page content streams under OCR replacement. Reads how a page paints its
-//! text (rendering mode, graphics state across streams) and removes the text an
-//! earlier OCR layer or hidden producer text left, keeping every other operator.
+//! text (rendering mode, graphics state across streams), removes the text an
+//! earlier OCR layer or hidden producer text left, keeping every other
+//! operator, and draws a structured layer's words as the new layer.
 
 use super::*;
 use crate::page_geometry::{intersect_rect, resolve_inherited_box};
@@ -12,19 +13,6 @@ pub(crate) const MAX_OCR_CONTENT_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
 fn is_text_show(operator: &str) -> bool {
     matches!(operator, "Tj" | "TJ" | "'" | "\"")
-}
-
-/// A text-show operation that shows at least one byte. `() Tj` or a `TJ`
-/// array of spacing numbers alone draws nothing a reader could select.
-fn shows_text(operation: &ContentOperation) -> bool {
-    fn has_bytes(object: &Object) -> bool {
-        match object {
-            Object::String(bytes, _) => !bytes.is_empty(),
-            Object::Array(values) => values.iter().any(has_bytes),
-            _ => false,
-        }
-    }
-    is_text_show(&operation.operator) && operation.operands.iter().any(has_bytes)
 }
 
 fn unsupported_replacement(detail: &str) -> Box<dyn Error> {
@@ -388,6 +376,24 @@ fn state_left_by_show(operation: ContentOperation) -> Vec<ContentOperation> {
     }
 }
 
+/// The font resources a content stream selects with `Tf`.
+fn selected_fonts(operations: &[ContentOperation]) -> impl Iterator<Item = &[u8]> {
+    operations.iter().filter_map(|operation| {
+        (operation.operator == "Tf")
+            .then(|| operation.operands.first()?.as_name().ok())
+            .flatten()
+    })
+}
+
+/// What removing a page's earlier OCR text left behind: the fonts the removed
+/// EVB layers selected, and those the page's remaining streams select, when
+/// every remaining stream could be read.
+#[derive(Default)]
+pub(crate) struct StrippedOcrText {
+    removed_layer_fonts: HashSet<Vec<u8>>,
+    kept_fonts: Option<HashSet<Vec<u8>>>,
+}
+
 /// Remove previous OCR text from a page whose dictionary is already in the
 /// incremental revision. EVB layers go by their marker. Hidden text from
 /// other producers goes by rendering mode; a stream that holds it is rewritten
@@ -396,25 +402,39 @@ pub(crate) fn strip_previous_ocr_text(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     page_id: ObjectId,
-) -> Result<()> {
+) -> Result<StrippedOcrText> {
     let content_ids = incremental.new_document.get_page_contents(page_id);
     let mut kept = Vec::with_capacity(content_ids.len());
     let mut changed = false;
+    let mut stripped = StrippedOcrText {
+        kept_fonts: Some(HashSet::new()),
+        ..StrippedOcrText::default()
+    };
     // The page's images and boxes are those the inspection read.
     let mut scan = PageTextScan::for_page(&incremental.previous_document, page_id);
     for content_id in content_ids {
         let Some(bytes) = read_content_stream(incremental, structural, content_id)? else {
+            stripped.kept_fonts = None;
             kept.push(content_id);
             continue;
         };
         if is_evb_ocr_layer_stream(&bytes) {
+            if let Ok(Ok(content)) = parse_content(&bytes) {
+                stripped
+                    .removed_layer_fonts
+                    .extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
+            }
             changed = true;
             continue;
         }
         let Ok(content) = parse_content(&bytes)? else {
+            stripped.kept_fonts = None;
             kept.push(content_id);
             continue;
         };
+        if let Some(fonts) = stripped.kept_fonts.as_mut() {
+            fonts.extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
+        }
         let hidden = scan.scan_stream(&content.operations, |_, _| {});
         if let Some(reason) = scan.unsupported {
             return Err(unsupported_replacement(reason));
@@ -455,50 +475,382 @@ pub(crate) fn strip_previous_ocr_text(
             Object::Array(kept.into_iter().map(Object::Reference).collect()),
         );
     }
-    Ok(())
+    Ok(stripped)
 }
 
-/// Replaces a page's OCR text. The new layer becomes the page's first content
-/// stream. The layer's coordinates assume the default graphics state, and the
-/// page may leave a cm, clip or text state open, so a layer appended after the
-/// page's content would be drawn through it. Placed first, the layer starts in
-/// the default state; the page's own streams keep their painting. A
-/// replacement that shows no text is not a reading of the page, so the page
-/// keeps its earlier layer rather than losing it to a blank recognition.
+/// Names Tesseract's glyphless font in the page's resources and returns the
+/// name. A page that already names it, by the document's shared object or by
+/// a copy whose graph matches, keeps that name, so a replaced layer leaves no
+/// second alias. A font only the removed EVB layers selected goes with them.
+fn name_ocr_font(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    page_id: ObjectId,
+    stripped: &StrippedOcrText,
+    font_cache: &mut OcrFontCache,
+) -> Result<Vec<u8>> {
+    let tesseract = font_cache.tesseract_fingerprint();
+    let shared = font_cache.shared_fonts.get(&tesseract).copied();
+    let mut resources = page_resources(&incremental.new_document, page_id)?;
+    let mut fonts = resources
+        .get(b"Font")
+        .ok()
+        .and_then(|fonts| fonts.as_dict().ok())
+        .cloned()
+        .unwrap_or_default();
+    let mut named = None;
+    for (name, font) in fonts.iter() {
+        let Ok(id) = font.as_reference() else {
+            continue;
+        };
+        if !name.starts_with(b"EVBOcr_") {
+            continue;
+        }
+        if Some(id) == shared
+            || (incremental.previous_document.has_object(id)
+                && font_cache.fingerprint(&incremental.previous_document, structural, id)
+                    == Some(tesseract))
+        {
+            named = Some((name.clone(), id));
+            break;
+        }
+    }
+    let (name, font) = match named {
+        Some(named) => named,
+        None => (
+            crate::text_layer::unique_font_name(&fonts, b"f-0-0"),
+            match shared {
+                Some(id) => id,
+                None => add_tesseract_font(&mut incremental.new_document),
+            },
+        ),
+    };
+    font_cache.shared_fonts.entry(tesseract).or_insert(font);
+    if let Some(kept) = &stripped.kept_fonts {
+        for removed in &stripped.removed_layer_fonts {
+            if removed.starts_with(b"EVBOcr_") && *removed != name && !kept.contains(removed) {
+                fonts.remove(removed);
+            }
+        }
+    }
+    fonts.set(name.clone(), Object::Reference(font));
+    resources.set("Font", fonts);
+    incremental
+        .new_document
+        .get_dictionary_mut(page_id)?
+        .set("Resources", resources);
+    Ok(name)
+}
+
+/// The direction in the layer's text space of a line turned `degrees`
+/// counterclockwise in the raster, whose pixels the layer scales by `scale`;
+/// exact at quarter turns.
+fn line_axes(degrees: f64, scale: (f64, f64)) -> (f64, f64) {
+    let quarter = degrees / 90.0;
+    let (cos, sin) = if quarter.fract() == 0.0 {
+        match quarter.rem_euclid(4.0) as i64 {
+            0 => (1.0, 0.0),
+            1 => (0.0, 1.0),
+            2 => (-1.0, 0.0),
+            _ => (0.0, -1.0),
+        }
+    } else {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        (cos, sin)
+    };
+    let (x, y) = (cos * scale.0, sin * scale.1);
+    let length = x.hypot(y);
+    (x / length, y / length)
+}
+
+/// The share of a box's extent a fitted word keeps at least, when a turned
+/// box is too short to hold the word's run and height.
+const MIN_FIT_SHARE: f64 = 0.25;
+/// The smallest font size and horizontal scale a word is drawn with:
+/// `number_object` writes a value within 10^-6 of zero as `0`, and `0 Tf` or
+/// `0 Tz` draws nothing a reader can select or place.
+const MIN_OCR_SHOW_NUMBER: f64 = 0.001;
+/// Operations one page's layer may draw, and the bytes they may encode to. A
+/// dense page draws tens of thousands; a right-to-left word draws three per
+/// code, so a layer the JSON limit admits could otherwise build a stream past
+/// the `MAX_OCR_CONTENT_STREAM_BYTES` its readers decode. The layer stops at
+/// either bound while it is built.
+const MAX_OCR_LAYER_OPERATIONS: usize = 1_000_000;
+const MAX_OCR_LAYER_CONTENT_BYTES: usize = MAX_OCR_CONTENT_STREAM_BYTES / 2;
+
+/// A word fitted to its box: where its glyph box starts (the descent line's
+/// start), the run's direction and up axes, its length and its height.
+struct WordFrame {
+    start: (f64, f64),
+    along: (f64, f64),
+    up: (f64, f64),
+    length: f64,
+    height: f64,
+}
+
+/// Fits a word's run to its ink box in text space (the displayed page's
+/// points, y up), given in points from the top. An upright line keeps the box
+/// exactly: the run spans its width and the glyph box its height. A line its
+/// text angle turns by `axes` fits the turned rectangle whose bounding box is
+/// the word's box, so the run follows the line. When no such rectangle keeps a
+/// quarter of the box's extent each way, the rectangle that keeps it shrinks
+/// about the box's centre until its bounding box fits the word's box.
+fn fit_word(bbox: [f64; 4], page_height: f64, axes: (f64, f64)) -> WordFrame {
+    let [left, top, right, bottom] = bbox;
+    let (width, height) = (right - left, bottom - top);
+    let low = (left, page_height - bottom);
+    let (cos, sin) = axes;
+    let along = (cos, sin);
+    let up = (-sin, cos);
+    let (major, minor, extent_along, extent_across) = if cos.abs() >= sin.abs() {
+        (cos.abs(), sin.abs(), width, height)
+    } else {
+        (sin.abs(), cos.abs(), height, width)
+    };
+    let determinant = major * major - minor * minor;
+    let run_height = if determinant > 1e-6 {
+        (major * extent_across - minor * extent_along) / determinant
+    } else {
+        0.0
+    }
+    .max(extent_across * MIN_FIT_SHARE);
+    let length = ((extent_along - minor * run_height) / major).max(extent_along * MIN_FIT_SHARE);
+    let envelope = |length: f64, run_height: f64| {
+        (
+            length * cos.abs() + run_height * sin.abs(),
+            length * sin.abs() + run_height * cos.abs(),
+        )
+    };
+    let (envelope_width, envelope_height) = envelope(length, run_height);
+    let shrink = (width / envelope_width)
+        .min(height / envelope_height)
+        .min(1.0);
+    let (length, run_height) = (length * shrink, run_height * shrink);
+    let (envelope_width, envelope_height) = envelope(length, run_height);
+    let corners = [
+        (0.0, 0.0),
+        (length * along.0, length * along.1),
+        (run_height * up.0, run_height * up.1),
+        (
+            length * along.0 + run_height * up.0,
+            length * along.1 + run_height * up.1,
+        ),
+    ];
+    let min_x = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f64::INFINITY, f64::min);
+    let min_y = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f64::INFINITY, f64::min);
+    WordFrame {
+        start: (
+            low.0 - min_x + (width - envelope_width).max(0.0) / 2.0,
+            low.1 - min_y + (height - envelope_height).max(0.0) / 2.0,
+        ),
+        along,
+        up,
+        length,
+        height: run_height,
+    }
+}
+
+fn utf16be(units: &[u16]) -> Vec<u8> {
+    units.iter().flat_map(|unit| unit.to_be_bytes()).collect()
+}
+
+/// A layer's content stream as it is drawn, encoded one operation at a time
+/// so that a layer past its bounds stops before it is built whole.
+#[derive(Default)]
+struct LayerContent {
+    bytes: Vec<u8>,
+    operations: usize,
+}
+
+impl LayerContent {
+    fn push(&mut self, operation: ContentOperation) -> Result<()> {
+        self.operations += 1;
+        if !self.bytes.is_empty() {
+            self.bytes.push(b'\n');
+        }
+        self.bytes.extend_from_slice(
+            &Content {
+                operations: std::slice::from_ref(&operation),
+            }
+            .encode()?,
+        );
+        if self.operations > MAX_OCR_LAYER_OPERATIONS
+            || self.bytes.len() > MAX_OCR_LAYER_CONTENT_BYTES
+        {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "OCR page layer draws more than {MAX_OCR_LAYER_OPERATIONS} operations or {MAX_OCR_LAYER_CONTENT_BYTES} bytes"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Draws one word. Each UTF-16 code of the word is one glyph of one advance,
+/// so `Tz` stretches the word's codes, its trailing space aside, over the
+/// fitted run. A left-to-right word is one show from its run's start. A
+/// right-to-left word mirrors the text matrix from the run's end, as
+/// Tesseract writes it, keeping its codes in logical order; when it holds
+/// right-to-left letters each character is shown at its own origin in a run
+/// of its own (a sub-point size step makes PDF.js start one, except before a
+/// combining mark), since PDF.js joins adjacent shows before its bidi pass. A
+/// character beyond the Basic Multilingual Plane is one show of its surrogate
+/// pair, two codes wide, so every show reads back as valid UTF-16.
+fn word_operations(
+    word: &OcrStructuredWord,
+    frame: &WordFrame,
+    font: &[u8],
+    content: &mut LayerContent,
+) -> Result<()> {
+    let glyphs = word.text.encode_utf16().count() as f64;
+    let size =
+        (frame.height * 1000.0 / (OCR_FONT_ASCENT - OCR_FONT_DESCENT)).max(MIN_OCR_SHOW_NUMBER);
+    let scale =
+        (frame.length * 100_000.0 / (glyphs * OCR_FONT_ADVANCE * size)).max(MIN_OCR_SHOW_NUMBER);
+    let baseline = -OCR_FONT_DESCENT * size / 1000.0;
+    let origin = (
+        frame.start.0 + frame.up.0 * baseline,
+        frame.start.1 + frame.up.1 * baseline,
+    );
+    let text = if word.space_after {
+        format!("{} ", word.text)
+    } else {
+        word.text.clone()
+    };
+    let select = |size: f64| {
+        ContentOperation::new("Tf", vec![Object::Name(font.to_vec()), number_object(size)])
+    };
+    let matrix = |direction: f64, x: f64, y: f64| {
+        ContentOperation::new(
+            "Tm",
+            vec![
+                number_object(direction * frame.along.0),
+                number_object(direction * frame.along.1),
+                number_object(frame.up.0),
+                number_object(frame.up.1),
+                number_object(x),
+                number_object(y),
+            ],
+        )
+    };
+    let show = |units: &[u16]| {
+        ContentOperation::new(
+            "TJ",
+            vec![Object::Array(vec![Object::String(
+                utf16be(units),
+                StringFormat::Hexadecimal,
+            )])],
+        )
+    };
+    content.push(select(size))?;
+    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
+    let right_to_left_letters = crate::text_layer::contains_rtl(&word.text);
+    if word.direction == OcrTextDirection::Ltr && !right_to_left_letters {
+        content.push(matrix(1.0, origin.0, origin.1))?;
+        return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
+    }
+    let end = (
+        origin.0 + frame.along.0 * frame.length,
+        origin.1 + frame.along.1 * frame.length,
+    );
+    if !right_to_left_letters {
+        content.push(matrix(-1.0, end.0, end.1))?;
+        return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
+    }
+    let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
+    let mut index = 0;
+    for character in text.chars() {
+        if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
+            content.push(select(size + (index as f64 + 1.0) * 0.001))?;
+        }
+        let offset = advance * index as f64;
+        content.push(matrix(
+            -1.0,
+            end.0 - frame.along.0 * offset,
+            end.1 - frame.along.1 * offset,
+        ))?;
+        content.push(show(character.encode_utf16(&mut [0; 2])))?;
+        index += character.len_utf16();
+    }
+    content.push(select(size))
+}
+
+/// The layer's content: in text space (the displayed page's points, raster
+/// pixels scaled by `scale`) mapped by `matrix`, one invisible text object per
+/// block, `T*` before each later line, and each word drawn over its box.
+fn layer_content(
+    layer: &OcrStructuredPageLayer,
+    matrix: [f64; 6],
+    scale: (f64, f64),
+    font: &[u8],
+) -> Result<Vec<u8>> {
+    let (sx, sy) = scale;
+    let mut content = LayerContent::default();
+    content.push(ContentOperation::new("q", Vec::new()))?;
+    content.push(placement_cm(matrix)?)?;
+    for block in &layer.blocks {
+        content.push(ContentOperation::new("BT", Vec::new()))?;
+        content.push(ContentOperation::new("Tr", vec![3.into()]))?;
+        for (index, line) in block.lines.iter().enumerate() {
+            if index > 0 {
+                content.push(ContentOperation::new("T*", Vec::new()))?;
+            }
+            // A line keeps the upright page's axes unless it is turned: a
+            // baseline's slope is Tesseract's fit to its ink, and words turned
+            // by it read worse in PDF.js, Poppler and PDFKit than words that
+            // fill their upright boxes, as earlier layers drew them.
+            let axes = line_axes(line.text_angle.unwrap_or(0.0), scale);
+            let page_height = layer.raster_height_px * sy;
+            for word in &line.words {
+                let [left, top, right, bottom] = word.bbox;
+                let frame = fit_word(
+                    [left * sx, top * sy, right * sx, bottom * sy],
+                    page_height,
+                    axes,
+                );
+                word_operations(word, &frame, font, &mut content)?;
+            }
+        }
+        content.push(ContentOperation::new("ET", Vec::new()))?;
+    }
+    content.push(ContentOperation::new("Q", Vec::new()))?;
+    Ok(content.bytes)
+}
+
+/// Replaces a page's OCR text with `layer`, which holds words. The new layer
+/// becomes the page's first content stream. The layer's coordinates assume
+/// the default graphics state, and the page may leave a cm, clip or text state
+/// open, so a layer appended after the page's content would be drawn through
+/// it. Placed first, the layer starts in the default state; the page's own
+/// streams keep their painting.
 pub(crate) fn replace_page_ocr_text(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
-    source: &Document,
-    source_page_id: ObjectId,
     page_id: ObjectId,
     matrix: [f64; 6],
-    normalize_greek_micro_sign: bool,
+    scale: (f64, f64),
+    layer: &OcrStructuredPageLayer,
     font_cache: &mut OcrFontCache,
 ) -> Result<()> {
-    let (operations, _) = text_operations(source, source_page_id, None)?;
-    if !operations.iter().any(shows_text) {
-        return Ok(());
-    }
-    strip_previous_ocr_text(incremental, structural, page_id)?;
-    let streams = incremental.new_document.get_page_contents(page_id).len();
-    append_text_layer_with_font_cache(
-        &mut incremental.new_document,
-        source,
-        page_id,
-        source_page_id,
-        matrix,
-        false,
-        normalize_greek_micro_sign,
-        Some((EVB_OCR_LAYER_BEGIN, EVB_OCR_LAYER_END)),
-        &mut HashMap::new(),
-        Some(font_cache),
-    )?;
+    let stripped = strip_previous_ocr_text(incremental, structural, page_id)?;
+    let font = name_ocr_font(incremental, structural, page_id, &stripped, font_cache)?;
+    let content = layer_content(layer, matrix, scale, &font)?;
+    let mut stream = Stream::new(
+        Dictionary::new(),
+        [EVB_OCR_LAYER_BEGIN, content.as_slice(), EVB_OCR_LAYER_END].concat(),
+    );
+    stream.compress()?;
+    let layer_id = incremental.new_document.add_object(stream);
     let mut contents = incremental.new_document.get_page_contents(page_id);
-    // A source without text adds no layer, and the page keeps its order.
-    if contents.len() == streams {
-        return Ok(());
-    }
-    contents.rotate_right(1);
+    contents.insert(0, layer_id);
     incremental.new_document.get_dictionary_mut(page_id)?.set(
         "Contents",
         Object::Array(contents.into_iter().map(Object::Reference).collect()),

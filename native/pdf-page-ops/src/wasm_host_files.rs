@@ -660,12 +660,12 @@ fn print_layout_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Ve
 }
 
 /// Appends the searchable text layer the JSON instructions in `payload`
-/// describe to source 0, whose file is also the sink, from the Tesseract page
-/// PDFs in the sources after it. When `after_page != 0` (desktop), streams
-/// 64-page batches onto `HostSink` with one shared OCR font cache.
+/// describe to source 0, whose file is also the sink, from the serialized
+/// page layers in the sources after it. When `after_page != 0` (desktop),
+/// streams 64-page batches onto `HostSink` with one shared OCR font cache.
 fn ocr_text_layer(after_page: u32, payload: &[u8], source_count: u32) -> Result<Vec<u8>> {
     if source_count < 2 {
-        return Err("An OCR text layer reads its document and at least one page PDF".into());
+        return Err("An OCR text layer reads its document and at least one page layer".into());
     }
     let len = host_source_len(0)?;
     let read_page = |index: usize| {
@@ -673,14 +673,11 @@ fn ocr_text_layer(after_page: u32, payload: &[u8], source_count: u32) -> Result<
             .ok()
             .and_then(|index| index.checked_add(1))
             .filter(|source| *source < source_count)
-            .ok_or("ocr-text-layer names an OCR page PDF the request does not carry")?;
-        // An empty or oversized page PDF is refused by its length, unread.
+            .ok_or("ocr-text-layer names an OCR page layer the request does not carry")?;
+        // An empty or oversized page layer is refused by its length, unread.
         let page_len = host_source_len(source)?;
-        if page_len == 0 || page_len > MAX_OCR_SOURCE_PDF_BYTES {
-            return Err(ocr_source_length_error(
-                page_len,
-                format!("page PDF {index}"),
-            ));
+        if page_len == 0 || page_len > MAX_OCR_PAGE_LAYER_BYTES {
+            return Err(ocr_page_layer_length_error(page_len, format!("{index}")));
         }
         let mut bytes = vec![0; page_len as usize];
         HostSource(source)

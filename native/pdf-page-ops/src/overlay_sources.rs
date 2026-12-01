@@ -167,7 +167,6 @@ fn append_overlay_pages(
             instruction.matrix,
             instruction.filter_to_output_page,
             instruction.normalize_greek_micro_sign,
-            None,
             &mut copied,
         )?;
         if let Some(reason) = skipped {

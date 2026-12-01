@@ -5,6 +5,7 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH} from '@contracts/documentTextCatalog';
 import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 const MOCKED_MODULES = [
     '@app/platform/browser-api/browserOcrEngineClient',
@@ -24,9 +25,8 @@ const TESSERACT_PAGE = {
         {
             stderr: '',
             outputs: [
-                new TextEncoder().encode('%PDF-1.5\n%%EOF\n'),
                 new TextEncoder().encode(
-                    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\tok\n',
+                    tesseractHocr(100, 100, [{lines: [{box: [10, 10, 30, 22], words: [{text: 'ok', box: [10, 10, 30, 22]}]}]}]),
                 ),
             ],
         },

@@ -156,7 +156,6 @@ describe('browser OCR progress', () => {
                 languages: ['eng'],
                 dpi,
                 options: {qualityProfile: poorScan ? 'poor-scan' : 'balanced'},
-                outputs: {tsv: true},
             });
         try {
             await page.route('**/eng.traineddata', (route) =>

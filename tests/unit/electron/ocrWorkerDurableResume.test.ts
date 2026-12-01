@@ -9,6 +9,7 @@ import {
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 
 let harnesses: IOcrWorkerPipelineHarness[] = [];
 
@@ -68,8 +69,8 @@ describe('real OCR worker durable page checkpoints', () => {
                     const files = await readdir(root, {recursive: true});
                     return Promise.all(
                         files
-                            .filter((file) => file.endsWith('page-1.json'))
-                            .map(async (file) => JSON.parse(await readFile(join(root, file), 'utf8')).page.text as string),
+                            .filter((file) => file.endsWith('page-1.layer.json'))
+                            .map(async (file) => ocrPageLayerText(JSON.parse(await readFile(join(root, file), 'utf8')))),
                     );
                 };
                 expect(await readSavedText()).toEqual(['checkpoint page 1']);
@@ -98,21 +99,19 @@ describe('real OCR worker durable page checkpoints', () => {
         it('rejects same-size checkpoint corruption while retaining the other recognized pages', async () => {
             const root = join(harness.root, 'ocr-checkpoints');
             const files = await readdir(root, {recursive: true});
-            const pageOne = files.find((file) => file.endsWith('page-1.pdf'))!;
-            const pdf = await readFile(join(root, pageOne));
-            pdf[0] = pdf[0]! ^ 1;
-            await writeFile(join(root, pageOne), pdf);
+            const pageOne = files.find((file) => file.endsWith('page-1.layer.json'))!;
+            const layer = await readFile(join(root, pageOne));
+            const at = layer.indexOf('checkpoint');
+            layer[at] = layer[at]! ^ 1;
+            await writeFile(join(root, pageOne), layer);
             harness.word = 'repaired';
             await harness.start('repair');
-            const repaired = JSON.parse(await readFile(join(root, pageOne.replace('.pdf', '.json')), 'utf8'));
-            expect(repaired.page.text).toBe('repaired page 1');
-            expect(repaired.pdfSha256).toBe(
-                createHash('sha256')
-                    .update(await readFile(join(root, pageOne)))
-                    .digest('hex'),
-            );
-            const retained = JSON.parse(await readFile(join(root, pageOne.replace('page-1.pdf', 'page-2.json')), 'utf8'));
-            expect(retained.page.text).toBe('checkpoint page 2');
+            const repaired = await readFile(join(root, pageOne));
+            expect(ocrPageLayerText(JSON.parse(repaired.toString('utf8')))).toBe('repaired page 1');
+            const record = JSON.parse(await readFile(join(root, pageOne.replace('.layer.json', '.json')), 'utf8'));
+            expect(record.layerSha256).toBe(createHash('sha256').update(repaired).digest('hex'));
+            const retained = JSON.parse(await readFile(join(root, pageOne.replace('page-1.layer.json', 'page-2.layer.json')), 'utf8'));
+            expect(ocrPageLayerText(retained)).toBe('checkpoint page 2');
         });
     });
 
@@ -137,9 +136,9 @@ describe('real OCR worker durable page checkpoints', () => {
             expect(pageFiles).toHaveLength(6);
             for (const file of pageFiles) {
                 const checkpoint = JSON.parse(await readFile(join(root, file), 'utf8'));
-                expect(checkpoint.page.text).toBe(`checkpoint page ${checkpoint.page.pageNumber}`);
-                const pdf = await readFile(join(root, file.replace('.json', '.pdf')));
-                expect(checkpoint.pdfSha256).toBe(createHash('sha256').update(pdf).digest('hex'));
+                const layer = await readFile(join(root, file.replace('.json', '.layer.json')));
+                expect(ocrPageLayerText(JSON.parse(layer.toString('utf8')))).toBe(`checkpoint page ${checkpoint.page.pageNumber}`);
+                expect(checkpoint.layerSha256).toBe(createHash('sha256').update(layer).digest('hex'));
             }
             expect(await readFile(first.sourcePdfPath)).toEqual(sourceBefore);
         });
@@ -183,29 +182,7 @@ describe('real OCR worker durable page checkpoints', () => {
                     if (pageNumber === 3) {
                         controller.abort(new Error('Finalization canceled mid-stream'));
                     }
-                    yield {
-                        pdfPath: join(tempDir, `page-${pageNumber}.pdf`),
-                        page: {
-                            pageNumber,
-                            languages: ['eng'],
-                            text: `streamed page ${pageNumber}`,
-                            wordEdits: [],
-                            wordGeometry: {
-                                rasterWidthPx: 100,
-                                rasterHeightPx: 100,
-                                words: [
-                                    {
-                                        text: 'streamed',
-                                        x: 10,
-                                        y: 10,
-                                        width: 40,
-                                        height: 12,
-                                    },
-                                ],
-                            },
-                            diagnostics: [],
-                        },
-                    };
+                    yield {pageNumber, layerPath: join(tempDir, `page-${pageNumber}.layer.json`)};
                 }
             }
 

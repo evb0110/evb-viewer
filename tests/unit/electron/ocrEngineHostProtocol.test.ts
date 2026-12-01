@@ -9,7 +9,7 @@ import {createOcrPassInitKey} from '@contracts/browserOcrEngine';
 import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
 import {buildTesseractPassArgv, createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 
-const ENGLISH_PASS = createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {tsv: true}});
+const ENGLISH_PASS = createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300});
 
 describe('ocrEngineHostProtocol', () => {
     it('decodes success and error lane replies as a discriminated union', () => {
@@ -103,7 +103,7 @@ describe('ocrEngineHostProtocol', () => {
         const others = AVAILABLE_OCR_LANGUAGES.map((language) => language.code)
             .filter((code) => code !== 'ell' && code !== 'grc')
             .slice(0, 15);
-        const pass = createTesseractPassPlan({outputBase: '/work/out', languages: ['ell', ...others], dpi: 300, outputs: {tsv: true}});
+        const pass = createTesseractPassPlan({outputBase: '/work/out', languages: ['ell', ...others], dpi: 300});
         expect(pass.models).toHaveLength(17);
         expect(pass.models).toContain('grc');
         expect(
@@ -126,7 +126,7 @@ describe('ocrEngineHostProtocol', () => {
                     id: 1,
                     request: {
                         image: new Uint8Array([0]),
-                        passes: [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, outputs: {tsv: true}})],
+                        passes: [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300})],
                     },
                 },
             })?.type;
@@ -189,30 +189,36 @@ describe('ocrEngineHostProtocol', () => {
         ).toBeNull();
     });
 
-    it('accepts hOCR down to words or to characters and refuses character boxes without hOCR', () => {
+    it('runs every pass as hOCR, down to words or to characters, and refuses other outputs', () => {
         const decodePasses = (passes: unknown[]) =>
             decodeOcrEngineHostRequest({type: 'run', lane: 0, message: {id: 4, request: {image: new Uint8Array([0]), passes}}})?.type ??
             'rejected';
         const argv = (pass: typeof ENGLISH_PASS) => buildTesseractPassArgv(pass, {bilevel: false}).join(' ');
-        // Character boxes are a per-call switch: word hOCR on a TSV pass keeps its warm instance.
-        const wordHocr = {...ENGLISH_PASS, runtime: {...ENGLISH_PASS.runtime, outputs: {pdf: false, tsv: true, hocr: true}}};
-        expect(decodePasses([wordHocr])).toBe('run');
-        expect(argv(wordHocr)).toContain('-c tessedit_create_hocr=1 -c hocr_char_boxes=0');
-        // The early-print hOCR pass asks for character boxes, and for alternatives at Init.
-        const charHocr = createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {hocr: true}});
-        expect(charHocr.runtime).toMatchObject({outputs: {pdf: false, tsv: false, hocr: true}, hocrCharBoxes: true});
-        expect(charHocr.initVariables).toContainEqual(['lstm_choice_mode', '2']);
-        expect(decodePasses([charHocr])).toBe('run');
-        expect(argv(charHocr)).toContain('-c tessedit_create_hocr=1 -c hocr_char_boxes=1');
-        expect(argv(ENGLISH_PASS)).not.toContain('hocr');
+        expect(decodePasses([ENGLISH_PASS])).toBe('run');
+        expect(argv(ENGLISH_PASS)).toContain('-c tessedit_create_hocr=1 -c hocr_char_boxes=0');
+        expect(argv(ENGLISH_PASS)).not.toMatch(/tessedit_create_(pdf|tsv)|textonly_pdf/u);
+        // Character boxes are a per-call switch: they keep the warm instance.
+        const boxes = {...ENGLISH_PASS, runtime: {...ENGLISH_PASS.runtime, hocrCharBoxes: true}};
+        expect(decodePasses([boxes])).toBe('run');
+        expect(argv(boxes)).toContain('-c tessedit_create_hocr=1 -c hocr_char_boxes=1');
+        // The early-print passes ask for character boxes, and for alternatives at Init.
+        const characters = createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, characters: true});
+        expect(characters.runtime.hocrCharBoxes).toBe(true);
+        expect(characters.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        expect(decodePasses([characters])).toBe('run');
 
-        expect(decodePasses([{...ENGLISH_PASS, runtime: {...ENGLISH_PASS.runtime, hocrCharBoxes: true}}])).toBe('rejected');
-        expect(decodePasses([{...charHocr, runtime: {...charHocr.runtime, hocrCharBoxes: 1}}])).toBe('rejected');
-        const tsvWithCharBoxes = {...charHocr.runtime, outputs: {pdf: false, tsv: true, hocr: false}};
-        expect(decodePasses([{...charHocr, runtime: tsvWithCharBoxes}])).toBe('rejected');
+        expect(decodePasses([{...characters, runtime: {...characters.runtime, hocrCharBoxes: 1}}])).toBe('rejected');
+        const {hocrCharBoxes: _omitted, ...withoutSwitch} = ENGLISH_PASS.runtime;
+        expect(decodePasses([{...ENGLISH_PASS, runtime: withoutSwitch}])).toBe('rejected');
+        // A pass that asks for Tesseract's PDF or TSV is not one the engine runs.
+        expect(decodePasses([{...ENGLISH_PASS, runtime: {...ENGLISH_PASS.runtime, outputs: {pdf: true, tsv: true, hocr: false}}}])).toBe(
+            'rejected',
+        );
         // Nor may Init carry the switch, even under the key it would make.
         const atInit = {...ENGLISH_PASS, initVariables: [['hocr_char_boxes', '1'] as [string, string]]};
         expect(decodePasses([{...atInit, initKey: createOcrPassInitKey(atInit)}])).toBe('rejected');
+        const pdfAtInit = {...ENGLISH_PASS, initVariables: [['tessedit_create_pdf', '1'] as [string, string]]};
+        expect(decodePasses([{...pdfAtInit, initKey: createOcrPassInitKey(pdfAtInit)}])).toBe('rejected');
     });
 
     it('preserves discriminated union soundness on IOcrEngineLaneReply and TOcrEngineHostEvent', () => {

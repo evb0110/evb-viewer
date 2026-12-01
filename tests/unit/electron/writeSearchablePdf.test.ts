@@ -22,19 +22,9 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
 const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
 async function* checkpoints(dir: string) {
-    const pdfPath = join(dir, 'page-1.pdf');
-    await writeFile(pdfPath, '%PDF-1.7\n');
-    yield {
-        pdfPath,
-        page: {
-            pageNumber: 1,
-            languages: ['eng'],
-            text: 'Hello',
-            wordEdits: [],
-            wordGeometry: {rasterWidthPx: 100, rasterHeightPx: 100, words: []},
-            diagnostics: [],
-        },
-    };
+    const layerPath = join(dir, 'page-1.layer.json');
+    await writeFile(layerPath, '{"rasterWidthPx":100,"rasterHeightPx":100,"blocks":[]}');
+    yield {pageNumber: 1, layerPath};
 }
 
 describe('writeSearchablePdf scratch cleanup', () => {
@@ -75,7 +65,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
         await expect(write()).rejects.toThrow('canceled');
         expect(existsSync(instructionsPath())).toBe(true);
         expect(existsSync(outputPath())).toBe(true);
-        expect(existsSync(join(tempDir, 'page-1.pdf'))).toBe(true);
+        expect(existsSync(join(tempDir, 'page-1.layer.json'))).toBe(true);
 
         proof.resolve(true);
         await vi.waitFor(() => {
@@ -83,7 +73,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
             expect(existsSync(outputPath())).toBe(false);
         });
         // The page checkpoint belongs to the job, which resumes from it.
-        expect(existsSync(join(tempDir, 'page-1.pdf'))).toBe(true);
+        expect(existsSync(join(tempDir, 'page-1.layer.json'))).toBe(true);
     });
 
     it('keeps the scratch for good when the page engine is never proven gone', async () => {

@@ -12,6 +12,7 @@ import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
+import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
 import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import type {IScanCleanupPreviewAffine} from '@contracts/scan-cleanup/geometry';
 import {
@@ -351,15 +352,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             width: renderedSize.width,
             height: renderedSize.height,
             image: page.image,
-            ...(cleaned.inverseTransform
-                ? {
-                      preprocessInverse: {
-                          rasterWidthPx: renderedSize.width,
-                          rasterHeightPx: renderedSize.height,
-                          matrix: cleaned.inverseTransform.matrix,
-                      },
-                  }
-                : {}),
+            ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
         };
     } finally {
         await Promise.all([cleanedPath, metadataPath].map((path) => rm(path, {force: true}))).catch(() => undefined);
@@ -443,15 +436,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
                 path: cleaned.path,
                 ...cleanedSize,
             },
-            ...(cleaned.inverseTransform
-                ? {
-                      preprocessInverse: {
-                          rasterWidthPx: renderedSize.width,
-                          rasterHeightPx: renderedSize.height,
-                          matrix: cleaned.inverseTransform.matrix,
-                      },
-                  }
-                : {}),
+            ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
         };
     } catch (error) {
         failure = error;

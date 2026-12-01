@@ -19,6 +19,7 @@ import {
 } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {JobBroker} from '@electron/resources/jobBroker';
 import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
 import {OCR_PLATFORM_FEATURE} from '@contracts/ocrPlatformFeature';
 import {AVAILABLE_OCR_LANGUAGE_CODES} from '@contracts/ocrLanguages';
@@ -835,7 +836,7 @@ const POOL_CAPACITY = {
 const PAGE_HEAP_BYTES = 192 * MIB + 12;
 /** One page's pass in these languages, as the shared page job plans it. */
 function enginePasses(...languages: string[]) {
-    return [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300, outputs: {tsv: true}})];
+    return [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300})];
 }
 
 describe('OCR engine pool idle shutdown', () => {
@@ -2024,13 +2025,6 @@ describe('createTesseractEngine WASM memory introspection', () => {
                                 return exitCode;
                             }
                             const outputBase = args[1]!;
-                            files.set(`${outputBase}.pdf`, new TextEncoder().encode('%PDF-1.5\n%%EOF\n'));
-                            files.set(
-                                `${outputBase}.tsv`,
-                                new TextEncoder().encode(
-                                    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t95\tword\n',
-                                ),
-                            );
                             files.set(
                                 `${outputBase}.hocr`,
                                 new TextEncoder().encode(
@@ -2158,27 +2152,26 @@ describe('createTesseractEngine WASM memory introspection', () => {
 
     it('keys warm instances by initKey: per-call parameters reuse one, languages and Init variables split them', () => {
         const plan = (overrides: Partial<Parameters<typeof createTesseractPassPlan>[0]> = {}) =>
-            createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {pdf: true, tsv: true}, ...overrides});
+            createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, ...overrides});
         const base = plan();
 
-        // dpi, page segmentation, Sauvola thresholding and the output switches are set on every call of the -r3 CLI.
+        // dpi, page segmentation, Sauvola thresholding and character boxes are set on every call of the -r3 CLI.
         for (const runtimeVariant of [
             plan({dpi: 150}),
             plan({options: {pageSegmentationMode: 6}}),
             plan({options: {qualityProfile: 'poor-scan'}}),
-            plan({outputs: {tsv: true}}),
-            plan({outputs: {pdf: true}}),
+            {...base, runtime: {...base.runtime, hocrCharBoxes: true}},
             plan({outputBase: '/work/other'}),
         ]) {
             expect(runtimeVariant.initKey).toBe(base.initKey);
         }
-        // Languages, dictionaries and hOCR alternatives (lstm_choice_mode, which SetVariable would not pass on to sub-languages) are Init's.
+        // Languages, dictionaries and character alternatives (lstm_choice_mode, which SetVariable would not pass on to sub-languages) are Init's.
         expect(plan({languages: ['fra']}).initKey).not.toBe(base.initKey);
         expect(plan({languages: ['eng', 'fra']}).initKey).not.toBe(plan({languages: ['fra', 'eng']}).initKey);
         expect(plan({options: {qualityProfile: 'accurate'}}).initKey).not.toBe(base.initKey);
-        const hocr = plan({outputs: {hocr: true}});
-        expect(hocr.initKey).not.toBe(base.initKey);
-        expect(hocr.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        const characters = plan({characters: true});
+        expect(characters.initKey).not.toBe(base.initKey);
+        expect(characters.initVariables).toContainEqual(['lstm_choice_mode', '2']);
         expect(plan({languages: ['ell']}).models).toEqual(['ell', 'grc']);
         expect(plan({languages: ['srp']})).toMatchObject({languages: ['srp', '~srp_latn'], models: ['srp']});
         // The contract refuses a plan whose key does not name its Init values, or that sets a per-call variable at Init.
@@ -2204,21 +2197,13 @@ describe('createTesseractEngine WASM memory introspection', () => {
 
     it('mounts each pass its own sub-language closure and keeps one warm instance per initKey', async () => {
         const {recognize, instances, loadedModels} = createFakeEngine();
-        const plan = (
-            languages: string[],
-            outputBase: string,
-            outputs: Parameters<typeof createTesseractPassPlan>[0]['outputs'],
-            extra = {},
-        ) => createTesseractPassPlan({outputBase, languages, dpi: 300, outputs, ...extra});
+        const plan = (languages: string[], outputBase: string, characters: boolean, extra = {}) =>
+            createTesseractPassPlan({outputBase, languages, dpi: 300, characters, ...extra});
 
         // Early Print passes on a Latin page: ita_old and fra must NOT mount the unrelated 101.4 MiB lat.
         await recognize({
             image: GRAY_PAGE,
-            passes: [
-                plan(['lat'], '/work/out', {pdf: true, tsv: true, hocr: true}),
-                plan(['ita_old'], '/work/ita_old', {hocr: true}),
-                plan(['fra'], '/work/fra', {hocr: true}),
-            ],
+            passes: [plan(['lat'], '/work/out', true), plan(['ita_old'], '/work/ita_old', true), plan(['fra'], '/work/fra', true)],
         });
         expect(instances.map((instance) => instance.mounted)).toEqual([
             ['/tessdata/lat.traineddata'],
@@ -2226,25 +2211,25 @@ describe('createTesseractEngine WASM memory introspection', () => {
             ['/tessdata/fra.traineddata'],
         ]);
 
-        // Another fra hOCR pass at another resolution, page segmentation and thresholding reuses the warm instance.
+        // Another fra character pass at another resolution, page segmentation and thresholding reuses the warm instance.
         await recognize({
             image: GRAY_PAGE,
-            passes: [plan(['fra'], '/work/fra', {hocr: true}, {dpi: 150, options: {pageSegmentationMode: 6, qualityProfile: 'poor-scan'}})],
+            passes: [plan(['fra'], '/work/fra', true, {dpi: 150, options: {pageSegmentationMode: 6, qualityProfile: 'poor-scan'}})],
         });
         expect(instances).toHaveLength(3);
         const reusedCall = instances[2]!.calls.at(-1)!;
         expect(reusedCall.join(' ')).toContain('--dpi 150 --psm 6');
         expect(reusedCall).toContain('thresholding_method=2');
 
-        // Without hOCR the pass has other Init variables (no lstm_choice_mode): a fresh instance.
-        await recognize({image: GRAY_PAGE, passes: [plan(['fra'], '/work/out', {tsv: true})]});
+        // Without characters the pass has other Init variables (no lstm_choice_mode): a fresh instance.
+        await recognize({image: GRAY_PAGE, passes: [plan(['fra'], '/work/out', false)]});
         expect(instances).toHaveLength(4);
         expect(instances[3]!.mounted).toEqual(['/tessdata/fra.traineddata']);
 
         // `ell` mounts its `grc` sub-language too; Serbian excludes `~srp_latn` and mounts only `srp`.
-        await recognize({image: GRAY_PAGE, passes: [plan(['ell'], '/work/out', {tsv: true})]});
+        await recognize({image: GRAY_PAGE, passes: [plan(['ell'], '/work/out', false)]});
         expect(instances[4]!.mounted).toEqual(['/tessdata/ell.traineddata', '/tessdata/grc.traineddata']);
-        await recognize({image: GRAY_PAGE, passes: [plan(['srp'], '/work/out', {tsv: true})]});
+        await recognize({image: GRAY_PAGE, passes: [plan(['srp'], '/work/out', false)]});
         expect(instances[5]!.mounted).toEqual(['/tessdata/srp.traineddata']);
         expect(instances[5]!.calls[0]).toEqual(expect.arrayContaining(['-l', 'srp+~srp_latn']));
         expect(loadedModels).toContain('grc');
@@ -2252,11 +2237,7 @@ describe('createTesseractEngine WASM memory introspection', () => {
         // Desktop admission charges exactly the union of the passes' mounts.
         expect(
             resolveTesseractRequestModels({
-                passes: [
-                    plan(['lat'], '/work/out', {pdf: true}),
-                    plan(['ita_old'], '/work/ita_old', {hocr: true}),
-                    plan(['ell'], '/work/x', {hocr: true}),
-                ],
+                passes: [plan(['lat'], '/work/out', false), plan(['ita_old'], '/work/ita_old', true), plan(['ell'], '/work/x', true)],
             }),
         ).toEqual(['ell', 'grc', 'ita_old', 'lat']);
     });
@@ -2272,7 +2253,6 @@ describe('createTesseractEngine WASM memory introspection', () => {
             languages: ['eng'],
             dpi: 300,
             options: {qualityProfile: 'poor-scan'},
-            outputs: {tsv: true},
         });
         await recognize({image, passes: [poorScan]});
         expect(instances[0]!.calls[0]!.includes('thresholding_method=2')).toBe(sauvola);
@@ -2284,10 +2264,17 @@ describe('createTesseractEngine WASM memory introspection', () => {
 
     it('reads a page once for all its passes, early-print rereads included', async () => {
         const {recognize} = createFakeEngine();
-        const longSTsv = new TextEncoder().encode(
-            'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n' +
-                Array.from({length: 20}, (_, i) => `5\t1\t1\t1\t1\t${i + 1}\t${10 + i * 30}\t10\t20\t12\t95\tfeftum`).join('\n') +
-                '\n',
+        const longSHocr = new TextEncoder().encode(
+            tesseractHocr(1000, 100, [
+                {
+                    lines: [
+                        {
+                            box: [10, 10, 610, 22],
+                            words: Array.from({length: 20}, (_, i) => ({text: 'feftum', box: [10 + i * 30, 10, 30 + i * 30, 22] as const})),
+                        },
+                    ],
+                },
+            ]),
         );
         const recordedPassModels: string[][][] = [];
         const rendered: number[] = [];
@@ -2307,7 +2294,7 @@ describe('createTesseractEngine WASM memory introspection', () => {
             runEngine: async (req) => {
                 recordedPassModels.push(req.passes.map((pass) => pass.models));
                 if (req.passes.length === 1) {
-                    return {passes: [{stderr: '', outputs: [new TextEncoder().encode('%PDF-1.5\n%%EOF\n'), longSTsv]}]};
+                    return {passes: [{stderr: '', outputs: [longSHocr]}]};
                 }
                 return recognize(req);
             },

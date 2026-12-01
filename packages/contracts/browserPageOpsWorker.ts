@@ -27,7 +27,6 @@ import * as v from 'valibot';
 const workerRequestIdSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const positiveIntegerSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const nonNegativeIntegerSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
-const finiteNonNegativeSchema = v.pipe(v.number(), v.finite(), v.minValue(0));
 const pdfBytesSchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array);
 
 interface IBrowserWorkerSuccessEnvelope {
@@ -59,27 +58,10 @@ export function isBrowserWorkerResponseEnvelope(value: unknown): value is TBrows
 
 export const EVICT_BROWSER_PAGE_OPS_DOCUMENT_MESSAGE_TYPE = 'evb:evict-page-ops-document';
 
-/** Each word Tesseract's PDF shows, on its ink rectangle in the raster Tesseract read. */
-export const OCR_WORD_GEOMETRY_SCHEMA = v.object({
-    rasterWidthPx: v.pipe(v.number(), v.finite(), v.gtValue(0)),
-    rasterHeightPx: v.pipe(v.number(), v.finite(), v.gtValue(0)),
-    words: v.array(
-        v.object({
-            text: v.string(),
-            x: finiteNonNegativeSchema,
-            y: finiteNonNegativeSchema,
-            width: v.pipe(v.number(), v.finite(), v.gtValue(0)),
-            height: v.pipe(v.number(), v.finite(), v.gtValue(0)),
-        }),
-    ),
-});
-export type TOcrWordGeometry = v.InferOutput<typeof OCR_WORD_GEOMETRY_SCHEMA>;
-
 /**
- * What the Rust OCR writer appends for each recognized page: the target page,
- * the index of its Tesseract page PDF in `pagePdfs`, the edits early-print
- * reading made to Tesseract's words, and, when preprocessing moved the pixels
- * Tesseract read, the matrix mapping them back to the rendered raster.
+ * What the Rust OCR writer appends for each recognized page: the target page
+ * and the index of its serialized structured layer
+ * (`@contracts/ocrStructuredPageLayer`) among the request's page layers.
  */
 const OCR_TEXT_LAYER_INSTRUCTIONS_SCHEMA = v.object({
     pages: v.pipe(
@@ -87,24 +69,6 @@ const OCR_TEXT_LAYER_INSTRUCTIONS_SCHEMA = v.object({
             v.object({
                 pageNumber: positiveIntegerSchema,
                 source: nonNegativeIntegerSchema,
-                wordGeometry: v.optional(OCR_WORD_GEOMETRY_SCHEMA),
-                preprocessInverse: v.optional(
-                    v.object({
-                        rasterWidthPx: v.pipe(v.number(), v.finite(), v.gtValue(0)),
-                        rasterHeightPx: v.pipe(v.number(), v.finite(), v.gtValue(0)),
-                        matrix: v.pipe(v.array(v.pipe(v.array(v.pipe(v.number(), v.finite())), v.length(3))), v.length(3)),
-                    }),
-                ),
-                normalizeGreekMicroSign: v.optional(v.boolean()),
-                wordEdits: v.optional(
-                    v.array(
-                        v.object({
-                            word: nonNegativeIntegerSchema,
-                            from: v.string(),
-                            to: v.string(),
-                        }),
-                    ),
-                ),
             }),
         ),
         v.minLength(1),

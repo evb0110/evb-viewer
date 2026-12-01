@@ -603,20 +603,20 @@ fn instructed_request(
     request
 }
 
-/// `base` with the text layer the file route appends from `page_pdfs`.
+/// `base` with the text layer the file route appends from `page_layers`.
 #[cfg(test)]
-fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_pdfs: &[&[u8]]) -> Result<Vec<u8>> {
+fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_layers: &[&[u8]]) -> Result<Vec<u8>> {
     let mut saved = base.to_vec();
     crate::ocr_text_layer_to_source(
         base,
         base.len() as u64,
         instructions.as_bytes(),
         |index| {
-            page_pdfs
+            page_layers
                 .get(index)
                 .map(|page| page.to_vec())
                 .ok_or_else(|| {
-                    "ocr-text-layer names an OCR page PDF the request does not carry".into()
+                    "ocr-text-layer names an OCR page layer the request does not carry".into()
                 })
         },
         |revision| {
@@ -757,42 +757,29 @@ mod tests {
         }
     }
 
-    /// A one-page text-only PDF shaped as Tesseract writes it: hidden
-    /// (`3 Tr`) UTF-16BE words over a page box the size of the raster.
-    fn tesseract_page_pdf(words: &str) -> Vec<u8> {
-        let mut document = Document::with_version("1.5");
-        let pages_id = document.new_object_id();
-        let hex: String = words
-            .encode_utf16()
-            .map(|unit| format!("{unit:04X}"))
-            .collect();
-        let content = format!("BT /F1 12 Tf 3 Tr 10 50 Td [<{hex}>] TJ ET").into_bytes();
-        let content_id = document.add_object(lopdf::Stream::new(dictionary! {}, content));
-        let page_id = document.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
-            "Resources" => dictionary! {
-                "Font" => dictionary! {
-                    "F1" => dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
-                },
-            },
-            "Contents" => content_id,
-        });
-        document.set_object(
-            pages_id,
-            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
-        );
-        let catalog_id =
-            document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        document.trailer.set("Root", catalog_id);
-        let mut bytes = Vec::new();
-        document.save_to(&mut bytes).unwrap();
-        bytes
+    /// A serialized JSON structured page layer of one line holding `words`, on a 200 x 100 raster.
+    fn word_page_layer(words: &str) -> Vec<u8> {
+        let words = words
+            .split(' ')
+            .enumerate()
+            .map(|(index, word)| {
+                let left = 10 + index as i64 * 60;
+                serde_json::json!({
+                    "text": word,
+                    "bbox": [left, 40, left + 50, 52],
+                    "direction": "ltr",
+                    "spaceAfter": true,
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_vec(&serde_json::json!({
+            "rasterWidthPx": 200,
+            "rasterHeightPx": 100,
+            "blocks": [{"lines": [{"bbox": [10, 40, 190, 52], "direction": "ltr", "words": words}]}],
+        }))
+        .unwrap()
     }
 
-    /// `test_pdf_bytes` with the (required, here empty) page resources the
-    /// OCR writer adds its font to; the page box stays inherited.
     fn ocr_base_pdf() -> Vec<u8> {
         let mut document = Document::load_mem(&test_pdf_bytes()).unwrap();
         let page_id = *document.get_pages().get(&1).unwrap();
@@ -836,7 +823,7 @@ mod tests {
     #[test]
     fn ocr_text_layer_appends_only_its_revision() {
         let base = ocr_base_pdf();
-        let page = tesseract_page_pdf("Recognized");
+        let page = word_page_layer("Recognized");
         let saved = ocr_text_layer_bytes(
             &base,
             r#"{"pages":[{"pageNumber":1,"source":0}]}"#,
@@ -853,7 +840,7 @@ mod tests {
     fn ocr_text_layer_replaces_the_previous_evb_layer() {
         let first = ocr_base_pdf();
         let layer = |base: &[u8], words: &str| {
-            let page = tesseract_page_pdf(words);
+            let page = word_page_layer(words);
             ocr_text_layer_bytes(base, r#"{"pages":[{"pageNumber":1,"source":0}]}"#, &[&page])
                 .unwrap()
         };
@@ -864,7 +851,7 @@ mod tests {
     #[test]
     fn ocr_text_layer_rejects_bad_sources() {
         let base = ocr_base_pdf();
-        let page = tesseract_page_pdf("Word");
+        let page = word_page_layer("Word");
         let missing = ocr_text_layer_bytes(
             &base,
             r#"{"pages":[{"pageNumber":1,"source":1}]}"#,
@@ -891,7 +878,7 @@ mod tests {
     #[test]
     fn ocr_text_visibility_reports_the_layer_the_writer_added() {
         let base = ocr_base_pdf();
-        let page = tesseract_page_pdf("Visible");
+        let page = word_page_layer("Visible");
         let saved = ocr_text_layer_bytes(
             &base,
             r#"{"pages":[{"pageNumber":1,"source":0}]}"#,

@@ -1,28 +1,32 @@
 //! Searchable OCR layer for a whole document in one incremental revision.
 //!
-//! Each instruction names a target page and the one-page text-only PDF that
-//! Tesseract produced for the raster of that page. The writer removes any
-//! previous invisible text from the target page (EVB layers by their marker,
-//! other producers' hidden text objects by their rendering mode), maps the
-//! Tesseract page into the target page view, and appends the text as an
-//! invisible, marked content stream.
+//! Each instruction names a target page and the structured layer recognition
+//! read on the raster of that page: its blocks, lines and words with their
+//! boxes in raster pixels. The writer removes any previous invisible text from
+//! the target page (EVB layers by their marker, other producers' hidden text
+//! objects by their rendering mode), maps the raster into the target page
+//! view, and appends one invisible, marked content stream that draws every
+//! word over its box in Tesseract's glyphless font.
 //!
 //! `ocr-text-visibility` reports, before OCR runs, what that removal would
-//! find on each page, so page selection and the writer read text one way.
+//! find on each page, so page selection and the writer read text one way. It
+//! also reads layers earlier versions copied from Tesseract's own page PDFs.
 
 use super::*;
-use lopdf::content::Content;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-/// Tesseract writes one small page per raster. The bound keeps a damaged or
-/// unexpected sidecar from being loaded eagerly.
-pub(crate) const MAX_OCR_SOURCE_PDF_BYTES: u64 = 16 * 1024 * 1024;
+/// One page's serialized structured layer. Recognition writes a few hundred
+/// bytes per word, so the bound keeps a damaged or unexpected file from being
+/// read whole.
+pub(crate) const MAX_OCR_PAGE_LAYER_BYTES: u64 = 16 * 1024 * 1024;
 /// Desktop streaming finalization writes at most this many pages per
 /// incremental batch onto the single staged output file so memory stays bounded
 /// on multi-hundred-page documents while sharing one deduplicated OCR font.
 const OCR_STREAMING_BATCH_PAGES: usize = 64;
-const MAX_SEED_FONT_PROBE_PAGES: usize = 16;
+/// Glyphless Type0 fonts a write fingerprints at most while it looks for the
+/// document's shared OCR font.
+const MAX_SHARED_FONT_CANDIDATES: usize = 16;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -39,60 +43,354 @@ pub(crate) struct OcrTextLayerFile<S> {
 pub(crate) struct OcrTextLayerPage<S> {
     /// One-based page number in the target document.
     pub(crate) page_number: u32,
-    /// Tesseract's one-page text-only PDF for this page's raster: its path on
-    /// desktop, its index among the request's page PDFs in the browser.
+    /// The page's serialized `OcrStructuredPageLayer`: its path on desktop,
+    /// its index among the request's page layers in the browser.
     pub(crate) source: S,
-    /// Present when OCR ran on a preprocessed raster whose pixels moved.
-    #[serde(default)]
-    pub(crate) preprocess_inverse: Option<OcrPreprocessInverse>,
-    #[serde(default)]
-    pub(crate) normalize_greek_micro_sign: bool,
-    /// Words whose recognized text changed after Tesseract wrote its PDF,
-    /// in ascending order of `word`.
-    #[serde(default)]
-    pub(crate) word_edits: Vec<OcrWordEdit>,
-    /// Word rectangles in the raster Tesseract read, before preprocessing inverse.
-    #[serde(default)]
-    pub(crate) word_geometry: Option<OcrWordGeometry>,
 }
 
-#[derive(Deserialize)]
+/// An optional field present with a value: absent reads as `None` through
+/// `#[serde(default)]`, and `null` is refused, as the TypeScript contract
+/// refuses it.
+fn deserialize_present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// The reading direction of a word or line, as hOCR's `dir` gives it.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OcrTextDirection {
+    Ltr,
+    Rtl,
+}
+
+/// What recognition read on one page raster, as `@contracts/ocrStructuredPageLayer`
+/// sends it: the raster's size, how its pixels map back to the rendered page,
+/// and its blocks, lines and words in recognition order.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OcrWordGeometry {
+pub(crate) struct OcrStructuredPageLayer {
+    /// The raster recognition read, which is the size of the rendered page.
     pub(crate) raster_width_px: f64,
     pub(crate) raster_height_px: f64,
-    pub(crate) words: Vec<OcrWordBox>,
+    /// `[a, b, c, d, e, f]` mapping the raster's pixels back to the rendered
+    /// page's (`x' = a x + c y + e`, `y' = b x + d y + f`, y down), present
+    /// when preprocessing moved them.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) preprocess_inverse: Option<[f64; 6]>,
+    #[serde(deserialize_with = "deserialize_collection")]
+    pub(crate) blocks: Vec<OcrStructuredBlock>,
 }
 
-#[derive(Deserialize)]
+/// One of Tesseract's text blocks; the layer draws each as one text object.
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OcrWordBox {
+pub(crate) struct OcrStructuredBlock {
+    #[serde(deserialize_with = "deserialize_collection")]
+    pub(crate) lines: Vec<OcrStructuredLine>,
+}
+
+/// hOCR's `baseline`: `y = slope * x + intercept` from the bottom left corner
+/// of the line's box, in raster pixels, y down.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OcrLineBaseline {
+    pub(crate) slope: f64,
+    pub(crate) intercept: f64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OcrStructuredLine {
+    /// `[left, top, right, bottom]` in raster pixels.
+    pub(crate) bbox: [f64; 4],
+    pub(crate) direction: OcrTextDirection,
+    /// The baseline of an upright line. A line has a baseline or a text
+    /// angle, or neither when Tesseract could not fit one.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) baseline: Option<OcrLineBaseline>,
+    /// hOCR's `textangle`: degrees the line is turned counterclockwise.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) text_angle: Option<f64>,
+    #[serde(deserialize_with = "deserialize_collection")]
+    pub(crate) words: Vec<OcrStructuredWord>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OcrStructuredWord {
+    /// The recognized text, never empty and without surrounding white space.
     pub(crate) text: String,
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
+    /// `[left, top, right, bottom]` of the word's ink in raster pixels.
+    pub(crate) bbox: [f64; 4],
+    pub(crate) direction: OcrTextDirection,
+    /// A space follows the word in the layer's text, so readers separate it
+    /// from the next word.
+    pub(crate) space_after: bool,
 }
 
-/// Replaces one word of Tesseract's page; the writer rescales the word's
-/// horizontal scaling to the new glyph count, so the word keeps its box.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OcrWordEdit {
-    /// Position among the page's text-show operators, which Tesseract
-    /// writes one per non-empty word in its TSV order.
-    pub(crate) word: usize,
-    pub(crate) from: String,
-    pub(crate) to: String,
+impl OcrStructuredPageLayer {
+    pub(crate) fn has_words(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+
+    /// The checks every host's layer passes before anything is written.
+    pub(crate) fn validate(&self) -> Result<()> {
+        let invalid = |detail: &str| -> Box<dyn Error> {
+            domain_error(
+                NativeErrorCode::InvalidRequest,
+                format!("OCR page layer {detail}"),
+            )
+        };
+        let (width, height) = (self.raster_width_px, self.raster_height_px);
+        if !(crate::split_pages::is_instruction_number(width)
+            && crate::split_pages::is_instruction_number(height)
+            && width >= 1.0
+            && height >= 1.0)
+        {
+            return Err(invalid(
+                "raster dimensions must be at least one pixel and in range",
+            ));
+        }
+        if let Some(inverse) = self.preprocess_inverse {
+            if !inverse
+                .iter()
+                .all(|value| crate::split_pages::is_instruction_number(*value))
+                || (inverse[0] * inverse[3] - inverse[1] * inverse[2]).abs() <= 1e-12
+            {
+                return Err(invalid(
+                    "preprocessing inverse must be a finite, in-range invertible affine matrix",
+                ));
+            }
+        }
+        let fits = |bbox: &[f64; 4]| {
+            let [left, top, right, bottom] = *bbox;
+            bbox.iter().all(|value| value.is_finite())
+                && 0.0 <= left
+                && left < right
+                && right <= width
+                && 0.0 <= top
+                && top < bottom
+                && bottom <= height
+        };
+        for block in &self.blocks {
+            if block.lines.is_empty() {
+                return Err(invalid("blocks must hold at least one line"));
+            }
+            for line in &block.lines {
+                if line.words.is_empty() {
+                    return Err(invalid("lines must hold at least one word"));
+                }
+                if !fits(&line.bbox) {
+                    return Err(invalid("line boxes must fit the recognition raster"));
+                }
+                match (line.baseline, line.text_angle) {
+                    (Some(_), Some(_)) => {
+                        return Err(invalid("lines carry a baseline or a text angle, not both"))
+                    }
+                    (Some(baseline), None)
+                        if !(crate::split_pages::is_instruction_number(baseline.slope)
+                            && crate::split_pages::is_instruction_number(baseline.intercept)) =>
+                    {
+                        return Err(invalid("baselines must be finite and in range"))
+                    }
+                    (None, Some(angle)) if !(angle.is_finite() && angle.abs() <= 360.0) => {
+                        return Err(invalid("text angles must be finite degrees"))
+                    }
+                    _ => {}
+                }
+                for word in &line.words {
+                    if word.text.is_empty()
+                        || word.text.trim() != word.text
+                        || word.text.chars().any(char::is_control)
+                    {
+                        return Err(invalid(
+                            "words must hold text without surrounding white space or control characters",
+                        ));
+                    }
+                    if !fits(&word.bbox) {
+                        return Err(invalid("word boxes must fit the recognition raster"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OcrPreprocessInverse {
-    pub(crate) raster_width_px: f64,
-    pub(crate) raster_height_px: f64,
-    /// Maps preprocessed raster pixels back to rendered raster pixels.
-    pub(crate) matrix: [[f64; 3]; 3],
+/// Reads and validates a page's serialized layer.
+pub(crate) fn parse_ocr_page_layer(bytes: &[u8], label: &str) -> Result<OcrStructuredPageLayer> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_OCR_PAGE_LAYER_BYTES {
+        return Err(ocr_page_layer_length_error(bytes.len() as u64, label));
+    }
+    let layer: OcrStructuredPageLayer = serde_json::from_slice(bytes).map_err(|error| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            format!("OCR page layer {label} is not a structured layer: {error}"),
+        )
+    })?;
+    layer.validate()?;
+    Ok(layer)
+}
+
+pub(crate) fn ocr_page_layer_length_error(
+    length: u64,
+    source: impl std::fmt::Display,
+) -> Box<dyn Error> {
+    domain_error(
+        NativeErrorCode::TooLarge,
+        format!(
+            "OCR page layer must be between 1 and {MAX_OCR_PAGE_LAYER_BYTES} bytes ({length} bytes): {source}"
+        ),
+    )
+}
+
+fn load_ocr_page_layer(path: &Path) -> Result<OcrStructuredPageLayer> {
+    let length = fs::metadata(path)
+        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?
+        .len();
+    if length == 0 || length > MAX_OCR_PAGE_LAYER_BYTES {
+        return Err(ocr_page_layer_length_error(length, path.display()));
+    }
+    let bytes =
+        fs::read(path).map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
+    parse_ocr_page_layer(&bytes, &path.display().to_string())
+}
+
+/// Tesseract 5.5.3's glyphless `pdf.ttf`, the font its own page PDFs embed:
+/// two glyphs, an empty `.notdef` and one blank 500-unit advance.
+const TESSERACT_PDF_TTF: &[u8] = include_bytes!("tesseract/pdf.ttf");
+/// The ToUnicode CMap Tesseract writes beside it: every code is its own UTF-16 unit.
+const TESSERACT_TO_UNICODE: &[u8] = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo\n<<\n  /Registry (Adobe)\n  /Ordering (UCS)\n  /Supplement 0\n>> def\n/CMapName /Adobe-Identify-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+/// Tesseract's `CIDToGIDMap`, which sends every code to glyph 1, as the
+/// pinned engine (`evb-tesseract-5.5.3-r3`) deflates it with its zlib.
+const TESSERACT_CID_TO_GID_MAP: [u8; 210] = [
+    0x78, 0x9c, 0xec, 0xc2, 0x01, 0x09, 0x00, 0x00, 0x00, 0x02, 0xa0, 0xfa, 0x7f, 0xba, 0x21, 0x89,
+    0xa6, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x80, 0x7b, 0x03, 0x00, 0x00, 0xff, 0xff, 0xec, 0xc2, 0x01, 0x0d, 0x00, 0x00, 0x00, 0xc2, 0x20,
+    0xdf, 0xbf, 0xb4, 0x45, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0xeb, 0x00, 0x00, 0x00, 0xff, 0xff, 0xec, 0xc2, 0x01, 0x0d, 0x00,
+    0x00, 0x00, 0xc2, 0x20, 0xdf, 0xbf, 0xb4, 0x45, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xeb, 0x00, 0x00, 0x00, 0xff, 0xff, 0xed,
+    0xc2, 0x01, 0x0d, 0x00, 0x00, 0x00, 0xc2, 0x20, 0xdf, 0xbf, 0xb4, 0x45, 0x18, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xeb, 0x00, 0xff,
+    0x00, 0x10,
+];
+/// Every code advances 500 of the font's 1000 units, from a descent of -1 to
+/// an ascent of 1000, as Tesseract's `FontDescriptor` and `/DW` declare.
+pub(crate) const OCR_FONT_ADVANCE: f64 = 500.0;
+pub(crate) const OCR_FONT_ASCENT: f64 = 1000.0;
+pub(crate) const OCR_FONT_DESCENT: f64 = -1.0;
+
+/// Adds the font object graph Tesseract 5.5.3 writes into its page PDFs: the
+/// same dictionaries, values and stream bytes, so `font_graph_fingerprint`
+/// gives a layer this writer appends and a layer copied from a Tesseract page
+/// PDF one fingerprint, and a document holds one copy. Returns the Type0 font.
+pub(crate) fn add_tesseract_font(document: &mut Document) -> ObjectId {
+    let raw_stream = |dict: Dictionary, content: &[u8]| {
+        let mut stream = Stream::new(dict, content.to_vec());
+        // These bytes are Tesseract's; a revision must not recompress them.
+        stream.allows_compression = false;
+        stream
+    };
+    let cid_to_gid_map = document.add_object(raw_stream(
+        dictionary! { "Filter" => "FlateDecode" },
+        &TESSERACT_CID_TO_GID_MAP,
+    ));
+    let to_unicode = document.add_object(raw_stream(dictionary! {}, TESSERACT_TO_UNICODE));
+    let font_file = document.add_object(raw_stream(
+        dictionary! { "Length1" => TESSERACT_PDF_TTF.len() as i64 },
+        TESSERACT_PDF_TTF,
+    ));
+    let descriptor = document.add_object(dictionary! {
+        "Ascent" => 1000,
+        "CapHeight" => 1000,
+        "Descent" => -1,
+        "Flags" => 5,
+        "FontBBox" => vec![0.into(), 0.into(), 500.into(), 1000.into()],
+        "FontFile2" => font_file,
+        "FontName" => "GlyphLessFont",
+        "ItalicAngle" => 0,
+        "StemV" => 80,
+        "Type" => "FontDescriptor",
+    });
+    let cid_font = document.add_object(dictionary! {
+        "BaseFont" => "GlyphLessFont",
+        "CIDToGIDMap" => cid_to_gid_map,
+        "CIDSystemInfo" => dictionary! {
+            "Ordering" => Object::string_literal("Identity"),
+            "Registry" => Object::string_literal("Adobe"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+        "Subtype" => "CIDFontType2",
+        "Type" => "Font",
+        "DW" => 500,
+    });
+    document.add_object(dictionary! {
+        "BaseFont" => "GlyphLessFont",
+        "DescendantFonts" => vec![cid_font.into()],
+        "Encoding" => "Identity-H",
+        "Subtype" => "Type0",
+        "ToUnicode" => to_unicode,
+        "Type" => "Font",
+    })
+}
+
+/// The fingerprint of `add_tesseract_font`'s graph.
+fn tesseract_font_fingerprint() -> [u8; 32] {
+    let mut document = Document::with_version("1.5");
+    let font = add_tesseract_font(&mut document);
+    font_graph_fingerprint(&document, None, &Object::Reference(font))
+        .expect("Tesseract's font graph fits the fingerprint bounds")
+}
+
+/// Shares one OCR font across pages and streaming incremental batches: the
+/// Tesseract font object each fingerprint already has in the document, and
+/// the fingerprints of fonts a page names, read once per object.
+#[derive(Default)]
+pub(crate) struct OcrFontCache {
+    pub(crate) shared_fonts: HashMap<[u8; 32], ObjectId>,
+    fingerprints: HashMap<ObjectId, Option<[u8; 32]>>,
+    tesseract: Option<[u8; 32]>,
+}
+
+impl OcrFontCache {
+    pub(crate) fn tesseract_fingerprint(&mut self) -> [u8; 32] {
+        *self
+            .tesseract
+            .get_or_insert_with(tesseract_font_fingerprint)
+    }
+
+    pub(crate) fn fingerprint(
+        &mut self,
+        document: &Document,
+        structural: Option<StructuralSource<'_>>,
+        font: ObjectId,
+    ) -> Option<[u8; 32]> {
+        *self.fingerprints.entry(font).or_insert_with(|| {
+            font_graph_fingerprint(document, structural, &Object::Reference(font))
+        })
+    }
 }
 
 type Matrix3 = [[f64; 3]; 3];
@@ -105,12 +403,6 @@ fn multiply(left: Matrix3, right: Matrix3) -> Matrix3 {
         }
     }
     result
-}
-
-fn determinant(matrix: Matrix3) -> f64 {
-    matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
-        - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
-        + matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0])
 }
 
 fn affine(matrix: [f64; 6]) -> Matrix3 {
@@ -137,275 +429,21 @@ fn validate_ocr_text_layer<S>(instructions: &OcrTextLayerFile<S>) -> Result<()> 
         if page.page_number == 0 || !pages.insert(page.page_number) {
             return Err("ocr-text-layer page numbers must be positive and unique".into());
         }
-        if let Some(inverse) = page.preprocess_inverse {
-            if !(crate::split_pages::is_instruction_number(inverse.raster_width_px)
-                && crate::split_pages::is_instruction_number(inverse.raster_height_px)
-                && inverse.raster_width_px >= 1.0
-                && inverse.raster_height_px >= 1.0)
-            {
-                return Err(
-                    "ocr-text-layer raster dimensions must be at least one pixel and in range"
-                        .into(),
-                );
-            }
-            if !inverse
-                .matrix
-                .iter()
-                .flatten()
-                .all(|value| crate::split_pages::is_instruction_number(*value))
-                || determinant(inverse.matrix).abs() <= 1e-12
-            {
-                return Err(
-                    "ocr-text-layer preprocessing inverse must be a finite, in-range invertible 3x3 matrix"
-                        .into(),
-                );
-            }
-        }
-        let mut previous_word = None;
-        if let Some(geometry) = &page.word_geometry {
-            let positive =
-                |value: f64| crate::split_pages::is_instruction_number(value) && value > 0.0;
-            if !positive(geometry.raster_width_px)
-                || !positive(geometry.raster_height_px)
-                || geometry.words.iter().any(|word| {
-                    word.text.trim().is_empty()
-                        || !positive(word.width)
-                        || !positive(word.height)
-                        || !crate::split_pages::is_instruction_number(word.x)
-                        || word.x < 0.0
-                        || !crate::split_pages::is_instruction_number(word.y)
-                        || word.y < 0.0
-                        || word.x + word.width > geometry.raster_width_px
-                        || word.y + word.height > geometry.raster_height_px
-                })
-            {
-                return Err(
-                    "ocr-text-layer word rectangles must fit the recognition raster".into(),
-                );
-            }
-        }
-        for edit in &page.word_edits {
-            if previous_word.is_some_and(|previous| edit.word <= previous) {
-                return Err("ocr-text-layer word edits must be in ascending word order".into());
-            }
-            previous_word = Some(edit.word);
-            if edit.from.is_empty() || edit.to.is_empty() {
-                return Err("ocr-text-layer word edits must replace a word with text".into());
-            }
-        }
     }
     Ok(())
 }
 
-fn utf16be(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
-}
-
-/// Tesseract writes each word as `[<UTF-16BE text>] TJ`, followed by a space
-/// unless the word ends its line.
-fn word_text(bytes: &[u8]) -> &[u8] {
-    bytes.strip_suffix(&[0x00, 0x20]).unwrap_or(bytes)
-}
-
-/// Applies word edits to the text of Tesseract's one-page PDF. An edit names
-/// the word's text-show operator. Tesseract leaves out a word whose baseline
-/// has no length, so when that operator holds other text the edit goes to the
-/// nearest earlier unedited word with its text, and is dropped without one.
-/// Tesseract stretches each word's glyphs over its box with `Tz`, so a word
-/// that gains or loses glyphs keeps its box by scaling that `Tz` inversely.
-fn apply_ocr_word_edits(
-    source: &mut Document,
-    page_id: ObjectId,
-    edits: &[OcrWordEdit],
-) -> Result<()> {
-    if edits.is_empty() {
-        return Ok(());
-    }
-    let bytes = source.get_page_content_with_limit(page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
-    let mut content = parse_content(&bytes)??;
-    // Each word's text-show operator, with the `Tz` set since the previous word.
-    let mut words: Vec<(usize, Option<usize>)> = Vec::new();
-    let mut scaling = None;
-    for (index, operation) in content.operations.iter().enumerate() {
-        match operation.operator.as_str() {
-            "Tz" => scaling = Some(index),
-            "TJ" => words.push((index, scaling.take())),
-            _ => {}
-        }
-    }
-    if words.is_empty() {
-        return Ok(());
-    }
-    let word_text_at = |content: &Content, index: usize| -> Option<Vec<u8>> {
-        match content.operations[index].operands.as_slice() {
-            [Object::Array(values)] => match values.as_slice() {
-                [Object::String(text, _)] => Some(text.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
-    };
-    let mut next = 0;
-    for edit in edits {
-        let from = utf16be(&edit.from);
-        let last = edit.word.min(words.len().saturating_sub(1));
-        let found = (next..=last).rev().find(|&word| {
-            word_text_at(&content, words[word].0)
-                .is_some_and(|text| word_text(&text) == from.as_slice())
-        });
-        let Some(word) = found else {
-            continue;
-        };
-        let (show, scaling) = words[word];
-        let Some(text) = word_text_at(&content, show) else {
-            continue;
-        };
-        let mut replaced = utf16be(&edit.to);
-        replaced.extend_from_slice(&text[from.len()..]);
-        if let Some(scaling) = scaling.filter(|_| replaced.len() != text.len()) {
-            if let Some(value) = content.operations[scaling]
-                .operands
-                .first()
-                .and_then(|operand| operand.as_float().ok())
-            {
-                let scaled = f64::from(value) * text.len() as f64 / replaced.len() as f64;
-                content.operations[scaling].operands = vec![Object::Real(scaled as f32)];
-            }
-        }
-        if let [Object::Array(values)] = content.operations[show].operands.as_mut_slice() {
-            if let [Object::String(stored, _)] = values.as_mut_slice() {
-                *stored = replaced;
-            }
-        }
-        next = word + 1;
-    }
-    source.change_page_content(page_id, content.encode()?)?;
-    Ok(())
-}
-
-/// Tesseract's PDF retains word widths but uses a line font height, often much
-/// taller than the word's ink. Fit the same word shows to the recognizer's own
-/// rectangles before the shared page/preprocessing transform is applied.
-fn fit_ocr_word_geometry(
-    source: &mut Document,
-    page_id: ObjectId,
-    geometry: &OcrWordGeometry,
-) -> Result<()> {
-    use lopdf::content::Operation;
-    let view = resolve_page_view(source, page_id)?;
-    let scale_x = view.width() / geometry.raster_width_px;
-    let scale_y = view.height() / geometry.raster_height_px;
-    let fonts = page_fonts(source, page_id)?;
-    let bytes = source.get_page_content_with_limit(page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
-    let content = parse_content(&bytes)??;
-    // Tesseract writes one show per non-empty TSV word, in TSV order. Fit only
-    // when every show pairs with its word: a fitted show changes the text
-    // state the next one inherits, so a partial fit would misplace the rest.
-    let shows = content
-        .operations
-        .iter()
-        .filter_map(|operation| {
-            match (operation.operator.as_str(), operation.operands.as_slice()) {
-                ("TJ", [Object::Array(values)]) => match values.as_slice() {
-                    [Object::String(bytes, _)] => Some(word_text(bytes).to_vec()),
-                    _ => None,
-                },
-                _ => None,
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut words = (shows.len() == geometry.words.len()
-        && shows
-            .iter()
-            .zip(&geometry.words)
-            .all(|(show, word)| utf16be(&word.text) == *show))
-    .then(|| geometry.words.iter());
-    let mut operations = Vec::with_capacity(content.operations.len());
-    let mut parsed_fonts: HashMap<Vec<u8>, crate::text_layer::OcrFontMetrics> = HashMap::new();
-    let mut font_name = None;
-    let mut direction = 1.0;
-    for mut operation in content.operations {
-        if operation.operator == "Tf" {
-            font_name = operation
-                .operands
-                .first()
-                .and_then(|font| font.as_name().ok())
-                .map(<[u8]>::to_vec);
-        }
-        if operation.operator == "Tm" {
-            direction = operation
-                .operands
-                .first()
-                .and_then(|value| object_to_f64(value).ok())
-                .unwrap_or(1.0)
-                .signum();
-        }
-        if let ("TJ", [Object::Array(values)]) =
-            (operation.operator.as_str(), operation.operands.as_slice())
-        {
-            if let [Object::String(bytes, _)] = values.as_slice() {
-                let text = word_text(bytes);
-                if let Some(word) = words.as_mut().and_then(Iterator::next) {
-                    let name = font_name.as_ref().ok_or("OCR word has no selected font")?;
-                    if !parsed_fonts.contains_key(name) {
-                        let font = fonts.get(name).ok_or("OCR word font is missing")?;
-                        parsed_fonts.insert(
-                            name.clone(),
-                            crate::text_layer::OcrFontMetrics::parse(source, font)?,
-                        );
-                    }
-                    let (advance, ascent, descent) = parsed_fonts[name].word_metrics(text)?;
-                    let size = word.height * scale_y * 1000.0 / (ascent - descent);
-                    let x = view.x1
-                        + (word.x + if direction < 0.0 { word.width } else { 0.0 }) * scale_x;
-                    let y = view.y2 - (word.y + word.height) * scale_y - descent * size / 1000.0;
-                    operations.push(Operation::new(
-                        "Tf",
-                        vec![Object::Name(name.clone()), number_object(size)],
-                    ));
-                    operations.push(Operation::new(
-                        "Tz",
-                        vec![number_object(
-                            word.width * scale_x * 100_000.0 / (advance * size),
-                        )],
-                    ));
-                    operations.push(Operation::new(
-                        "Tm",
-                        vec![
-                            number_object(direction),
-                            0.into(),
-                            0.into(),
-                            1.into(),
-                            number_object(x),
-                            number_object(y),
-                        ],
-                    ));
-                }
-                // A real space after each word lets every reader separate
-                // words; readers still join a line-end hyphen for search.
-                if let [Object::Array(values)] = operation.operands.as_mut_slice() {
-                    if let [Object::String(stored, _)] = values.as_mut_slice() {
-                        if !stored.ends_with(&[0x00, 0x20]) {
-                            stored.extend_from_slice(&[0x00, 0x20]);
-                        }
-                    }
-                }
-            }
-        }
-        operations.push(operation);
-    }
-    source.change_page_content(page_id, Content { operations }.encode()?)?;
-    Ok(())
-}
-
-/// Map Tesseract page space into the target page's user space. Tesseract saw
-/// the raster pdftoppm rendered from the displayed (rotated, cropped) page,
-/// so its page corresponds to the page view in display orientation.
+/// Maps `source` into the target page's user space, as displayed. The OCR
+/// layer's source is the displayed page in points with y up from `(0, 0)`: the
+/// raster was rendered from the displayed (rotated, cropped) page view, so it
+/// corresponds to that view in display orientation, whatever `/UserUnit` the
+/// page declares. A preprocessing inverse, in the source's units with y down,
+/// maps what recognition read back to the rendered raster first.
 pub(crate) fn ocr_layer_matrix(
     view: PdfRect,
     rotation: i64,
     source: PdfRect,
-    inverse: Option<&OcrPreprocessInverse>,
+    inverse: Option<[f64; 6]>,
 ) -> Result<[f64; 6]> {
     let (source_width, source_height) = (source.width(), source.height());
     if !(source_width > 0.0 && source_height > 0.0 && view.width() > 0.0 && view.height() > 0.0) {
@@ -434,22 +472,13 @@ pub(crate) fn ocr_layer_matrix(
     let composed = match inverse {
         None => multiply(page, origin),
         Some(inverse) => {
-            // Tesseract page points -> preprocessed raster pixels (y down),
-            // through the preprocessing inverse to rendered raster pixels,
-            // then back to Tesseract page points.
-            let (width_px, height_px) = (inverse.raster_width_px, inverse.raster_height_px);
-            let to_pixels = [
-                [width_px / source_width, 0.0, 0.0],
-                [0.0, -height_px / source_height, height_px],
-                [0.0, 0.0, 1.0],
-            ];
-            let from_pixels = [
-                [source_width / width_px, 0.0, 0.0],
-                [0.0, -source_height / height_px, source_height],
-                [0.0, 0.0, 1.0],
-            ];
-            let preprocess = multiply(from_pixels, multiply(inverse.matrix, to_pixels));
-            multiply(page, multiply(preprocess, origin))
+            // Text space (y up) -> recognized raster pixels (y down), through
+            // the preprocessing inverse to rendered pixels, and back up.
+            let flip = [[1.0, 0.0, 0.0], [0.0, -1.0, source_height], [0.0, 0.0, 1.0]];
+            multiply(
+                page,
+                multiply(flip, multiply(affine(inverse), multiply(flip, origin))),
+            )
         }
     };
     let matrix = [
@@ -584,13 +613,15 @@ fn inspect_page_text_visibility(
     })
 }
 
-/// The lines of an inline EVB OCR layer in content order. Tesseract writes one
-/// text object per block and steps `Td` down each line. The writer keeps those
-/// word shows and spacing; Poppler layout breaks skewed
-/// baselines, so the writer reads recognition order from its own layer, and
-/// where each line stands from its `Tm` and `Td` positions. Older layers
-/// used a `Tm` per glyph and are read by the same positioning state.
-/// A layer drawn as a Form XObject by earlier versions has no inline text.
+/// The lines of an inline EVB OCR layer in content order. The writer draws one
+/// text object per block and starts each later line with `T*`; layers earlier
+/// versions copied from Tesseract's page PDFs step `Td` down each line
+/// instead. Poppler layout breaks skewed baselines, so recognition order is
+/// read from the layer itself, and where each line stands from its `Tm` and
+/// `Td` positions. Right-to-left words and older layers use a `Tm` per glyph
+/// and are read by the same positioning state. A layer drawn as a Form XObject
+/// by earlier versions has no inline text. Saved PDFs keep every one of these
+/// layers, so this reader keeps reading all of them.
 fn evb_ocr_layer_lines(bytes: &[u8]) -> Option<Vec<OcrLayerLine>> {
     let content = parse_content(bytes).ok()?.ok()?;
     let mut lines: Vec<OcrLayerLine> = Vec::new();
@@ -831,171 +862,105 @@ fn inspect_ocr_text_visibility_with_resolver(
     })
 }
 
-pub(crate) fn ocr_source_length_error(
-    length: u64,
-    source: impl std::fmt::Display,
-) -> Box<dyn Error> {
-    domain_error(
-        NativeErrorCode::TooLarge,
-        format!(
-            "OCR page PDF must be between 1 and {MAX_OCR_SOURCE_PDF_BYTES} bytes ({length} bytes): {source}"
-        ),
-    )
-}
-
-fn checked_ocr_source(source: Result<Document>) -> Result<Document> {
-    let source =
-        source.map_err(|error| classify_pdf_load_error(error, "Failed to parse OCR page PDF"))?;
-    assert_plaintext_base(&source, "Encrypted OCR page PDFs are not supported")?;
-    Ok(source)
-}
-
-fn load_ocr_source(path: &Path) -> Result<Document> {
-    let length = fs::metadata(path)
-        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?
-        .len();
-    if length == 0 || length > MAX_OCR_SOURCE_PDF_BYTES {
-        return Err(ocr_source_length_error(length, path.display()));
-    }
-    checked_ocr_source(load_pdf_path(path))
-}
-
-/// Seeds `font_cache.shared_fonts` from any `/EVBOcr_*` font already embedded
-/// in earlier incremental revisions (probing at most `MAX_SEED_FONT_PROBE_PAGES`
-/// pages across the immediate boundary and a bounded stride before the chunk),
-/// so both contiguous and non-contiguous (`missing-only`) chunked appends reuse
-/// the exact same `pdf.ttf` font object instead of embedding duplicate copies.
-fn seed_ocr_font_cache<S>(
+/// Seeds `font_cache.shared_fonts` with a Tesseract glyphless font the
+/// document already holds, so a later revision reuses that object whichever
+/// pages it writes and in whatever order. The append base holds every object
+/// the trailer reaches, so the lookup reads their dictionaries for a Type0
+/// `GlyphLessFont` and fingerprints at most `MAX_SHARED_FONT_CANDIDATES`.
+fn seed_ocr_font_cache(
     incremental: &IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
-    resolver: &PageTreeResolver,
-    pages: &[OcrTextLayerPage<S>],
     font_cache: &mut OcrFontCache,
 ) {
     if !font_cache.shared_fonts.is_empty() {
         return;
     }
-    let page_count = resolver.page_count();
-    let mut probe_pages = Vec::with_capacity(MAX_SEED_FONT_PROBE_PAGES);
-    let push_probe = |probe_pages: &mut Vec<u32>, page_number: u32| {
-        if page_number >= 1
-            && page_number <= page_count
-            && !probe_pages.contains(&page_number)
-            && probe_pages.len() < MAX_SEED_FONT_PROBE_PAGES
+    let tesseract = font_cache.tesseract_fingerprint();
+    fn name<'a>(dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
+        dict.get(key).and_then(Object::as_name).ok()
+    }
+    let candidates = incremental
+        .previous_document
+        .objects
+        .iter()
+        .filter(|(_, object)| {
+            object.as_dict().is_ok_and(|dict| {
+                name(dict, b"Subtype") == Some(b"Type0".as_slice())
+                    && name(dict, b"BaseFont") == Some(b"GlyphLessFont".as_slice())
+            })
+        })
+        .map(|(id, _)| *id)
+        .take(MAX_SHARED_FONT_CANDIDATES)
+        .collect::<Vec<_>>();
+    for id in candidates {
+        if font_cache.fingerprint(&incremental.previous_document, structural, id) == Some(tesseract)
         {
-            probe_pages.push(page_number);
-        }
-    };
-    push_probe(&mut probe_pages, 1);
-    if let Some(first) = pages.first() {
-        if first.page_number > 1 {
-            push_probe(&mut probe_pages, first.page_number - 1);
-        }
-        push_probe(&mut probe_pages, first.page_number);
-    }
-    if let Some(last) = pages.last() {
-        push_probe(&mut probe_pages, last.page_number);
-    }
-    if let Some(first) = pages.first() {
-        let before = first.page_number.saturating_sub(1);
-        if before > 1 {
-            // Probe nearest preceding pages first, then evenly spaced strides across 2..before.
-            for offset in 2..=5u32 {
-                if first.page_number > offset {
-                    push_probe(&mut probe_pages, first.page_number - offset);
-                }
-            }
-            let remaining = MAX_SEED_FONT_PROBE_PAGES.saturating_sub(probe_pages.len());
-            if remaining > 0 {
-                let stride = (before / (remaining as u32 + 1)).max(1);
-                let mut candidate = 2u32;
-                while candidate < before && probe_pages.len() < MAX_SEED_FONT_PROBE_PAGES {
-                    push_probe(&mut probe_pages, candidate);
-                    candidate = candidate.saturating_add(stride);
-                }
-            }
-        }
-    }
-    for page_number in probe_pages {
-        let Ok(page_id) = resolver.page_id(&incremental.previous_document, page_number) else {
-            continue;
-        };
-        let Ok(fonts) = page_fonts(&incremental.previous_document, page_id) else {
-            continue;
-        };
-        let mut seeded_on_page = false;
-        for (name, font) in fonts {
-            if !name.starts_with(b"EVBOcr_") {
-                continue;
-            }
-            let Ok(font_id) = font.as_reference() else {
-                continue;
-            };
-            if let Some(fingerprint) = font_graph_fingerprint(
-                &incremental.previous_document,
-                structural,
-                &Object::Reference(font_id),
-            ) {
-                font_cache
-                    .shared_fonts
-                    .entry(fingerprint)
-                    .or_insert(font_id);
-                seeded_on_page = true;
-            }
-        }
-        if seeded_on_page {
-            break;
+            font_cache.shared_fonts.insert(tesseract, id);
+            return;
         }
     }
 }
 
 /// Writes every instruction's page into the incremental revision using a
-/// pre-built `PageTreeResolver`. `load_source` returns the Tesseract page PDF
-/// an instruction names, by path or by index.
+/// pre-built `PageTreeResolver`. `load_layer` returns the structured layer an
+/// instruction names, by path or by index, validated. A layer without words is
+/// not a reading of the page: the page keeps whatever text it has.
 fn apply_ocr_text_layer_with_resolver<S>(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     resolver: &PageTreeResolver,
     pages: &[OcrTextLayerPage<S>],
     font_cache: &mut OcrFontCache,
-    mut load_source: impl FnMut(&S) -> Result<Document>,
+    mut load_layer: impl FnMut(&S) -> Result<OcrStructuredPageLayer>,
 ) -> Result<()> {
     assert_plaintext_base(
         incremental.get_prev_documents(),
         "Encrypted PDFs are not supported by native page ops",
     )?;
-    seed_ocr_font_cache(incremental, structural, resolver, pages, font_cache);
+    seed_ocr_font_cache(incremental, structural, font_cache);
     for page in pages {
-        let mut source = load_source(&page.source)?;
-        let source_resolver = PageTreeResolver::new(&source)?;
-        if source_resolver.page_count() != 1 {
-            return Err("OCR page PDF must contain exactly one page".into());
-        }
-        let source_page_id = source_resolver.page_id(&source, 1)?;
-        apply_ocr_word_edits(&mut source, source_page_id, &page.word_edits)?;
-        if let Some(geometry) = &page.word_geometry {
-            fit_ocr_word_geometry(&mut source, source_page_id, geometry)?;
-        }
+        let layer = load_layer(&page.source)?;
         let page_id = resolver.page_id(&incremental.previous_document, page.page_number)?;
+        if !layer.has_words() {
+            continue;
+        }
         let view = resolve_page_view(&incremental.previous_document, page_id)?;
         let rotation = resolve_page_rotation(&incremental.previous_document, page_id)?;
-        let matrix = ocr_layer_matrix(
-            view,
-            rotation,
-            resolve_page_view(&source, source_page_id)?,
-            page.preprocess_inverse.as_ref(),
-        )?;
+        // The layer draws in the displayed page's points, as Tesseract's own
+        // page PDFs did, so its `cm` only turns, offsets and unwarps: PDF.js
+        // measures a combining mark's advance without the `cm`'s scale.
+        let (displayed_width, displayed_height) = if rotation == 90 || rotation == 270 {
+            (view.height(), view.width())
+        } else {
+            (view.width(), view.height())
+        };
+        let scale = (
+            displayed_width / layer.raster_width_px,
+            displayed_height / layer.raster_height_px,
+        );
+        let displayed = PdfRect {
+            x1: 0.0,
+            y1: 0.0,
+            x2: displayed_width,
+            y2: displayed_height,
+        };
+        // The inverse maps raster pixels; in points (y down) it is conjugated
+        // by the raster's scale.
+        let inverse = layer.preprocess_inverse.map(|[a, b, c, d, e, f]| {
+            let (sx, sy) = scale;
+            [a, b * sy / sx, c * sx / sy, d, e * sx, f * sy]
+        });
+        let matrix = ocr_layer_matrix(view, rotation, displayed, inverse)?;
         if !incremental.new_document.has_object(page_id) {
             prepare_incremental_overlay_page(incremental, page_id)?;
         }
         replace_page_ocr_text(
             incremental,
             structural,
-            &source,
-            source_page_id,
             page_id,
             matrix,
-            page.normalize_greek_micro_sign,
+            scale,
+            &layer,
             font_cache,
         )?;
     }
@@ -1034,7 +999,7 @@ pub(crate) fn write_ocr_text_layer_path(
         &resolver,
         first_batch,
         &mut font_cache,
-        |path: &PathBuf| load_ocr_source(path),
+        |path: &PathBuf| load_ocr_page_layer(path),
     )?;
     let first_revision_bytes = build_incremental_revision(&mut incremental)?;
     let first_expected_object_ids = collect_incremental_append_object_ids(&incremental);
@@ -1076,7 +1041,7 @@ pub(crate) fn write_ocr_text_layer_path(
                     &resolver,
                     batch,
                     &mut font_cache,
-                    |path: &PathBuf| load_ocr_source(path),
+                    |path: &PathBuf| load_ocr_page_layer(path),
                 )?;
                 let revision_bytes = build_incremental_revision(&mut incremental)?;
                 let expected_object_ids = collect_incremental_append_object_ids(&incremental);
@@ -1108,7 +1073,7 @@ fn ocr_text_layer_base<S: ByteSource, P>(
     len: u64,
     pages: &[OcrTextLayerPage<P>],
     font_cache: &mut OcrFontCache,
-    load_source: impl FnMut(&P) -> Result<Document>,
+    load_layer: impl FnMut(&P) -> Result<OcrStructuredPageLayer>,
 ) -> Result<(IncrementalDocument, u32)> {
     let mut source = SourcePdf::open_append_base(source, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
@@ -1122,21 +1087,21 @@ fn ocr_text_layer_base<S: ByteSource, P>(
         &resolver,
         pages,
         font_cache,
-        load_source,
+        load_layer,
     )?;
     Ok((incremental, page_count))
 }
 
 /// The browser's `ocrTextLayer` operation: appends the text layer to the
 /// document `source` holds, through `write` as a save appends its revision.
-/// Instructions name Tesseract page PDFs by the index `page_pdf` reads them
-/// at. Returns the document's page count.
+/// Instructions name serialized page layers by the index `page_layer` reads
+/// them at. Returns the document's page count.
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
     source: S,
     len: u64,
     instructions: &[u8],
-    page_pdf: impl Fn(usize) -> Result<Vec<u8>>,
+    page_layer: impl Fn(usize) -> Result<Vec<u8>>,
     write: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<u32> {
     let instructions: OcrTextLayerFile<usize> =
@@ -1148,16 +1113,7 @@ pub(crate) fn ocr_text_layer_to_source<S: ByteSource>(
         len,
         &instructions.pages,
         &mut font_cache,
-        |&index| {
-            let bytes = page_pdf(index)?;
-            if bytes.is_empty() || bytes.len() as u64 > MAX_OCR_SOURCE_PDF_BYTES {
-                return Err(ocr_source_length_error(
-                    bytes.len() as u64,
-                    format!("page PDF {index}"),
-                ));
-            }
-            checked_ocr_source(load_pdf_bytes(&bytes))
-        },
+        |&index| parse_ocr_page_layer(&page_layer(index)?, &format!("{index}")),
     )?;
     let revision = appended_revision_bytes(&mut incremental)?;
     validate_incremental_append_bytes(
@@ -1178,22 +1134,15 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
     source: S,
     len: u64,
     instructions: &[u8],
-    page_pdf: impl Fn(usize) -> Result<Vec<u8>>,
+    page_layer: impl Fn(usize) -> Result<Vec<u8>>,
     mut write_at: impl FnMut(u64, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<u32> {
     let instructions: OcrTextLayerFile<usize> =
         parse_json_sidecar_bytes(instructions, "OCR text-layer instructions")?;
     validate_ocr_text_layer(&instructions)?;
     let mut font_cache = OcrFontCache::default();
-    let load_page = |&index: &usize| -> Result<Document> {
-        let bytes = page_pdf(index)?;
-        if bytes.is_empty() || bytes.len() as u64 > MAX_OCR_SOURCE_PDF_BYTES {
-            return Err(ocr_source_length_error(
-                bytes.len() as u64,
-                format!("page PDF {index}"),
-            ));
-        }
-        checked_ocr_source(load_pdf_bytes(&bytes))
+    let load_page = |&index: &usize| -> Result<OcrStructuredPageLayer> {
+        parse_ocr_page_layer(&page_layer(index)?, &format!("{index}"))
     };
     let mut source_pdf = SourcePdf::open_append_base(source, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
@@ -1242,147 +1191,10 @@ pub(crate) fn ocr_text_layer_to_source_batched<S: ByteSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::content::Operation as ContentOperation;
+    use lopdf::content::{Content, Operation as ContentOperation};
 
     fn rect(x1: f64, y1: f64, x2: f64, y2: f64) -> PdfRect {
         PdfRect { x1, y1, x2, y2 }
-    }
-
-    /// A page shaped as Tesseract writes it: one `[<UTF-16BE>] TJ` per word.
-    fn tesseract_page(words: &[&str]) -> (Document, ObjectId) {
-        let mut document = Document::with_version("1.5");
-        let operations: Vec<ContentOperation> = words
-            .iter()
-            .map(|word| {
-                ContentOperation::new(
-                    "TJ",
-                    vec![Object::Array(vec![Object::String(
-                        utf16be(&format!("{word} ")),
-                        StringFormat::Hexadecimal,
-                    )])],
-                )
-            })
-            .collect();
-        let content = Content { operations }.encode().unwrap();
-        let content_id = document.add_object(Stream::new(dictionary! {}, content));
-        let page_id = document.add_object(dictionary! {
-            "Type" => "Page",
-            "Contents" => content_id,
-        });
-        (document, page_id)
-    }
-
-    fn page_words(document: &Document, page_id: ObjectId) -> Vec<String> {
-        let content = Content::decode(&document.get_page_content(page_id)).unwrap();
-        content
-            .operations
-            .iter()
-            .filter(|operation| operation.operator == "TJ")
-            .map(|operation| match operation.operands.as_slice() {
-                [Object::Array(values)] => match values.as_slice() {
-                    [Object::String(bytes, _)] => String::from_utf16(
-                        &bytes
-                            .chunks_exact(2)
-                            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                            .collect::<Vec<_>>(),
-                    )
-                    .unwrap(),
-                    _ => panic!("unexpected TJ operand"),
-                },
-                _ => panic!("unexpected TJ operands"),
-            })
-            .collect()
-    }
-
-    fn edit(word: usize, from: &str, to: &str) -> OcrWordEdit {
-        OcrWordEdit {
-            word,
-            from: from.into(),
-            to: to.into(),
-        }
-    }
-
-    #[test]
-    fn word_edits_rewrite_the_named_word_and_keep_its_space() {
-        let (mut document, page_id) = tesseract_page(&["fit", "in", "fefto", "fit"]);
-        apply_ocr_word_edits(
-            &mut document,
-            page_id,
-            &[edit(2, "fefto", "feſto"), edit(3, "fit", "ſit")],
-        )
-        .unwrap();
-        assert_eq!(
-            page_words(&document, page_id),
-            ["fit ", "in ", "feſto ", "ſit "]
-        );
-    }
-
-    #[test]
-    fn word_edits_find_their_word_when_tesseract_left_out_an_earlier_one() {
-        // The TSV listed a word before "fefto" that the PDF does not draw.
-        let (mut document, page_id) = tesseract_page(&["in", "fefto", "Chrifti"]);
-        apply_ocr_word_edits(
-            &mut document,
-            page_id,
-            &[edit(2, "fefto", "feſto"), edit(3, "Chrifti", "Chriſti")],
-        )
-        .unwrap();
-        assert_eq!(
-            page_words(&document, page_id),
-            ["in ", "feſto ", "Chriſti "]
-        );
-    }
-
-    #[test]
-    fn word_edits_that_change_a_words_length_keep_it_on_its_box() {
-        // Tesseract stretches each word over its box: `<scale> Tz [<word >] TJ`.
-        let mut document = Document::with_version("1.5");
-        let operations: Vec<ContentOperation> = [("O&.", 120.0), ("Feſti", 90.0)]
-            .iter()
-            .flat_map(|(word, scale)| {
-                [
-                    ContentOperation::new("Tz", vec![Object::Real(*scale)]),
-                    ContentOperation::new(
-                        "TJ",
-                        vec![Object::Array(vec![Object::String(
-                            utf16be(&format!("{word} ")),
-                            StringFormat::Hexadecimal,
-                        )])],
-                    ),
-                ]
-            })
-            .collect();
-        let content = Content { operations }.encode().unwrap();
-        let content_id = document.add_object(Stream::new(dictionary! {}, content));
-        let page_id = document.add_object(dictionary! {
-            "Type" => "Page",
-            "Contents" => content_id,
-        });
-        apply_ocr_word_edits(&mut document, page_id, &[edit(0, "O&.", "Oct.")]).unwrap();
-        assert_eq!(page_words(&document, page_id), ["Oct. ", "Feſti "]);
-        let content = Content::decode(&document.get_page_content(page_id)).unwrap();
-        let scales: Vec<f32> = content
-            .operations
-            .iter()
-            .filter(|operation| operation.operator == "Tz")
-            .map(|operation| operation.operands[0].as_float().unwrap())
-            .collect();
-        // Four glyphs and a space now share the width three and a space had.
-        assert_eq!(scales, [96.0, 90.0]);
-    }
-
-    #[test]
-    fn word_edits_on_a_page_without_text_change_nothing() {
-        let (mut document, page_id) = tesseract_page(&[]);
-        apply_ocr_word_edits(&mut document, page_id, &[edit(0, "fefto", "feſto")]).unwrap();
-        assert!(page_words(&document, page_id).is_empty());
-    }
-
-    #[test]
-    fn word_edits_without_their_word_change_nothing() {
-        let (mut document, page_id) = tesseract_page(&["in", "fefto"]);
-        apply_ocr_word_edits(&mut document, page_id, &[edit(1, "ufque", "uſque")]).unwrap();
-        assert_eq!(page_words(&document, page_id), ["in ", "fefto "]);
     }
 
     fn apply(matrix: [f64; 6], x: f64, y: f64) -> (f64, f64) {
@@ -1420,35 +1232,151 @@ mod tests {
     #[test]
     fn composes_the_preprocessing_inverse_in_raster_pixels() {
         let view = rect(0.0, 0.0, 100.0, 100.0);
-        let source = rect(0.0, 0.0, 100.0, 100.0);
+        let source = rect(0.0, 0.0, 1000.0, 1000.0);
         // The preprocessed raster is the rendered raster shifted right by
-        // 10 px; the inverse shifts it back.
-        let inverse = OcrPreprocessInverse {
-            raster_width_px: 1000.0,
-            raster_height_px: 1000.0,
-            matrix: [[1.0, 0.0, -10.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        };
-        let matrix = ocr_layer_matrix(view, 0, source, Some(&inverse)).unwrap();
-        // 10 px of a 1000 px raster over a 100 pt page is 1 pt.
-        assert_point(apply(matrix, 50.0, 50.0), (49.0, 50.0));
+        // 10 px and down by 20 px; the inverse shifts it back.
+        let inverse = [1.0, 0.0, 0.0, 1.0, -10.0, -20.0];
+        let matrix = ocr_layer_matrix(view, 0, source, Some(inverse)).unwrap();
+        // 10 px of a 1000 px raster over a 100 pt page is 1 pt; the raster's
+        // y goes down, so 20 px up the raster is 2 pt up the page.
+        assert_point(apply(matrix, 500.0, 500.0), (49.0, 52.0));
+    }
+
+    /// A one-block layer on a 600 x 400 raster: each line is
+    /// `(baseline, text angle, words)` and each word `(text, box, direction)`.
+    fn layer_json(lines: &[TestLine]) -> serde_json::Value {
+        let lines = lines
+            .iter()
+            .map(|(baseline, text_angle, words)| {
+                let bbox = words
+                    .iter()
+                    .fold([f64::MAX, f64::MAX, 0.0, 0.0], |union, word| {
+                        [
+                            union[0].min(word.1[0]),
+                            union[1].min(word.1[1]),
+                            union[2].max(word.1[2]),
+                            union[3].max(word.1[3]),
+                        ]
+                    });
+                let mut line = serde_json::json!({
+                    "bbox": bbox,
+                    "direction": words.first().map_or("ltr", |word| word.2),
+                    "words": words.iter().map(|(text, bbox, direction)| serde_json::json!({
+                        "text": text, "bbox": bbox, "direction": direction, "spaceAfter": true,
+                    })).collect::<Vec<_>>(),
+                });
+                if !baseline.is_null() {
+                    line["baseline"] = baseline.clone();
+                }
+                if !text_angle.is_null() {
+                    line["textAngle"] = text_angle.clone();
+                }
+                line
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"rasterWidthPx": 600, "rasterHeightPx": 400, "blocks": [{"lines": lines}]})
+    }
+
+    type TestWord = (&'static str, [f64; 4], &'static str);
+    type TestLine = (serde_json::Value, serde_json::Value, Vec<TestWord>);
+
+    fn upright(words: Vec<TestWord>) -> TestLine {
+        (serde_json::Value::Null, serde_json::Value::Null, words)
     }
 
     #[test]
-    fn refuses_preprocessing_inverses_no_pdf_real_can_carry() {
-        for inverse in [
-            serde_json::json!({"rasterWidthPx": 1e40, "rasterHeightPx": 1000, "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}),
-            serde_json::json!({"rasterWidthPx": 1000, "rasterHeightPx": 1000, "matrix": [[1, 0, 1e40], [0, 1, 0], [0, 0, 1]]}),
-            serde_json::json!({"rasterWidthPx": 1e-40, "rasterHeightPx": 1000, "matrix": [[1, 0, 1], [0, 1, 0], [0, 0, 1]]}),
-        ] {
-            let instructions: OcrTextLayerFile<usize> = serde_json::from_value(serde_json::json!({
-                "pages": [{"pageNumber": 1, "source": 0, "preprocessInverse": inverse}],
-            }))
-            .unwrap();
-            assert!(validate_ocr_text_layer(&instructions)
+    fn validates_structured_layers_strictly() {
+        let valid = layer_json(&[upright(vec![("word", [10.0, 20.0, 60.0, 40.0], "ltr")])]);
+        assert!(parse_ocr_page_layer(&serde_json::to_vec(&valid).unwrap(), "0").is_ok());
+        let refused = |edit: &dyn Fn(&mut serde_json::Value), reason: &str| {
+            let mut layer = valid.clone();
+            edit(&mut layer);
+            let error = parse_ocr_page_layer(&serde_json::to_vec(&layer).unwrap(), "0")
                 .unwrap_err()
-                .to_string()
-                .contains("range"));
+                .to_string();
+            assert!(error.contains(reason), "{reason}: {error}");
+        };
+        refused(&|layer| layer["extra"] = 1.into(), "unknown field");
+        refused(
+            &|layer| layer["blocks"][0]["lines"][0]["words"][0]["extra"] = 1.into(),
+            "unknown field",
+        );
+        refused(
+            &|layer| layer["rasterWidthPx"] = 0.5.into(),
+            "raster dimensions",
+        );
+        refused(
+            &|layer| layer["rasterHeightPx"] = 1e40.into(),
+            "raster dimensions",
+        );
+        refused(
+            &|layer| {
+                layer["blocks"][0]["lines"][0]["words"][0]["bbox"] =
+                    serde_json::json!([10, 20, 601, 40])
+            },
+            "word boxes",
+        );
+        refused(
+            &|layer| {
+                layer["blocks"][0]["lines"][0]["words"][0]["bbox"] =
+                    serde_json::json!([10, 40, 60, 40])
+            },
+            "word boxes",
+        );
+        refused(
+            &|layer| layer["blocks"][0]["lines"][0]["bbox"] = serde_json::json!([-1, 20, 60, 40]),
+            "line boxes",
+        );
+        for text in ["", " word", "word ", "wo\u{0}rd", "wo\nrd"] {
+            refused(
+                &|layer| layer["blocks"][0]["lines"][0]["words"][0]["text"] = text.into(),
+                "words must hold text",
+            );
         }
+        refused(
+            &|layer| layer["blocks"][0]["lines"][0]["words"][0]["direction"] = "ttb".into(),
+            "unknown variant",
+        );
+        refused(
+            &|layer| {
+                let line = &mut layer["blocks"][0]["lines"][0];
+                line["baseline"] = serde_json::json!({"slope": 0.01, "intercept": -3});
+                line["textAngle"] = 90.into();
+            },
+            "not both",
+        );
+        refused(
+            &|layer| layer["blocks"][0]["lines"][0]["textAngle"] = 1e9.into(),
+            "text angles",
+        );
+        refused(
+            &|layer| layer["blocks"][0]["lines"][0]["words"] = serde_json::json!([]),
+            "at least one word",
+        );
+        refused(
+            &|layer| layer["blocks"][0]["lines"] = serde_json::json!([]),
+            "at least one line",
+        );
+        for (inverse, reason) in [
+            (
+                serde_json::json!([1, 0, 0, 1, 1e40, 0]),
+                "preprocessing inverse",
+            ),
+            (
+                serde_json::json!([0, 0, 0, 0, 0, 0]),
+                "preprocessing inverse",
+            ),
+            (serde_json::json!([1, 0, 0, 1, 0]), "invalid length"),
+        ] {
+            refused(
+                &|layer| layer["preprocessInverse"] = inverse.clone(),
+                reason,
+            );
+        }
+        assert!(parse_ocr_page_layer(b"", "0")
+            .unwrap_err()
+            .to_string()
+            .contains("between 1 and"));
     }
 
     #[test]
@@ -1693,231 +1621,6 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     #[test]
-    fn fit_ocr_word_geometry_caches_font_metrics_with_identical_fitted_operators() {
-        let mut document = Document::with_version("1.5");
-        let add_type0_font = |document: &mut Document,
-                              default_width: i64,
-                              widths: Vec<Object>,
-                              ascent: i64,
-                              descent: i64| {
-            let descriptor_id = document.add_object(dictionary! {
-                "Type" => "FontDescriptor",
-                "Ascent" => ascent,
-                "Descent" => descent,
-            });
-            let cid_font_id = document.add_object(dictionary! {
-                "Type" => "Font",
-                "Subtype" => "CIDFontType2",
-                "DW" => default_width,
-                "W" => widths,
-                "FontDescriptor" => descriptor_id,
-            });
-            document.add_object(dictionary! {
-                "Type" => "Font",
-                "Subtype" => "Type0",
-                "Encoding" => "Identity-H",
-                "DescendantFonts" => vec![cid_font_id.into()],
-            })
-        };
-        // F1: custom CID widths for 'A' (65 -> 700), 'B' (66 -> 500), default 600.
-        let font1_id = add_type0_font(
-            &mut document,
-            600,
-            vec![65.into(), Object::Array(vec![700.into(), 500.into()])],
-            800,
-            -200,
-        );
-        // F2: different ascent/descent and default width 500, 'x' (120 -> 450).
-        let font2_id = add_type0_font(
-            &mut document,
-            500,
-            vec![120.into(), 120.into(), 450.into()],
-            900,
-            -100,
-        );
-        let word_show = |text: &str| {
-            ContentOperation::new(
-                "TJ",
-                vec![Object::Array(vec![Object::String(
-                    utf16be(text),
-                    StringFormat::Hexadecimal,
-                )])],
-            )
-        };
-        let operations = vec![
-            ContentOperation::new("BT", vec![]),
-            ContentOperation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
-            ContentOperation::new(
-                "Tm",
-                vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
-            ),
-            word_show("AB "),
-            word_show("AC"),
-            ContentOperation::new("Tf", vec![Object::Name(b"F2".to_vec()), 12.into()]),
-            ContentOperation::new(
-                "Tm",
-                vec![
-                    (-1).into(),
-                    0.into(),
-                    0.into(),
-                    1.into(),
-                    0.into(),
-                    0.into(),
-                ],
-            ),
-            word_show("xy"),
-            ContentOperation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
-            ContentOperation::new(
-                "Tm",
-                vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
-            ),
-            word_show("BA "),
-            ContentOperation::new("ET", vec![]),
-        ];
-        let content_id = document.add_object(Stream::new(
-            dictionary! {},
-            Content { operations }.encode().unwrap(),
-        ));
-        let page_id = document.add_object(dictionary! {
-            "Type" => "Page",
-            "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
-            "Resources" => dictionary! {
-                "Font" => dictionary! {
-                    "F1" => font1_id,
-                    "F2" => font2_id,
-                },
-            },
-            "Contents" => content_id,
-        });
-        let geometry = OcrWordGeometry {
-            raster_width_px: 1200.0,
-            raster_height_px: 1600.0,
-            words: vec![
-                OcrWordBox {
-                    text: "AB".into(),
-                    x: 100.0,
-                    y: 200.0,
-                    width: 120.0,
-                    height: 40.0,
-                },
-                OcrWordBox {
-                    text: "AC".into(),
-                    x: 240.0,
-                    y: 200.0,
-                    width: 130.0,
-                    height: 40.0,
-                },
-                OcrWordBox {
-                    text: "xy".into(),
-                    x: 400.0,
-                    y: 300.0,
-                    width: 95.0,
-                    height: 36.0,
-                },
-                OcrWordBox {
-                    text: "BA".into(),
-                    x: 100.0,
-                    y: 420.0,
-                    width: 110.0,
-                    height: 44.0,
-                },
-            ],
-        };
-        struct FittedWord {
-            font: Vec<u8>,
-            size: f64,
-            tz: f64,
-            direction: f64,
-            x: f64,
-            y: f64,
-        }
-        let fonts = page_fonts(&document, page_id).unwrap();
-        let expected: Vec<FittedWord> = [
-            (&b"F1"[..], 1.0, &geometry.words[0]),
-            (&b"F1"[..], 1.0, &geometry.words[1]),
-            (&b"F2"[..], -1.0, &geometry.words[2]),
-            (&b"F1"[..], 1.0, &geometry.words[3]),
-        ]
-        .into_iter()
-        .map(|(name, direction, word)| {
-            let text = utf16be(&word.text);
-            let (advance, ascent, descent) =
-                crate::text_layer::OcrFontMetrics::parse(&document, &fonts[name])
-                    .unwrap()
-                    .word_metrics(&text)
-                    .unwrap();
-            let scale_x = 600.0 / 1200.0;
-            let scale_y = 800.0 / 1600.0;
-            let size = word.height * scale_y * 1000.0 / (ascent - descent);
-            let tz = word.width * scale_x * 100_000.0 / (advance * size);
-            let x = (word.x + if direction < 0.0 { word.width } else { 0.0 }) * scale_x;
-            let y = 800.0 - (word.y + word.height) * scale_y - descent * size / 1000.0;
-            FittedWord {
-                font: name.to_vec(),
-                size,
-                tz,
-                direction,
-                x,
-                y,
-            }
-        })
-        .collect();
-
-        fit_ocr_word_geometry(&mut document, page_id, &geometry).unwrap();
-        assert_eq!(page_words(&document, page_id), ["AB ", "AC ", "xy ", "BA "]);
-
-        let decoded = Content::decode(&document.get_page_content(page_id)).unwrap();
-        let fitted: Vec<FittedWord> = decoded
-            .operations
-            .windows(4)
-            .filter(|window| window[3].operator == "TJ")
-            .map(|window| {
-                assert_eq!(window[0].operator, "Tf");
-                assert_eq!(window[1].operator, "Tz");
-                assert_eq!(window[2].operator, "Tm");
-                FittedWord {
-                    font: window[0].operands[0].as_name().unwrap().to_vec(),
-                    size: object_to_f64(&window[0].operands[1]).unwrap(),
-                    tz: object_to_f64(&window[1].operands[0]).unwrap(),
-                    direction: object_to_f64(&window[2].operands[0]).unwrap(),
-                    x: object_to_f64(&window[2].operands[4]).unwrap(),
-                    y: object_to_f64(&window[2].operands[5]).unwrap(),
-                }
-            })
-            .collect();
-        assert_eq!(fitted.len(), expected.len());
-        for (actual, expected) in fitted.iter().zip(expected) {
-            assert_eq!(actual.font, expected.font);
-            assert_eq!(
-                actual.size.to_bits(),
-                object_to_f64(&number_object(expected.size))
-                    .unwrap()
-                    .to_bits()
-            );
-            assert_eq!(
-                actual.tz.to_bits(),
-                object_to_f64(&number_object(expected.tz))
-                    .unwrap()
-                    .to_bits()
-            );
-            assert_eq!(
-                actual.direction.to_bits(),
-                object_to_f64(&number_object(expected.direction))
-                    .unwrap()
-                    .to_bits()
-            );
-            assert_eq!(
-                actual.x.to_bits(),
-                object_to_f64(&number_object(expected.x)).unwrap().to_bits()
-            );
-            assert_eq!(
-                actual.y.to_bits(),
-                object_to_f64(&number_object(expected.y)).unwrap().to_bits()
-            );
-        }
-    }
-
-    #[test]
     fn text_visibility_report_matches_the_shared_protocol_fixture() {
         let source = include_str!("../../protocol-fixtures/pdf-page-ops-ocr-text-visibility.json");
         let report: OcrTextVisibilityReport = serde_json::from_str(source).unwrap();
@@ -1960,84 +1663,23 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         bytes
     }
 
-    fn glyphless_tesseract_page_pdf(
-        word: &str,
-        font_program: &[u8],
-        default_width: i64,
-    ) -> Vec<u8> {
-        let mut doc = Document::with_version("1.5");
-        let pages_id = doc.new_object_id();
-        let mut font_file2 = Stream::new(
-            dictionary! { "Length1" => font_program.len() as i64 },
-            font_program.to_vec(),
-        );
-        font_file2.compress().unwrap();
-        let font_file2_id = doc.add_object(font_file2);
-        let descriptor_id = doc.add_object(dictionary! {
-            "Type" => "FontDescriptor",
-            "FontName" => "GlyphLessFont",
-            "Flags" => 5,
-            "FontBBox" => vec![0.into(), (-200).into(), 1000.into(), 800.into()],
-            "ItalicAngle" => 0,
-            "Ascent" => 800,
-            "Descent" => -200,
-            "CapHeight" => 700,
-            "StemV" => 80,
-            "FontFile2" => font_file2_id,
-        });
-        let cid_font_id = doc.add_object(dictionary! {
-            "Type" => "Font",
-            "Subtype" => "CIDFontType2",
-            "BaseFont" => "GlyphLessFont",
-            "CIDSystemInfo" => dictionary! {
-                "Registry" => Object::string_literal("Adobe"),
-                "Ordering" => Object::string_literal("Identity"),
-                "Supplement" => 0,
-            },
-            "FontDescriptor" => descriptor_id,
-            "DW" => default_width,
-            "CIDToGIDMap" => "Identity",
-        });
-        let mut cmap = Stream::new(
-            dictionary! {},
-            b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap\nend\nend\n".to_vec(),
-        );
-        cmap.compress().unwrap();
-        let cmap_id = doc.add_object(cmap);
-        let type0_id = doc.add_object(dictionary! {
-            "Type" => "Font",
-            "Subtype" => "Type0",
-            "BaseFont" => "GlyphLessFont",
-            "Encoding" => "Identity-H",
-            "DescendantFonts" => vec![cid_font_id.into()],
-            "ToUnicode" => cmap_id,
-        });
-        let hex: String = word
-            .encode_utf16()
-            .map(|unit| format!("{unit:04X}"))
-            .collect();
-        let content_id = doc.add_object(Stream::new(
-            dictionary! {},
-            format!("BT /f-0-0 12 Tf 3 Tr 1 0 0 1 20 700 Tm 100 Tz [<{hex}>] TJ ET").into_bytes(),
-        ));
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Resources" => dictionary! {
-                "Font" => dictionary! { "f-0-0" => type0_id },
-            },
-            "Contents" => content_id,
-        });
-        doc.set_object(
-            pages_id,
-            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
-        );
-        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", catalog_id);
-        let mut bytes = Vec::new();
-        doc.save_to(&mut bytes).unwrap();
-        bytes
+    /// A page layer holding one word on a 612 x 792 raster, the size of
+    /// `blank_target_pdf`'s pages.
+    fn word_layer(word: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "rasterWidthPx": 612,
+            "rasterHeightPx": 792,
+            "blocks": [{"lines": [{
+                "bbox": [20, 80, 200, 100],
+                "direction": "ltr",
+                "words": [{"text": word, "bbox": [20, 80, 200, 100], "direction": "ltr", "spaceAfter": false}],
+            }]}],
+        }))
+        .unwrap()
+    }
+
+    fn zero_word_layer() -> Vec<u8> {
+        br#"{"rasterWidthPx":612,"rasterHeightPx":792,"blocks":[]}"#.to_vec()
     }
 
     fn count_font_objects(doc: &Document) -> (usize, usize, usize) {
@@ -2063,9 +1705,8 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     #[test]
     fn ocr_text_layer_deduplicates_pdf_ttf_across_pages_and_chunked_revisions() {
         let base = blank_target_pdf(6);
-        let font_bytes = b"synthetic-pdf-ttf-glyphless-program-payload".repeat(64);
-        let page_pdfs: Vec<Vec<u8>> = (1..=6)
-            .map(|page| glyphless_tesseract_page_pdf(&format!("Page{page}"), &font_bytes, 500))
+        let page_layers: Vec<Vec<u8>> = (1..=6)
+            .map(|page| word_layer(&format!("Page{page}")))
             .collect();
 
         // Append pages 1..=3 in chunk 1, then pages 4..=6 in chunk 2 (mirroring browser chunked appends).
@@ -2076,7 +1717,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             chunk1_base.as_slice(),
             chunk1_base.len() as u64,
             chunk1_instructions.as_bytes(),
-            |index| Ok(page_pdfs[index].clone()),
+            |index| Ok(page_layers[index].clone()),
             |revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
@@ -2090,7 +1731,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             chunk2_base.as_slice(),
             chunk2_base.len() as u64,
             chunk2_instructions.as_bytes(),
-            |index| Ok(page_pdfs[index + 3].clone()),
+            |index| Ok(page_layers[index + 3].clone()),
             |revision| {
                 combined.extend_from_slice(revision);
                 Ok(revision.to_vec())
@@ -2132,34 +1773,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     #[test]
-    fn ocr_text_layer_keeps_distinct_fonts_separate_and_streams_multi_batch_desktop_output() {
-        let base = blank_target_pdf(2);
-        let font_a = b"font-program-A".repeat(32);
-        let font_b = b"font-program-B".repeat(32);
-        let page1 = glyphless_tesseract_page_pdf("Alpha", &font_a, 500);
-        let page2 = glyphless_tesseract_page_pdf("Beta", &font_b, 500);
-        let mut combined = base.clone();
-        let instructions = r#"{"pages":[{"pageNumber":1,"source":0},{"pageNumber":2,"source":1}]}"#;
-        ocr_text_layer_to_source(
-            base.as_slice(),
-            base.len() as u64,
-            instructions.as_bytes(),
-            |index| {
-                Ok(if index == 0 {
-                    page1.clone()
-                } else {
-                    page2.clone()
-                })
-            },
-            |revision| {
-                combined.extend_from_slice(revision);
-                Ok(revision.to_vec())
-            },
-        )
-        .unwrap();
-        let saved = Document::load_mem(&combined).unwrap();
-        assert_eq!(count_font_objects(&saved), (2, 2, 2));
-
+    fn ocr_text_layer_streams_multi_batch_desktop_output_with_one_font() {
         // Verify desktop write_ocr_text_layer_path streams cleanly across > OCR_STREAMING_BATCH_PAGES.
         let batch_pages = OCR_STREAMING_BATCH_PAGES + 4;
         let temp_dir = std::env::temp_dir().join(format!(
@@ -2175,19 +1789,11 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         fs::write(&input_path, blank_target_pdf(batch_pages)).unwrap();
         let mut page_instructions = Vec::with_capacity(batch_pages);
         for page_number in 1..=batch_pages {
-            let source_path = temp_dir.join(format!("p-{page_number}.pdf"));
-            fs::write(
-                &source_path,
-                glyphless_tesseract_page_pdf(&format!("BatchPage{page_number}"), &font_a, 500),
-            )
-            .unwrap();
+            let source_path = temp_dir.join(format!("p-{page_number}.json"));
+            fs::write(&source_path, word_layer(&format!("BatchPage{page_number}"))).unwrap();
             page_instructions.push(OcrTextLayerPage {
                 page_number: page_number as u32,
                 source: source_path,
-                preprocess_inverse: None,
-                normalize_greek_micro_sign: false,
-                word_edits: Vec::new(),
-                word_geometry: None,
             });
         }
         write_ocr_text_layer_path(
@@ -2243,9 +1849,8 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         // Non-contiguous chunks (e.g., `missing-only` skipping pages 1, 2, 4, 5):
         // chunk 1 writes page 3; chunk 2 writes page 6 and must reuse page 3's font.
         let base = blank_target_pdf(6);
-        let font_bytes = b"non-contiguous-pdf-ttf-payload".repeat(48);
-        let page3 = glyphless_tesseract_page_pdf("Third", &font_bytes, 500);
-        let page6 = glyphless_tesseract_page_pdf("Sixth", &font_bytes, 500);
+        let page3 = word_layer("Third");
+        let page6 = word_layer("Sixth");
         let mut combined = base.clone();
         ocr_text_layer_to_source(
             base.as_slice(),
@@ -2277,7 +1882,6 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     #[test]
     fn visibility_session_opens_source_once_across_windows_and_matches_one_shot() {
         let base = blank_target_pdf(16);
-        let font_bytes = b"visibility-session-font-payload".repeat(32);
         let mut combined = base.clone();
         // Add EVB OCR layers to odd pages via the writer so the document exercises
         // both EVB OCR text decoding and blank/non-OCR pages across multiple windows.
@@ -2291,10 +1895,10 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         })
         .to_string();
         let sources = [
-            glyphless_tesseract_page_pdf("WindowOne", &font_bytes, 400),
-            glyphless_tesseract_page_pdf("WindowTwo", &font_bytes, 400),
-            glyphless_tesseract_page_pdf("WindowThree", &font_bytes, 400),
-            glyphless_tesseract_page_pdf("WindowFour", &font_bytes, 400),
+            word_layer("WindowOne"),
+            word_layer("WindowTwo"),
+            word_layer("WindowThree"),
+            word_layer("WindowFour"),
         ];
         ocr_text_layer_to_source(
             base.as_slice(),
@@ -2395,39 +1999,12 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         bytes
     }
 
-    fn empty_ocr_page_pdf() -> Vec<u8> {
-        let mut doc = Document::with_version("1.5");
-        let pages_id = doc.new_object_id();
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Resources" => dictionary! {},
-        });
-        doc.set_object(
-            pages_id,
-            dictionary! {
-                "Type" => "Pages",
-                "Kids" => vec![Object::Reference(page_id)],
-                "Count" => 1,
-            },
-        );
-        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", catalog_id);
-        let mut bytes = Vec::new();
-        doc.save_to(&mut bytes).unwrap();
-        bytes
-    }
-
     #[test]
     fn batched_ocr_retains_base_across_batches_and_preserves_xref_chain_for_classic_and_xref_stream(
     ) {
         let total_pages = OCR_STREAMING_BATCH_PAGES * 2 + 3; // 3 batches: 64 + 64 + 3
-        let font_bytes = b"batched-retained-base-pdf-ttf-payload".repeat(32);
-        let page_pdfs: Vec<Vec<u8>> = (1..=total_pages)
-            .map(|page| {
-                glyphless_tesseract_page_pdf(&format!("MultiBatch{page}"), &font_bytes, 500)
-            })
+        let page_layers: Vec<Vec<u8>> = (1..=total_pages)
+            .map(|page| word_layer(&format!("MultiBatch{page}")))
             .collect();
         let instructions = serde_json::json!({
             "pages": (1..=total_pages)
@@ -2462,7 +2039,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 base.as_slice(),
                 base.len() as u64,
                 instructions.as_bytes(),
-                |index| Ok(page_pdfs[index].clone()),
+                |index| Ok(page_layers[index].clone()),
                 |offset, revision| {
                     assert_eq!(
                         offset,
@@ -2554,9 +2131,8 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     {
         let total_pages = OCR_STREAMING_BATCH_PAGES + 2;
         let base = blank_target_pdf_classic_xref(total_pages);
-        let font_bytes = b"batched-error-and-empty-font-payload".repeat(24);
-        let empty_pdf = empty_ocr_page_pdf();
-        let text_pdf = glyphless_tesseract_page_pdf("AfterEmptyBatch", &font_bytes, 500);
+        let zero_words = zero_word_layer();
+        let text_layer = word_layer("AfterEmptyBatch");
 
         // 1. Batch 1 has blank OCR pages (no OCR content/font added), batch 2 writes text.
         let instructions = serde_json::json!({
@@ -2573,9 +2149,9 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             instructions.as_bytes(),
             |index| {
                 if index < OCR_STREAMING_BATCH_PAGES {
-                    Ok(empty_pdf.clone())
+                    Ok(zero_words.clone())
                 } else {
-                    Ok(text_pdf.clone())
+                    Ok(text_layer.clone())
                 }
             },
             |offset, revision| {
@@ -2622,7 +2198,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                         "simulated batch-2 page load failure",
                     ))
                 } else {
-                    Ok(text_pdf.clone())
+                    Ok(text_layer.clone())
                 }
             },
             |offset, revision| {
@@ -2647,7 +2223,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             base.as_slice(),
             base.len() as u64,
             instructions.as_bytes(),
-            |_| Ok(text_pdf.clone()),
+            |_| Ok(text_layer.clone()),
             |offset, revision| {
                 write_calls += 1;
                 if write_calls == 2 {
@@ -2674,7 +2250,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             base.as_slice(),
             base.len() as u64,
             instructions.as_bytes(),
-            |_| Ok(text_pdf.clone()),
+            |_| Ok(text_layer.clone()),
             |offset, revision| {
                 readback_calls += 1;
                 assert_eq!(offset, sink_corrupt_readback.len() as u64);
@@ -2699,7 +2275,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             base.as_slice(),
             base.len() as u64,
             instructions.as_bytes(),
-            |_| Ok(text_pdf.clone()),
+            |_| Ok(text_layer.clone()),
             |_offset, revision| {
                 same_len_calls += 1;
                 let mut mutated = revision.to_vec();
@@ -2720,6 +2296,1021 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         assert_eq!(
             same_len_calls, 1,
             "same-length readback corruption in batch 1 must stop before batch 2"
+        );
+    }
+
+    /// One page of `width` x `height` points, the size of the rasters the
+    /// tests below write, so their text space is the raster's pixels.
+    fn blank_page_pdf(width: i64, height: i64) -> Vec<u8> {
+        let mut document = Document::load_mem(&blank_target_pdf(1)).unwrap();
+        let page = document.get_pages()[&1];
+        document.get_dictionary_mut(page).unwrap().set(
+            "MediaBox",
+            vec![0.into(), 0.into(), width.into(), height.into()],
+        );
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// `base` with `layers` written, each `(page number, serialized layer)`.
+    fn write_layers(base: &[u8], layers: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let instructions = serde_json::json!({
+            "pages": layers
+                .iter()
+                .enumerate()
+                .map(|(index, (page, _))| serde_json::json!({"pageNumber": page, "source": index}))
+                .collect::<Vec<_>>(),
+        })
+        .to_string();
+        let mut saved = base.to_vec();
+        ocr_text_layer_to_source(
+            base,
+            base.len() as u64,
+            instructions.as_bytes(),
+            |index| Ok(layers[index].1.clone()),
+            |revision| {
+                saved.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap();
+        saved
+    }
+
+    fn bytes_of(layer: &serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(layer).unwrap()
+    }
+
+    /// The operations of the EVB layer `page` draws first.
+    fn layer_on(saved: &[u8], page: u32) -> Vec<ContentOperation> {
+        let document = Document::load_mem(saved).unwrap();
+        let page_id = document.get_pages()[&page];
+        let first = document.get_page_contents(page_id)[0];
+        let bytes = document
+            .get_object(first)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .decompressed_content()
+            .unwrap();
+        assert!(is_evb_ocr_layer_stream(&bytes));
+        parse_content(&bytes).unwrap().unwrap().operations
+    }
+
+    fn number(operation: &ContentOperation, index: usize) -> f64 {
+        object_to_f64(&operation.operands[index]).unwrap()
+    }
+
+    fn six(operation: &ContentOperation) -> [f64; 6] {
+        std::array::from_fn(|index| number(operation, index))
+    }
+
+    /// One word as the layer draws it: its size, horizontal scaling, the text
+    /// matrix of each show and the UTF-16 codes it shows, in order.
+    #[derive(Debug)]
+    struct DrawnWord {
+        size: f64,
+        scale: f64,
+        matrices: Vec<[f64; 6]>,
+        codes: Vec<u16>,
+        /// Sizes of the `Tf` steps that start a PDF.js run inside the word.
+        steps: usize,
+    }
+
+    impl DrawnWord {
+        fn text(&self) -> String {
+            String::from_utf16(&self.codes).unwrap()
+        }
+
+        /// Where the word's glyph box lies in text space: the box from its
+        /// first show along the run, from the font's descent to its ascent.
+        fn glyph_box(&self) -> [(f64, f64); 4] {
+            let [a, b, c, d, e, f] = self.matrices[0];
+            let codes = self.codes.len() - usize::from(self.codes.last() == Some(&0x20));
+            let length = codes as f64 * OCR_FONT_ADVANCE / 1000.0 * self.size * self.scale / 100.0;
+            let (low, high) = (
+                OCR_FONT_DESCENT * self.size / 1000.0,
+                OCR_FONT_ASCENT * self.size / 1000.0,
+            );
+            [
+                (e + c * low, f + d * low),
+                (e + c * high, f + d * high),
+                (e + a * length + c * low, f + b * length + d * low),
+                (e + a * length + c * high, f + b * length + d * high),
+            ]
+        }
+    }
+
+    fn drawn_words(operations: &[ContentOperation]) -> Vec<DrawnWord> {
+        let mut words: Vec<DrawnWord> = Vec::new();
+        for (index, operation) in operations.iter().enumerate() {
+            match operation.operator.as_str() {
+                "Tz" => words.push(DrawnWord {
+                    size: number(&operations[index - 1], 1),
+                    scale: number(operation, 0),
+                    matrices: Vec::new(),
+                    codes: Vec::new(),
+                    steps: 0,
+                }),
+                "Tf" if operations
+                    .get(index + 1)
+                    .is_some_and(|next| next.operator == "Tm") =>
+                {
+                    words.last_mut().unwrap().steps += 1;
+                }
+                "Tm" => words.last_mut().unwrap().matrices.push(six(operation)),
+                "TJ" | "Tj" => {
+                    let strings = match &operation.operands[0] {
+                        Object::Array(values) => values.clone(),
+                        value => vec![value.clone()],
+                    };
+                    for value in strings {
+                        if let Object::String(bytes, _) = value {
+                            words.last_mut().unwrap().codes.extend(
+                                bytes
+                                    .chunks_exact(2)
+                                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]])),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        words
+    }
+
+    fn bounds(points: &[(f64, f64)]) -> [f64; 4] {
+        points.iter().fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[x1, y1, x2, y2], (x, y)| [x1.min(*x), y1.min(*y), x2.max(*x), y2.max(*y)],
+        )
+    }
+
+    fn assert_bounds(actual: [f64; 4], expected: [f64; 4], tolerance: f64, label: &str) {
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(actual, expected)| (actual - expected).abs() <= tolerance),
+            "{label}: {actual:?} != {expected:?}"
+        );
+    }
+
+    /// A word's raster box `[left, top, right, bottom]` in the layer's text space.
+    fn text_space_box(bbox: [f64; 4], raster_height: f64) -> [f64; 4] {
+        [
+            bbox[0],
+            raster_height - bbox[3],
+            bbox[2],
+            raster_height - bbox[1],
+        ]
+    }
+
+    fn visibility_lines(saved: &[u8], pages: &[u32]) -> Vec<Vec<(u32, String, f64, f64)>> {
+        let report: OcrTextVisibilityReport = serde_json::from_slice(
+            &ocr_text_visibility_from_source(saved, saved.len() as u64, pages, true).unwrap(),
+        )
+        .unwrap();
+        report
+            .pages
+            .into_iter()
+            .map(|page| {
+                page.evb_ocr_lines
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|line| (line.block, line.text, line.left, line.right))
+                    .collect()
+            })
+            .collect()
+    }
+
+    const LEGACY_LAYERS: &[u8] = include_bytes!("../tests/fixtures/ocr/legacy-tesseract-layer.pdf");
+
+    fn page_font_entries(document: &Document, page: u32) -> Vec<(Vec<u8>, ObjectId)> {
+        page_fonts(document, document.get_pages()[&page])
+            .unwrap()
+            .into_iter()
+            .map(|(name, font)| (name, font.as_reference().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn writes_tesseracts_own_font_graph_from_its_pinned_bytes() {
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            Sha256::digest(TESSERACT_PDF_TTF)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            "c7845420925a23d88ed830a63957b8af85a66a8daf8d9fc90e843673b2ef1a59",
+        );
+        let map = Stream::new(
+            dictionary! { "Filter" => "FlateDecode" },
+            TESSERACT_CID_TO_GID_MAP.to_vec(),
+        )
+        .decompressed_content()
+        .unwrap();
+        assert_eq!(map.len(), 2 << 16);
+        assert!(map.chunks_exact(2).all(|glyph| glyph == [0, 1]));
+        // The fixture's layers were copied from Tesseract 5.5.3's own page
+        // PDFs (the pinned WASM engine) by the writer this one replaces.
+        let legacy = Document::load_mem(LEGACY_LAYERS).unwrap();
+        let fonts = page_font_entries(&legacy, 1);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(
+            font_graph_fingerprint(&legacy, None, &Object::Reference(fonts[0].1)),
+            Some(tesseract_font_fingerprint())
+        );
+    }
+
+    #[test]
+    fn one_font_object_serves_legacy_and_direct_written_layers() {
+        let before = Document::load_mem(LEGACY_LAYERS).unwrap();
+        let (legacy_name, legacy_font) = page_font_entries(&before, 1)[0].clone();
+        assert_eq!(legacy_name, b"EVBOcr_f_0_0");
+        assert_eq!(count_font_objects(&before), (1, 1, 1));
+        let new_words = |words: Vec<TestWord>| {
+            let mut layer = layer_json(&[upright(words)]);
+            layer["rasterWidthPx"] = 1700.into();
+            layer["rasterHeightPx"] = 380.into();
+            bytes_of(&layer)
+        };
+        // Page 1 replaces its legacy layer; page 3 had none.
+        let saved = write_layers(
+            LEGACY_LAYERS,
+            &[
+                (
+                    1,
+                    new_words(vec![("Replaced", [80.0, 90.0, 400.0, 140.0], "ltr")]),
+                ),
+                (
+                    3,
+                    new_words(vec![("Added", [80.0, 90.0, 300.0, 140.0], "ltr")]),
+                ),
+            ],
+        );
+        let after = Document::load_mem(&saved).unwrap();
+        assert_eq!(count_font_objects(&after), (1, 1, 1));
+        for page in [1, 2, 3] {
+            assert_eq!(
+                page_font_entries(&after, page),
+                vec![(legacy_name.clone(), legacy_font)],
+                "page {page}"
+            );
+        }
+        let lines = visibility_lines(&saved, &[1, 2, 3]);
+        assert_eq!(
+            lines[0]
+                .iter()
+                .map(|line| line.1.as_str())
+                .collect::<Vec<_>>(),
+            ["Replaced"]
+        );
+        assert_eq!(lines[1].len(), 1, "the legacy Hebrew layer stays readable");
+        assert!(lines[1][0].1.starts_with("שלום עולם"), "{:?}", lines[1]);
+        assert!(
+            lines[1][0].2 > lines[1][0].3,
+            "a right-to-left line starts right of its end"
+        );
+        assert_eq!(
+            lines[2]
+                .iter()
+                .map(|line| line.1.as_str())
+                .collect::<Vec<_>>(),
+            ["Added"]
+        );
+        // The legacy layer of page 1, which used the font, is gone whole.
+        assert_eq!(
+            Document::load_mem(&saved)
+                .unwrap()
+                .get_page_contents(after.get_pages()[&1])
+                .len(),
+            2
+        );
+
+        // A blank document's first layer adds the font once, and a later
+        // revision reuses it.
+        let blank = blank_target_pdf(3);
+        let first = write_layers(&blank, &[(2, word_layer("One"))]);
+        let second = write_layers(&first, &[(3, word_layer("Two")), (2, word_layer("Again"))]);
+        let document = Document::load_mem(&second).unwrap();
+        assert_eq!(count_font_objects(&document), (1, 1, 1));
+        assert_eq!(
+            page_font_entries(&document, 2),
+            page_font_entries(&document, 3)
+        );
+        assert_eq!(page_font_entries(&document, 2)[0].0, b"EVBOcr_f_0_0");
+    }
+
+    #[test]
+    fn reads_the_lines_of_legacy_and_direct_written_layers() {
+        let legacy = visibility_lines(LEGACY_LAYERS, &[1, 2]);
+        assert_eq!(
+            legacy[0]
+                .iter()
+                .map(|line| (line.0, line.1.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, "Legacy layer words stay searchable"),
+                (1, "Second line of the legacy page")
+            ]
+        );
+        let layer = serde_json::json!({
+            "rasterWidthPx": 600, "rasterHeightPx": 400,
+            "blocks": [
+                {"lines": [
+                    {"bbox": [10, 10, 200, 40], "direction": "ltr", "words": [
+                        {"text": "First", "bbox": [10, 10, 90, 40], "direction": "ltr", "spaceAfter": true},
+                        {"text": "line", "bbox": [100, 10, 200, 40], "direction": "ltr", "spaceAfter": true},
+                    ]},
+                    {"bbox": [10, 50, 200, 80], "direction": "ltr", "words": [
+                        {"text": "Second", "bbox": [10, 50, 200, 80], "direction": "ltr", "spaceAfter": true},
+                    ]},
+                ]},
+                {"lines": [{"bbox": [300, 10, 500, 40], "direction": "ltr", "words": [
+                    {"text": "Aside", "bbox": [300, 10, 500, 40], "direction": "ltr", "spaceAfter": false},
+                ]}]},
+            ],
+        });
+        let saved = write_layers(&blank_page_pdf(600, 400), &[(1, bytes_of(&layer))]);
+        let lines = visibility_lines(&saved, &[1]).remove(0);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| (line.0, line.1.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "First line"), (0, "Second"), (1, "Aside")]
+        );
+        assert!(
+            lines[0].2 < lines[0].3,
+            "a left-to-right line starts left of its end"
+        );
+        let operations = layer_on(&saved, 1);
+        let operators = operations
+            .iter()
+            .map(|operation| operation.operator.as_str())
+            .filter(|operator| matches!(*operator, "BT" | "ET" | "T*" | "Tr" | "q" | "Q" | "cm"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            operators,
+            ["q", "cm", "BT", "Tr", "T*", "ET", "BT", "Tr", "ET", "Q"]
+        );
+        assert!(operations
+            .iter()
+            .filter(|operation| operation.operator == "Tr")
+            .all(|operation| number(operation, 0) == 3.0));
+    }
+
+    #[test]
+    fn tz_stretches_each_utf16_code_over_the_word_box() {
+        let words: Vec<TestWord> = vec![
+            ("abc", [10.0, 20.0, 70.0, 40.0], "ltr"),
+            ("e\u{301}te\u{301}", [80.0, 20.0, 150.0, 40.0], "ltr"),
+            ("😀x", [160.0, 20.0, 200.0, 40.0], "ltr"),
+            ("𐌰𐌱𐌲", [210.0, 20.0, 290.0, 40.0], "ltr"),
+            ("𝑥𝑦", [300.0, 20.0, 330.0, 40.0], "ltr"),
+            ("שָׁלוֹם", [340.0, 20.0, 420.0, 40.0], "rtl"),
+            ("مرحبا", [430.0, 20.0, 520.0, 40.0], "rtl"),
+            ("١٢٣", [530.0, 20.0, 590.0, 40.0], "rtl"),
+        ];
+        let saved = write_layers(
+            &blank_page_pdf(600, 400),
+            &[(1, bytes_of(&layer_json(&[upright(words.clone())])))],
+        );
+        let drawn = drawn_words(&layer_on(&saved, 1));
+        assert_eq!(drawn.len(), words.len());
+        for ((text, bbox, _), word) in words.iter().zip(&drawn) {
+            // The run holds every code but the trailing space, in logical order.
+            assert_eq!(word.text(), format!("{text} "));
+            let codes = text.encode_utf16().count() as f64;
+            let run = codes * OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
+            assert!(
+                ((run - (bbox[2] - bbox[0])) / (bbox[2] - bbox[0])).abs() < 1e-5,
+                "{text}: run {run} over a box {} wide",
+                bbox[2] - bbox[0]
+            );
+            assert_bounds(
+                bounds(&word.glyph_box()),
+                text_space_box(*bbox, 400.0),
+                1e-3,
+                text,
+            );
+        }
+    }
+
+    #[test]
+    fn right_to_left_words_run_one_code_at_a_time_from_their_right_edge() {
+        let line: Vec<TestWord> = vec![
+            ("שָׁלוֹם", [400.0, 20.0, 520.0, 60.0], "rtl"),
+            ("PDF", [300.0, 25.0, 380.0, 60.0], "ltr"),
+            ("עולם", [180.0, 20.0, 280.0, 60.0], "rtl"),
+        ];
+        let saved = write_layers(
+            &blank_page_pdf(600, 400),
+            &[(1, bytes_of(&layer_json(&[upright(line.clone())])))],
+        );
+        let drawn = drawn_words(&layer_on(&saved, 1));
+        // A pointed Hebrew word: a show per code, mirrored, from the box's right
+        // edge leftwards; a PDF.js run per letter and space, not per point.
+        let pointed = &drawn[0];
+        let codes = "שָׁלוֹם ".encode_utf16().collect::<Vec<_>>();
+        assert_eq!(pointed.codes, codes);
+        assert_eq!(pointed.matrices.len(), codes.len());
+        assert_eq!(pointed.steps, "שלום ".chars().count());
+        assert!(pointed
+            .matrices
+            .iter()
+            .all(|matrix| matrix[0] == -1.0 && matrix[3] == 1.0));
+        assert!((pointed.matrices[0][4] - 520.0).abs() < 1e-3);
+        assert!(pointed
+            .matrices
+            .windows(2)
+            .all(|pair| pair[1][4] < pair[0][4]));
+        // A left-to-right word inside the line is one upright show.
+        assert_eq!(drawn[1].matrices.len(), 1);
+        assert_eq!(drawn[1].matrices[0][0], 1.0);
+        assert_eq!(drawn[1].steps, 0);
+        let lines = visibility_lines(&saved, &[1]).remove(0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].1, "שָׁלוֹם PDF עולם");
+        assert!(lines[0].2 > lines[0].3);
+    }
+
+    #[test]
+    fn writes_each_words_text_as_recognized_whatever_its_script() {
+        // Recognition owns its text, the Greek micro sign included; the writer
+        // rewrites nothing across the page.
+        let line: Vec<TestWord> = vec![
+            ("10", [10.0, 20.0, 40.0, 40.0], "ltr"),
+            ("µm", [50.0, 20.0, 90.0, 40.0], "ltr"),
+            ("μέτρα", [100.0, 20.0, 200.0, 40.0], "ltr"),
+        ];
+        let saved = write_layers(
+            &blank_page_pdf(600, 400),
+            &[(1, bytes_of(&layer_json(&[upright(line)])))],
+        );
+        assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "10 µm μέτρα");
+    }
+
+    /// The page bounds of the words of `layer` written on `page`.
+    fn page_bounds_of_words(saved: &[u8], page: u32) -> Vec<[f64; 4]> {
+        let operations = layer_on(saved, page);
+        let cm = six(operations
+            .iter()
+            .find(|operation| operation.operator == "cm")
+            .unwrap());
+        drawn_words(&operations)
+            .iter()
+            .map(|word| bounds(&word.glyph_box().map(|(x, y)| apply(cm, x, y))))
+            .collect()
+    }
+
+    #[test]
+    fn places_words_on_turned_cropped_and_scaled_pages() {
+        // The view is the 200 x 150 CropBox at (10, 20); `/UserUnit` scales the
+        // page on paper, not the raster rendered from its view. The raster is
+        // the displayed page at 2 px per unit; the word sits at its top-left
+        // corner, 40 x 10 px.
+        for (rotation, expected) in [
+            (0, [10.0, 165.0, 30.0, 170.0]),
+            (90, [10.0, 20.0, 15.0, 40.0]),
+            (180, [190.0, 20.0, 210.0, 25.0]),
+            (270, [205.0, 150.0, 210.0, 170.0]),
+        ] {
+            let mut document = Document::with_version("1.6");
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+                "CropBox" => vec![10.into(), 20.into(), 210.into(), 170.into()],
+                "Rotate" => rotation,
+                "UserUnit" => 2,
+                "Resources" => dictionary! {},
+            });
+            document.objects.insert(
+                pages_id,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 }
+                    .into(),
+            );
+            let catalog =
+                document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            document.trailer.set("Root", catalog);
+            let mut base = Vec::new();
+            document.save_to(&mut base).unwrap();
+            let (width, height) = if rotation % 180 == 0 {
+                (400, 300)
+            } else {
+                (300, 400)
+            };
+            let mut layer = layer_json(&[upright(vec![("Corner", [0.0, 0.0, 40.0, 10.0], "ltr")])]);
+            layer["rasterWidthPx"] = width.into();
+            layer["rasterHeightPx"] = height.into();
+            let saved = write_layers(&base, &[(1, bytes_of(&layer))]);
+            // The layer draws in the displayed page's points: its `cm` turns
+            // and offsets but never scales, since PDF.js measures a combining
+            // mark's advance without it.
+            let operations = layer_on(&saved, 1);
+            let cm = six(operations
+                .iter()
+                .find(|operation| operation.operator == "cm")
+                .unwrap());
+            assert!(
+                ((cm[0] * cm[3] - cm[1] * cm[2]).abs() - 1.0).abs() < 1e-9,
+                "rotation {rotation}: {cm:?}"
+            );
+            assert_bounds(
+                page_bounds_of_words(&saved, 1)[0],
+                expected,
+                1e-3,
+                &format!("rotation {rotation}"),
+            );
+        }
+    }
+
+    #[test]
+    fn turns_only_lines_with_a_text_angle() {
+        let cases: Vec<(&str, TestLine, (f64, f64))> = vec![
+            (
+                "upright",
+                upright(vec![("level", [100.0, 50.0, 300.0, 90.0], "ltr")]),
+                (1.0, 0.0),
+            ),
+            (
+                "flat baseline",
+                (
+                    serde_json::json!({"slope": 0, "intercept": -5}),
+                    serde_json::Value::Null,
+                    vec![("level", [100.0, 50.0, 300.0, 90.0], "ltr")],
+                ),
+                (1.0, 0.0),
+            ),
+            (
+                "turned left",
+                (
+                    serde_json::Value::Null,
+                    90.into(),
+                    vec![("upward", [100.0, 50.0, 140.0, 250.0], "ltr")],
+                ),
+                (0.0, 1.0),
+            ),
+            (
+                "turned right",
+                (
+                    serde_json::Value::Null,
+                    270.into(),
+                    vec![("downward", [100.0, 50.0, 140.0, 250.0], "ltr")],
+                ),
+                (0.0, -1.0),
+            ),
+            (
+                "upside down",
+                (
+                    serde_json::Value::Null,
+                    180.into(),
+                    vec![("inverted", [100.0, 50.0, 300.0, 90.0], "ltr")],
+                ),
+                (-1.0, 0.0),
+            ),
+            (
+                // A baseline's slope is Tesseract's fit to the line's ink:
+                // its words stay upright, each filling its box.
+                "upright skewed",
+                (
+                    serde_json::json!({"slope": 0.05, "intercept": -4}),
+                    serde_json::Value::Null,
+                    vec![("askew", [100.0, 50.0, 400.0, 100.0], "ltr")],
+                ),
+                (1.0, 0.0),
+            ),
+            (
+                // A run 200 long and 40 high, turned 30 degrees, fills this box.
+                "turned thirty degrees",
+                (
+                    serde_json::Value::Null,
+                    30.into(),
+                    vec![(
+                        "slanted",
+                        [
+                            100.0,
+                            50.0,
+                            100.0
+                                + 200.0 * 30f64.to_radians().cos()
+                                + 40.0 * 30f64.to_radians().sin(),
+                            50.0 + 200.0 * 30f64.to_radians().sin()
+                                + 40.0 * 30f64.to_radians().cos(),
+                        ],
+                        "ltr",
+                    )],
+                ),
+                (30f64.to_radians().cos(), 30f64.to_radians().sin()),
+            ),
+        ];
+        for (label, line, (cos, sin)) in cases {
+            let bbox = line.2[0].1;
+            let saved = write_layers(
+                &blank_page_pdf(600, 400),
+                &[(1, bytes_of(&layer_json(&[line])))],
+            );
+            let word = drawn_words(&layer_on(&saved, 1)).remove(0);
+            let [a, b, c, d, _, _] = word.matrices[0];
+            assert!(
+                (a - cos).abs() < 1e-6
+                    && (b - sin).abs() < 1e-6
+                    && (c + sin).abs() < 1e-6
+                    && (d - cos).abs() < 1e-6,
+                "{label}: {:?}",
+                word.matrices[0]
+            );
+            if label.contains("upright") || label.contains("flat") {
+                // Exactly axis-aligned, as earlier layers drew upright lines.
+                assert_eq!([a, b, c, d], [1.0, 0.0, 0.0, 1.0], "{label}");
+            }
+            // The turned glyph box fills the word's box.
+            assert_bounds(
+                bounds(&word.glyph_box()),
+                text_space_box(bbox, 400.0),
+                1e-3,
+                label,
+            );
+        }
+    }
+
+    #[test]
+    fn maps_words_through_the_preprocessing_inverse() {
+        // Preprocessing moved the raster's pixels 10 right and 20 down, then
+        // turned them 2 degrees; the inverse maps them back. The page shows
+        // the 600 x 400 raster at one point per pixel.
+        let (sin, cos) = (-2f64).to_radians().sin_cos();
+        let inverse = [cos, sin, -sin, cos, -10.0, -20.0];
+        let bbox = [100.0, 100.0, 150.0, 120.0];
+        let mut layer = layer_json(&[upright(vec![("moved", bbox, "ltr")])]);
+        layer["preprocessInverse"] = serde_json::json!(inverse);
+        let mut document = Document::load_mem(&blank_target_pdf(1)).unwrap();
+        let page = document.get_pages()[&1];
+        document
+            .get_dictionary_mut(page)
+            .unwrap()
+            .set("MediaBox", vec![0.into(), 0.into(), 600.into(), 400.into()]);
+        let mut base = Vec::new();
+        document.save_to(&mut base).unwrap();
+        let saved = write_layers(&base, &[(1, bytes_of(&layer))]);
+        let rendered = [
+            (bbox[0], bbox[1]),
+            (bbox[2], bbox[1]),
+            (bbox[0], bbox[3]),
+            (bbox[2], bbox[3]),
+        ]
+        .map(|(x, y)| {
+            let (x, y) = apply(inverse, x, y);
+            (x, 400.0 - y)
+        });
+        assert_bounds(
+            page_bounds_of_words(&saved, 1)[0],
+            bounds(&rendered),
+            1e-3,
+            "inverse",
+        );
+    }
+
+    #[test]
+    fn a_page_read_without_words_keeps_its_layer() {
+        let before = Document::load_mem(LEGACY_LAYERS).unwrap();
+        let contents = |document: &Document, page: u32| {
+            document.get_page_contents(document.get_pages()[&page])
+        };
+        let zero_words = |height: i64| -> Vec<u8> {
+            serde_json::to_vec(
+                &serde_json::json!({"rasterWidthPx": 1700, "rasterHeightPx": height, "blocks": []}),
+            )
+            .unwrap()
+        };
+        let saved = write_layers(
+            LEGACY_LAYERS,
+            &[
+                (1, zero_words(380)),
+                (
+                    3,
+                    bytes_of(&{
+                        let mut layer = layer_json(&[upright(vec![(
+                            "Third",
+                            [80.0, 90.0, 300.0, 140.0],
+                            "ltr",
+                        )])]);
+                        layer["rasterWidthPx"] = 1700.into();
+                        layer["rasterHeightPx"] = 380.into();
+                        layer
+                    }),
+                ),
+            ],
+        );
+        let after = Document::load_mem(&saved).unwrap();
+        assert_eq!(contents(&after, 1), contents(&before, 1));
+        assert_eq!(
+            visibility_lines(&saved, &[1]),
+            visibility_lines(LEGACY_LAYERS, &[1])
+        );
+        assert_eq!(visibility_lines(&saved, &[3])[0][0].1, "Third");
+        // A request of pages read without words changes no page.
+        let unchanged = write_layers(LEGACY_LAYERS, &[(1, zero_words(380)), (2, zero_words(270))]);
+        let document = Document::load_mem(&unchanged).unwrap();
+        for page in [1, 2, 3] {
+            assert_eq!(contents(&document, page), contents(&before, page));
+        }
+        assert_eq!(
+            visibility_lines(&unchanged, &[1, 2]),
+            visibility_lines(LEGACY_LAYERS, &[1, 2])
+        );
+    }
+
+    #[test]
+    fn structured_layer_matches_the_shared_protocol_fixture() {
+        let source = include_str!("../../protocol-fixtures/pdf-page-ops-ocr-structured-layer.json");
+        let layer = parse_ocr_page_layer(source.as_bytes(), "fixture").unwrap();
+        // JSON numbers compare by value: TypeScript writes `250` for 250.0.
+        fn numbers_as_reals(value: serde_json::Value) -> serde_json::Value {
+            match value {
+                serde_json::Value::Number(number) => serde_json::json!(number.as_f64().unwrap()),
+                serde_json::Value::Array(items) => {
+                    items.into_iter().map(numbers_as_reals).collect()
+                }
+                serde_json::Value::Object(entries) => entries
+                    .into_iter()
+                    .map(|(key, value)| (key, numbers_as_reals(value)))
+                    .collect(),
+                other => other,
+            }
+        }
+        assert_eq!(
+            serde_json::to_value(&layer).unwrap(),
+            numbers_as_reals(serde_json::from_str(source).unwrap())
+        );
+        assert_eq!(layer.blocks[0].lines[1].text_angle, Some(90.0));
+        assert_eq!(
+            layer.blocks[1].lines[0].words[0].direction,
+            OcrTextDirection::Rtl
+        );
+    }
+
+    /// The layer the shared case fixture's `case` describes, as bytes.
+    fn shared_fixture_case(base: &serde_json::Value, case: &serde_json::Value) -> Vec<u8> {
+        const MARKER: &str = "__EVB_SHARED_CASE_EDIT__";
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+                .collect()
+        };
+        let mut layer = base.clone();
+        let mut edit = None;
+        if let Some(path) = case.get("path").and_then(serde_json::Value::as_array) {
+            let (key, parents) = path.split_last().unwrap();
+            let parent = parents.iter().fold(&mut layer, |value, step| match step {
+                serde_json::Value::Number(index) => &mut value[index.as_u64().unwrap() as usize],
+                step => &mut value[step.as_str().unwrap()],
+            });
+            let replacement = if case.get("omit").is_some() {
+                None
+            } else if let Some(count) = case.get("repeat").and_then(serde_json::Value::as_u64) {
+                let item = match key {
+                    serde_json::Value::Number(index) => &parent[index.as_u64().unwrap() as usize],
+                    key => &parent[key.as_str().unwrap()],
+                }[0]
+                .clone();
+                Some(serde_json::Value::Array(vec![item; count as usize]))
+            } else {
+                edit = Some(if let Some(source) = case.get("valueSource") {
+                    source.as_str().unwrap().as_bytes().to_vec()
+                } else if let Some(bytes) = case.get("valueHex") {
+                    hex(bytes.as_str().unwrap())
+                } else {
+                    serde_json::to_vec(&case["value"]).unwrap()
+                });
+                Some(MARKER.into())
+            };
+            match (key, replacement) {
+                (serde_json::Value::Number(index), Some(value)) => {
+                    parent[index.as_u64().unwrap() as usize] = value;
+                }
+                (key, Some(value)) => {
+                    parent[key.as_str().unwrap()] = value;
+                }
+                (key, None) => {
+                    parent
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(key.as_str().unwrap());
+                }
+            }
+        }
+        let mut bytes = serde_json::to_vec(&layer).unwrap();
+        if let Some(edit) = edit {
+            let marker = format!("\"{MARKER}\"");
+            let at = bytes
+                .windows(marker.len())
+                .position(|window| window == marker.as_bytes())
+                .unwrap();
+            bytes.splice(at..at + marker.len(), edit);
+        }
+        if let Some(prefix) = case.get("prefixHex") {
+            bytes.splice(0..0, hex(prefix.as_str().unwrap()));
+        }
+        bytes
+    }
+
+    #[test]
+    fn structured_layer_cases_match_the_shared_protocol_fixture() {
+        let base: serde_json::Value = serde_json::from_str(include_str!(
+            "../../protocol-fixtures/pdf-page-ops-ocr-structured-layer.json"
+        ))
+        .unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../protocol-fixtures/pdf-page-ops-ocr-structured-layer-cases.json"
+        ))
+        .unwrap();
+        for (group, accepted) in [("refused", false), ("accepted", true)] {
+            for case in cases[group].as_array().unwrap() {
+                let bytes = shared_fixture_case(&base, case);
+                assert_eq!(
+                    parse_ocr_page_layer(&bytes, "case").is_ok(),
+                    accepted,
+                    "{group}: {}",
+                    case["label"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn right_to_left_words_show_each_supplementary_character_whole() {
+        // An emoji after Hebrew, then Phoenician and Adlam letters, which are
+        // right to left and lie beyond the Basic Multilingual Plane.
+        let words: Vec<TestWord> = vec![
+            ("שלום😀", [420.0, 20.0, 580.0, 60.0], "rtl"),
+            (
+                "\u{10900}\u{10901}\u{10902}",
+                [240.0, 20.0, 400.0, 60.0],
+                "rtl",
+            ),
+            ("\u{1E900}\u{1E901}", [60.0, 20.0, 220.0, 60.0], "rtl"),
+        ];
+        let saved = write_layers(
+            &blank_page_pdf(600, 400),
+            &[(1, bytes_of(&layer_json(&[upright(words.clone())])))],
+        );
+        let operations = layer_on(&saved, 1);
+        // Every show is whole UTF-16 on its own, as PDF.js and the reader decode it.
+        for operation in operations
+            .iter()
+            .filter(|operation| operation.operator == "TJ")
+        {
+            let Object::Array(items) = &operation.operands[0] else {
+                panic!("a show of an array");
+            };
+            let Object::String(bytes, _) = &items[0] else {
+                panic!("a show of a string");
+            };
+            let units = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>();
+            assert!(String::from_utf16(&units).is_ok(), "{units:04x?}");
+        }
+        let drawn = drawn_words(&operations);
+        for ((text, bbox, _), word) in words.iter().zip(&drawn) {
+            assert_eq!(word.text(), format!("{text} "));
+            // One show per character, each from its own origin; a pair
+            // advances two codes, so the run still spans the box.
+            assert_eq!(word.matrices.len(), format!("{text} ").chars().count());
+            let codes = text.encode_utf16().count() as f64;
+            let run = codes * OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
+            assert!(((run - (bbox[2] - bbox[0])) / (bbox[2] - bbox[0])).abs() < 1e-5);
+            assert!((word.matrices[0][4] - bbox[2]).abs() < 1e-3, "{text}");
+            let advance = OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
+            let mut offset = 0;
+            for (character, matrix) in format!("{text} ").chars().zip(&word.matrices) {
+                assert!(
+                    (matrix[4] - (bbox[2] - advance * offset as f64)).abs() < 1e-3,
+                    "{text}: {character}"
+                );
+                offset += character.len_utf16();
+            }
+        }
+        let lines = visibility_lines(&saved, &[1]).remove(0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].1,
+            "שלום😀 \u{10900}\u{10901}\u{10902} \u{1E900}\u{1E901}"
+        );
+    }
+
+    #[test]
+    fn draws_extreme_boxes_with_a_positive_size_and_scale_inside_the_word_box() {
+        // A box a hundred-millionth of a point wide on a page of one point per pixel.
+        let saved = write_layers(
+            &blank_page_pdf(600, 400),
+            &[(
+                1,
+                bytes_of(&layer_json(&[upright(vec![(
+                    "thin",
+                    [10.0, 10.0, 10.000_000_01, 35.0],
+                    "ltr",
+                )])])),
+            )],
+        );
+        let operations = layer_on(&saved, 1);
+        for operation in &operations {
+            match operation.operator.as_str() {
+                "Tf" => assert!(number(operation, 1) > 0.0, "{operation:?}"),
+                "Tz" => assert!(number(operation, 0) > 0.0, "{operation:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "thin");
+
+        // A 10 x 100 box no rectangle turned 30 degrees fills: the word keeps
+        // inside it, centred, instead of spilling over its neighbours.
+        let bbox = [10.0, 10.0, 20.0, 110.0];
+        let saved = write_layers(
+            &blank_page_pdf(600, 400),
+            &[(
+                1,
+                bytes_of(&layer_json(&[(
+                    serde_json::Value::Null,
+                    30.into(),
+                    vec![("tilted", bbox, "ltr")],
+                )])),
+            )],
+        );
+        let word = drawn_words(&layer_on(&saved, 1)).remove(0);
+        let drawn = bounds(&word.glyph_box());
+        let [left, bottom, right, top] = text_space_box(bbox, 400.0);
+        assert!(
+            drawn[0] >= left - 1e-6
+                && drawn[1] >= bottom - 1e-6
+                && drawn[2] <= right + 1e-6
+                && drawn[3] <= top + 1e-6,
+            "{drawn:?} spills over {:?}",
+            [left, bottom, right, top]
+        );
+        assert!(
+            ((drawn[0] + drawn[2]) / 2.0 - (left + right) / 2.0).abs() < 1e-3
+                && ((drawn[1] + drawn[3]) / 2.0 - (bottom + top) / 2.0).abs() < 1e-3,
+            "{drawn:?} is centred in its box"
+        );
+        let [a, b, _, _, _, _] = word.matrices[0];
+        assert!((a - 30f64.to_radians().cos()).abs() < 1e-6 && (b - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn refuses_a_layer_that_would_draw_past_its_content_bounds() {
+        // One right-to-left word of 400,000 letters: under a megabyte of
+        // JSON, but three drawing operations per letter.
+        let text = "א".repeat(400_000);
+        let layer = serde_json::json!({
+            "rasterWidthPx": 600, "rasterHeightPx": 400,
+            "blocks": [{"lines": [{"bbox": [10, 10, 590, 40], "direction": "rtl", "words": [
+                {"text": text, "bbox": [10, 10, 590, 40], "direction": "rtl", "spaceAfter": false},
+            ]}]}],
+        });
+        let base = blank_page_pdf(600, 400);
+        let mut written = false;
+        let error = ocr_text_layer_to_source(
+            base.as_slice(),
+            base.len() as u64,
+            br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+            |_| Ok(bytes_of(&layer)),
+            |revision| {
+                written = true;
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap_err();
+        assert!(!written);
+        assert_eq!(
+            error.downcast_ref::<NativeError>().map(|error| error.code),
+            Some(NativeErrorCode::TooLarge),
+            "{error}"
+        );
+        assert!(error.to_string().contains("draws more than"), "{error}");
+    }
+
+    #[test]
+    fn one_font_serves_pages_written_in_any_order() {
+        let first = write_layers(&blank_target_pdf(3), &[(3, word_layer("Three"))]);
+        let second = write_layers(&first, &[(1, word_layer("One"))]);
+        let document = Document::load_mem(&second).unwrap();
+        assert_eq!(count_font_objects(&document), (1, 1, 1));
+        assert_eq!(
+            page_font_entries(&document, 1),
+            page_font_entries(&document, 3)
+        );
+        let lines = visibility_lines(&second, &[1, 3]);
+        assert_eq!(
+            (lines[0][0].1.as_str(), lines[1][0].1.as_str()),
+            ("One", "Three")
         );
     }
 }

@@ -15,16 +15,6 @@ const MAX_DEDUP_FONT_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// diamond DAG in an untrusted `/EVBOcr_*` font cannot cause exponential work.
 const MAX_FONT_GRAPH_NODES: usize = 4_096;
 
-/// Reuses identical OCR font object graphs (such as Tesseract's glyphless
-/// `pdf.ttf` Type0/CIDFontType2/FontDescriptor/FontFile2/ToUnicode subgraph)
-/// and their parsed 65,536-entry `ToUnicode` maps across pages and streaming
-/// incremental batches.
-#[derive(Default)]
-pub(crate) struct OcrFontCache {
-    pub(crate) shared_fonts: HashMap<[u8; 32], ObjectId>,
-    parsed_fonts: HashMap<[u8; 32], Rc<TextFont>>,
-}
-
 /// Computes a canonical SHA-256 fingerprint of a font object graph, resolving
 /// indirect references through `document` and reading unread base streams
 /// through `structural` when inspecting an earlier incremental revision.
@@ -523,7 +513,7 @@ fn visualize_logical_text(text: &str) -> String {
     visual
 }
 
-fn contains_rtl(text: &str) -> bool {
+pub(crate) fn contains_rtl(text: &str) -> bool {
     text.chars().any(|character| {
         matches!(
             unicode_bidi::bidi_class(character),
@@ -543,12 +533,11 @@ struct TextFont {
 
 /// Parses a source page font once per resource name for the page's text walk
 /// and its LTR marking pass, which share `parsed`. A parsed font is immutable
-/// and shared: Tesseract's ToUnicode CMap covers all 65,536 codes, so copying
-/// or reparsing it per show string or per `Tf` dominated the walk. A font that
+/// and shared: a ToUnicode CMap can cover all 65,536 codes, so copying or
+/// reparsing it per show string or per `Tf` dominated the walk. A font that
 /// fails to parse is not kept, so every use reports the same error.
 fn parsed_font(
     parsed: &mut HashMap<Vec<u8>, Rc<TextFont>>,
-    font_cache: &mut Option<&mut OcrFontCache>,
     document: &Document,
     name: &[u8],
     font: &Object,
@@ -556,22 +545,10 @@ fn parsed_font(
     if let Some(font) = parsed.get(name) {
         return Ok(Rc::clone(font));
     }
-    let fingerprint = font_cache
-        .as_deref()
-        .and_then(|_| font_graph_fingerprint(document, None, font));
-    if let (Some(cache), Some(hash)) = (font_cache.as_deref(), fingerprint) {
-        if let Some(cached) = cache.parsed_fonts.get(&hash) {
-            parsed.insert(name.to_vec(), Rc::clone(cached));
-            return Ok(Rc::clone(cached));
-        }
-    }
     let parsed_value = Rc::new(TextFont {
         metrics: parse_font_metrics(document, font)?,
         unicode: UnicodeMap::from_font(document, font),
     });
-    if let (Some(cache), Some(hash)) = (font_cache.as_deref_mut(), fingerprint) {
-        cache.parsed_fonts.insert(hash, Rc::clone(&parsed_value));
-    }
     parsed.insert(name.to_vec(), Rc::clone(&parsed_value));
     Ok(parsed_value)
 }
@@ -731,56 +708,6 @@ fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics>
 }
 
 use crate::split_pages::PdfMatrix as TextMatrix;
-
-/// Font widths and vertical extents cached once per font resource while
-/// fitting OCR words on a page.
-pub(crate) struct OcrFontMetrics {
-    metrics: FontMetrics,
-    ascent: f64,
-    descent: f64,
-}
-
-impl OcrFontMetrics {
-    pub(crate) fn parse(document: &Document, font: &Object) -> Result<Self> {
-        let metrics = parse_font_metrics(document, font)?;
-        let font = document.resolved(font)?.as_dict()?;
-        let descendant = resolved_array(document, font.get(b"DescendantFonts")?)
-            .and_then(|fonts| fonts.first())
-            .and_then(|font| resolved_dictionary(document, font))
-            .ok_or("OCR word font has no descendant")?;
-        let descriptor = resolved_dictionary(document, descendant.get(b"FontDescriptor")?)
-            .ok_or("OCR word font has no descriptor")?;
-        let ascent = resolved_number(document, descriptor.get(b"Ascent")?)
-            .ok_or("OCR word font has no ascent")?;
-        let descent = resolved_number(document, descriptor.get(b"Descent")?)
-            .ok_or("OCR word font has no descent")?;
-        if !ascent.is_finite() || !descent.is_finite() || ascent <= descent {
-            return Err("OCR word font has unusable metrics".into());
-        }
-        Ok(Self {
-            metrics,
-            ascent,
-            descent,
-        })
-    }
-
-    /// Advances and vertical extents in PDF's 1000-unit font space. OCR fits
-    /// the existing word show to its ink rectangle without changing its
-    /// Unicode/font.
-    pub(crate) fn word_metrics(&self, bytes: &[u8]) -> Result<(f64, f64, f64)> {
-        let width = self
-            .metrics
-            .glyphs(bytes)?
-            .iter()
-            .try_fold(0.0, |sum, (code, _)| {
-                self.metrics.width(*code).map(|width| sum + width)
-            })?;
-        if width <= 0.0 {
-            return Err("OCR word font has unusable metrics".into());
-        }
-        Ok((width, self.ascent, self.descent))
-    }
-}
 
 #[derive(Clone)]
 struct TextFilterState {
@@ -1306,15 +1233,6 @@ pub(crate) fn text_operations(
     page_id: ObjectId,
     filter: Option<(TextMatrix, PdfRect)>,
 ) -> Result<(Vec<ContentOperation>, HashSet<Vec<u8>>)> {
-    text_operations_with_font_cache(source, page_id, filter, None)
-}
-
-fn text_operations_with_font_cache(
-    source: &Document,
-    page_id: ObjectId,
-    filter: Option<(TextMatrix, PdfRect)>,
-    mut font_cache: Option<&mut OcrFontCache>,
-) -> Result<(Vec<ContentOperation>, HashSet<Vec<u8>>)> {
     let bytes = crate::page_content_with_limit(source, page_id, MAX_TEXT_CONTENT_BYTES)
         .map_err(|error| match error {
             LopdfError::Decompress(DecompressError::MemoryLimitExceeded { limit }) => {
@@ -1493,19 +1411,11 @@ fn text_operations_with_font_cache(
                                 String::from_utf8_lossy(name)
                             )
                         })?;
-                        text.font = Some(parsed_font(
-                            &mut parsed_fonts,
-                            &mut font_cache,
-                            source,
-                            name,
-                            font,
-                        )?);
+                        text.font = Some(parsed_font(&mut parsed_fonts, source, name, font)?);
                         text.font_size = size;
                     } else if let Some(source_fonts) = &source_fonts {
                         if let Some(font) = source_fonts.get(name) {
-                            if let Ok(font) =
-                                parsed_font(&mut parsed_fonts, &mut font_cache, source, name, font)
-                            {
+                            if let Ok(font) = parsed_font(&mut parsed_fonts, source, name, font) {
                                 text.font = Some(font);
                             }
                         }
@@ -1710,7 +1620,7 @@ fn text_operations_with_font_cache(
     Ok((operations, fonts))
 }
 
-fn unique_font_name(existing: &Dictionary, source_name: &[u8]) -> Vec<u8> {
+pub(crate) fn unique_font_name(existing: &Dictionary, source_name: &[u8]) -> Vec<u8> {
     let sanitized = source_name
         .iter()
         .map(|byte| {
@@ -1743,46 +1653,13 @@ pub(crate) fn append_text_layer(
     matrix: [f64; 6],
     filter_to_output_page: bool,
     normalize_greek_micro_sign: bool,
-    marker: Option<(&[u8], &[u8])>,
     copied: &mut HashMap<ObjectId, ObjectId>,
-) -> Result<Option<String>> {
-    append_text_layer_with_font_cache(
-        target,
-        source,
-        target_page_id,
-        source_page_id,
-        matrix,
-        filter_to_output_page,
-        normalize_greek_micro_sign,
-        marker,
-        copied,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn append_text_layer_with_font_cache(
-    target: &mut Document,
-    source: &Document,
-    target_page_id: ObjectId,
-    source_page_id: ObjectId,
-    matrix: [f64; 6],
-    filter_to_output_page: bool,
-    normalize_greek_micro_sign: bool,
-    marker: Option<(&[u8], &[u8])>,
-    copied: &mut HashMap<ObjectId, ObjectId>,
-    mut font_cache: Option<&mut OcrFontCache>,
 ) -> Result<Option<String>> {
     let filter = filter_to_output_page
         .then(|| resolve_page_view(target, target_page_id))
         .transpose()?
         .map(|target_view| (TextMatrix::from_values(matrix), target_view));
-    let (mut operations, used_fonts) = match text_operations_with_font_cache(
-        source,
-        source_page_id,
-        filter,
-        font_cache.as_deref_mut(),
-    ) {
+    let (mut operations, used_fonts) = match text_operations(source, source_page_id, filter) {
         Ok(result) => result,
         Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
         Err(error) => return Err(error),
@@ -1814,7 +1691,6 @@ pub(crate) fn append_text_layer_with_font_cache(
         .unwrap_or_default();
     let mut renamed = HashMap::new();
     let mut staged_copied = copied.clone();
-    let mut staged_shared_fonts: HashMap<[u8; 32], ObjectId> = HashMap::new();
     for source_name in used_fonts {
         let Some(source_font) = source_fonts.get(&source_name) else {
             let reason = format!(
@@ -1827,45 +1703,17 @@ pub(crate) fn append_text_layer_with_font_cache(
             return Err(reason.into());
         };
         let target_name = unique_font_name(&target_fonts, &source_name);
-        let fingerprint = font_cache
-            .as_deref()
-            .and_then(|_| font_graph_fingerprint(source, None, source_font));
-        let cached_font_id = fingerprint.and_then(|hash| {
-            staged_shared_fonts
-                .get(&hash)
-                .copied()
-                .or_else(|| font_cache.as_deref()?.shared_fonts.get(&hash).copied())
-        });
-        let font_entry = if let Some(existing_id) = cached_font_id {
-            Object::Reference(existing_id)
-        } else {
-            let cloned = match clone_object_graph(
-                source,
-                target,
-                source_font,
-                &mut staged_copied,
-                (&[], &|_| Ok(None)),
-                &|_, _| Ok(()),
-            ) {
-                Ok(cloned) => cloned,
-                Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
-                Err(error) => return Err(error),
-            };
-            if let Some(hash) = fingerprint {
-                match cloned {
-                    Object::Reference(id) => {
-                        staged_shared_fonts.insert(hash, id);
-                        Object::Reference(id)
-                    }
-                    direct => {
-                        let id = target.add_object(direct);
-                        staged_shared_fonts.insert(hash, id);
-                        Object::Reference(id)
-                    }
-                }
-            } else {
-                cloned
-            }
+        let font_entry = match clone_object_graph(
+            source,
+            target,
+            source_font,
+            &mut staged_copied,
+            (&[], &|_| Ok(None)),
+            &|_, _| Ok(()),
+        ) {
+            Ok(cloned) => cloned,
+            Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
+            Err(error) => return Err(error),
         };
         target_fonts.set(target_name.clone(), font_entry);
         renamed.insert(source_name, target_name);
@@ -1909,14 +1757,8 @@ pub(crate) fn append_text_layer_with_font_cache(
     if stream.dict.get(b"Filter").is_ok() {
         return Err("overlay-text located an already filtered content stream".into());
     }
-    if let Some((begin, end)) = marker {
-        stream.set_content([begin, stream.content.as_slice(), end].concat());
-    }
     stream.compress()?;
     *copied = staged_copied;
-    if let Some(cache) = font_cache {
-        cache.shared_fonts.extend(staged_shared_fonts);
-    }
     Ok(None)
 }
 

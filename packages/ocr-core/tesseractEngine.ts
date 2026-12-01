@@ -7,7 +7,7 @@ import {
 } from '@contracts/browserOcrEngine';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
 import {isBilevelPnm} from '@ocr-core/ppmRaster';
-import {buildTesseractPassArgv, listTesseractPassOutputs} from '@ocr-core/tesseractRecipe';
+import {buildTesseractPassArgv, tesseractPassOutputPath} from '@ocr-core/tesseractRecipe';
 
 /**
  * The exact sorted union of models a request's passes mount, keeping worker
@@ -198,26 +198,25 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         }
         const {module: instance, log} = activeInstance;
         log.stderr = '';
-        const outputPaths = listTesseractPassOutputs(pass);
+        const outputPath = tesseractPassOutputPath(pass);
         // This input can serve several early-print passes, so MEMFS borrows it.
         instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, {canOwn: true});
         const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, {bilevel}));
         if (exitCode !== 0) {
             throw new Error(`Tesseract exited with code ${exitCode}: ${log.stderr.trim()}`);
         }
-        const outputs = outputPaths.map((path) => {
-            try {
-                return instance.FS.readFile(path);
-            } catch {
-                throw new Error(`Tesseract did not write ${path}: ${log.stderr.trim()}`);
-            }
-        });
-        for (const path of [BROWSER_OCR_ENGINE_IMAGE_PATH, ...outputPaths]) {
+        let hocr: Uint8Array;
+        try {
+            hocr = instance.FS.readFile(outputPath);
+        } catch {
+            throw new Error(`Tesseract did not write ${outputPath}: ${log.stderr.trim()}`);
+        }
+        for (const path of [BROWSER_OCR_ENGINE_IMAGE_PATH, outputPath]) {
             instance.FS.unlink(path);
         }
         return {
             stderr: log.stderr,
-            outputs,
+            outputs: [hocr],
         };
     };
 

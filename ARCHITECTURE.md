@@ -201,8 +201,10 @@ with native scan cleanup, and runs its OCR engine workers inside a single
 Electron utility process (`ocr-engine-host`) rather than in main or renderer
 threads—starting with the first lane and exiting when the last lane ends to
 return WebAssembly heaps to the OS. The browser uses PDF.js, scan-cleanup WASM,
-and Web Workers. `pdf-page-ops` writes the recognized text into the PDF. Search,
-text export and the assistant read that layer; the search index is a
+and Web Workers. Recognition reads Tesseract's hOCR into a structured page
+layer, and `pdf-page-ops` draws it into the PDF in Tesseract's own glyphless
+font ([ADR 0011](docs/architecture/adr/0011-structured-ocr-text-layer.md)).
+Search, text export and the assistant read that layer; the search index is a
 revision-bound cache.
 
 `packages/contracts/ocrLanguages.ts` owns each language's script, reading

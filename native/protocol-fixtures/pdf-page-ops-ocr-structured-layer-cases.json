@@ -1,0 +1,42 @@
+{
+  "description": "Edits of pdf-page-ops-ocr-structured-layer.json that the TypeScript contract and the Rust writer both refuse, or both accept. A case edits the value at `path`: `value` replaces it, `valueSource` replaces it with that JSON text and `valueHex` with those bytes, `omit` removes it and `repeat` makes the array there that many copies of its first item. `prefixHex` puts bytes before the layer.",
+  "refused": [
+    {"label": "an unknown field", "path": ["extra"], "value": 1},
+    {"label": "an unknown word field", "path": ["blocks", 0, "lines", 0, "words", 0, "extra"], "value": 1},
+    {"label": "a raster under a pixel", "path": ["rasterWidthPx"], "value": 0.5},
+    {"label": "a raster past the instruction bound", "path": ["rasterHeightPx"], "value": 1e40},
+    {"label": "a raster size as a string", "path": ["rasterWidthPx"], "value": "2480"},
+    {"label": "a word outside the raster", "path": ["blocks", 0, "lines", 0, "words", 0, "bbox"], "value": [210, 300, 2481, 352]},
+    {"label": "a word without extent", "path": ["blocks", 0, "lines", 0, "words", 0, "bbox"], "value": [210, 300, 210, 352]},
+    {"label": "a line box outside the raster", "path": ["blocks", 0, "lines", 0, "bbox"], "value": [-1, 300, 900, 360]},
+    {"label": "a word box of five numbers", "path": ["blocks", 0, "lines", 0, "words", 0, "bbox"], "value": [210, 300, 290, 352, 1]},
+    {"label": "a word box of three numbers", "path": ["blocks", 0, "lines", 0, "words", 0, "bbox"], "value": [210, 300, 290]},
+    {"label": "a word with surrounding space", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "value": " Ἐν"},
+    {"label": "a word ending in a no-break space", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "value": "Ἐν\u00a0"},
+    {"label": "a word with a control character", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "value": "Ἐ\nν"},
+    {"label": "an empty word", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "value": ""},
+    {"label": "a word holding a lone high surrogate", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "valueSource": "\"Ἐ\\ud800ν\""},
+    {"label": "a word holding a lone low surrogate", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "valueSource": "\"\\udc65\""},
+    {"label": "a word holding malformed UTF-8", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "valueHex": "22c32822"},
+    {"label": "a layer behind a byte order mark", "prefixHex": "efbbbf"},
+    {"label": "another direction", "path": ["blocks", 0, "lines", 0, "words", 0, "direction"], "value": "ttb"},
+    {"label": "a baseline and a text angle", "path": ["blocks", 0, "lines", 0, "textAngle"], "value": 90},
+    {"label": "a null baseline", "path": ["blocks", 0, "lines", 0, "baseline"], "value": null},
+    {"label": "a null text angle", "path": ["blocks", 0, "lines", 1, "textAngle"], "value": null},
+    {"label": "a text angle past a full turn", "path": ["blocks", 0, "lines", 1, "textAngle"], "value": 361},
+    {"label": "a line without words", "path": ["blocks", 0, "lines", 0, "words"], "value": []},
+    {"label": "a line of more words than a collection holds", "path": ["blocks", 0, "lines", 1, "words"], "repeat": 100001},
+    {"label": "a block without lines", "path": ["blocks", 0, "lines"], "value": []},
+    {"label": "a singular inverse", "path": ["preprocessInverse"], "value": [0, 0, 0, 0, 0, 0]},
+    {"label": "an inverse of five numbers", "path": ["preprocessInverse"], "value": [1, 0, 0, 1, 0]},
+    {"label": "an inverse of seven numbers", "path": ["preprocessInverse"], "value": [1, 0, 0, 1, 0, 0, 0]},
+    {"label": "a null inverse", "path": ["preprocessInverse"], "value": null}
+  ],
+  "accepted": [
+    {"label": "no preprocessing inverse", "path": ["preprocessInverse"], "omit": true},
+    {"label": "no blocks", "path": ["blocks"], "value": []},
+    {"label": "a word led by a zero-width no-break space, which is not white space", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "value": "\ufeffἘν"},
+    {"label": "a word of an escaped surrogate pair", "path": ["blocks", 0, "lines", 0, "words", 0, "text"], "valueSource": "\"\\ud835\\udc65\""},
+    {"label": "a line of as many words as a collection holds", "path": ["blocks", 0, "lines", 1, "words"], "repeat": 100000}
+  ]
+}

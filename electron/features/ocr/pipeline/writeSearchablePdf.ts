@@ -1,6 +1,5 @@
 import {open, rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {buildOcrTextLayerPageInstruction, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {getErrorMessage} from '@electron/utils/error';
@@ -9,9 +8,9 @@ const STREAM_WRITE_BUFFER_CHARS = 64 * 1024;
 
 /**
  * Streams recognized page checkpoints into the JSON instructions sidecar one
- * page at a time (without retaining all page records or serialized JSON in JS
- * memory) and runs pdf-page-ops to write the searchable layer as incremental
- * revisions of the source PDF. A page engine whose exit after cancellation
+ * page at a time, each naming its page's serialized layer file, so no page's
+ * layer is held in JS memory, and runs pdf-page-ops to write the searchable
+ * layer as incremental revisions of the source PDF. A page engine whose exit after cancellation
  * is unproven (marked so, or its termination proof settled false) keeps its
  * instructions and output until the proof settles true. The failure is then
  * rethrown marked unproven, and `onInputsRetained` receives the proof so the
@@ -21,8 +20,8 @@ export async function writeSearchablePdf(input: {
     pdfPageOpsBinary: string;
     sourcePdfPath: string;
     pages: AsyncIterable<{
-        pdfPath: string;
-        page: Omit<IOcrRecognizedPage, 'pdf'>;
+        pageNumber: number;
+        layerPath: string;
     }>;
     tempDir: string;
     sessionId: string;
@@ -59,7 +58,7 @@ export async function writeSearchablePdf(input: {
 
             for await (const checkpoint of input.pages) {
                 input.signal.throwIfAborted();
-                const serialized = JSON.stringify(buildOcrTextLayerPageInstruction(checkpoint.page, checkpoint.pdfPath));
+                const serialized = JSON.stringify({pageNumber: checkpoint.pageNumber, source: checkpoint.layerPath});
                 buffered += pageCount === 0 ? serialized : `,${serialized}`;
                 pageCount += 1;
                 if (buffered.length >= STREAM_WRITE_BUFFER_CHARS) {

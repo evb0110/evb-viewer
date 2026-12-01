@@ -9,6 +9,7 @@ texts are included in the `licenses/` directory alongside this file.
 - Upstream: https://github.com/tesseract-ocr/tesseract and https://github.com/DanBloomberg/leptonica
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`); Leptonica (`licenses/Leptonica.txt`)
 - Bundled as: `evb-tesseract.wasm` and `evb-tesseract.mjs` in the application archive, Tesseract 5.5.3 and Leptonica 1.82.0 compiled to WebAssembly with Emscripten (`licenses/Emscripten.txt`), statically including zlib (`licenses/zlib.txt`) and Tesseract's glyphless PDF font.
+- Tesseract 5.5.3's glyphless PDF font (`pdf.ttf`, Apache License 2.0) is also compiled unmodified into the page tool engine `evb-pdf-page-ops.wasm`, which embeds it, with the `CIDToGIDMap` stream Tesseract's PDF renderer writes, in the searchable text layers OCR saves into PDFs.
 
 ## Tesseract language models (tessdata_best)
 

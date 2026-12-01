@@ -7,6 +7,7 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import type {IStorePort} from '@document-store/storePort';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 // Stand-ins for the models a job reads, so a test download is a few bytes.
 const TEST_MODEL_CODES = ['eng', ...EARLY_PRINT_MODEL_CODES] as const satisfies readonly TOcrModelCode[];
@@ -20,14 +21,12 @@ const STORAGE_FULL_ERRORS = [
     ],
 ] as const;
 
-const TSV_HEADER = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n';
-
-/** One page as Tesseract reads it: its PDF of `pdfBytes` bytes and a TSV of `words`. */
-function tesseractPage(words: readonly string[], pdfBytes = 64) {
-    const pdf = new Uint8Array(pdfBytes);
-    pdf.set(new TextEncoder().encode('%PDF-1.5\n'));
-    const rows = words.map((word, index) => `5\t1\t1\t1\t1\t${index + 1}\t${10 + 40 * index}\t10\t30\t12\t95\t${word}\n`);
-    return {passes: [{stderr: '', outputs: [pdf, new TextEncoder().encode(TSV_HEADER + rows.join(''))]}]};
+/** One page as Tesseract reads it: the hOCR of `words` on one line of its 100 x 100 raster. */
+function tesseractPage(words: readonly string[]) {
+    const hocr = tesseractHocr(100, 100, [
+        {lines: [{box: [10, 10, 90, 30], words: words.map((text) => ({text, box: [10, 10, 90, 30] as const}))}]},
+    ]);
+    return {passes: [{stderr: '', outputs: [new TextEncoder().encode(hocr)]}]};
 }
 
 function pinModelsToTestBytes() {
@@ -324,7 +323,7 @@ describe('browser OCR with full site storage', () => {
                     type: 'recognize',
                     payload: {
                         image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]),
-                        passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, outputs: {pdf: true}})],
+                        passes: [createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300})],
                     },
                 },
             }),
@@ -369,7 +368,7 @@ describe('browser OCR with full site storage', () => {
                     files.delete(path);
                 },
             };
-            mockOcrJobPorts({port, maxMemoryFallbackBytes: 400, runEngine: async () => tesseractPage(['ok'], 500)});
+            mockOcrJobPorts({port, maxMemoryFallbackBytes: 400, runEngine: async () => tesseractPage(['x'.repeat(500)])});
 
             expectStorageFullEnd(await runEnglishOcrJob('ocr-checkpoint-full'));
         },
@@ -391,15 +390,7 @@ describe('browser OCR with full site storage', () => {
             'quota-to-memory',
         );
         try {
-            await store.stagePage({
-                pageNumber: 1,
-                languages: ['eng'],
-                pdf: new TextEncoder().encode('%PDF-1.5\n'),
-                text: 'ok',
-                wordEdits: [],
-                wordGeometry: {rasterWidthPx: 10, rasterHeightPx: 10, words: []},
-                diagnostics: [],
-            });
+            await store.stagePage({pageNumber: 1, layer: {rasterWidthPx: 10, rasterHeightPx: 10, blocks: []}, diagnostics: []});
             expect(store.getPageCount()).toBe(1);
         } finally {
             await store.cleanup();

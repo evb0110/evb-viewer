@@ -8,6 +8,7 @@ import {vi} from 'vitest';
 import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
 import type {TDesktopOcrEngineRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {readPnmSize} from '@ocr-core/ppmRaster';
+import {tesseractHocrLine} from '@tests/helpers/tesseractHocr';
 import {getErrorMessage} from '@electron/utils/error';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
@@ -49,11 +50,6 @@ export async function createOcrWorkerPipelineHarness(
         document.addPage([PAGE_WIDTH(pageNumber), 800]);
     }
     await writeFile(sourcePdfPath, await document.save());
-
-    const engineDocument = await PDFDocument.create();
-    const engineFont = await engineDocument.embedFont('Helvetica');
-    engineDocument.addPage([600, 800]).drawText('checkpoint', {font: engineFont});
-    const enginePdf = await engineDocument.save();
 
     const env: Record<string, string> = {
         OCR_CONCURRENCY: String(options.concurrency ?? 1),
@@ -101,7 +97,7 @@ export async function createOcrWorkerPipelineHarness(
             }
             const controller = new AbortController();
             const runEngine = async (request: TDesktopOcrEngineRequest, signal: AbortSignal) => {
-                const width = request.image instanceof Uint8Array ? readPnmSize(request.image).width : request.image.width;
+                const {width, height} = request.image instanceof Uint8Array ? readPnmSize(request.image) : request.image;
                 const pageNumber = (width - 600) / 10;
                 options.onEngineRequest?.(request);
                 if (pageNumber === options.stallPage) {
@@ -110,18 +106,12 @@ export async function createOcrWorkerPipelineHarness(
                     });
                 }
                 harness.calls.push(pageNumber);
-                const tsv = [
-                    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
-                    '4\t1\t1\t1\t1\t0\t20\t30\t300\t30\t-1\t',
-                    `5\t1\t1\t1\t1\t1\t20\t30\t120\t30\t95\t${harness.word}`,
-                    '5\t1\t1\t1\t1\t2\t150\t30\t70\t30\t95\tpage',
-                    `5\t1\t1\t1\t1\t3\t230\t30\t30\t30\t95\t${pageNumber}`,
-                ].join('\n');
+                const hocr = tesseractHocrLine(width, height, [harness.word, 'page', String(pageNumber)]);
                 return {
                     passes: [
                         {
                             stderr: '',
-                            outputs: [enginePdf.slice(), new TextEncoder().encode(`${tsv}\n`)],
+                            outputs: [new TextEncoder().encode(hocr)],
                         },
                     ],
                 };

@@ -83,22 +83,16 @@ const passObjectSchema = v.object({
     /** Variables Init reads once per instance, as `-c name=value`. */
     initVariables: v.pipe(v.array(variableSchema), v.maxLength(64)),
     initKey: v.pipe(v.string(), v.maxLength(16_384)),
-    /** What may change between calls on one warm instance. */
-    runtime: v.object({
+    /** What may change between calls on one warm instance; every pass writes hOCR and nothing else. */
+    runtime: v.strictObject({
         dpi: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(10_000)),
         psm: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(13))),
         /** Sauvola adaptive thresholding; a page raster that is already bilevel is read without it. */
         thresholdingMethod: v.optional(v.literal('sauvola')),
-        outputs: v.object({
-            pdf: v.boolean(),
-            tsv: v.boolean(),
-            /** hOCR down to its words; `hocrCharBoxes` adds each character's box. */
-            hocr: v.boolean(),
-        }),
-        /** hOCR with each character's box (`hocr_char_boxes`), only for a pass that writes hOCR. */
-        hocrCharBoxes: v.optional(v.boolean()),
+        /** Each character's box in the hOCR (`hocr_char_boxes`), besides its words. */
+        hocrCharBoxes: v.boolean(),
     }),
-    /** Tesseract writes `<outputBase>.pdf`, `.tsv` and `.hocr`, returned in that order. */
+    /** Tesseract writes its hOCR to `<outputBase>.hocr`, the pass's one output. */
     outputBase: enginePathSchema,
 });
 
@@ -110,11 +104,6 @@ export interface IOcrPassPlan extends v.InferOutput<typeof passObjectSchema> {}
 
 const passSchema = v.pipe(
     passObjectSchema,
-    v.check(
-        (pass) => pass.runtime.outputs.pdf || pass.runtime.outputs.tsv || pass.runtime.outputs.hocr,
-        'An OCR pass writes at least one output',
-    ),
-    v.check((pass) => !pass.runtime.hocrCharBoxes || pass.runtime.outputs.hocr, 'An OCR pass writes character boxes only into its hOCR'),
     v.check((pass) => {
         if (new Set(pass.languages).size !== pass.languages.length) {
             return false;

@@ -4,8 +4,11 @@ import {gunzipSync} from 'node:zlib';
 import {describe, expect, it} from 'vitest';
 import {canReadEarlyPrint, createEarlyPrintDictionary, hasLongSSignature, planEarlyPrintWordEdits} from '@ocr-core/earlyPrintReading';
 import {hocrWordText, readHocrLines, type IHocrLine} from '@ocr-core/hocrReading';
+import {ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {readTraineddataWordList} from '@ocr-core/readTraineddataWordList';
+import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import type {IOcrWordEdit} from '@ocr-core/types';
+import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 const FIXTURES = join(process.cwd(), 'tests/fixtures/electron/early-print');
 
@@ -115,6 +118,95 @@ describe('early-print reading', () => {
         expect(canReadEarlyPrint(['lat', 'eng'])).toBe(true);
         expect(canReadEarlyPrint(['lat', 'ell'])).toBe(false);
         expect(canReadEarlyPrint([])).toBe(false);
+    });
+
+    it('matches character-derived and hierarchy words in early-print reread when decomposed characters span ocrx_cinfo spans', async () => {
+        const encoder = new TextEncoder();
+        const wordChars = (chars: readonly string[], left: number) =>
+            chars
+                .map(
+                    (char, index) =>
+                        `<span class='ocrx_cinfo' title='x_bboxes ${left + index * 5} 10 ${left + (index + 1) * 5} 30; x_conf 95'>${char}</span>`,
+                )
+                .join('');
+        const buildCharBoxHocr = (feftoSpelling: string) => {
+            const wordsXml = Array.from({length: 20}, (_, index) => {
+                const left = 10 + index * 30;
+                return `      <span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${left} 10 ${left + 25} 30; x_wconf 95'>${wordChars([...feftoSpelling], left)}</span>`;
+            });
+            // A decomposed word ("e" + combining acute U+0301) split across two separate ocrx_cinfo spans.
+            wordsXml.push(
+                `      <span class='ocrx_word' id='word_1_21' title='bbox 620 10 640 30; x_wconf 95'>${wordChars(['e', '\u0301'], 620)}</span>`,
+            );
+            return `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body>
+  <div class='ocr_page' id='page_1' title='bbox 0 0 700 100'>
+   <div class='ocr_carea' id='block_1_1' title='bbox 10 10 640 30'>
+    <p class='ocr_par' id='par_1_1' lang='lat' title='bbox 10 10 640 30'>
+     <span class='ocr_line' id='line_1_1' title="bbox 10 10 640 30; x_size 20">
+${wordsXml.join('\n')}
+     </span>
+    </p>
+   </div>
+  </div>
+</body></html>`;
+        };
+        const firstPassHocr = encoder.encode(
+            tesseractHocr(700, 100, [
+                {
+                    lang: 'lat',
+                    lines: [
+                        {
+                            box: [10, 10, 640, 30],
+                            words: [
+                                ...Array.from({length: 20}, (_, index) => ({
+                                    text: 'fefto',
+                                    box: [10 + index * 30, 10, 35 + index * 30, 30] as const,
+                                })),
+                                {text: 'e\u0301', box: [620, 10, 640, 30] as const},
+                            ],
+                        },
+                    ],
+                },
+            ]),
+        );
+        const rereadBase = encoder.encode(buildCharBoxHocr('fefto'));
+        const rereadLongS = encoder.encode(buildCharBoxHocr('feſto'));
+        const rereadLigatures = encoder.encode(buildCharBoxHocr('fefto'));
+        const traineddata = readFileSync(join(FIXTURES, 'eight-latin-words.traineddata'));
+        const accepted: IOcrRecognizedPage[] = [];
+
+        const result = await recognizeOcrPages({
+            pages: [{pageNumber: 1, languages: ['lat']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async () => ({image: new Uint8Array([1]), width: 700, height: 100}),
+            runEngine: async (request) =>
+                request.passes.length === 1
+                    ? {passes: [{stderr: '', outputs: [firstPassHocr]}]}
+                    : {
+                          passes: [
+                              {stderr: '', outputs: [rereadBase]},
+                              {stderr: '', outputs: [rereadLongS]},
+                              {stderr: '', outputs: [rereadLigatures]},
+                          ],
+                      },
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => traineddata,
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(result.acceptedPages).toEqual([1]);
+        expect(result.errors.items).toEqual([]);
+        expect(result.diagnostics.items).not.toContainEqual(expect.objectContaining({code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+        const words = ocrPageLayerWords(accepted[0]!.layer).map((word) => word.text);
+        expect(words[0]).toBe('feſto');
+        expect(words.at(-1)?.normalize('NFC')).toBe('é');
     });
 });
 
