@@ -297,7 +297,6 @@
     --app-progress-card-radius: var(--app-radius-3xl);
     --app-scan-preview-message-width: 22rem;
     --app-scan-preview-skeleton-height: 18rem;
-    --app-scan-dialog-rail-width: 20rem;
     --app-scan-header-height: 3.5rem;
     --app-scan-settings-affordance-height: var(--app-control-height-xs);
     --app-scan-page-list-width: 12rem;

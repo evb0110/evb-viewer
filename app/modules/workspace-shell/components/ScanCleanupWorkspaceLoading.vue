@@ -19,6 +19,7 @@
     </Teleport>
     <section
         class="scan-cleanup-loading-surface"
+        :style="{'--scan-cleanup-loading-settings-width': settingsColumnWidth}"
         :aria-label="t('scanCleanup.workspaceTitle')"
         aria-busy="true"
         role="status"
@@ -53,12 +54,16 @@
 </template>
 
 <script setup lang="ts">
+import {resolveScanCleanupSettingsColumnCss, useScanCleanupSettingsWidth} from '@app/modules/scan-cleanup/public/runtime';
+
 defineProps<{
     canTeleportToolbar: boolean;
     toolbarActive: boolean;
 }>();
 
 const {t} = useTypedI18n();
+const settingsWidth = useScanCleanupSettingsWidth();
+const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(settingsWidth.value));
 </script>
 
 <style scoped>
@@ -71,7 +76,7 @@ const {t} = useTypedI18n();
     grid-template:
         'thumbnails preview settings' minmax(0, 1fr) / minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
         minmax(0, 1fr)
-        var(--app-scan-dialog-rail-width);
+        calc(var(--scan-cleanup-loading-settings-width) + var(--app-editor-sash-width));
     background: var(--ui-bg);
     overflow: hidden;
 }
@@ -104,9 +109,10 @@ const {t} = useTypedI18n();
     border-inline-end: var(--app-hairline-height) solid var(--ui-border);
 }
 
+/* The loaded rail's sash stands where this border is. */
 .scan-cleanup-loading-rail.is-settings {
     grid-area: settings;
-    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
+    border-inline-start: var(--app-editor-sash-width) solid var(--app-editor-sash-bg);
 }
 
 .scan-cleanup-loading-preview {
@@ -190,20 +196,11 @@ const {t} = useTypedI18n();
     height: var(--app-control-height-sm);
 }
 
-@container (width <= 72rem) {
-    .scan-cleanup-loading-surface {
-        grid-template-columns:
-            minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
-            minmax(0, 1fr)
-            minmax(16rem, var(--app-scan-dialog-rail-width));
-    }
-}
-
 /* Mirrors the workspace's narrow layouts, so the loaded workspace replaces the
    skeleton without moving a rail. */
 @container (width <= 52rem) {
     .scan-cleanup-loading-surface {
-        grid-template-columns: 8rem minmax(0, 1fr) 16rem;
+        grid-template-columns: 8rem minmax(0, 1fr) calc(var(--scan-cleanup-loading-settings-width) + var(--app-editor-sash-width));
     }
 }
 

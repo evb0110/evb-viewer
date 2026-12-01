@@ -32,68 +32,86 @@
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
         <div
+            ref="workspaceGrid"
             class="scan-cleanup-workspace app-scrollbar app-scroll-region--balanced"
+            :style="{'--scan-cleanup-settings-width': `${String(settingsPresentedWidth)}px`}"
             :aria-busy="isRunning"
         >
-            <fieldset
-                class="scan-cleanup-options-rail app-scrollbar app-scroll-region--balanced"
-                :disabled="isRunning"
-            >
-                <ScanCleanupSettingsPanel
-                    :alignment-items="alignmentItems"
-                    :apply-scope-items="applyScopeItems"
-                    :blank-page-count="blankPageCount"
-                    :can-run-selection="canRunSelection"
-                    :changed-settings="changedSettings"
-                    :content-boxes="scopeContentBoxes"
-                    :has-document-overrides="hasDocumentOverrides"
-                    :has-page-overrides="hasPageTabOverrides"
-                    :layout="scopeLayout"
-                    :layout-items="scopeLayoutItems"
-                    :manual-split="scopeManualSplit"
-                    :manual-skew="scopeManualSkew"
-                    :detected-skew-degrees="scopeDetectedSkewDegrees"
-                    :margins="scopeMargins"
-                    :margins-linked="scopeMarginsLinked"
-                    :output-items="outputItems"
-                    :output-mode-override="scopeOutputModeOverride"
-                    :output-mode-override-items="scopeOutputModeOverrideItems"
-                    :override-counts="scopeOverrideCounts"
-                    :page-facts="pageFacts"
-                    :page-number="selectionLeader"
-                    :placement-alignment="scopePlacementAlignment"
-                    :reading-order-items="readingOrderItems"
-                    :rotation="scopeRotation"
-                    :rotation-items="scopeRotationItems"
-                    :selected-count="selectedPages.size"
-                    :selection-run-disabled-reason="selectionRunDisabledReason"
-                    :selection-run-label="selectionRunLabel"
-                    :settings="settings"
-                    :show-reading-order="showReadingOrder"
-                    :tab="settingsTab"
-                    :thickness-label="thicknessLabel"
-                    :total-pages="previewTotalPages"
-                    @reset-content-boxes="resetScopeContentBoxes"
-                    @reset-control-override="resetControlOverride"
-                    @reset-manual-split="resetScopeManualSplit"
-                    @reset-manual-skew="resetScopeManualSkew"
-                    @reset-page-overrides="resetPageTabOverrides"
-                    @reset-settings="resetSettingsToDefaults"
-                    @margin-interaction="marginBoundaryVisible = $event"
-                    @run-selection="runSelection"
-                    @thickness-input="handleThicknessInput"
-                    @update-document-output="updateDocumentOutput"
-                    @update-layout="handleScopeLayout"
-                    @update-margin="updateScopeMargins"
-                    @update-manual-skew="updateScopeManualSkew"
-                    @update-output-mode="handleScopeOutputMode"
-                    @update:margins-linked="setScopeMarginsLinked"
-                    @update-placement="updateScopePlacement"
-                    @update-rotation="handleScopeRotation"
-                    @update-setting="updateDocumentSetting"
-                    @update:tab="setSettingsTab"
+            <!-- The sash stays outside the fieldset, so the rail can be resized
+            while a cleanup runs and its controls are disabled. -->
+            <div class="scan-cleanup-settings-host">
+                <AppResizeSash
+                    class="scan-cleanup-settings-sash"
+                    edge="start"
+                    data-scan-settings-sash
+                    :active="isResizingSettings"
+                    :label="t('sidebar.resize')"
+                    :value-min="SCAN_CLEANUP_SETTINGS_WIDTH.MIN_WIDTH"
+                    :value-max="settingsMaxWidth"
+                    :value-now="settingsPresentedWidth"
+                    @resize-start="startSettingsResize"
+                    @resize-by="resizeSettingsBy"
                 />
-            </fieldset>
+                <fieldset
+                    class="scan-cleanup-options-rail"
+                    :disabled="isRunning"
+                >
+                    <ScanCleanupSettingsPanel
+                        :alignment-items="alignmentItems"
+                        :apply-scope-items="applyScopeItems"
+                        :blank-page-count="blankPageCount"
+                        :can-run-selection="canRunSelection"
+                        :changed-settings="changedSettings"
+                        :content-boxes="scopeContentBoxes"
+                        :has-document-overrides="hasDocumentOverrides"
+                        :has-page-overrides="hasPageTabOverrides"
+                        :layout="scopeLayout"
+                        :layout-items="scopeLayoutItems"
+                        :manual-split="scopeManualSplit"
+                        :manual-skew="scopeManualSkew"
+                        :detected-skew-degrees="scopeDetectedSkewDegrees"
+                        :margins="scopeMargins"
+                        :margins-linked="scopeMarginsLinked"
+                        :output-items="outputItems"
+                        :output-mode-override="scopeOutputModeOverride"
+                        :output-mode-override-items="scopeOutputModeOverrideItems"
+                        :override-counts="scopeOverrideCounts"
+                        :page-facts="pageFacts"
+                        :page-number="selectionLeader"
+                        :placement-alignment="scopePlacementAlignment"
+                        :reading-order-items="readingOrderItems"
+                        :rotation="scopeRotation"
+                        :rotation-items="scopeRotationItems"
+                        :selected-count="selectedPages.size"
+                        :selection-run-disabled-reason="selectionRunDisabledReason"
+                        :selection-run-label="selectionRunLabel"
+                        :settings="settings"
+                        :show-reading-order="showReadingOrder"
+                        :tab="settingsTab"
+                        :thickness-label="thicknessLabel"
+                        :total-pages="previewTotalPages"
+                        @reset-content-boxes="resetScopeContentBoxes"
+                        @reset-control-override="resetControlOverride"
+                        @reset-manual-split="resetScopeManualSplit"
+                        @reset-manual-skew="resetScopeManualSkew"
+                        @reset-page-overrides="resetPageTabOverrides"
+                        @reset-settings="resetSettingsToDefaults"
+                        @margin-interaction="marginBoundaryVisible = $event"
+                        @run-selection="runSelection"
+                        @thickness-input="handleThicknessInput"
+                        @update-document-output="updateDocumentOutput"
+                        @update-layout="handleScopeLayout"
+                        @update-margin="updateScopeMargins"
+                        @update-manual-skew="updateScopeManualSkew"
+                        @update-output-mode="handleScopeOutputMode"
+                        @update:margins-linked="setScopeMarginsLinked"
+                        @update-placement="updateScopePlacement"
+                        @update-rotation="handleScopeRotation"
+                        @update-setting="updateDocumentSetting"
+                        @update:tab="setSettingsTab"
+                    />
+                </fieldset>
+            </div>
 
             <ScanCleanupThumbnailRail
                 :active="workspaceActive"
@@ -175,7 +193,7 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, whenever} from '@vueuse/core';
+import {useEventListener, useResizeObserver, whenever} from '@vueuse/core';
 import {useFailureToast} from '@app/composables/useFailureToast';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
@@ -210,6 +228,13 @@ import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
+import AppResizeSash from '@app/components/AppResizeSash.vue';
+import {useResizablePanelWidth} from '@app/composables/useResizablePanelWidth';
+import {
+    SCAN_CLEANUP_SETTINGS_BOUNDS,
+    SCAN_CLEANUP_SETTINGS_WIDTH,
+    useScanCleanupSettingsWidth,
+} from '@app/modules/scan-cleanup/composables/useScanCleanupSettingsWidth';
 import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
 import {
     resolveScanCleanupPageFindingEvidence,
@@ -222,6 +247,26 @@ import {
 } from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 
 const {t} = useTypedI18n();
+// The settings rail is docked at the window's end, so its sash stands on the
+// rail's start edge and a leftward drag widens it.
+const {
+    presentedWidth: settingsPresentedWidth,
+    effectiveMaxWidth: settingsMaxWidth,
+    isDragging: isResizingSettings,
+    startDrag: startSettingsResize,
+    resizeBy: resizeSettingsBy,
+    setContainerWidth: setSettingsContainerWidth,
+} = useResizablePanelWidth({
+    width: useScanCleanupSettingsWidth(),
+    bounds: SCAN_CLEANUP_SETTINGS_BOUNDS,
+    edge: 'start',
+});
+useResizeObserver(useTemplateRef<HTMLElement>('workspaceGrid'), (entries) => {
+    const width = entries[0]?.contentRect.width;
+    if (width !== undefined) {
+        setSettingsContainerWidth(width);
+    }
+});
 const {
     sourcePath,
     currentPage = 1,
@@ -992,6 +1037,8 @@ whenever(isRunning, () => {
     container-type: inline-size;
 }
 
+/* The settings column is the width the user gave the rail plus its sash; the
+   workspace clamps that width so the preview beside it stays usable. */
 .scan-cleanup-workspace {
     display: grid;
     min-height: 0;
@@ -999,27 +1046,18 @@ whenever(isRunning, () => {
     grid-template:
         'thumbnails preview settings' minmax(0, 1fr) / minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
         minmax(0, 1fr)
-        var(--app-scan-dialog-rail-width);
+        calc(var(--scan-cleanup-settings-width) + var(--app-editor-sash-width));
     overflow: hidden;
 }
 
-/* Constrained widths (split panes, narrow windows): the side rails give way
+/* Constrained widths (split panes, narrow windows): the page list gives way
    first so the center preview keeps a usable width while every control stays
    reachable through its rail's own scrolling. Down to 40rem the settings stay
    beside the preview; below it they stack under the preview, and the page
    rail keeps the left edge throughout. */
-@container (width <= 72rem) {
-    .scan-cleanup-workspace {
-        grid-template-columns:
-            minmax(var(--app-scan-page-list-collapsed-width), var(--app-scan-page-list-width))
-            minmax(0, 1fr)
-            minmax(16rem, var(--app-scan-dialog-rail-width));
-    }
-}
-
 @container (width <= 52rem) {
     .scan-cleanup-workspace {
-        grid-template-columns: 8rem minmax(0, 1fr) 16rem;
+        grid-template-columns: 8rem minmax(0, 1fr) calc(var(--scan-cleanup-settings-width) + var(--app-editor-sash-width));
     }
 }
 
@@ -1032,24 +1070,32 @@ whenever(isRunning, () => {
         overscroll-behavior: contain;
     }
 
+    .scan-cleanup-settings-sash {
+        display: none;
+    }
+
     .scan-cleanup-options-rail {
         border-block-start: var(--app-hairline-height) solid var(--ui-border);
-        border-inline-start: 0;
     }
 }
 
-.scan-cleanup-options-rail {
+.scan-cleanup-settings-host {
     grid-area: settings;
-    box-sizing: border-box;
-    height: 100%;
-    width: 100%;
+    display: flex;
     min-width: 0;
     min-height: 0;
+}
+
+.scan-cleanup-options-rail {
+    box-sizing: border-box;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
     align-self: stretch;
     overflow: hidden;
     overscroll-behavior: contain;
     border: 0;
-    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
     padding: 0;
 }
 

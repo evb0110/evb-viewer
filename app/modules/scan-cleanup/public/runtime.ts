@@ -12,3 +12,7 @@ export {
     flushScanCleanupDocumentPreferencesStore,
     flushScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
+export {
+    resolveScanCleanupSettingsColumnCss,
+    useScanCleanupSettingsWidth,
+} from '@app/modules/scan-cleanup/composables/useScanCleanupSettingsWidth';
