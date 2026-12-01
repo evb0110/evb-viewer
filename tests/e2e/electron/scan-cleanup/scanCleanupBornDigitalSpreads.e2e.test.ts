@@ -1,13 +1,16 @@
-import {mkdtempSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {PDFDict, PDFDocument, type PDFFont, PDFName, PDFNumber, type PDFPage, StandardFonts} from 'pdf-lib';
+import {decode} from 'fast-png';
+import {PDFDict, PDFDocument, type PDFFont, PDFName, PDFNumber, type PDFPage, rgb, StandardFonts} from 'pdf-lib';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
@@ -85,8 +88,114 @@ async function createBornDigitalSpreadsPdf(
     writeFileSync(path, await doc.save());
 }
 
+const RULE_WIDTH = 6;
+const RULE_HEIGHT = 480;
+/** How far each leaf's rule stands from the fold, in points. */
+const RULE_GUTTER_DISTANCE = 20;
+
+/**
+ * One spread whose leaves each carry a coloured rule beside the fold: blue on
+ * the verso, red on the recto. A page box wider than the leaf's crop reaches
+ * the facing leaf's rule.
+ */
+async function createRuledSpreadPdf(path: string) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.TimesRoman);
+    const spread = doc.addPage([PAGE_WIDTH * 2, PAGE_HEIGHT]);
+    drawPageBody(spread, font, 110, 'VERSO TWO');
+    drawPageBody(spread, font, PAGE_WIDTH + 55, 'RECTO TWO');
+    for (const rule of [
+        {
+            x: PAGE_WIDTH - RULE_GUTTER_DISTANCE - RULE_WIDTH,
+            color: rgb(0, 0, 1),
+        },
+        {
+            x: PAGE_WIDTH + RULE_GUTTER_DISTANCE,
+            color: rgb(1, 0, 0),
+        },
+    ]) {
+        spread.drawRectangle({
+            x: rule.x,
+            y: 110,
+            width: RULE_WIDTH,
+            height: RULE_HEIGHT,
+            color: rule.color,
+        });
+    }
+    writeFileSync(path, await doc.save());
+}
+
+/**
+ * What a page paints between two fractions of its width, at one pixel per
+ * point: each rule's colour and the text.
+ */
+function readPagePaint(pdfPath: string, pageNumber: number, [fromX, toX]: readonly [number, number] = [0, 1]) {
+    const outputDirectory = mkdtempSync(join(tmpdir(), 'evb-e2e-spread-paint-'));
+    onTestFinished(() =>
+        rm(outputDirectory, {
+            recursive: true,
+            force: true,
+        }),
+    );
+    const outputPrefix = join(outputDirectory, 'page');
+    execFileSync(getPdfNativeToolPaths().pdftoppm, [
+        '-f',
+        String(pageNumber),
+        '-l',
+        String(pageNumber),
+        '-singlefile',
+        '-png',
+        '-r',
+        '72',
+        pdfPath,
+        outputPrefix,
+    ]);
+    const image = decode(readFileSync(`${outputPrefix}.png`));
+    const paint = {
+        blue: 0,
+        red: 0,
+        text: 0,
+    };
+    for (let y = 0; y < image.height; y += 1) {
+        for (let x = Math.round(image.width * fromX); x < Math.round(image.width * toX); x += 1) {
+            const offset = (y * image.width + x) * image.channels;
+            const [red = 255, green = 255, blue = 255] = [image.data[offset], image.data[offset + 1], image.data[offset + 2]];
+            // Any tint counts, so an antialiased sliver of a rule is seen too.
+            if (blue > red + 50 && blue > green + 50) {
+                paint.blue += 1;
+            } else if (red > green + 50 && red > blue + 50) {
+                paint.red += 1;
+            } else if (red < 100 && green < 100 && blue < 100) {
+                paint.text += 1;
+            }
+        }
+    }
+    return paint;
+}
+
 /** Opens a fresh spread export in Scan cleanup and waits for detection. */
-async function openSpreadExportInScanCleanup(fontWidths: boolean, closingPage = false) {
+function openSpreadExportInScanCleanup(fontWidths: boolean, closingPage = false) {
+    return openInScanCleanup((sourcePath) =>
+        createBornDigitalSpreadsPdf(sourcePath, {
+            fontWidths,
+            closingPage,
+        }),
+    );
+}
+
+/** True once detection has finished and the preview has caught up with the settings. */
+function scanCleanupIsReady() {
+    const action = document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action');
+    return (
+        action !== null &&
+        !action.disabled &&
+        document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed' &&
+        !/Building cleanup preview|Preview updating|Updating preview|Reading page images/i.test(document.body.innerText)
+    );
+}
+
+/** Writes a PDF, opens it in Scan cleanup and waits for detection. */
+async function openInScanCleanup(writeSource: (sourcePath: string) => Promise<void>) {
     const session = sessionFixture.getSession();
     await session.command('windowResize', [1280, 900]);
     const sourceDirectory = mkdtempSync(join(tmpdir(), 'evb-e2e-born-digital-spreads-'));
@@ -97,10 +206,7 @@ async function openSpreadExportInScanCleanup(fontWidths: boolean, closingPage = 
         }),
     );
     const sourcePath = join(sourceDirectory, 'spread-export.pdf');
-    await createBornDigitalSpreadsPdf(sourcePath, {
-        fontWidths,
-        closingPage,
-    });
+    await writeSource(sourcePath);
     const observed: TScanCleanupDetectionJobState[] = [];
     // Each test registers its own recorder: a page keeps exposed functions.
     const recorderName = `__recordBornDigitalSpreadDetection${String(Date.now())}`;
@@ -128,19 +234,7 @@ async function openSpreadExportInScanCleanup(fontWidths: boolean, closingPage = 
         visible: true,
         timeout: 20_000,
     });
-    await waitForFunctionInPage(
-        session.page,
-        () => {
-            const action = document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action');
-            return (
-                action !== null &&
-                !action.disabled &&
-                document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed' &&
-                !/Building cleanup preview|Preview updating|Updating preview|Reading page images/i.test(document.body.innerText)
-            );
-        },
-        {timeout: 120_000},
-    );
+    await waitForFunctionInPage(session.page, scanCleanupIsReady, {timeout: 120_000});
     return {
         session,
         sourcePath,
@@ -148,8 +242,32 @@ async function openSpreadExportInScanCleanup(fontWidths: boolean, closingPage = 
     };
 }
 
-/** Runs Clean up and returns the output's leading text per page. */
-async function cleanUp(session: ReturnType<typeof sessionFixture.getSession>, sourcePath: string) {
+/** Picks an option of a settings select by its visible label, as a person does. */
+async function chooseOption(session: ReturnType<typeof sessionFixture.getSession>, select: string, label: string) {
+    await clickAsUser(session.page, select);
+    await clickFoundAsUser(
+        session.page,
+        (text: string) =>
+            [...document.querySelectorAll('[role="option"]')].find(
+                (option) => option.checkVisibility() && option.textContent?.trim() === text,
+            ),
+        label,
+        {description: label},
+    );
+    await waitForFunctionInPage(
+        session.page,
+        (selector: string, text: string) => {
+            const control = document.querySelector(selector);
+            return control?.textContent?.trim() === text && control.getAttribute('aria-expanded') === 'false';
+        },
+        {timeout: 20_000},
+        select,
+        label,
+    );
+}
+
+/** Runs Clean up and returns the saved file's path. */
+async function saveCleanedPdf(session: ReturnType<typeof sessionFixture.getSession>, sourcePath: string) {
     await clickAsUser(session.page, '.scan-cleanup-toolbar-primary-action');
     await waitForFunctionInPage(
         session.page,
@@ -164,7 +282,12 @@ async function cleanUp(session: ReturnType<typeof sessionFixture.getSession>, so
     );
     const {originalPath: outputPath} = await readWorkspaceStateValues(session.page, ['originalPath']);
     expect(typeof outputPath).toBe('string');
-    return (await readPdfPageSnapshots(outputPath as string)).map(
+    return outputPath as string;
+}
+
+/** Runs Clean up and returns the output's leading text per page. */
+async function cleanUp(session: ReturnType<typeof sessionFixture.getSession>, sourcePath: string) {
+    return (await readPdfPageSnapshots(await saveCleanedPdf(session, sourcePath))).map(
         (page) => page.textSnippet.match(/^(?:TITLE PAGE|VERSO TWO|RECTO TWO|RECTO THREE)/)?.[0] ?? page.textSnippet,
     );
 }
@@ -208,4 +331,62 @@ describe('scan cleanup of a born-digital spread export', () => {
         // A portrait card around a landscape spread leaves most of it empty.
         expect(card.height, JSON.stringify(card)).toBeLessThan(card.width);
     }, 300_000);
+
+    it("keeps the facing leaf's paint out of a preserved leaf's margins", async () => {
+        const {session, sourcePath} = await openInScanCleanup(createRuledSpreadPdf);
+        const {page} = session;
+        await clickAsUser(page, '[data-settings-tab="document"]');
+        await chooseOption(session, '[aria-label="Page layout"]', 'Force two-page spreads');
+        await chooseOption(session, '[data-document-output]', 'Original images');
+        // Matched page size is on by default; with margins it gives each leaf a
+        // page box wider than its crop, which is what reaches the facing leaf.
+        const matchPageSize = await page.$$eval(
+            'label',
+            (labels, text) => labels.find((label) => label.textContent?.trim() === text)?.getAttribute('for'),
+            'Match page size with other pages',
+        );
+        expect(await page.$eval(`[id="${String(matchPageSize)}"]`, (checkbox) => checkbox.getAttribute('aria-checked'))).toBe('true');
+        await clickAsUser(page, 'input[data-margin-side="all"]', {count: 3});
+        await page.type('input[data-margin-side="all"]', '20');
+        await page.keyboard.press('Enter');
+        await waitForFunctionInPage(page, () => document.querySelector<HTMLInputElement>('input[data-margin-side="all"]')?.value === '20', {
+            timeout: 20_000,
+        });
+        await waitForFunctionInPage(page, scanCleanupIsReady, {timeout: 60_000});
+
+        const outputPath = await saveCleanedPdf(session, sourcePath);
+        const source = {
+            verso: readPagePaint(sourcePath, 1, [0, 0.5]),
+            recto: readPagePaint(sourcePath, 1, [0.5, 1]),
+        };
+        const output = {
+            verso: readPagePaint(outputPath, 1),
+            recto: readPagePaint(outputPath, 2),
+        };
+        const paint = JSON.stringify({
+            source,
+            output,
+        });
+        expect((await readPdfPageSnapshots(outputPath)).length).toBe(2);
+        expect(source.verso.text, paint).toBeGreaterThan(0);
+        expect(source.recto.text, paint).toBeGreaterThan(0);
+        // Each leaf keeps the rule and the text it had in the source, give or
+        // take antialiasing and a rescale onto the matched page size.
+        expect(output.verso.blue, paint).toBeGreaterThanOrEqual(source.verso.blue * 0.75);
+        expect(output.recto.red, paint).toBeGreaterThanOrEqual(source.recto.red * 0.75);
+        expect(output.verso.text, paint).toBeGreaterThanOrEqual(source.verso.text * 0.75);
+        expect(output.recto.text, paint).toBeGreaterThanOrEqual(source.recto.text * 0.75);
+        // The facing leaf's rule stands 40 pt from this leaf's own, inside the
+        // 20 mm margin of its page box, and none of it shows.
+        expect(
+            {
+                versoShowsRectoRule: output.verso.red,
+                rectoShowsVersoRule: output.recto.blue,
+            },
+            paint,
+        ).toEqual({
+            versoShowsRectoRule: 0,
+            rectoShowsVersoRule: 0,
+        });
+    });
 });
