@@ -999,7 +999,9 @@ describe('browser OCR lanes', () => {
     const letter = [2_550 * 3_300, 30_000_000] as const;
 
     it('gives cleaning as many workers as its lanes need, within the same memory', async () => {
-        // Ten lanes would leave memory for one cleaning worker, which feeds two of them.
+        // With each lane also holding its page's raster, ten lanes leave no memory for cleaning. Seven
+        // lanes leave room for three cleaning workers, which feed six of them: more pages at once than
+        // eight lanes with the two workers that fit beside them.
         expect(
             await resolveLanes(
                 {

@@ -2055,18 +2055,14 @@ if (process.versions.electron && process.type === 'browser') {
                 extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${hookPath}`},
             });
             const {page} = session;
-            const doc = await PDFDocument.create();
-            doc.setCreationDate(new Date('2026-10-07T00:00:00Z'));
-            doc.setModificationDate(new Date('2026-10-07T00:00:00Z'));
-            const font = await doc.embedFont(StandardFonts.Helvetica);
-            doc.addPage([612, 792]).drawText('Hafen Laterne Signal. Dieser Text bleibt unveraendert.', {
-                x: 60,
-                y: 400,
-                size: 24,
-                font,
-            });
-            const sourcePath = join(scratch, 'native-text.pdf');
-            await writeFile(sourcePath, await doc.save());
+            // A scanned German page: selection keeps it for recognition, so
+            // the job needs `deu` before it reads it.
+            const sourcePath = await createScannedTextFixturePdf(
+                'ocr-model-preparation.pdf',
+                'Hafen Laterne Signal',
+                '60px EvbOcrJourneySans',
+            );
+            await copyFile(sourcePath, join(scratch, 'input.pdf'));
             await openPdfInApp(page, sourcePath, 90_000);
             await waitForViewerInteractive(page, 90_000);
             await session.command('windowResize', [1440, 900]);
@@ -2086,8 +2082,9 @@ if (process.versions.electron && process.type === 'browser') {
             await waitForFunctionInPage(
                 page,
                 () =>
-                    document.body.innerText.includes('No pages needed OCR') ||
-                    document.body.innerText.includes('operation was aborted due to timeout'),
+                    document.body.innerText.includes('OCR complete - PDF is now searchable') ||
+                    document.body.innerText.includes('operation was aborted due to timeout') ||
+                    document.body.innerText.includes('Copy logs'),
                 {timeout: OCR_TIMEOUT_MS},
             );
             const text = await page.$eval('body', (body) => body.innerText);
@@ -2104,10 +2101,15 @@ if (process.versions.electron && process.type === 'browser') {
                     2,
                 ),
             );
-            expect(text).toContain('No pages needed OCR');
-            expect(text).toContain('Page 1: existing text was preserved.');
-            expect(text).toContain('Hafen Laterne Signal.');
+            expect(text).toContain('OCR complete - PDF is now searchable');
             expect((await readFile(modelPath)).equals(modelBytes)).toBe(true);
+            // The first attempt stalled after 1 KiB and the retry delivered the model.
+            expect(transportEvents.filter((event) => event.event === 'request' && event.method === 'GET').length).toBeGreaterThanOrEqual(2);
+            await clickVisibleButton(page, '[role="dialog"]', 'Close');
+            await waitForFunctionInPage(page, () => document.querySelector('.text-layer')?.textContent?.includes('Laterne') === true, {
+                timeout: 30_000,
+            });
+            await page.screenshot({path: join(scratch, 'recognized.png')});
         } finally {
             try {
                 await sessionFixture.stop({preserveArtifacts: true});

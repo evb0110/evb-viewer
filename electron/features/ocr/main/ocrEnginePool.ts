@@ -623,11 +623,9 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                 detach();
                 // A failed page drops its engine's instance; a finished one keeps its last pass's.
                 entry.warmInitKey = message.ok ? (request.passes.at(-1)?.initKey ?? null) : null;
-                const reportedWasmBytes =
-                    message.wasmMemoryBytes === undefined && message.peakWasmMemoryBytes === undefined
-                        ? undefined
-                        : Math.max(message.wasmMemoryBytes ?? 0, message.peakWasmMemoryBytes ?? 0);
-                keepWorker(reportedWasmBytes, () => {
+                // The worker keeps only its warm instance's linear memory; an
+                // instance an `initKey` change dropped is no longer charged.
+                keepWorker(message.wasmMemoryBytes, () => {
                     if (message.ok) {
                         resolve(message.result);
                     } else {

@@ -401,6 +401,65 @@ describe('runOcrJob', () => {
         }
     });
 
+    it.each([
+        ['taken from a batch', false],
+        ['rendered alone after its batch failed', true],
+    ])('counts a page raster %s against the scratch budget until its file is deleted', async (_case, batchFails) => {
+        const pages = Array.from({length: 4}, (_, index) => ({pageNumber: requirePageNumber(index + 1), languages: ['eng']}));
+        pageSizeRead.mockResolvedValue({
+            status: 'available',
+            pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
+        });
+        // Room for two letter pages at 150 DPI: batches [1, 2] and [3, 4].
+        mocks.rasterBudgetBytes = 2 * (1275 * 1650 * 3 + 64);
+        const concurrencySpy = vi.spyOn(ocrRuntimePolicy, 'resolveOcrPageConcurrency').mockReturnValue({lanes: 2, cleanupThreads: 1});
+        try {
+            const batches: number[][] = [];
+            const page3Rendering = Promise.withResolvers<void>();
+            mocks.renderOcrPageBatchToPpm.mockImplementation(
+                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
+                    batches.push(targets.map((target) => target.pageNumber));
+                    if (targets.some((target) => target.pageNumber === 3)) {
+                        page3Rendering.resolve();
+                    }
+                    if (batchFails) {
+                        throw new Error('pdftoppm batch exploded');
+                    }
+                    for (const target of targets) {
+                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
+                    }
+                },
+            );
+            const single: number[] = [];
+            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
+                single.push(args[2] as number);
+                if (args[2] === 3) {
+                    page3Rendering.resolve();
+                }
+                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            });
+            const runEngine = vi.fn(async (request: unknown) => {
+                const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
+                // Page 2's raster stays on disk while page 1's lane moves on to page 3.
+                if (pageNumber === 2) {
+                    await page3Rendering.promise;
+                }
+                return {passes: [{stderr: '', outputs: [FAKE_PAGE_PDF.slice(), FAKE_TSV.slice()]}]};
+            });
+
+            const result = await runOcrJob(createJob({pages, runEngine}));
+
+            expect(result.success).toBe(true);
+            // Pages 3 and 4 would have joined page 2's raster past the budget, so they render alone.
+            expect(batches).toEqual([[1, 2]]);
+            expect(single.sort()).toEqual(batchFails ? [1, 2, 3, 4] : [3, 4]);
+            expect(mergedPageNumbers).toEqual([1, 2, 3, 4]);
+            expect((await readdir(tempDir)).filter((name) => name.endsWith('.ppm'))).toEqual([]);
+        } finally {
+            concurrencySpy.mockRestore();
+        }
+    });
+
     it('resumes a job whose pages all restore from checkpoints without installing a model', async () => {
         const pages = [
             {pageNumber: requirePageNumber(1), languages: ['deu']},

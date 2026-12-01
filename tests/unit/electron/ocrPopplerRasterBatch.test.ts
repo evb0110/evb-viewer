@@ -40,6 +40,8 @@ const HAS_BUNDLED_POPPLER = popplerPaths !== null && existsSync(popplerPaths.pdf
 const SCAN_PNG = join(process.cwd(), 'tests/fixtures/electron/greek-sublanguage/ell-registry-200ppi.png');
 const DPI = 150;
 const GIB = 1024 ** 3;
+/** How far Poppler builds may round a page's pixel size from its exact geometry. */
+const POPPLER_ROUNDING_PX = 2;
 
 let scratch: string;
 
@@ -183,7 +185,7 @@ describe.runIf(HAS_BUNDLED_POPPLER)('OCR Poppler raster batches against the bund
         await rm(scratch, {recursive: true, force: true});
     });
 
-    it('renders an annotated scan byte-identically to single-page renders, annotation appearance included', {timeout: 60_000}, async () => {
+    it('renders an annotated scan byte-identically to single-page renders, annotation appearance included', async () => {
         const {single} = await expectBatchMatchesSinglePages(await createAnnotatedScanPdf());
         // The annotation's red appearance is painted into the page OCR reads.
         const annotated = single.get(2)!;
@@ -197,11 +199,17 @@ describe.runIf(HAS_BUNDLED_POPPLER)('OCR Poppler raster batches against the bund
         expect(red).toBeGreaterThan(1_000);
     });
 
-    it('renders pages of mixed sizes and a cropped page byte-identically and within their own limits', {timeout: 60_000}, async () => {
+    it('renders pages of mixed sizes and a cropped page byte-identically and within their own limits', async () => {
         const {single, pages} = await expectBatchMatchesSinglePages(await createMixedSizePdf());
         for (const page of pages) {
             const header = /^P6\n(\d+) (\d+)\n/u.exec(single.get(page.pageNumber)!.subarray(0, 32).toString('latin1'))!;
-            expect([Number(header[1]), Number(header[2])]).toEqual([page.limits.expectedWidthPx, page.limits.expectedHeightPx]);
+            // Poppler versions round a page's last pixel row or column differently (1651 rows on Linux, 1650 on macOS).
+            expect(Math.abs(Number(header[1]) - page.limits.expectedWidthPx), `page ${page.pageNumber} width`).toBeLessThanOrEqual(
+                POPPLER_ROUNDING_PX,
+            );
+            expect(Math.abs(Number(header[2]) - page.limits.expectedHeightPx), `page ${page.pageNumber} height`).toBeLessThanOrEqual(
+                POPPLER_ROUNDING_PX,
+            );
         }
         expect(new Set(pages.map((page) => page.limits.expectedWidthPx)).size).toBeGreaterThan(2);
     });

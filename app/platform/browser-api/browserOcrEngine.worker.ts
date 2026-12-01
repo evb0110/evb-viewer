@@ -64,7 +64,6 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                 type: request.type,
                 data,
                 wasmMemoryBytes: recognizeWithEngine.getWasmMemoryBytes(),
-                peakWasmMemoryBytes: recognizeWithEngine.getPeakWasmMemoryBytes(),
             },
             data.passes.flatMap((pass) => pass.outputs.map((output) => output.buffer)),
         );
@@ -74,7 +73,6 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             ok: false,
             error: getErrorMessage(error),
             wasmMemoryBytes: recognizeWithEngine.getWasmMemoryBytes(),
-            peakWasmMemoryBytes: recognizeWithEngine.getPeakWasmMemoryBytes(),
         });
     } finally {
         if (!(request.payload.image instanceof Uint8Array)) {

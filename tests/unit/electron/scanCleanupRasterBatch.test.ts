@@ -389,6 +389,51 @@ describe('scan cleanup raster batch renderer', () => {
         expect(await readdir(root)).toEqual([]);
     });
 
+    it('scales pages of unknown geometry to their bound, as a single-page render does, and never mixes bounds in one run', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-raster-batch-test-'));
+        roots.push(root);
+        const runCommand = vi.fn(async (_binary: string, args: string[]) => {
+            const prefix = args.at(-1)!;
+            await Promise.all([writeFile(`${prefix}-1.ppm`, PPM), writeFile(`${prefix}-2.ppm`, PPM)]);
+            return {
+                exitCode: 0,
+                stderr: '',
+                stdout: '',
+            };
+        });
+        const renderBatch = createScanCleanupRasterBatchRenderer(runCommand, createFileSystem());
+        // What scan cleanup plans for a page whose size it could not read.
+        const unknownGeometry = {
+            expectedHeightPx: 6_708,
+            expectedWidthPx: 6_708,
+            maxDimensionPx: 10_000,
+            maxPixels: 45_000_000,
+            scaleToFitPx: 6_708,
+        };
+        const input = (limits: Array<typeof unknownGeometry | Omit<typeof unknownGeometry, 'scaleToFitPx'>>) => ({
+            dpi: 150,
+            log: vi.fn(),
+            pdftoppmBinary: '/pdftoppm',
+            signal: new AbortController().signal,
+            sourcePdfPath: '/source.pdf',
+            targets: limits.map((pageLimits, index) => ({
+                limits: pageLimits,
+                outputPath: join(root, `page-${String(index + 1)}.ppm`),
+                pageNumber: index + 1,
+            })),
+        });
+
+        await renderBatch(input([unknownGeometry, unknownGeometry]));
+        const args = runCommand.mock.calls[0]![1];
+        expect(args.slice(args.indexOf('-scale-to'), args.indexOf('-scale-to') + 2)).toEqual(['-scale-to', '6708']);
+
+        const {scaleToFitPx: _bound, ...knownGeometry} = unknownGeometry;
+        await expect(renderBatch(input([unknownGeometry, knownGeometry]))).rejects.toThrow(
+            'Poppler raster batch pages must share one scale-to-fit bound',
+        );
+        expect(runCommand).toHaveBeenCalledOnce();
+    });
+
     it('does not report pages after Poppler fails', async () => {
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-raster-batch-test-'));
         roots.push(root);

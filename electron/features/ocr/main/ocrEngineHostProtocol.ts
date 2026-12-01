@@ -75,14 +75,12 @@ const laneReplySchema = v.union([
         ok: v.literal(true),
         result: BROWSER_OCR_ENGINE_RESULT_SCHEMA,
         wasmMemoryBytes: v.optional(nonNegativeBytesSchema),
-        peakWasmMemoryBytes: v.optional(nonNegativeBytesSchema),
     }),
     v.object({
         id: laneSchema,
         ok: v.literal(false),
         error: messageTextSchema,
         wasmMemoryBytes: v.optional(nonNegativeBytesSchema),
-        peakWasmMemoryBytes: v.optional(nonNegativeBytesSchema),
     }),
 ]);
 

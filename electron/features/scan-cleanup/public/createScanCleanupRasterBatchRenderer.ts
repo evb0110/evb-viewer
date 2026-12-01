@@ -35,7 +35,10 @@ const PDFTOPPM_BATCH_TIMEOUT_MS = 3 * 60 * 1_000;
 const MAX_RASTER_BATCH_PAGES = SCAN_CLEANUP_STREAMING_BATCH_PAGES;
 
 export interface IScanCleanupRasterBatchTarget {
-    /** Each page's own bounds; a batch never scales pages (`scaleToFitPx` is not honored). */
+    /**
+     * Each page's own bounds. Pages of unknown geometry carry `scaleToFitPx`,
+     * which Poppler applies to the whole range, so a batch's pages share one.
+     */
     limits: IScanCleanupRasterRenderLimits;
     outputPath: string;
     pageNumber: number;
@@ -104,6 +107,9 @@ function validateTargets(targets: readonly IScanCleanupRasterBatchTarget[]) {
         ) {
             throw new RangeError(`Poppler raster batch page ${String(target.pageNumber)} exceeds limits`);
         }
+        if (target.limits.scaleToFitPx !== targets[0]!.limits.scaleToFitPx) {
+            throw new RangeError('Poppler raster batch pages must share one scale-to-fit bound');
+        }
     }
 }
 
@@ -167,6 +173,7 @@ export function createScanCleanupRasterBatchRenderer(
                             dpi: input.dpi,
                             renderBox: input.renderBox,
                             annotations: input.annotations ?? 'exclude',
+                            limits: input.targets[0]!.limits,
                         }),
                         '-f',
                         String(firstPage),

@@ -1975,7 +1975,7 @@ describe('createTesseractEngine WASM memory introspection', () => {
     // A gray page: Tesseract binarizes it, with Sauvola when the profile asks for it.
     const GRAY_PAGE = encodePnm(2, 1, 1, new Uint8Array([0, 128]));
 
-    it('reports live and peak WebAssembly linear memory across growth, and drops the live figure after a failure', async () => {
+    it('reports live WebAssembly linear memory across growth and resets to zero after a failure', async () => {
         let nextGrowPages = 0;
         let nextExitCode = 0;
         const {recognize} = createFakeEngine({
@@ -1989,7 +1989,6 @@ describe('createTesseractEngine WASM memory introspection', () => {
         });
 
         expect(recognize.getWasmMemoryBytes()).toBe(0);
-        expect(recognize.getPeakWasmMemoryBytes()).toBe(0);
 
         await recognize({image: GRAY_PAGE, passes: enginePasses('eng')});
         expect(recognize.getWasmMemoryBytes()).toBe(64 * 1024);
@@ -1999,11 +1998,65 @@ describe('createTesseractEngine WASM memory introspection', () => {
         await recognize({image: GRAY_PAGE, passes: enginePasses('eng')});
         expect(recognize.getWasmMemoryBytes()).toBe(5 * 64 * 1024);
 
-        // A failed pass drops the active instance: nothing is retained, but the peak it reached stays reported.
+        // A failed pass drops the active instance: nothing is retained.
         nextExitCode = 1;
         await expect(recognize({image: GRAY_PAGE, passes: enginePasses('eng')})).rejects.toThrow(/Tesseract exited with code 1/u);
         expect(recognize.getWasmMemoryBytes()).toBe(0);
-        expect(recognize.getPeakWasmMemoryBytes()).toBe(5 * 64 * 1024);
+    });
+
+    it('charges a pool worker the memory of its warm instance, not of a larger one an initKey change dropped', async () => {
+        const WASM_PAGE = 64 * 1024;
+        let growPages = 0;
+        let largestMemoryBytes = 0;
+        const {recognize, instances} = createFakeEngine({
+            onCall: (_args, memory) => {
+                memory.grow(growPages);
+                growPages = 0;
+                largestMemoryBytes = Math.max(largestMemoryBytes, memory.buffer.byteLength);
+                return 0;
+            },
+        });
+        /** A lane that replies as `ocrEngineWorker` does: the result and its engine's retained memory. */
+        class EngineLane extends EventEmitter {
+            postMessage({id, request}: {id: number; request: Parameters<typeof recognize>[0]}) {
+                void recognize(request).then((result) =>
+                    this.emit('message', {id, ok: true, result, wasmMemoryBytes: recognize.getWasmMemoryBytes()}),
+                );
+            }
+            async terminate() {
+                this.emit('exit', 0);
+                return 0;
+            }
+        }
+        const lanes: EngineLane[] = [];
+        const tessdataDir = await mkdtemp(join(tmpdir(), 'ocr-pool-models-'));
+        onTestFinished(() => rm(tessdataDir, {recursive: true, force: true}));
+        await Promise.all(['eng', 'fra'].map((code) => writeFile(join(tessdataDir, `${code}.traineddata`), new Uint8Array(1024))));
+        const pool = createOcrEnginePool({
+            size: () => 1,
+            tessdataDir,
+            startLane: () => {
+                const lane = new EngineLane();
+                lanes.push(lane);
+                return lane as never;
+            },
+            broker: new JobBroker(POOL_CAPACITY),
+            maxRetainedWasmBytes: 8 * WASM_PAGE,
+        });
+        try {
+            // The English instance grows past the cap; the French pass after it drops it for a fresh one-page instance.
+            growPages = 15;
+            await pool.run({image: GRAY_PAGE, passes: [...enginePasses('eng'), ...enginePasses('fra')]}, new AbortController().signal);
+            expect(instances).toHaveLength(2);
+            expect(largestMemoryBytes).toBe(16 * WASM_PAGE);
+            expect(recognize.getWasmMemoryBytes()).toBe(WASM_PAGE);
+
+            // The worker retains one page of memory, well under the cap, so the next page runs on it.
+            await pool.run({image: GRAY_PAGE, passes: enginePasses('fra')}, new AbortController().signal);
+            expect(lanes).toHaveLength(1);
+        } finally {
+            pool.terminate();
+        }
     });
 
     it('keys warm instances by initKey: per-call parameters reuse one, languages and Init variables split them', () => {
@@ -2037,6 +2090,19 @@ describe('createTesseractEngine WASM memory introspection', () => {
         const smuggled = {...base, initVariables: [...base.initVariables, ['thresholding_method', '2'] as [string, string]]};
         expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...smuggled, initKey: createOcrPassInitKey(smuggled)}])).toBe(false);
         expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...base, models: ['eng', 'fra']}])).toBe(false);
+        // Its `-l` list names each pinned language once and excludes only what those languages declare.
+        const withLanguages = (pass: typeof base, languages: string[]) => {
+            const changed = {...pass, languages};
+            return {...changed, initKey: createOcrPassInitKey(changed)};
+        };
+        const serbian = plan({languages: ['srp']});
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [serbian])).toBe(true);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(base, ['eng', 'eng'])])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(serbian, ['srp', '~srp_latn', '~srp_latn'])])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(base, ['eng', 'klingon'])])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(base, ['eng', '~srp_latn'])])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(base, ['eng', '~osd'])])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(serbian, ['srp'])])).toBe(false);
     });
 
     it('mounts each pass its own sub-language closure and keeps one warm instance per initKey', async () => {

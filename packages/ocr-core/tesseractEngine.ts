@@ -37,8 +37,6 @@ export interface ITesseractEngine {
     (request: IOcrEngineRequest): Promise<IOcrEngineResult>;
     /** Retained WebAssembly linear-memory size in bytes for the warm instance, or 0 when none is live. */
     getWasmMemoryBytes: () => number;
-    /** The most linear memory any of this engine's instances has reached, live or dropped. */
-    getPeakWasmMemoryBytes: () => number;
 }
 
 function findWasmMemory(instance: WebAssembly.Instance | null, imports?: WebAssembly.Imports): WebAssembly.Memory | null {
@@ -112,7 +110,6 @@ export interface ITesseractEngineSource {
 export function createTesseractEngine(source: ITesseractEngineSource): ITesseractEngine {
     let enginePromise: ReturnType<ITesseractEngineSource['loadEngine']> | null = null;
     const models = new Map<TOcrModelCode, Promise<Uint8Array>>();
-    let peakWasmMemoryBytes = 0;
     let activeInstance: {
         key: string;
         module: ITesseractModule;
@@ -142,9 +139,6 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
     };
 
     const readActiveMemoryBytes = () => (activeInstance ? readWasmMemoryBytes(activeInstance.memory, activeInstance.module) : 0);
-    const notePeakMemory = () => {
-        peakWasmMemoryBytes = Math.max(peakWasmMemoryBytes, readActiveMemoryBytes());
-    };
 
     /**
      * Keeps the instance and its model weights across passes with one
@@ -161,7 +155,6 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         pass: IOcrPassPlan,
     ) => {
         if (activeInstance?.key !== pass.initKey) {
-            notePeakMemory();
             activeInstance = null;
             const log = {stderr: ''};
             let memory: WebAssembly.Memory | null = null;
@@ -208,12 +201,7 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         const outputPaths = listTesseractPassOutputs(pass);
         // This input can serve several early-print passes, so MEMFS borrows it.
         instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, {canOwn: true});
-        let exitCode: number;
-        try {
-            exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, {bilevel}));
-        } finally {
-            notePeakMemory();
-        }
+        const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, {bilevel}));
         if (exitCode !== 0) {
             throw new Error(`Tesseract exited with code ${exitCode}: ${log.stderr.trim()}`);
         }
@@ -250,15 +238,11 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 }
                 return {passes};
             } catch (error) {
-                notePeakMemory();
                 activeInstance = null;
                 throw error;
             }
         },
-        {
-            getWasmMemoryBytes: readActiveMemoryBytes,
-            getPeakWasmMemoryBytes: () => Math.max(peakWasmMemoryBytes, readActiveMemoryBytes()),
-        },
+        {getWasmMemoryBytes: readActiveMemoryBytes},
     );
     return recognize;
 }

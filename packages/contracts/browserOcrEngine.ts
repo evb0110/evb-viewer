@@ -113,10 +113,22 @@ const passSchema = v.pipe(
         'An OCR pass writes at least one output',
     ),
     v.check((pass) => {
+        if (new Set(pass.languages).size !== pass.languages.length) {
+            return false;
+        }
         const recognized = pass.languages.filter((token) => !token.startsWith('~'));
         if (!recognized.every((token) => Object.hasOwn(OCR_LANGUAGE_MODEL_SHA256, token))) {
             return false;
         }
+        // The `-l` list excludes exactly the sub-languages its languages declare excluded.
+        const declaredExclusions = new Set<string>(
+            recognized.flatMap((code) => (OCR_MODEL_SUBLANGUAGES[code as TOcrModelCode] ?? []).filter((entry) => entry.startsWith('~'))),
+        );
+        const exclusions = pass.languages.filter((token) => token.startsWith('~'));
+        return exclusions.length === declaredExclusions.size && exclusions.every((token) => declaredExclusions.has(token));
+    }, 'An OCR pass reads each of its pinned languages once and excludes only the sub-languages they declare'),
+    v.check((pass) => {
+        const recognized = pass.languages.filter((token) => !token.startsWith('~'));
         const closure = [...withOcrModelSublanguages(recognized as TOcrModelCode[])].sort();
         return closure.length === pass.models.length && closure.every((code, index) => code === pass.models[index]);
     }, 'An OCR pass mounts exactly its languages and their sub-languages'),
@@ -202,18 +214,11 @@ export function parseBrowserOcrEngineRequest(value: unknown) {
     return parsed.success ? parsed.output : null;
 }
 
-/**
- * Validates optional WASM linear-memory telemetry attached to a worker reply
- * envelope: `wasmMemoryBytes` the warm instance retains, `peakWasmMemoryBytes`
- * the most any of the worker's instances reached.
- */
-export function readBrowserOcrWasmMemoryBytes(
-    response: unknown,
-    field: 'wasmMemoryBytes' | 'peakWasmMemoryBytes' = 'wasmMemoryBytes',
-): number | null {
+/** Validates optional retained WASM linear-memory telemetry attached to a worker reply envelope. */
+export function readBrowserOcrWasmMemoryBytes(response: unknown): number | null {
     if (typeof response !== 'object' || response === null) {
         return null;
     }
-    const value: unknown = Reflect.get(response, field);
+    const value: unknown = Reflect.get(response, 'wasmMemoryBytes');
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }

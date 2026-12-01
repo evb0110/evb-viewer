@@ -135,6 +135,44 @@ describe('shipped Tesseract WASM engine', () => {
         expect(new Set(stackPointers)).toEqual(new Set([stackPointers[0]]));
     });
 
+    it('leaves the stack pointer of its warm instance where it was across 100 engine calls', {timeout: 60_000}, async () => {
+        const engine = await loadShippedEngine();
+        const stackPointers: number[] = [];
+        let instance: TModule | null = null;
+        const recognize = createTesseractEngine({
+            loadEngine: async () => ({
+                module: engine.module,
+                factory: async (options) => {
+                    const created = await engine.factory(options);
+                    // No model is staged here: each pass runs the shipped main as
+                    // `--version`, which leaves its argv on the stack as every
+                    // call does, and writes the TSV the pass reads back.
+                    const callMain = created.callMain.bind(created);
+                    created.callMain = () => {
+                        const exitCode = callMain(['--version']);
+                        created.FS.writeFile('/work/out.tsv', new Uint8Array([1]));
+                        return exitCode;
+                    };
+                    instance = created;
+                    stackPointers.push(created.stackSave());
+                    return created;
+                },
+            }),
+            loadModel: async () => new Uint8Array([1, 2, 3]),
+        });
+        const request: IOcrEngineRequest = {image: encodePnm(1, 1, 1, new Uint8Array([255])), passes: [englishPass({tsv: true})]};
+
+        for (let call = 0; call < 100; call += 1) {
+            await expect(recognize(request)).resolves.toEqual({passes: [{stderr: '', outputs: [new Uint8Array([1])]}]});
+            stackPointers.push(instance!.stackSave());
+        }
+
+        // One instance served every call (its pointer before the first call,
+        // then after each of the 100), and no call left argv on its stack.
+        expect(stackPointers).toHaveLength(101);
+        expect(new Set(stackPointers)).toEqual(new Set([stackPointers[0]]));
+    });
+
     it('settles a rejected WebAssembly instantiation and runs the next request', {timeout: 60_000}, async () => {
         const engine = await loadShippedEngine();
         const loadEngine = vi.fn(async () => engine);
@@ -149,7 +187,6 @@ describe('shipped Tesseract WASM engine', () => {
 
         // The next request instantiates a matching pair and reaches Tesseract itself.
         await expect(recognize(UNLOADABLE_MODEL_REQUEST)).rejects.toThrow(/Tesseract exited with code/u);
-        expect(recognize.getPeakWasmMemoryBytes()).toBeGreaterThan(0);
         expect(loadEngine).toHaveBeenCalledTimes(2);
     });
 

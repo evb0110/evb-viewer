@@ -329,10 +329,10 @@ export async function handleOcrCreateSearchablePdfAsync(
                             projection,
                         }),
                 });
-                // A job whose pages all kept their text never installed a model.
-                markStarted();
                 // A run that wrote nothing without an error, such as one that read
                 // every page without words, completes; its diagnostics say why.
+                // A failed run that never got its models, such as a model
+                // download or a text probe that failed, fails its start instead.
                 if (!result.success && result.outcome === undefined && (result.errors.length > 0 || result.errorEnvelope !== undefined)) {
                     throw new OcrJobFailure(
                         createOcrJobError(
@@ -343,6 +343,8 @@ export async function handleOcrCreateSearchablePdfAsync(
                         ),
                     );
                 }
+                // A job whose pages all kept their text never installed a model.
+                markStarted();
                 const outcome = {
                     result: result.success
                         ? {

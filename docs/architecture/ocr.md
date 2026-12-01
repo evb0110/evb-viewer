@@ -9,7 +9,7 @@ raster and options produce the same words, boxes and text-only PDF.
 `packages/ocr-core` holds the job: `recognizeOcrPages` renders each page
 once through the host's raster port, sends it to the host's engine pool with
 the typed pass plans (`IOcrPassPlan`, `packages/contracts/browserOcrEngine.ts`)
-`tesseractRecipe` builds, rereads early print from the same raster, releases
+that `tesseractRecipe` builds, rereads early print from the same raster, releases
 the raster when the page settles, and hands each recognized page to the host's
 text-layer writer; `createTesseractEngine` is the engine worker body, which
 builds each pass's command line from its plan and keeps one warm instance per
@@ -54,8 +54,8 @@ digest, so an interrupted job resumes after the pages it finished.
 
 Page selection runs before any model is installed: each checkpoint batch first
 classifies its pages and validates the checkpoints of an earlier run, then
-installs the models of the languages its pages left to recognize are read in
-(`prepareLanguageModels`), so a job whose pages all keep their text or restore
+installs only the models of the languages that the pages left to recognize
+require (`prepareLanguageModels`), so a job whose pages all keep their text or restore
 from checkpoints downloads nothing. The renderer learns that the job started
 once those models are ready, or once the job ended without needing any; a job
 that fails or is canceled before then, in its text probe for instance, reports
@@ -71,11 +71,12 @@ language set, so a run's pages are read one after another and none waits on
 disk while another language runs.
 A run renders in one `pdftoppm` process when a lane first needs one of its
 pages, with the switches single-page renders use
-(`buildPdftoppmRenderArgs`, shared with Scan Cleanup, which hides
-annotations), so each page's PPM is byte-identical to a single-page render.
+(`buildPdftoppmRenderArgs`, shared with Scan Cleanup; OCR renders annotations,
+Scan Cleanup hides them), so each page's PPM is byte-identical to a single-page render.
 Each output is checked against its own page's limits. The run holds one broker
 lease, with memory for its largest page (`w * h * 3` plus 64 MiB). Its summed
-rasters, with those of rendered pages no lane has taken yet, must fit the
+rasters, with those of every page raster still on disk (batched or rendered
+alone, from the start of its render until its file is deleted), must fit the
 free-scratch budget Scan Cleanup uses; otherwise its pages render one at a
 time. A page with unknown or oversized geometry renders alone, and a failed
 run removes the pages it already published and renders each of its pages
@@ -146,8 +147,8 @@ that stops or exceeds the three-minute pass limit (desktop allows its
 multithreaded engine 30 seconds). The preprocessing worker
 (`browserOcrEngineClient.ts`) runs the engine `scanCleanupEngineVariant.ts`
 picks: the threaded `evb-scan-cleanup-threads.wasm` on a cross-origin
-isolated page in a 64-bit browser with at least two cores and no low-memory
-profile, otherwise the single-threaded engine, which took up to 14 seconds on
+isolated page with `SharedArrayBuffer` in a 64-bit browser with at least two
+cores and no low-memory profile, otherwise the single-threaded engine, which took up to 14 seconds on
 a 300 DPI letter page. The inverse transform travels with the
 recognized page into the `ocrTextLayer` instructions as `preprocessInverse`,
 including for an early-print reread of the same cleaned raster. Lane admission

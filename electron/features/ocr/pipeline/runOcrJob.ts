@@ -343,13 +343,31 @@ async function recognizeOcrJobPages(stage: {
             const retainedUnprovenRasterPaths = new Set<string>();
             const pendingRasterRemovals = new Set<Promise<void>>();
 
-            const removeRasterFile = (path: string) => {
+            /**
+             * Scratch held by page rasters, batched or rendered alone, from
+             * the moment their render starts until their file is deleted; a
+             * batch that would take it past the budget renders its pages one
+             * at a time.
+             */
+            let heldRasterBytes = 0;
+            const heldRasterBytesByPage = new Map<number, number>();
+            const holdRasterBytes = (pageNumber: number, bytes: number) => {
+                heldRasterBytes += bytes;
+                heldRasterBytesByPage.set(pageNumber, (heldRasterBytesByPage.get(pageNumber) ?? 0) + bytes);
+            };
+            const releaseRasterBytes = (pageNumber: number) => {
+                heldRasterBytes -= heldRasterBytesByPage.get(pageNumber) ?? 0;
+                heldRasterBytesByPage.delete(pageNumber);
+            };
+
+            const removeRasterFile = (pageNumber: number, path: string) => {
                 if (retainedUnprovenRasterPaths.has(path)) {
                     return;
                 }
                 const removal = rm(path, {force: true})
                     .catch(() => undefined)
                     .finally(() => {
+                        releaseRasterBytes(pageNumber);
                         pendingRasterRemovals.delete(removal);
                     });
                 pendingRasterRemovals.add(removal);
@@ -384,25 +402,16 @@ async function recognizeOcrJobPages(stage: {
             /** Each batch renders once, when a lane first asks for one of its pages; false when it fell back. */
             const rasterBatchRuns = new Map<readonly unknown[], Promise<boolean>>();
             /** Rendered batch pages no lane has taken yet. */
-            const prefetchedRasters = new Map<number, {path: string; bytes: number}>();
-            /**
-             * Scratch held by batch pages no lane has taken yet, from the
-             * moment their batch starts rendering; a batch that would take
-             * it past the budget renders its pages one at a time.
-             */
-            let unconsumedRasterBytes = 0;
+            const prefetchedRasters = new Map<number, string>();
             const takePrefetchedRaster = (pageNumber: number) => {
-                const raster = prefetchedRasters.get(pageNumber);
-                if (raster) {
-                    prefetchedRasters.delete(pageNumber);
-                    unconsumedRasterBytes -= raster.bytes;
-                }
-                return raster?.path;
+                const path = prefetchedRasters.get(pageNumber);
+                prefetchedRasters.delete(pageNumber);
+                return path;
             };
             const renderRasterBatch = (rasterBatch: (typeof renderPlans)[number][], pageSignal: AbortSignal) => {
                 let run = rasterBatchRuns.get(rasterBatch);
                 const batchBytes = rasterBatch.reduce((sum, plan) => sum + plan.rasterBytes, 0);
-                if (!run && unconsumedRasterBytes + batchBytes > scratchBudgetBytes) {
+                if (!run && heldRasterBytes + batchBytes > scratchBudgetBytes) {
                     log('debug', 'OCR page batch would exceed scratch space; rendering its pages one at a time', {
                         firstPage: rasterBatch[0]!.pageNumber,
                         lastPage: rasterBatch.at(-1)!.pageNumber,
@@ -411,7 +420,9 @@ async function recognizeOcrJobPages(stage: {
                     rasterBatchRuns.set(rasterBatch, run);
                 }
                 if (!run) {
-                    unconsumedRasterBytes += batchBytes;
+                    for (const plan of rasterBatch) {
+                        holdRasterBytes(plan.pageNumber, plan.rasterBytes);
+                    }
                     const targets = rasterBatch.map((plan) => ({
                         pageNumber: plan.pageNumber,
                         limits: plan.limits!,
@@ -428,13 +439,15 @@ async function recognizeOcrJobPages(stage: {
                         signal: pageSignal,
                     }).then(
                         () => {
-                            for (const [index, target] of targets.entries()) {
-                                prefetchedRasters.set(target.pageNumber, {path: target.outputPath, bytes: rasterBatch[index]!.rasterBytes});
+                            for (const target of targets) {
+                                prefetchedRasters.set(target.pageNumber, target.outputPath);
                             }
                             return true;
                         },
                         (error: unknown) => {
-                            unconsumedRasterBytes -= batchBytes;
+                            for (const plan of rasterBatch) {
+                                releaseRasterBytes(plan.pageNumber);
+                            }
                             if (pageSignal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
                                 throw error;
                             }
@@ -469,19 +482,10 @@ async function recognizeOcrJobPages(stage: {
                     if (renderedPath === undefined) {
                         renderedPath = join(paths.tempDir, `${sessionId}-page-${pageNumber}-${randomUUID()}.ppm`);
                         const pageSize = pageSizes.get(pageNumber);
+                        const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
+                        holdRasterBytes(pageNumber, limits === undefined ? 0 : estimateOcrRasterBytes(limits));
                         await renderOcrPageToPpm(
-                            [
-                                paths,
-                                log,
-                                pageNumber,
-                                popplerSourcePdfPath,
-                                renderedPath,
-                                dpi,
-                                popplerEnv,
-                                pageSignal,
-                                undefined,
-                                pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi),
-                            ],
+                            [paths, log, pageNumber, popplerSourcePdfPath, renderedPath, dpi, popplerEnv, pageSignal, undefined, limits],
                             preparePopplerFallback,
                         );
                     }
@@ -507,6 +511,7 @@ async function recognizeOcrJobPages(stage: {
                         jobAbort.abort(createAbortError('OCR job stopped after unproven native termination'));
                     } else if (renderedPath !== undefined) {
                         await rm(renderedPath, {force: true}).catch(() => undefined);
+                        releaseRasterBytes(pageNumber);
                     }
                     throw error;
                 }
@@ -544,7 +549,7 @@ async function recognizeOcrJobPages(stage: {
                     lanes,
                     signal: jobSignal,
                     renderPage,
-                    releaseRaster: (_pageNumber, raster) => removeRasterFile(raster.image.path),
+                    releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
                     runEngine: runPageEngine,
                     prepareEarlyPrintModels: () => (earlyPrintModels ??= job.prepareEarlyPrintModels(jobSignal)),
                     readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
@@ -562,7 +567,7 @@ async function recognizeOcrJobPages(stage: {
                 // A batch whose pages a failed or canceled run never took.
                 await Promise.allSettled(rasterBatchRuns.values());
                 for (const pageNumber of [...prefetchedRasters.keys()]) {
-                    removeRasterFile(takePrefetchedRaster(pageNumber)!);
+                    removeRasterFile(pageNumber, takePrefetchedRaster(pageNumber)!);
                 }
                 await Promise.all(pendingRasterRemovals);
             }

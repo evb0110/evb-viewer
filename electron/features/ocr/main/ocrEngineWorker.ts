@@ -60,7 +60,6 @@ parentPort!.on('message', async ({id, request}: IOcrEngineLaneRequest) => {
                 ok: true,
                 result,
                 wasmMemoryBytes: recognize.getWasmMemoryBytes(),
-                peakWasmMemoryBytes: recognize.getPeakWasmMemoryBytes(),
             } satisfies IOcrEngineLaneReply,
             result.passes.flatMap((pass) => pass.outputs.map((output) => output.buffer as ArrayBuffer)),
         );
@@ -70,7 +69,6 @@ parentPort!.on('message', async ({id, request}: IOcrEngineLaneRequest) => {
             ok: false,
             error: error instanceof Error ? error.message : String(error),
             wasmMemoryBytes: recognize.getWasmMemoryBytes(),
-            peakWasmMemoryBytes: recognize.getPeakWasmMemoryBytes(),
         } satisfies IOcrEngineLaneReply);
     }
 });
