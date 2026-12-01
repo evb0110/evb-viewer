@@ -61,8 +61,10 @@ pub(crate) fn thread_owner<'a>(
 }
 
 /// A note sits on the output that holds its marker centre, as an overlay note
-/// does, so a thread is placed as a unit by the centre of its owner. An owner
-/// without a readable rectangle is kept rather than dropped.
+/// does, so a thread is placed as a unit by the centre of its owner. A page box
+/// wider than its crop can reach a note the facing output owns by its source
+/// clip; that note is the facing output's alone. An owner without a readable
+/// rectangle is kept rather than dropped.
 pub(crate) fn keep_split_annotation(
     source: &Document,
     output: &crate::split_output::SplitOutputPage,
@@ -81,12 +83,18 @@ pub(crate) fn keep_split_annotation(
         || is_free_text_note_marker(source, owner, source_view, source_rotation);
     Ok(!note_owner
         || read_pdf_rect_from_dict(source, owner).is_none_or(|rect| {
-            let rect = PdfMatrix::from_values(crate::split_output::split_annotation_matrix(
+            let holds_centre = |area: PdfRect, rect: PdfRect| {
+                let (x, y) = ((rect.x1 + rect.x2) / 2.0, (rect.y1 + rect.y2) / 2.0);
+                x >= area.x1 && x < area.x2 && y >= area.y1 && y < area.y2
+            };
+            let placed = PdfMatrix::from_values(crate::split_output::split_annotation_matrix(
                 output.transform,
             ))
             .bounds(rect);
-            let (x, y) = ((rect.x1 + rect.x2) / 2.0, (rect.y1 + rect.y2) / 2.0);
-            x >= output.crop.x1 && x < output.crop.x2 && y >= output.crop.y1 && y < output.crop.y2
+            holds_centre(output.crop, placed)
+                && !output
+                    .facing_clip
+                    .is_some_and(|clip| holds_centre(clip, rect))
         }))
 }
 
@@ -298,6 +306,7 @@ mod tests {
                     x2: 100.0,
                     y2: 100.0,
                 },
+                facing_clip: None,
                 transform: None,
             },
             crate::split_output::SplitOutputPage {
@@ -314,6 +323,7 @@ mod tests {
                     x2: 200.0,
                     y2: 100.0,
                 },
+                facing_clip: None,
                 transform: None,
             },
         ];

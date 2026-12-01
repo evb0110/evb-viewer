@@ -37,6 +37,8 @@ export const SPLIT_PAGES_INSTRUCTIONS_SCHEMA = v.strictObject({
                                 translateY: finiteSchema,
                             }),
                         ),
+                        /** The part of the source page the output owns, in unrotated source user space. */
+                        sourceClipRect: v.optional(rectSchema),
                     }),
                 ),
             }),

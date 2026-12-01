@@ -1014,6 +1014,11 @@ pub(crate) struct SplitPageOutput {
     pub(crate) crop_rect: SplitCropRect,
     #[serde(default)]
     pub(crate) content_transform: Option<SplitContentTransform>,
+    /// The part of the source page this output owns, in unrotated source user
+    /// space, when `cropRect` is wider than it. Paint outside it is clipped,
+    /// and a note inside it is not copied to the other output of the page.
+    #[serde(default)]
+    pub(crate) source_clip_rect: Option<SplitCropRect>,
 }
 
 /// Scales the source page's own content into the output page box, so a page

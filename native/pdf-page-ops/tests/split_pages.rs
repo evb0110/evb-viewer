@@ -1782,6 +1782,328 @@ fn split_pages_places_a_thread_whose_note_has_an_indirect_subtype() {
     assert_thread_on_right_half_only(&Document::load(&output).unwrap());
 }
 
+/// A 200 x 100 spread with its lower-left corner at `origin`. The left leaf
+/// paints blue over x 20..95 and the right leaf red over x 100..180. A centred
+/// left output gets the 100 pt box x 7.5..107.5, which holds all three notes:
+/// `margin` at x = 10 beside the left leaf, `gutter` at x = 97.5 between the
+/// leaves, and `right` at x = 104 on the right leaf. Returns the page content.
+fn save_clip_spread(path: &Path, origin: (i64, i64), rotate: i64) -> Vec<u8> {
+    let (x, y) = origin;
+    let content = format!(
+        "0 0 1 rg {} {} 75 80 re f 1 0 0 rg {} {} 80 80 re f",
+        x + 20,
+        y + 10,
+        x + 100,
+        y + 10
+    )
+    .into_bytes();
+    let mut document = Document::with_version("1.7");
+    let pages_id = document.new_object_id();
+    let page_id = document.new_object_id();
+    let content_id = document.add_object(Stream::new(dictionary! {}, content.clone()));
+    let notes = [("margin", 5, 15), ("gutter", 93, 102), ("right", 99, 109)]
+        .map(|(name, left, right)| {
+            Object::Reference(document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "P" => page_id,
+                "Rect" => vec![(x + left).into(), (y + 45).into(), (x + right).into(), (y + 55).into()],
+                "Contents" => Object::string_literal(name),
+            }))
+        })
+        .to_vec();
+    document.objects.insert(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![x.into(), y.into(), (x + 200).into(), (y + 100).into()],
+            "Rotate" => rotate,
+            "Contents" => content_id,
+            "Annots" => notes,
+        }
+        .into(),
+    );
+    document.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        }
+        .into(),
+    );
+    let catalog_id = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    document.trailer.set("Root", catalog_id);
+    document.save(path).unwrap();
+    content
+}
+
+/// Splits a `save_clip_spread` source with the two `outputs` of its one page.
+fn split_clip_spread(origin: (i64, i64), rotate: i64, outputs: serde_json::Value) -> Document {
+    let input = path("split-clip-input", "pdf");
+    let output = path("split-clip-output", "pdf");
+    let instructions = path("split-clip-instructions", "json");
+    save_clip_spread(&input, origin, rotate);
+    write(
+        &instructions,
+        serde_json::json!({"pages": [{
+            "sourcePageIndex": 0, "rotationQuarterTurns": 0, "outputs": outputs,
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    run_split_pages(&input, &output, &instructions);
+    let split = Document::load(&output).unwrap();
+    for file in [input, output, instructions] {
+        let _ = remove_file(file);
+    }
+    split
+}
+
+/// The page's decoded content, one `operands operator` string per operation.
+fn page_operations(document: &Document, page_number: u32) -> Vec<String> {
+    let content = document.get_page_content(document.get_pages()[&page_number]);
+    lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations
+        .iter()
+        .map(|operation| {
+            let mut parts = operation
+                .operands
+                .iter()
+                .map(|operand| operand.as_float().unwrap().to_string())
+                .collect::<Vec<_>>();
+            parts.push(operation.operator.clone());
+            parts.join(" ")
+        })
+        .collect()
+}
+
+fn page_boxes(document: &Document, page_number: u32) -> [Vec<f32>; 2] {
+    let page = document
+        .get_dictionary(document.get_pages()[&page_number])
+        .unwrap();
+    [b"MediaBox".as_slice(), b"CropBox".as_slice()].map(|key| {
+        page.get(key)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_float().unwrap())
+            .collect()
+    })
+}
+
+/// The notes listed on one output page, by their text, in name order.
+fn page_notes(document: &Document, page_number: u32) -> Vec<String> {
+    let mut notes = split_page_annotations(document, page_number)
+        .iter()
+        .map(|(_, note)| {
+            String::from_utf8(note.get(b"Contents").unwrap().as_str().unwrap().to_vec()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    notes.sort();
+    notes
+}
+
+const BLUE: [u8; 3] = [0, 0, 255];
+const RED: [u8; 3] = [255, 0, 0];
+
+/// A centred leaf gets a page box wider than the crop it owns. With a source
+/// clip the facing leaf's paint and notes stay off it, while a note in no
+/// leaf's clip stays wherever a box holds it. The clip is written in the
+/// page's own unrotated user space whatever its origin or `/Rotate`.
+#[test]
+fn split_pages_clips_each_output_to_the_source_rect_it_owns() {
+    for (origin, rotate) in [
+        ((0, 0), 0),
+        ((50, 30), 0),
+        ((0, 0), 90),
+        ((0, 0), 180),
+        ((0, 0), 270),
+    ] {
+        let (x, y) = (origin.0 as f64, origin.1 as f64);
+        let rect = |left: f64, width: f64| serde_json::json!({"x": x + left, "y": y, "width": width, "height": 100});
+        let mut split = split_clip_spread(
+            origin,
+            rotate,
+            serde_json::json!([
+                {"cropRect": rect(7.5, 100.0), "sourceClipRect": rect(20.0, 75.0)},
+                {"cropRect": rect(90.0, 100.0), "sourceClipRect": rect(100.0, 80.0)},
+            ]),
+        );
+        let case = format!("origin {origin:?} rotate {rotate}");
+        let source = [
+            "0 0 1 rg".to_string(),
+            format!("{} {} 75 80 re", x + 20.0, y + 10.0),
+            "f".to_string(),
+            "1 0 0 rg".to_string(),
+            format!("{} {} 80 80 re", x + 100.0, y + 10.0),
+            "f".to_string(),
+        ];
+        for (page, clip_left, clip_width, box_left) in
+            [(1, 20.0, 75.0, 7.5), (2, 100.0, 80.0, 90.0)]
+        {
+            let mut expected = vec![
+                "q".to_string(),
+                format!("{} {y} {clip_width} 100 re", x + clip_left),
+                "W".to_string(),
+                "n".to_string(),
+            ];
+            expected.extend(source.iter().cloned());
+            expected.push("Q".to_string());
+            assert_eq!(page_operations(&split, page), expected, "{case}");
+            let page_box = vec![
+                (x + box_left) as f32,
+                y as f32,
+                (x + box_left + 100.0) as f32,
+                (y + 100.0) as f32,
+            ];
+            assert_eq!(
+                page_boxes(&split, page),
+                [page_box.clone(), page_box],
+                "{case}"
+            );
+            assert_eq!(
+                split
+                    .get_dictionary(split.get_pages()[&page])
+                    .unwrap()
+                    .get(b"Rotate")
+                    .unwrap()
+                    .as_i64()
+                    .unwrap(),
+                rotate,
+                "{case}"
+            );
+        }
+        // The left box reaches x = 107.5, past the red paint that starts at 100.
+        assert!(
+            review_color_pixels(&mut split, 1, BLUE) >= 74 * 80,
+            "{case}"
+        );
+        assert_eq!(review_color_pixels(&mut split, 1, RED), 0, "{case}");
+        assert_eq!(review_color_pixels(&mut split, 2, BLUE), 0, "{case}");
+        assert_eq!(review_color_pixels(&mut split, 2, RED), 80 * 80, "{case}");
+        // Both boxes hold the gutter note and no clip does, so both list it,
+        // as they would without clips. The right leaf's clip holds `right`.
+        assert_eq!(page_notes(&split, 1), ["gutter", "margin"], "{case}");
+        assert_eq!(page_notes(&split, 2), ["gutter", "right"], "{case}");
+    }
+}
+
+/// The clip is in source space, so it is written after the placement and cuts
+/// the scaled content, and note ownership reads it there too.
+#[test]
+fn split_pages_clips_a_scaled_output_after_its_placement() {
+    let page_box = serde_json::json!({"x": 0, "y": 0, "width": 200, "height": 200});
+    // Each crop doubled and centred in a 200 pt box: 20..95 lands on 25..175.
+    let outputs = |clipped: bool| {
+        let mut outputs = serde_json::json!([
+            {"cropRect": page_box, "contentTransform": {"scale": 2, "translateX": -15, "translateY": 0}},
+            {"cropRect": page_box, "contentTransform": {"scale": 2, "translateX": -180, "translateY": 0}},
+        ]);
+        if clipped {
+            outputs[0]["sourceClipRect"] =
+                serde_json::json!({"x": 20, "y": 0, "width": 75, "height": 100});
+            outputs[1]["sourceClipRect"] =
+                serde_json::json!({"x": 100, "y": 0, "width": 80, "height": 100});
+        }
+        outputs
+    };
+    let mut split = split_clip_spread((0, 0), 0, outputs(true));
+    assert_eq!(
+        page_operations(&split, 1)[..5],
+        ["q", "2 0 0 2 -15 0 cm", "20 0 75 100 re", "W", "n"]
+    );
+    assert_eq!(
+        page_operations(&split, 2)[..5],
+        ["q", "2 0 0 2 -180 0 cm", "100 0 80 100 re", "W", "n"]
+    );
+    assert_eq!(
+        page_boxes(&split, 1),
+        [vec![0.0, 0.0, 200.0, 200.0], vec![0.0, 0.0, 200.0, 200.0]]
+    );
+    assert_eq!(review_color_pixels(&mut split, 1, BLUE), 150 * 160);
+    assert_eq!(review_color_pixels(&mut split, 1, RED), 0);
+    assert_eq!(review_color_pixels(&mut split, 2, BLUE), 0);
+    assert_eq!(review_color_pixels(&mut split, 2, RED), 160 * 160);
+    // `right` lands on (193, 100) of the left output: in its box, yet on the
+    // right leaf's clip. The margin and gutter notes are in no clip.
+    assert_eq!(page_notes(&split, 1), ["gutter", "margin"]);
+    assert_eq!(page_notes(&split, 2), ["gutter", "right"]);
+
+    // Without a clip the same outputs are written as before: the facing
+    // leaf's paint and note reach the left box.
+    let mut unclipped = split_clip_spread((0, 0), 0, outputs(false));
+    assert_eq!(
+        page_operations(&unclipped, 1)[..3],
+        ["q", "2 0 0 2 -15 0 cm", "0 0 1 rg"]
+    );
+    assert_eq!(review_color_pixels(&mut unclipped, 1, RED), 15 * 160);
+    assert_eq!(page_notes(&unclipped, 1), ["gutter", "margin", "right"]);
+    assert_eq!(page_notes(&unclipped, 2), ["gutter", "right"]);
+}
+
+/// An output with neither a transform nor a clip keeps the source page's own
+/// content stream, unwrapped.
+#[test]
+fn split_pages_without_a_clip_keeps_the_source_content_unwrapped() {
+    let input = path("split-no-clip-source", "pdf");
+    let content = save_clip_spread(&input, (0, 0), 0);
+    let _ = remove_file(input);
+    let split = split_clip_spread(
+        (0, 0),
+        0,
+        serde_json::json!([
+            {"cropRect": {"x": 7.5, "y": 0, "width": 100, "height": 100}},
+            {"cropRect": {"x": 90, "y": 0, "width": 100, "height": 100}},
+        ]),
+    );
+    for page in [1, 2] {
+        let contents = split
+            .get_dictionary(split.get_pages()[&page])
+            .unwrap()
+            .get(b"Contents")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        assert_eq!(
+            split
+                .get_object(contents)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content,
+            content
+        );
+    }
+    // Each output lists every note its box holds.
+    assert_eq!(page_notes(&split, 1), ["gutter", "margin", "right"]);
+    assert_eq!(page_notes(&split, 2), ["gutter", "right"]);
+}
+
+#[test]
+fn split_pages_refuses_an_empty_source_clip() {
+    let input = path("split-empty-clip-input", "pdf");
+    let output = path("split-empty-clip-output", "pdf");
+    let instructions = path("split-empty-clip-instructions", "json");
+    save_clip_spread(&input, (0, 0), 0);
+    write(
+        &instructions,
+        r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":100},"sourceClipRect":{"x":20,"y":0,"width":0,"height":100}}]}]}"#,
+    )
+    .unwrap();
+
+    let result = run_split_pages_output(&input, &output, &instructions);
+
+    assert!(!result.status.success());
+    assert!(!output.exists());
+    for file in [input, instructions] {
+        let _ = remove_file(file);
+    }
+}
+
 /// A 200 x 120 page holding one /Text note with `rect`, as a split reads it.
 fn save_note_pdf(path: &Path, rect: [i64; 4]) {
     let mut document = Document::with_version("1.7");

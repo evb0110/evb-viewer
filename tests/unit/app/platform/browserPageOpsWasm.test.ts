@@ -1663,10 +1663,40 @@ describe('browser page-ops WASM fast path', () => {
         };
         const split = {pages: [page]};
         expect(v.parse(SPLIT_PAGES_INSTRUCTIONS_SCHEMA, split)).toEqual(split);
+        const clipped = {
+            pages: [
+                {
+                    ...page,
+                    outputs: [
+                        {
+                            ...output,
+                            sourceClipRect: cropRect,
+                        },
+                    ],
+                },
+            ],
+        };
+        expect(v.parse(SPLIT_PAGES_INSTRUCTIONS_SCHEMA, clipped)).toEqual(clipped);
         for (const instructions of [
             {
                 ...split,
                 unexpected: true,
+            },
+            {
+                pages: [
+                    {
+                        ...page,
+                        outputs: [
+                            {
+                                ...output,
+                                sourceClipRect: {
+                                    ...cropRect,
+                                    unexpected: true,
+                                },
+                            },
+                        ],
+                    },
+                ],
             },
             {
                 pages: [

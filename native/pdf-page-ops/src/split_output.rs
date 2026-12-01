@@ -9,33 +9,45 @@ fn apply_content_transform_incremental(
     target: &mut Document,
     page: &mut Dictionary,
     transform: Option<SplitContentTransform>,
+    clip: Option<PdfRect>,
 ) -> Result<()> {
     let transform = transform.map(validate_content_transform).transpose()?;
+    let mut operations = Vec::new();
     if let Some(transform) = transform {
         let (scale, x, y) = (
             transform.scale,
             transform.translate_x,
             transform.translate_y,
         );
-        let placement = placement_cm([scale, 0.0, 0.0, scale, x, y])?;
-        let cm = lopdf::content::Content {
-            operations: vec![placement],
-        }
-        .encode()?;
-        let mut streams = vec![target.add_object(Object::Stream(Stream::new(
-            Dictionary::new(),
-            [b"q ", cm.as_slice(), b"\n"].concat(),
-        )))];
-        streams.extend(content_stream_ids_from_base(base, target, page)?);
-        streams.push(target.add_object(Object::Stream(Stream::new(
-            Dictionary::new(),
-            b"\nQ\n".to_vec(),
-        ))));
-        page.set(
-            "Contents",
-            Object::Array(streams.into_iter().map(Object::Reference).collect()),
-        );
+        operations.push(placement_cm([scale, 0.0, 0.0, scale, x, y])?);
     }
+    // The clip is in source user space, so it follows the placement that maps
+    // that space onto the output page.
+    if let Some(clip) = clip {
+        let rectangle = [clip.x1, clip.y1, clip.width(), clip.height()].map(number_object);
+        operations.extend([
+            lopdf::content::Operation::new("re", rectangle.to_vec()),
+            lopdf::content::Operation::new("W", Vec::new()),
+            lopdf::content::Operation::new("n", Vec::new()),
+        ]);
+    }
+    if operations.is_empty() {
+        return Ok(());
+    }
+    let prefix = lopdf::content::Content { operations }.encode()?;
+    let mut streams = vec![target.add_object(Object::Stream(Stream::new(
+        Dictionary::new(),
+        [b"q ", prefix.as_slice(), b"\n"].concat(),
+    )))];
+    streams.extend(content_stream_ids_from_base(base, target, page)?);
+    streams.push(target.add_object(Object::Stream(Stream::new(
+        Dictionary::new(),
+        b"\nQ\n".to_vec(),
+    ))));
+    page.set(
+        "Contents",
+        Object::Array(streams.into_iter().map(Object::Reference).collect()),
+    );
     Ok(())
 }
 
@@ -59,6 +71,9 @@ pub(crate) struct SplitOutputPage {
     pub(crate) id: ObjectId,
     pub(crate) page: Dictionary,
     pub(crate) crop: PdfRect,
+    /// The source clip of the other output cut from the same page, in source
+    /// space: a note inside it is that output's, though this box reaches it.
+    pub(crate) facing_clip: Option<PdfRect>,
     pub(crate) transform: Option<SplitContentTransform>,
 }
 
@@ -84,7 +99,12 @@ pub(crate) fn build_split_output(
         let page_number = split_source_page_number(instruction.source_page_index)?;
         let source_page_id = resolve_page_id(&source_pages, page_number)?;
         let source_rotation = resolve_page_rotation(source, source_page_id)?;
-        for output_instruction in &instruction.outputs {
+        let clips = instruction
+            .outputs
+            .iter()
+            .map(|output| output.source_clip_rect.map(validate_crop_rect).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        for (index, output_instruction) in instruction.outputs.iter().enumerate() {
             let crop = validate_crop_rect(output_instruction.crop_rect)?;
             let mut page = materialized_page_dictionary(source, source_page_id)?;
             let page_id = target.new_object_id();
@@ -93,6 +113,7 @@ pub(crate) fn build_split_output(
                 target,
                 &mut page,
                 output_instruction.content_transform,
+                clips[index],
             )?;
             page.set("MediaBox", rect_object(crop));
             page.set("CropBox", rect_object(crop));
@@ -109,6 +130,7 @@ pub(crate) fn build_split_output(
                 id: page_id,
                 page,
                 crop,
+                facing_clip: clips.get(1 - index).copied().flatten(),
                 transform: output_instruction.content_transform,
             });
         }
