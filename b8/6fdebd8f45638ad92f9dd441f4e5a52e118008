@@ -1,0 +1,22 @@
+native/pdf-page-ops/src/ocr_layer_contents.rs
+  s_eef54eed1a966a::t_e4cb65a7066e87 304-306
+app/utils/docxStreaming.ts
+  s_eef54eed1a966a::t_c24754e5e40b1c 335
+  s_eef54eed1a966a::t_176550a645e498 278-310
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b86fdebd8f45638ad92f9dd441f4e5a52e118008",
+  "prompts": {},
+  "sessions": {
+    "s_eef54eed1a966a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc01a676-69a1-450b-97a0-024139c64eba",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
