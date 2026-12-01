@@ -379,6 +379,10 @@ ${wordsXml.join('\n')}
             buildWordCharSpans(['c', 'a', 'f', 'e', '\u0301'], 10, 60, 1),
             buildWordCharSpans(['f', 'e', 'ſ', 't', 'o'], 70, 120, 2),
         ]);
+        const fraCharBoxDecomposedHocr = wrapLine([
+            buildWordCharSpans(['c', 'a', 'f', 'e', '\u0301'], 10, 60, 1),
+            buildWordCharSpans(['f', 'e', 'f', 't', 'o'], 70, 120, 2),
+        ]);
         const fraPlainDecomposedHocr = wrapLine([
             `<span class='ocrx_word' id='word_1_1' title='bbox 10 10 60 30; x_wconf 95'>cafe\u0301</span>`,
             `<span class='ocrx_word' id='word_1_2' title='bbox 70 10 120 30; x_wconf 95'>fefto</span>`,
@@ -386,7 +390,7 @@ ${wordsXml.join('\n')}
 
         const baseLines = readHocrLines(baseHocr);
         const itaLines = readHocrLines(itaDecomposedHocr);
-        const fraCharBoxLines = readHocrLines(itaDecomposedHocr);
+        const fraCharBoxLines = readHocrLines(fraCharBoxDecomposedHocr);
         const fraProjectedLines = hocrPagesToLines(readHocrPages(fraPlainDecomposedHocr));
         const emptyDict = createEarlyPrintDictionary([], false);
 
@@ -399,6 +403,7 @@ ${wordsXml.join('\n')}
 
         expect(charBoxEdits.find((edit) => edit.word === 0)?.to).toBe('café');
         expect(projectedEdits.find((edit) => edit.word === 0)?.to).toBe('café');
+        expect(projectedEdits).toEqual(charBoxEdits);
     });
 });
 
@@ -680,6 +685,64 @@ describe('early-print gating in recognizeOcrPages', () => {
         const engText = ocrPageLayerText(acceptedByPage.get(2)!.layer);
         expect(engText).toContain('Paſchæ');
         expect(engText).toContain('feſto');
+    });
+
+    it('evicts rejected preparedEarlyPrintModels entries so later pages in the same batch retry and succeed', async () => {
+        const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
+        const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
+        const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+        const basePlain = buildWordCharHocr(baseWords, false);
+        const baseChars = buildWordCharHocr(baseWords, true);
+        const itaOldChars = buildWordCharHocr(itaOldWords, true);
+        const fraPlain = buildWordCharHocr(fraWords, false);
+        const acceptedByPage = new Map<number, IOcrRecognizedPage>();
+        let fraAttempts = 0;
+
+        const result = await recognizeOcrPages({
+            pages: [
+                {pageNumber: 1, languages: ['eng']},
+                {pageNumber: 2, languages: ['eng']},
+            ],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({image: new Uint8Array([pageNumber]), width: 1000, height: 100}),
+            runEngine: async (request) => ({
+                passes: request.passes.map((pass) => {
+                    if (pass.languages[0] === 'ita_old') {
+                        return {stderr: '', outputs: [itaOldChars]};
+                    }
+                    if (pass.languages[0] === 'fra') {
+                        return {stderr: '', outputs: [fraPlain]};
+                    }
+                    return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
+                }),
+            }),
+            prepareEarlyPrintModels: async (codes) => {
+                if (codes.includes('fra')) {
+                    fraAttempts += 1;
+                    if (fraAttempts === 1) {
+                        throw new Error('transient fra download failure');
+                    }
+                }
+            },
+            readModel: async () => eightWordsTraineddata,
+            acceptPage: async (page) => {
+                acceptedByPage.set(page.pageNumber, page);
+            },
+        });
+
+        expect(result.acceptedPages).toEqual([1, 2]);
+        expect(result.errors.items).toEqual([]);
+        expect(fraAttempts).toBe(2);
+        expect(result.diagnostics.items).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+        expect(result.diagnostics.items).not.toContainEqual(expect.objectContaining({pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+        expect(ocrPageLayerText(acceptedByPage.get(1)!.layer)).not.toContain('ſ');
+        const page2Text = ocrPageLayerText(acceptedByPage.get(2)!.layer);
+        expect(page2Text).toContain('Paſchæ');
+        expect(page2Text).toContain('feſto');
     });
 
     it('checks abort immediately after ita_old and skips dictionary reads and confirmation passes', async () => {

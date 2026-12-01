@@ -238,7 +238,8 @@ what it misses: `ita_old` reads ſ and grave accents, `fra` reads æ and œ.
 Every ſ, æ and œ they read on the 1677 breviary that prompted this was right.
 
 A page whose languages are all Latin-script is read with the selected models
-first. When at least 45% of its in-word f and s are f (61% to 99% on the
+first. When it contains at least 30 combined in-word `f` and `s` characters and
+at least 45% of them are `f` (61% to 99% on the
 breviary, 8% to 27% on modern German and English scans), the runner prepares
 and runs `ita_old` first (with character boxes and `lstm_choice_mode=2`) on the
 same page raster. Unless `ita_old` reads at least one ſ per five in-word f in
@@ -250,11 +251,12 @@ returns early and keeps the first reading without preparing or running `fra`,
 `lat_dictionary` or the character-level base reread. When `ita_old` confirms
 early print, the runner reads the same raster again with the
 selected models writing hOCR with each letter's box and alternatives and, unless
-the selected language is already `fra`, with `fra` for æ and œ. Because `fra`
+the selected language set is exactly `[fra]`, with `fra` for æ and œ. Because `fra`
 only supplies ligatures and letter votes, its pass omits `lstm_choice_mode=2`
 and `hocr_char_boxes`, sharing the standard warm `fra` `initKey`; when the
-selected language is already `fra`, the runner skips the duplicate `fra` pass
-and reuses the base pass's hOCR directly. `earlyPrintReading` aligns each of
+selected language set is exactly `[fra]`, the runner skips the duplicate `fra` pass
+and reuses the first reading's hOCR (`initialPages`) directly rather than the
+character-reread base pass. `earlyPrintReading` aligns each of
 their lines with the character reading's and:
 
 - writes ſ where `ita_old` read it, or ranked it second at 40 or more (59-85

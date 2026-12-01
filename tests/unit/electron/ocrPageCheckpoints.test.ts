@@ -302,6 +302,62 @@ describe('describeOcrRecipePlan', () => {
         expect(recordedConfig({qualityProfile: 'accurate'})).not.toContainEqual(['load_system_dawg', '0']);
         expect(recordedConfig({qualityProfile: 'balanced'})).toContainEqual(['load_system_dawg', '0']);
     });
+
+    it('derives early-print pass entries from createTesseractPassPlan including lstm_choice_mode, hocrCharBoxes, and initKey', () => {
+        const options: IOcrSearchablePdfOptions = {qualityProfile: 'poor-scan', pageSegmentationMode: 6};
+        const [plan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['lat']}], options);
+        const expectedBase = createTesseractPassPlan({outputBase: '/work/base', languages: ['lat'], dpi: 300, options, characters: true});
+        const expectedLongS = createTesseractPassPlan({
+            outputBase: '/work/longS',
+            languages: ['ita_old'],
+            dpi: 300,
+            options,
+            characters: true,
+        });
+        const expectedLigatures = createTesseractPassPlan({
+            outputBase: '/work/ligatures',
+            languages: ['fra'],
+            dpi: 300,
+            options,
+            characters: false,
+        });
+
+        expect(plan!.earlyPrint?.passes).toEqual([
+            {
+                role: 'base',
+                languages: expectedBase.languages,
+                models: expectedBase.models,
+                initVariables: expectedBase.initVariables,
+                initKey: expectedBase.initKey,
+                hocrCharBoxes: true,
+                psm: 6,
+                thresholdingMethod: 'sauvola',
+            },
+            {
+                role: 'longS',
+                languages: expectedLongS.languages,
+                models: expectedLongS.models,
+                initVariables: expectedLongS.initVariables,
+                initKey: expectedLongS.initKey,
+                hocrCharBoxes: true,
+                psm: 6,
+                thresholdingMethod: 'sauvola',
+            },
+            {
+                role: 'ligatures',
+                languages: expectedLigatures.languages,
+                models: expectedLigatures.models,
+                initVariables: expectedLigatures.initVariables,
+                initKey: expectedLigatures.initKey,
+                hocrCharBoxes: false,
+                psm: 6,
+                thresholdingMethod: 'sauvola',
+            },
+        ]);
+        expect(expectedBase.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        expect(expectedLongS.initVariables).toContainEqual(['lstm_choice_mode', '2']);
+        expect(expectedLigatures.initVariables).not.toContainEqual(['lstm_choice_mode', '2']);
+    });
 });
 
 describe('claimOcrCheckpointDir', () => {

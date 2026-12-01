@@ -136,7 +136,7 @@ export function hocrPagesToLines(pages: readonly IHocrPage[]): IHocrLine[] {
                     if (words.length > 0) {
                         lines.push({
                             box: line.box,
-                            letterHeight: line.box[3] - line.box[1],
+                            letterHeight: line.letterHeight ?? line.box[3] - line.box[1],
                             words,
                         });
                     }
@@ -184,6 +184,8 @@ export type THocrLineKind = 'line' | 'header' | 'textfloat' | 'caption';
 export type THocrTextLine = THocrLineGeometry & {
     kind: THocrLineKind;
     box: THocrBox;
+    /** Tesseract's `x_size` estimate of the line's letter height, in pixels, when present. */
+    letterHeight?: number;
     /** The paragraph's; Tesseract 5.5.3 writes `dir` and `lang` on paragraphs and words only. */
     direction: THocrTextDirection;
     lang?: string;
@@ -327,6 +329,7 @@ interface IParagraphBuilder extends IBuilderBox {
 interface ILineBuilder extends IBuilderBox {
     kind: THocrLineKind;
     geometry: THocrLineGeometry;
+    letterHeight?: number;
     direction?: THocrTextDirection;
     words: IHocrTextWord[];
 }
@@ -488,6 +491,7 @@ export function readHocrPages(hocr: string): IHocrPage[] {
                 paragraph!.lines.push({
                     kind: line.kind,
                     box,
+                    ...(line.letterHeight === undefined ? {} : {letterHeight: line.letterHeight}),
                     ...line.geometry,
                     direction: line.direction ?? paragraph!.direction,
                     ...(paragraph!.lang === undefined ? {} : {lang: paragraph!.lang}),
@@ -548,7 +552,15 @@ export function readHocrPages(hocr: string): IHocrPage[] {
         } else if (level === PARAGRAPH) {
             open[PARAGRAPH] = {box, direction: direction ?? 'ltr', ...(lang === undefined ? {} : {lang}), lines: []};
         } else if (level === LINE) {
-            open[LINE] = {box, kind: lineKind, geometry: readLineGeometry(title), ...(direction ? {direction} : {}), words: []};
+            const letterHeight = readNumbers(title, 'x_size', 1)?.[0];
+            open[LINE] = {
+                box,
+                kind: lineKind,
+                geometry: readLineGeometry(title),
+                ...(letterHeight === undefined ? {} : {letterHeight}),
+                ...(direction ? {direction} : {}),
+                words: [],
+            };
         } else {
             open[WORD] = {
                 box,

@@ -194,14 +194,22 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
 
     const ensureEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
         const uniqueCodes = [...new Set(codes)];
+        const pending: Promise<void>[] = [];
         for (const code of uniqueCodes) {
-            if (!preparedEarlyPrintModels.has(code)) {
-                const loading = input.prepareEarlyPrintModels([code], laneSignal);
-                loading.catch(() => {});
-                preparedEarlyPrintModels.set(code, loading);
+            let loading = preparedEarlyPrintModels.get(code);
+            if (!loading) {
+                const tracked = input.prepareEarlyPrintModels([code], laneSignal);
+                tracked.catch(() => {
+                    if (preparedEarlyPrintModels.get(code) === tracked) {
+                        preparedEarlyPrintModels.delete(code);
+                    }
+                });
+                preparedEarlyPrintModels.set(code, tracked);
+                loading = tracked;
             }
+            pending.push(loading);
         }
-        await Promise.all(uniqueCodes.map((code) => preparedEarlyPrintModels.get(code)!));
+        await Promise.all(pending);
         throwIfAborted(laneSignal);
     };
 

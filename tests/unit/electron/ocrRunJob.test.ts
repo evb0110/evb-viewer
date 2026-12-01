@@ -1,13 +1,15 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {copyFile, mkdtemp, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
+import {decodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
 import type {IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClient';
 import {JobBroker} from '@electron/resources/jobBroker';
@@ -1603,6 +1605,31 @@ describe('runOcrJob', () => {
             const fraPlain = buildWordsHocr(fraWords, false);
             const releaseEngIta = Promise.withResolvers<void>();
             const latPrepStarted = Promise.withResolvers<void>();
+            const writtenLayers = new Map<number, IOcrStructuredPageLayer>();
+            mocks.writeSearchablePdf.mockImplementationOnce(
+                async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{pageNumber: number; layerPath: string}>}) => {
+                    await onMergeStart?.();
+                    for await (const checkpoint of pages) {
+                        mergedPageNumbers.push(checkpoint.pageNumber);
+                        const layer = decodeOcrStructuredPageLayer(await readFile(checkpoint.layerPath));
+                        expect(layer).not.toBeNull();
+                        writtenLayers.set(checkpoint.pageNumber, layer!);
+                    }
+                    const mergedPath = join(tempDir, `${sessionId}-merged.pdf`);
+                    await writeFile(mergedPath, '%PDF-1.7\nmerged\n%%EOF\n');
+                    return mergedPath;
+                },
+            );
+            const prepareEarlyPrintModels = vi.fn<IOcrJob['prepareEarlyPrintModels']>(async (codes) => {
+                if (codes.includes('lat_dictionary')) {
+                    latPrepStarted.resolve();
+                    releaseEngIta.resolve();
+                    throw new Error('lat_dictionary download failed');
+                }
+                if (codes.includes('fra')) {
+                    await latPrepStarted.promise;
+                }
+            });
 
             const result = await runOcrJob(
                 createJob({
@@ -1631,22 +1658,134 @@ describe('runOcrJob', () => {
                             ),
                         };
                     }),
-                    prepareEarlyPrintModels: vi.fn<IOcrJob['prepareEarlyPrintModels']>(async (codes) => {
-                        if (codes.includes('lat_dictionary')) {
-                            latPrepStarted.resolve();
-                            releaseEngIta.resolve();
-                            throw new Error('lat_dictionary download failed');
-                        }
-                        if (codes.includes('fra')) {
-                            await latPrepStarted.promise;
-                        }
-                    }),
+                    prepareEarlyPrintModels,
                 }),
             );
 
             expect(result.success).toBe(true);
             expect(result.diagnostics).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
             expect(result.diagnostics).not.toContainEqual(expect.objectContaining({pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(prepareEarlyPrintModels).toHaveBeenCalledWith(['fra'], expect.anything());
+            const page1Text = ocrPageLayerText(writtenLayers.get(1)!);
+            const page2Text = ocrPageLayerText(writtenLayers.get(2)!);
+            expect(page1Text).not.toContain('ſ');
+            expect(page2Text).toContain('Paſchæ');
+            expect(page2Text).toContain('feſto');
+        } finally {
+            policySpy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('evicts rejected early-print model installs in runOcrJob so a subsequent batch retries and succeeds', async () => {
+        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
+            globalPageSlots: 1,
+            modelDownloadConcurrency: 1,
+        });
+        vi.stubEnv('OCR_CONCURRENCY', '1');
+        try {
+            await copyFile(
+                join(process.cwd(), 'tests/fixtures/electron/early-print/eight-latin-words.traineddata'),
+                join(tempDir, 'eng.traineddata'),
+            );
+            const encoder = new TextEncoder();
+            const buildWordsHocr = (wordsList: readonly string[], withCharBoxes: boolean) => {
+                const wordSpans = wordsList
+                    .map((word, wIdx) => {
+                        const left = 10 + wIdx * 50;
+                        const right = left + 40;
+                        if (!withCharBoxes) {
+                            return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${word}</span>`;
+                        }
+                        const chars = [...word];
+                        const step = Math.max(1, Math.floor(40 / Math.max(1, chars.length)));
+                        const charSpans = chars
+                            .map((ch, cIdx) => {
+                                const cLeft = left + cIdx * step;
+                                const cRight = cIdx === chars.length - 1 ? right : cLeft + step;
+                                return `<span class='ocrx_cinfo' title='x_bboxes ${cLeft} 10 ${cRight} 30; x_conf 95'>${ch}</span>`;
+                            })
+                            .join('');
+                        return `<span class='ocrx_word' id='word_1_${wIdx + 1}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${charSpans}</span>`;
+                    })
+                    .join(' ');
+                const lineRight = 10 + wordsList.length * 50;
+                return encoder.encode(
+                    `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 ${lineRight + 20} 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 ${lineRight} 30; x_size 20">${wordSpans}</span></div></body></html>`,
+                );
+            };
+            const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
+            const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
+            const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+            const basePlain = buildWordsHocr(baseWords, false);
+            const baseChars = buildWordsHocr(baseWords, true);
+            const itaOldChars = buildWordsHocr(itaOldWords, true);
+            const fraPlain = buildWordsHocr(fraWords, false);
+
+            // Span two 5,000-page checkpoint batches: page 1 in batch 1, page 5001 in batch 2.
+            mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: Array<{pageNumber: number}>}) => ({
+                pages: pages.filter((page) => page.pageNumber === 1 || page.pageNumber === 5001),
+                warnings: [],
+                diagnostics: [],
+            }));
+            const writtenLayers = new Map<number, IOcrStructuredPageLayer>();
+            mocks.writeSearchablePdf.mockImplementationOnce(
+                async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{pageNumber: number; layerPath: string}>}) => {
+                    await onMergeStart?.();
+                    for await (const checkpoint of pages) {
+                        mergedPageNumbers.push(checkpoint.pageNumber);
+                        const layer = decodeOcrStructuredPageLayer(await readFile(checkpoint.layerPath));
+                        expect(layer).not.toBeNull();
+                        writtenLayers.set(checkpoint.pageNumber, layer!);
+                    }
+                    const mergedPath = join(tempDir, `${sessionId}-merged.pdf`);
+                    await writeFile(mergedPath, '%PDF-1.7\nmerged\n%%EOF\n');
+                    return mergedPath;
+                },
+            );
+            let fraAttempts = 0;
+            const prepareEarlyPrintModels = vi.fn<IOcrJob['prepareEarlyPrintModels']>(async (codes) => {
+                if (codes.includes('fra')) {
+                    fraAttempts += 1;
+                    if (fraAttempts === 1) {
+                        throw new Error('transient fra download failure');
+                    }
+                }
+            });
+
+            const result = await runOcrJob(
+                createJob({
+                    jobId: 'job-evict-rejected-early-print-models',
+                    pages: {
+                        kind: 'range',
+                        firstPage: requirePageNumber(1),
+                        lastPage: requirePageNumber(5001),
+                        languages: ['eng'],
+                    },
+                    options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+                    runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => ({
+                        passes: request.passes.map((pass) => {
+                            if (pass.languages[0] === 'ita_old') {
+                                return {stderr: '', outputs: [itaOldChars.slice()]};
+                            }
+                            if (pass.languages[0] === 'fra') {
+                                return {stderr: '', outputs: [fraPlain.slice()]};
+                            }
+                            return {stderr: '', outputs: [(pass.runtime.hocrCharBoxes ? baseChars : basePlain).slice()]};
+                        }),
+                    })),
+                    prepareEarlyPrintModels,
+                }),
+            );
+
+            expect(result.success).toBe(true);
+            expect(fraAttempts).toBe(2);
+            expect(result.diagnostics).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(result.diagnostics).not.toContainEqual(expect.objectContaining({pageNumber: 5001, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+            expect(ocrPageLayerText(writtenLayers.get(1)!)).not.toContain('ſ');
+            const page5001Text = ocrPageLayerText(writtenLayers.get(5001)!);
+            expect(page5001Text).toContain('Paſchæ');
+            expect(page5001Text).toContain('feſto');
         } finally {
             policySpy.mockRestore();
             vi.unstubAllEnvs();

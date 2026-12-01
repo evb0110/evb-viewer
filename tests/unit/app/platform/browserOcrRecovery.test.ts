@@ -4,7 +4,8 @@ import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH} from '@contracts/documentTextCatalog';
-import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode} from '@contracts/ocrLanguages';
+import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 const MOCKED_MODULES = [
@@ -365,6 +366,114 @@ describe('browser OCR job recovery', () => {
             expect(image).toEqual(rendered[0]!.image);
         }
         expect(ensureModel.mock.calls.map(([code]) => code)).toEqual(['eng', 'ita_old', 'fra']);
+    });
+
+    it('shares model-prep focus and prepConcurrency across concurrent per-code early-print downloads', async () => {
+        const {ensureModel} = mockBrowserOcrJobPorts(async (pageNumber) => fakePage(pageNumber));
+        // navigator has deviceMemory=4, hardwareConcurrency=4 -> prepConcurrency = 2.
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+        const callbacks = new Map<string, (progress: IOcrModelDownloadProgress) => void>();
+        const started: string[] = [];
+        const modelProgress = (languageCode: TOcrModelCode, receivedBytes: number): IOcrModelDownloadProgress => ({
+            languageCode,
+            receivedBytes,
+            totalBytes: 100,
+            attempt: 1,
+            maxAttempts: 3,
+            retrying: false,
+        });
+
+        ensureModel.mockImplementation(async (code: string, options?: {onProgress?: (progress: IOcrModelDownloadProgress) => void}) => {
+            if (code === 'eng') {
+                return;
+            }
+            started.push(code);
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            const gate = Promise.withResolvers<void>();
+            gates.set(code, gate);
+            if (options?.onProgress) {
+                callbacks.set(code, options.onProgress);
+            }
+            try {
+                await gate.promise;
+            } finally {
+                inFlight -= 1;
+            }
+        });
+
+        // Drive three concurrent per-code early-print preparations through runBrowserOcrJob's coordinator.
+        vi.doMock('@ocr-core/recognizeOcrPages', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@ocr-core/recognizeOcrPages')>();
+            return {
+                ...actual,
+                recognizeOcrPages: async (input: Parameters<typeof actual.recognizeOcrPages>[0]) => {
+                    const itaPrep = input.prepareEarlyPrintModels(['ita_old'], input.signal);
+                    const fraPrep = input.prepareEarlyPrintModels(['fra'], input.signal);
+                    const latPrep = input.prepareEarlyPrintModels(['lat_dictionary'], input.signal);
+                    await vi.waitFor(() => expect(started).toEqual(['ita_old', 'fra']));
+                    // Third early-print download stays queued until one of the two prepConcurrency slots frees.
+                    expect(maxInFlight).toBe(2);
+
+                    callbacks.get('ita_old')!(modelProgress('ita_old', 20));
+                    callbacks.get('fra')!(modelProgress('fra', 10));
+                    callbacks.get('fra')!(modelProgress('fra', 50));
+                    callbacks.get('ita_old')!(modelProgress('ita_old', 80));
+                    gates.get('ita_old')!.resolve();
+                    await itaPrep;
+
+                    await vi.waitFor(() => expect(started).toEqual(['ita_old', 'fra', 'lat_dictionary']));
+                    expect(maxInFlight).toBe(2);
+
+                    callbacks.get('lat_dictionary')!(modelProgress('lat_dictionary', 30));
+                    callbacks.get('fra')!(modelProgress('fra', 90));
+                    gates.get('fra')!.resolve();
+                    await fraPrep;
+                    callbacks.get('lat_dictionary')!(modelProgress('lat_dictionary', 100));
+                    gates.get('lat_dictionary')!.resolve();
+                    await latPrep;
+                    return {
+                        acceptedPages: [],
+                        errors: new actual.OcrJobMessages<string>(),
+                        diagnostics: new actual.OcrJobMessages(),
+                    };
+                },
+            };
+        });
+
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const modelPrepEvents: Array<{languageCode: string | undefined; receivedBytes: number}> = [];
+        const phases: string[] = [];
+
+        await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/shared-early-print-prep.pdf'),
+            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: (progress) => {
+                phases.push(progress.phase ?? '');
+                if (progress.phase === 'model-prep' && progress.modelDownload) {
+                    modelPrepEvents.push({
+                        languageCode: progress.languageCode,
+                        receivedBytes: progress.modelDownload.receivedBytes,
+                    });
+                }
+            },
+        });
+
+        expect(maxInFlight).toBe(2);
+        // Progress never interleaves: ita_old completes focus, hands off to fra's latest (50 -> 90), then lat_dictionary (30 -> 100).
+        expect(modelPrepEvents).toEqual([
+            {languageCode: 'ita_old', receivedBytes: 20},
+            {languageCode: 'ita_old', receivedBytes: 80},
+            {languageCode: 'fra', receivedBytes: 50},
+            {languageCode: 'fra', receivedBytes: 90},
+            {languageCode: 'lat_dictionary', receivedBytes: 30},
+            {languageCode: 'lat_dictionary', receivedBytes: 100},
+        ]);
+        expect(phases.at(-1)).toBe('processing');
     });
 
     it('closes the tiles it already copied when copying another tile of the page fails', async () => {

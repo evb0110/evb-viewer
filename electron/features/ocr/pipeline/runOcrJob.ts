@@ -248,14 +248,22 @@ async function recognizeOcrJobPages(stage: {
     const earlyPrintModels = new Map<TOcrModelCode, Promise<void>>();
     const prepareEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
         const uniqueCodes = [...new Set(codes)];
+        const pending: Promise<void>[] = [];
         for (const code of uniqueCodes) {
-            if (!earlyPrintModels.has(code)) {
-                const loading = job.prepareEarlyPrintModels([code], jobSignal);
-                loading.catch(() => {});
-                earlyPrintModels.set(code, loading);
+            let loading = earlyPrintModels.get(code);
+            if (!loading) {
+                const tracked = job.prepareEarlyPrintModels([code], jobSignal);
+                tracked.catch(() => {
+                    if (earlyPrintModels.get(code) === tracked) {
+                        earlyPrintModels.delete(code);
+                    }
+                });
+                earlyPrintModels.set(code, tracked);
+                loading = tracked;
             }
+            pending.push(loading);
         }
-        await Promise.all(uniqueCodes.map((code) => earlyPrintModels.get(code)!));
+        await Promise.all(pending);
     };
     const earlyPrintDictionaries = new Map<string, Promise<ReadonlySet<string>>>();
     const preparedLanguages = new Set<string>();

@@ -20,7 +20,7 @@ import {
 } from '@contracts/ocrStructuredPageLayer';
 import {canReadEarlyPrint, EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
 import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
+import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
 
 /** Version 6: the page's structured layer replaced Tesseract's page PDF and its word fitting. */
@@ -59,6 +59,37 @@ function selectionLanguageSets(selection: TOcrSearchablePdfPages): (readonly str
 }
 
 /**
+ * Derives one early-print pass's recipe identity from `createTesseractPassPlan`
+ * so `lstm_choice_mode=2`, `hocrCharBoxes`, and `initKey` stay automatically in
+ * sync with the engine. Per-page `dpi` and `outputBase` are excluded here since
+ * `options` already captures `renderDpi`.
+ */
+function describeEarlyPrintPassPlan(
+    role: 'base' | 'longS' | 'ligatures',
+    languages: readonly string[],
+    options: IOcrSearchablePdfOptions,
+    characters: boolean,
+) {
+    const plan = createTesseractPassPlan({
+        outputBase: `/work/${role}`,
+        languages,
+        dpi: 300,
+        options,
+        characters,
+    });
+    return {
+        role,
+        languages: plan.languages,
+        models: plan.models,
+        initVariables: plan.initVariables,
+        initKey: plan.initKey,
+        hocrCharBoxes: plan.runtime.hocrCharBoxes,
+        ...(plan.runtime.psm === undefined ? {} : {psm: plan.runtime.psm}),
+        ...(plan.runtime.thresholdingMethod === undefined ? {} : {thresholdingMethod: plan.runtime.thresholdingMethod}),
+    };
+}
+
+/**
  * What the engine runs for each language set of the selection: each pass's
  * recipe as the engine builds it, early-print rereads included, and every
  * model file those passes mount, sub-languages included, with its pinned digest.
@@ -84,11 +115,11 @@ export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options
                       earlyPrint: {
                           revision: EARLY_PRINT_RECIPE_REVISION,
                           passes: [
-                              {role: 'base', characters: true},
-                              {role: 'longS', languages: EARLY_PRINT_REREAD_LANGUAGES.longS, characters: true},
+                              describeEarlyPrintPassPlan('base', languages, options, true),
+                              describeEarlyPrintPassPlan('longS', EARLY_PRINT_REREAD_LANGUAGES.longS, options, true),
                               reuseBaseAsLigatures
-                                  ? {role: 'ligatures', reusedFromBase: true}
-                                  : {role: 'ligatures', languages: EARLY_PRINT_REREAD_LANGUAGES.ligatures, characters: false},
+                                  ? {role: 'ligatures' as const, reusedFromBase: true as const}
+                                  : describeEarlyPrintPassPlan('ligatures', EARLY_PRINT_REREAD_LANGUAGES.ligatures, options, false),
                           ],
                       },
                   }
