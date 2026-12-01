@@ -1,6 +1,6 @@
 import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
 import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
-import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import {decodeOcrStructuredPageLayer, encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import type {IStorePort} from '@document-store/storePort';
 import {OcrFatalJobError, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {isStorageQuotaError} from '@app/utils/storageQuotaError';
@@ -230,7 +230,12 @@ export async function createBrowserOcrCheckpointStore(
         const paths = pagePaths(dir, pageNumber);
         const [layer, metaBytes] = await Promise.all([durablePort.read(paths.layer), durablePort.read(paths.meta)]);
         const record = JSON.parse(decoder.decode(metaBytes)) as Partial<IBrowserOcrCheckpointRecord>;
-        if (record.version !== CHECKPOINT_VERSION || record.pageNumber !== pageNumber || record.layerSha256 !== (await sha256Hex(layer))) {
+        if (
+            record.version !== CHECKPOINT_VERSION ||
+            record.pageNumber !== pageNumber ||
+            record.layerSha256 !== (await sha256Hex(layer)) ||
+            decodeOcrStructuredPageLayer(layer) === null
+        ) {
             throw new Error(`The recognized text of page ${pageNumber} is damaged; run OCR again`);
         }
         return {layer, fromOpfs: true};

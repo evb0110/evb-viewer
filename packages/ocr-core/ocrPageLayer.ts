@@ -115,7 +115,16 @@ export function ocrPageLayerWords(layer: IOcrStructuredPageLayer) {
     return layer.blocks.flatMap((block) => block.lines.flatMap((line) => line.words));
 }
 
-/** The layer's text: a line's words separated by spaces, its lines by line breaks. */
+/** The layer's text: each line's words with spaces where `spaceAfter` holds, separated by line breaks. */
 export function ocrPageLayerText(layer: IOcrStructuredPageLayer) {
-    return layer.blocks.flatMap((block) => block.lines.map((line) => line.words.map((word) => word.text).join(' '))).join('\n');
+    return layer.blocks
+        .flatMap((block) =>
+            block.lines.map((line) =>
+                line.words
+                    .map((word) => (word.spaceAfter ? `${word.text} ` : word.text))
+                    .join('')
+                    .trimEnd(),
+            ),
+        )
+        .join('\n');
 }

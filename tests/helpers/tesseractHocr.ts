@@ -59,7 +59,7 @@ ${words}
                 })
                 .join('\n');
             const dir = block.direction === 'rtl' ? " dir='rtl'" : '';
-            const lang = block.lang ? ` lang='${block.lang}'` : " lang='eng'";
+            const lang = block.lang ? ` lang='${escape(block.lang)}'` : " lang='eng'";
             return `   <div class='ocr_carea' id='block_1_${blockIndex + 1}' title="bbox ${box}">
     <p class='ocr_par'${dir} id='par_1_${blockIndex + 1}'${lang} title="bbox ${box}">
 ${lines}

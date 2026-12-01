@@ -13,7 +13,11 @@ import {
     type TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
-import {decodeOcrStructuredPageLayer, encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import {
+    decodeOcrStructuredPageLayer,
+    encodeOcrStructuredPageLayer,
+    OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
+} from '@contracts/ocrStructuredPageLayer';
 import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
 import {EARLY_PRINT_REREAD_LANGUAGES, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
@@ -209,6 +213,10 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
     try {
         const parsed = v.safeParse(checkpointSchema, JSON.parse(await readFile(paths.json, 'utf8')), {abortEarly: true});
         if (!parsed.success || parsed.output.page.pageNumber !== pageNumber) {
+            return null;
+        }
+        const info = await stat(paths.layer);
+        if (info.size === 0 || info.size > OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES) {
             return null;
         }
         const bytes = await readFile(paths.layer);

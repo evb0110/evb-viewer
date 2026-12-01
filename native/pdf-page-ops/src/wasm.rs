@@ -757,9 +757,7 @@ mod tests {
         }
     }
 
-    /// A one-page text-only PDF shaped as Tesseract writes it: hidden
-    /// (`3 Tr`) UTF-16BE words over a page box the size of the raster.
-    /// A structured page layer of one line holding `words`, on a 200 x 100 raster.
+    /// A serialized JSON structured page layer of one line holding `words`, on a 200 x 100 raster.
     fn word_page_layer(words: &str) -> Vec<u8> {
         let words = words
             .split(' ')

@@ -324,7 +324,7 @@ supply the geometry needed to place selectable text over the original page.
 ## Text layer
 
 Every pass writes hOCR only. `readHocrPages` reads its blocks, lines (with
-baseline or text angle) and words (with box and direction), and
+baseline or text angle when available) and words (with box and direction), and
 `buildOcrPageLayer` turns them into the page's `OcrStructuredPageLayer`
 (`@contracts/ocrStructuredPageLayer`), the one representation the checkpoint
 stores and the writer reads. A micro sign becomes μ only in a run of Greek

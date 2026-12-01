@@ -103,9 +103,18 @@ export function ocrAffineFromMatrix(matrix: readonly (readonly number[])[]): TOc
     return [first![0]!, second![0]!, first![1]!, second![1]!, first![2]!, second![2]!];
 }
 
-/** The layer's bytes as the writer reads them, and as checkpoints store and hash them. */
+/**
+ * The layer's bytes as the writer reads them, and as checkpoints store and hash them.
+ * Refuses layers whose serialized UTF-8 representation exceeds `OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES`.
+ */
 export function encodeOcrStructuredPageLayer(layer: IOcrStructuredPageLayer) {
-    return new TextEncoder().encode(JSON.stringify(layer));
+    const bytes = new TextEncoder().encode(JSON.stringify(layer));
+    if (bytes.byteLength === 0 || bytes.byteLength > OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES) {
+        throw new RangeError(
+            `OCR structured page layer must be between 1 and ${OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES} bytes (${bytes.byteLength} bytes)`,
+        );
+    }
+    return bytes;
 }
 
 /**

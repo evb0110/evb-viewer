@@ -1,11 +1,12 @@
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
 import type {IOcrSearchablePdfOptions, TOcrDiagnosticCode} from '@contracts/electronApiOcr';
 import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {
     claimOcrCheckpointDir,
@@ -168,6 +169,14 @@ describe('ocrPageCheckpoints', () => {
         const record = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
         await writeFile(jsonPath, JSON.stringify({...record, layerSha256: createHash('sha256').update(outside).digest('hex')}));
         expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
+    });
+
+    it('rejects persisting an oversized (>16 MiB) page layer before writing any checkpoint files', async () => {
+        const dir = await makeCheckpointDir();
+        const oversizedPage = makeRecognizedPage({}, 'a'.repeat(OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES));
+
+        await expect(persistOcrPageCheckpoint(dir, oversizedPage)).rejects.toThrow(RangeError);
+        expect(await readdir(dir)).toEqual([]);
     });
 
     it('starts over from a version 5 checkpoint, which held a Tesseract page PDF', async () => {

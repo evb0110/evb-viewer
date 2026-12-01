@@ -49,7 +49,8 @@ define the same shape and refuse the same layers:
 
 Every box is exactly four numbers and lies within the raster with positive
 extent, and the inverse is exactly six; unknown fields, `null` for an optional
-field, empty lines and empty blocks are refused, and no list holds more than
+field, empty lines and empty blocks are refused (while a top-level `blocks: []`
+list is accepted as a zero-word page no-op), and no list holds more than
 100,000 items. The bytes are UTF-8 without a byte order mark, so malformed
 UTF-8 and lone surrogates are refused. `native/protocol-fixtures/pdf-page-ops-ocr-structured-layer.json`
 and the edits of it each side must refuse or accept,
@@ -73,11 +74,12 @@ Tesseract's, so `font_graph_fingerprint` gives a direct-written layer and a
 layer copied from a Tesseract page PDF one fingerprint: a document that already
 holds the font from earlier layers reuses that object, a page that already
 names it keeps its name, and a font only the replaced EVB layer selected leaves
-the page's resources with it. A write finds the document's font wherever it
-is: the append base holds every object the trailer reaches, so the writer
-reads their dictionaries for a Type0 `GlyphLessFont` and fingerprints at most
-16 of them, the first match becoming the font every page of the write names.
-Pages written in any order, in any number of revisions, share one font.
+the page's resources with it. When seeding the shared font cache,
+`seed_ocr_font_cache` scans the append base's reachable objects for Type0
+`GlyphLessFont` dictionaries and fingerprints at most 16
+(`MAX_SHARED_FONT_CANDIDATES`) candidates, reusing the first match across
+every page of the write. Within that candidate bound, pages written in any
+order, in any number of revisions, share one font.
 
 ### Content
 
@@ -148,9 +150,11 @@ not compatibility code with a removal condition.
 
 `tesseractTsv.ts`, the hOCR/TSV parity check and its WASM test, the PDF and
 TSV output switches, `apply_ocr_word_edits`, `fit_ocr_word_geometry`, the
-`wordEdits`, `wordGeometry`, `normalizeGreekMicroSign` and page-level
-`preprocessInverse` instruction fields, `OcrFontMetrics`, the overlay writer's
-OCR font cache and marker plumbing, checkpoint PDF sidecars and `pdfSha256`.
+`wordEdits`, `wordGeometry` and page-level `preprocessInverse` instruction
+fields (Greek micro-sign normalization moved from the writer instruction flag
+to `normalizeGreekMicroSign` in `packages/ocr-core/ocrPageLayer.ts`),
+`OcrFontMetrics`, the overlay writer's OCR font cache and marker plumbing,
+checkpoint PDF sidecars and `pdfSha256`.
 The engine binary still embeds `pdf.ttf` and its `-r3` CLI still resets the PDF
 and TSV switches per call; both belong to the pinned engine artifact, and the
 tessdata archive keeps its `pdf.ttf` so its pinned checksum holds.

@@ -20,7 +20,7 @@ import {isRecord} from '@contracts/runtimeGuards';
 import type {IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import {decodeOcrStructuredPageLayer, OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES} from '@contracts/ocrStructuredPageLayer';
 import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
@@ -1565,6 +1565,25 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
         await store.cleanup();
         expect([...port.files.keys()]).toEqual([]);
+    });
+
+    it('rejects staging an oversized (>16 MiB) page layer before writing to OPFS or memory fallback', async () => {
+        const {createBrowserOcrCheckpointStore, getBrowserOcrMemoryFallbackBytes} =
+            await import('@app/platform/browser-api/browserOcrCheckpoints');
+        const port = createFakeOpfsPort();
+        const store = await createBrowserOcrCheckpointStore(port, 'job-oversized');
+        const oversizedPage = recognizedPage(1, 'a'.repeat(OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES));
+        const memoryBefore = getBrowserOcrMemoryFallbackBytes();
+
+        try {
+            await expect(store.stagePage(oversizedPage)).rejects.toThrow(RangeError);
+            expect(store.getPageCount()).toBe(0);
+            expect(port.files.has('ocr-checkpoints/job-oversized/page-1.layer.json')).toBe(false);
+            expect(port.files.has('ocr-checkpoints/job-oversized/page-1.json')).toBe(false);
+            expect(getBrowserOcrMemoryFallbackBytes()).toBe(memoryBefore);
+        } finally {
+            await store.cleanup();
+        }
     });
 
     it('keeps a checkpoint directory another tab holds past the TTL and reaps a free one only once its age is witnessed', async () => {

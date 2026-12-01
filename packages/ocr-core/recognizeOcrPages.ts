@@ -1,7 +1,7 @@
 import {BROWSER_OCR_ENGINE_OUTPUT_BASE} from '@contracts/browserOcrEngine';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IOcrStructuredPageLayer, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
+import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {canReadEarlyPrint, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
@@ -220,7 +220,9 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         const pages = readHocrPages(hocr);
         // Edits name words by their place among the character reading's words,
         // which the hierarchy lists in the same order.
-        const characterWords = baseLines.flatMap((line) => line.words.map((word) => stripTrailingBidiMarks(hocrWordText(word).trim())));
+        const characterWords = baseLines.flatMap((line) =>
+            line.words.map((word) => stripTrailingBidiMarks(hocrWordText(word).trim()).normalize('NFC')),
+        );
         const words = hocrPageWords(pages).map((word) => word.text.normalize('NFC'));
         if (characterWords.length !== words.length || characterWords.some((word, index) => word !== words[index])) {
             throw new Error('Tesseract listed different words in its hOCR hierarchy and characters');
@@ -280,17 +282,20 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                     });
                 }
             }
+            const layer = buildOcrPageLayer(
+                pages,
+                {
+                    width: raster.width,
+                    height: raster.height,
+                    ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
+                },
+                edits,
+            );
+            // Enforce the writer's serialized byte ceiling per page before handing the page to checkpointing.
+            encodeOcrStructuredPageLayer(layer);
             return {
                 pageNumber,
-                layer: buildOcrPageLayer(
-                    pages,
-                    {
-                        width: raster.width,
-                        height: raster.height,
-                        ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
-                    },
-                    edits,
-                ),
+                layer,
                 diagnostics: pageDiagnostics,
             };
         } catch (error) {
