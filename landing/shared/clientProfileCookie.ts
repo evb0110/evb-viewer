@@ -1,5 +1,6 @@
 import {
     buildClientProfile,
+    isUnsupportedBrowserPlatform,
     parseArchitectureHint,
     parsePlatformHint,
     type IUserAgentProfile,
@@ -48,21 +49,36 @@ export function resolveInitialClientProfile(
     },
     cookieRaw: unknown,
 ): IUserAgentProfile {
-    const headerProfile = buildClientProfile(
-        headers['user-agent'] ?? '',
-        parsePlatformHint(stripHeaderQuotes(headers['sec-ch-ua-platform'])),
-        parseArchitectureHint(stripHeaderQuotes(headers['sec-ch-ua-arch'])),
-    );
+    const userAgent = headers['user-agent'] ?? '';
+    const rawPlatformHint = stripHeaderQuotes(headers['sec-ch-ua-platform']);
+    const rawArchHint = stripHeaderQuotes(headers['sec-ch-ua-arch']);
+
+    if (isUnsupportedBrowserPlatform(`${rawPlatformHint} ${userAgent}`)) {
+        return {
+            platform: 'unknown',
+            arch: 'unknown',
+        };
+    }
+
+    const hintedPlatform = parsePlatformHint(rawPlatformHint);
+    const hintedArch = parseArchitectureHint(rawArchHint);
+    const headerProfile = buildClientProfile(userAgent, hintedPlatform, hintedArch);
     const cookieProfile = parseClientProfileCookie(cookieRaw);
 
     if (headerProfile.platform !== 'unknown') {
-        if (cookieProfile && cookieProfile.platform === headerProfile.platform && headerProfile.arch === 'unknown') {
-            return {
-                platform: headerProfile.platform,
-                arch: cookieProfile.arch,
-            };
-        }
-        return headerProfile;
+        // Prefer an explicit Sec-CH-UA-Arch header, then a persisted architecture
+        // for the same platform (e.g. Windows ARM64 whose UA still reports Win64; x64),
+        // and only then fall back to the UA-derived architecture.
+        const resolvedArch =
+            hintedArch !== 'unknown'
+                ? hintedArch
+                : cookieProfile && cookieProfile.platform === headerProfile.platform && cookieProfile.arch !== 'unknown'
+                  ? cookieProfile.arch
+                  : headerProfile.arch;
+        return {
+            platform: headerProfile.platform,
+            arch: resolvedArch,
+        };
     }
 
     return (

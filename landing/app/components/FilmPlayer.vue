@@ -2,6 +2,7 @@
   <figure
     v-if="hasPosterVariant"
     class="film"
+    :data-theme="theme"
   >
     <div class="film-window">
       <div
@@ -358,18 +359,38 @@ onMounted(() => {
   background: #fff;
 }
 
-:global(html.dark .film-window),
-:global(html.dark .film-screen) {
+:global(html.dark) .film-window,
+:global(html.dark) .film-screen,
+.film[data-theme='dark'] .film-window,
+.film[data-theme='dark'] .film-screen {
   background: #18181b;
 }
 
-:global(html.dark .film-titlebar) {
+:global(html.dark) .film-titlebar,
+.film[data-theme='dark'] .film-titlebar {
   border-bottom-color: rgb(255 255 255 / 6%);
   background: #232326;
 }
 
-:global(html.dark .film-title) {
+:global(html.dark) .film-title,
+.film[data-theme='dark'] .film-title {
   color: #a1a1aa;
+}
+
+@media (prefers-color-scheme: dark) {
+  .film[data-theme='system'] .film-window,
+  .film[data-theme='system'] .film-screen {
+    background: #18181b;
+  }
+
+  .film[data-theme='system'] .film-titlebar {
+    border-bottom-color: rgb(255 255 255 / 6%);
+    background: #232326;
+  }
+
+  .film[data-theme='system'] .film-title {
+    color: #a1a1aa;
+  }
 }
 
 .film-video,

@@ -303,11 +303,12 @@ it('renders release, platform installer, and theme poster on SSR with zero hydra
     expect(darkSsrResponse.status).toBe(200);
     const darkSsrHtml = await darkSsrResponse.text();
     expect(darkSsrHtml).toContain('/films/viewer/en-dark-poster.jpg');
+    expect(darkSsrHtml).toContain('data-theme="dark"');
     expect(darkSsrHtml).toContain('Apple Silicon');
 
     const fontResponse = await fetch(`${origin}/fonts/space-grotesk-latin.woff2`);
     expect(fontResponse.status).toBe(200);
-    expect(fontResponse.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(fontResponse.headers.get('cache-control')).toBe('public, max-age=86400, stale-while-revalidate=604800');
 
     const context = await browser.newContext({
         viewport: {width: 1440, height: 900},

@@ -427,11 +427,13 @@ type TInstallerTab = TReleasePlatform | 'chrome';
 
 const {t, locale} = useTypedI18n();
 const localePath = useLocalePath();
+const nuxtApp = useNuxtApp();
 const colorMode = useColorMode();
 const requestUrl = useRequestURL();
 const browserEntryUrl = new URL('/app', requestUrl).href;
 const requestHeaders = useRequestHeaders(['user-agent', 'sec-ch-ua-platform', 'sec-ch-ua-arch', 'sec-ch-prefers-color-scheme']);
-const isMounted = ref(false);
+// Hold SSR theme until initial hydration finishes, then follow live colorMode immediately across client navigations.
+const isMounted = ref(import.meta.client && !nuxtApp.isHydrating);
 const ssrColorSchemeHint = useState<'dark' | 'light' | null>('landing-ssr-color-scheme', () => {
   if (colorMode.preference === 'dark' || colorMode.preference === 'light') {
     return colorMode.preference;
@@ -674,7 +676,7 @@ onMounted(async () => {
     clientProfile.value = detected;
   }
   const serialized = serializeClientProfileCookie(detected);
-  if (serialized && serialized !== clientProfileCookie.value) {
+  if (serialized !== clientProfileCookie.value) {
     clientProfileCookie.value = serialized;
   }
 });

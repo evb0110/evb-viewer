@@ -155,7 +155,7 @@ export default defineNuxtConfig({
             headers: withLandingSecurityHeaders(),
         },
         '/api/**': {headers: withLandingSecurityHeaders({'cache-control': 'private, no-store, max-age=0'})},
-        '/fonts/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=31536000, immutable'})},
+        '/fonts/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=86400, stale-while-revalidate=604800'})},
         '/films/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=86400'})},
         '/**': {headers: landingSecurityHeaders},
     },

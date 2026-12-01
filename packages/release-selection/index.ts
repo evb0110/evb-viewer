@@ -14,6 +14,7 @@ export {
     getAssetExtension,
     INSTALLER_PLATFORM_ORDER,
     isInstallerAsset,
+    isUnsupportedBrowserPlatform,
     normalizeInstallers,
     parseArchitectureHint,
     parsePlatformHint,
