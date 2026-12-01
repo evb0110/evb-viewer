@@ -907,6 +907,7 @@ struct FinalPictureOwnershipInput<'a> {
     text_vicinity_mask: Option<&'a BinaryImage>,
     permissive_tone_mask: Option<&'a BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
+    bed: &'a BinaryImage,
     options: &'a CleanupOptions,
     effective_dpi: f64,
     calibration: PageCalibration,
@@ -929,6 +930,7 @@ fn finalize_picture_ownership(
         text_vicinity_mask,
         permissive_tone_mask,
         mut picture_mask,
+        bed,
         options,
         effective_dpi,
         calibration,
@@ -980,9 +982,14 @@ fn finalize_picture_ownership(
     // Crop evidence grows from the final owner only; the owner is not final
     // until the manual zones above have been applied.
     let content_picture_mask = if options.crop_content && !content_evidence_complete {
-        picture_mask
-            .as_deref()
-            .map(|mask| Arc::new(extend_picture_mask_for_content(rotated, mask, calibration)))
+        picture_mask.as_deref().map(|mask| {
+            Arc::new(extend_picture_mask_for_content(
+                rotated,
+                mask,
+                bed,
+                calibration,
+            ))
+        })
     } else {
         None
     };
@@ -997,6 +1004,7 @@ struct TonalEvidenceInput<'a> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     text_vicinity_mask: Option<&'a BinaryImage>,
+    bed: &'a BinaryImage,
     permissive_tone_mask: Option<BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
     automatic_picture_mask: Option<&'a BinaryImage>,
@@ -1035,6 +1043,7 @@ struct TonalCandidateInput<'a> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     text_vicinity_mask: Option<&'a BinaryImage>,
+    bed: &'a BinaryImage,
     options: &'a CleanupOptions,
     calibration: PageCalibration,
     content_evidence_complete: bool,
@@ -1057,6 +1066,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         rotated,
         layout_normalized,
         text_vicinity_mask,
+        bed,
         options,
         calibration,
         content_evidence_complete,
@@ -1106,6 +1116,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         Arc::new(extend_picture_mask_for_content(
             layout_normalized,
             &tonal_seed_mask,
+            bed,
             calibration,
         ))
     });
@@ -1158,6 +1169,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         rotated,
         layout_normalized,
         text_vicinity_mask,
+        bed,
         permissive_tone_mask,
         picture_mask,
         automatic_picture_mask,
@@ -1183,6 +1195,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         rotated,
         layout_normalized,
         text_vicinity_mask,
+        bed,
         options,
         calibration,
         content_evidence_complete,
@@ -1900,6 +1913,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 .map(|_| detect_continuous_tone_mask(&rotated, effective_dpi))
         })
         .flatten();
+    let bed = scanner_bed_mask(&rotated, calibration.nominal_text_height());
     let FinalPictureOwnershipOutput {
         picture_mask,
         content_picture_mask,
@@ -1911,6 +1925,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         text_vicinity_mask: text_vicinity_mask.as_deref(),
         permissive_tone_mask: permissive_tone_mask.as_ref(),
         picture_mask,
+        bed: &bed,
         options,
         effective_dpi,
         calibration,
@@ -1938,6 +1953,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         rotated: &rotated,
         layout_normalized: layout_plane,
         text_vicinity_mask: text_vicinity_mask.as_deref(),
+        bed: &bed,
         permissive_tone_mask,
         picture_mask,
         automatic_picture_mask: automatic_picture_mask.as_deref(),

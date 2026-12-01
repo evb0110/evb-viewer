@@ -1,12 +1,11 @@
 use crate::{
-    calibration::PageCalibration, edge_artifacts::is_scanner_border_shadow, CleanupOptions,
-    NormalizedZonePolygon, PictureZoneLayer,
+    calibration::PageCalibration, CleanupOptions, NormalizedZonePolygon, PictureZoneLayer,
 };
 use scan_primitives::parallel::prelude::*;
 use scan_primitives::{
     distance::squared_euclidean_distance,
     morphology::{
-        close, dilate, dilate_gray, erode_gray, fill_gray_holes, open, reconstruct_gray_by_erosion,
+        close, dilate, dilate_gray, erode_gray, fill_gray_holes, reconstruct_gray_by_erosion,
     },
     threshold::{
         mokji_threshold, otsu_threshold, threshold_global, DEFAULT_MOKJI_MAX_EDGE_WIDTH,
@@ -482,25 +481,15 @@ fn refine_tone_preservation_alpha_with_texture(
             * TONE_PRESERVATION_MINIMUM_COMPONENT_SPAN_FRACTION)
             .round()
             .max(4.0) as usize;
+        let evidence_overlap = components.mask_counts_by_component(evidence);
         let retained_clusters = components.retain(|component| {
             let width = component.right - component.left + 1;
             let height = component.bottom - component.top + 1;
-            if component.area as f64 / (page_pixels as f64)
-                < TONE_PRESERVATION_MINIMUM_COMPONENT_PAGE_FRACTION
-                || width < minimum_width
-                || height < minimum_height
-            {
-                return false;
-            }
-            let mut evidence_overlap = 0usize;
-            for y in component.top..=component.bottom {
-                for x in component.left..=component.right {
-                    if clustered.get(x, y) && evidence.get(x, y) {
-                        evidence_overlap += 1;
-                    }
-                }
-            }
-            evidence_overlap >= component.area.div_ceil(100).max(4)
+            component.area as f64 / (page_pixels as f64)
+                >= TONE_PRESERVATION_MINIMUM_COMPONENT_PAGE_FRACTION
+                && width >= minimum_width
+                && height >= minimum_height
+                && evidence_overlap[component.label as usize] >= component.area.div_ceil(100).max(4)
         });
         approved = approved.or(&retained_clusters);
     }
@@ -948,20 +937,9 @@ fn corroborate_picture_components(
         return BinaryImage::new(candidate.width(), candidate.height());
     }
     let components = ComponentMap::from_binary(&candidate);
+    let tone_overlap = components.mask_counts_by_component(continuous_tone);
     let retained = components.retain(|component| {
-        let minimum_overlap = component.area.div_ceil(100).max(4);
-        let mut overlap = 0usize;
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if candidate.get(x, y) && continuous_tone.get(x, y) {
-                    overlap += 1;
-                    if overlap >= minimum_overlap {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        tone_overlap[component.label as usize] >= component.area.div_ceil(100).max(4)
     });
     if retained.count_black() == 0 {
         return retained;
@@ -1459,34 +1437,31 @@ fn rectangle_addition_contains_text_line(
     })
 }
 
+/// Grows `seed_mask` over the rectangle of each cluster of long line art, so
+/// a map or a framed figure keeps its whole extent. `bed` is the raw scan's
+/// [`scanner_bed_mask`](crate::edge_artifacts::scanner_bed_mask).
 pub(crate) fn extend_picture_mask_for_content(
     source: &GrayImage,
     seed_mask: &BinaryImage,
+    bed: &BinaryImage,
     calibration: PageCalibration,
 ) -> BinaryImage {
     let threshold = otsu_threshold(source);
     let binary = threshold_global(source, threshold);
     let component_map = ComponentMap::from_binary(&binary);
-    let nominal_height = if calibration.valid {
-        calibration.x_height_px.max(1.0)
-    } else {
-        (8.0 * calibration.effective_dpi / 150.0).max(4.0)
-    };
+    let nominal_height = calibration.nominal_text_height();
     let long_span = (8.0 * nominal_height).round().max(24.0) as usize;
     // A scanner bed spans the raster, so its cluster would claim the whole
-    // page. It is solid: most of its pixels sit where both their row and their
-    // column cross at least a line of text's height of it. An authored frame
-    // on the page edge is thin line art however far it runs, and stays an
-    // anchor.
+    // page. Normalization can hollow it to a rim, so the bed is judged on the
+    // raw scan and an anchor lying in it is dropped on either plane.
     let solid_radius = ((nominal_height - 1.0) / 2.0).ceil().max(1.0) as usize;
-    let solid = open(&binary, solid_radius, 0).and(&open(&binary, 0, solid_radius));
-    let solid_pixels = component_map.mask_counts_by_component(&solid);
+    let bed_pixels =
+        component_map.mask_counts_by_component(&dilate(bed, solid_radius, solid_radius));
     let anchors = component_map.retain(|component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
-        let scanner_bed = is_scanner_border_shadow(component, source.width(), source.height())
-            && solid_pixels[component.label as usize] * 2 >= component.area;
-        (width >= long_span || height >= long_span) && !scanner_bed
+        (width >= long_span || height >= long_span)
+            && bed_pixels[component.label as usize] * 2 < component.area
     });
     let cluster_radius = (3.0 * nominal_height).round().max(8.0) as usize;
     let cluster_map = ComponentMap::from_binary(&dilate(&anchors, cluster_radius, cluster_radius));
@@ -1739,6 +1714,14 @@ mod tests {
         zune_core::{colorspace::ColorSpace, options::DecoderOptions},
         JpegDecoder,
     };
+
+    fn no_bed(image: &GrayImage) -> BinaryImage {
+        BinaryImage::new(image.width(), image.height())
+    }
+
+    fn raw_bed(image: &GrayImage, calibration: PageCalibration) -> BinaryImage {
+        crate::edge_artifacts::scanner_bed_mask(image, calibration.nominal_text_height())
+    }
 
     fn jpeg_luma_roundtrip(source: &GrayImage, quality: u8) -> GrayImage {
         let mut encoded = Vec::new();
@@ -2060,6 +2043,47 @@ mod tests {
             owner.count_black(),
             candidate.count_black(),
             "a dense full-bleed photo cannot be revoked by its authored leaf edge"
+        );
+    }
+
+    #[test]
+    fn a_frame_is_not_corroborated_by_tone_inside_its_bounding_box() {
+        let mut source = GrayImage::new(320, 220, 245);
+        let mut candidate = BinaryImage::new(source.width(), source.height());
+        let mut continuous_tone = BinaryImage::new(source.width(), source.height());
+        // A thin frame, and an unrelated photo well inside its bounding box.
+        for y in 20..200 {
+            for x in 20..300 {
+                if !(22..298).contains(&x) || !(22..198).contains(&y) {
+                    candidate.set(x, y, true);
+                    source.set(x, y, 30);
+                }
+            }
+        }
+        for y in 80..140 {
+            for x in 120..200 {
+                candidate.set(x, y, true);
+                continuous_tone.set(x, y, true);
+                source.set(x, y, 60 + ((x * 7 + y * 11) % 120) as u8);
+            }
+        }
+        let calibration = PageCalibration::estimate(&source, 300.0, CalibrationConfig::default());
+
+        let corroborated = corroborate_picture_components(
+            candidate,
+            &continuous_tone,
+            &source,
+            300.0,
+            calibration,
+        );
+
+        assert!(
+            corroborated.get(160, 110),
+            "the photo lost its own tone evidence"
+        );
+        assert!(
+            !corroborated.get(20, 110),
+            "a frame was kept on the tone of a photo it merely encloses"
         );
     }
 
@@ -2405,7 +2429,8 @@ mod tests {
         }
         let calibration = PageCalibration::estimate(&image, 150.0, CalibrationConfig::default());
 
-        let extended = extend_picture_mask_for_content(&image, &tone_seed, calibration);
+        let extended =
+            extend_picture_mask_for_content(&image, &tone_seed, &no_bed(&image), calibration);
 
         assert!(extended.get(80, 80));
         assert!(
@@ -2725,7 +2750,7 @@ mod tests {
         }
         let calibration = PageCalibration::estimate(&image, 300.0, CalibrationConfig::default());
         let base = detect_picture_mask(&image, 300.0, calibration);
-        let content = extend_picture_mask_for_content(&image, &base, calibration);
+        let content = extend_picture_mask_for_content(&image, &base, &no_bed(&image), calibration);
         let line_art_pixels = (22..225)
             .flat_map(|y| (190..390).map(move |x| (x, y)))
             .filter(|&(x, y)| content.get(x, y))
@@ -2757,7 +2782,12 @@ mod tests {
         let calibration = PageCalibration::estimate(&image, 150.0, CalibrationConfig::default());
         let empty = BinaryImage::new(image.width(), image.height());
 
-        let content = extend_picture_mask_for_content(&image, &empty, calibration);
+        let content = extend_picture_mask_for_content(
+            &image,
+            &empty,
+            &raw_bed(&image, calibration),
+            calibration,
+        );
 
         assert!(
             !content.get(300, 400),
@@ -2773,11 +2803,84 @@ mod tests {
             image.set(0, y, 236);
             image.set(699, y, 236);
         }
-        let content = extend_picture_mask_for_content(&image, &empty, calibration);
+        let content = extend_picture_mask_for_content(
+            &image,
+            &empty,
+            &raw_bed(&image, calibration),
+            calibration,
+        );
 
         assert!(
             !content.get(300, 400),
             "a scanner bed one pixel inside the raster made the page body a picture"
+        );
+
+        // A scan placed on a larger page keeps a paper margin outside its bed.
+        for y in 0..1_000 {
+            for x in 0..700 {
+                if !(12..688).contains(&x) || !(12..988).contains(&y) {
+                    image.set(x, y, 236);
+                }
+            }
+        }
+        let content = extend_picture_mask_for_content(
+            &image,
+            &empty,
+            &raw_bed(&image, calibration),
+            calibration,
+        );
+
+        assert!(
+            !content.get(300, 400),
+            "a scanner bed behind a paper margin made the page body a picture"
+        );
+    }
+
+    #[test]
+    fn content_picture_extension_does_not_adopt_a_bed_hollowed_to_a_rim() {
+        let mut raw = GrayImage::new(700, 1_000, 236);
+        let mut normalized = raw.clone();
+        for y in 0..1_000 {
+            for x in 0..700 {
+                if y < 70 || x >= 610 {
+                    raw.set(x, y, 0);
+                    // Normalization lifts the bed to paper and leaves the
+                    // boundary it had with the page.
+                    if (68..70).contains(&y) && x < 612 || (610..612).contains(&x) && y >= 68 {
+                        normalized.set(x, y, 0);
+                    }
+                }
+            }
+        }
+        for row in 0..22 {
+            let y = 200 + row * 21;
+            for x in (62..560).filter(|x| x % 10 < 6) {
+                for image in [&mut raw, &mut normalized] {
+                    image.set(x, y, 24);
+                    image.set(x, y + 1, 24);
+                }
+            }
+        }
+        let calibration = PageCalibration::estimate(&raw, 150.0, CalibrationConfig::default());
+        let empty = BinaryImage::new(raw.width(), raw.height());
+
+        let unaware =
+            extend_picture_mask_for_content(&normalized, &empty, &no_bed(&raw), calibration);
+        assert!(
+            unaware.get(300, 400),
+            "the rim no longer reads as line art, so this fixture proves nothing"
+        );
+        let content = extend_picture_mask_for_content(
+            &normalized,
+            &empty,
+            &raw_bed(&raw, calibration),
+            calibration,
+        );
+
+        assert_eq!(
+            content.count_black(),
+            0,
+            "the rim of a hollowed scanner bed made the page body a picture"
         );
     }
 
@@ -2813,7 +2916,12 @@ mod tests {
             }
             let empty = BinaryImage::new(image.width(), image.height());
 
-            let content = extend_picture_mask_for_content(&image, &empty, calibration);
+            let content = extend_picture_mask_for_content(
+                &image,
+                &empty,
+                &raw_bed(&image, calibration),
+                calibration,
+            );
 
             assert!(
                 content.get(frame_width / 2, 150) && content.get(200, 150),
@@ -2850,7 +2958,7 @@ mod tests {
             config: CalibrationConfig::default(),
         };
 
-        let content = extend_picture_mask_for_content(&image, &seed, calibration);
+        let content = extend_picture_mask_for_content(&image, &seed, &no_bed(&image), calibration);
 
         assert!(
             content.get(100, 120),

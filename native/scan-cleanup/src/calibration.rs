@@ -147,6 +147,16 @@ impl PageCalibration {
         }
     }
 
+    /// A line of text's height in pixels: the measured x-height, or the
+    /// height of 8-point type at this resolution when none was measured.
+    pub(crate) fn nominal_text_height(self) -> f64 {
+        if self.valid {
+            self.x_height_px.max(1.0)
+        } else {
+            (8.0 * self.effective_dpi / 150.0).max(4.0)
+        }
+    }
+
     pub(crate) fn content_neighborhood(self) -> (usize, usize) {
         if self.config.content_neighborhood && self.valid {
             (self.mm_to_analysis_px(6.8), self.mm_to_analysis_px(4.1))
