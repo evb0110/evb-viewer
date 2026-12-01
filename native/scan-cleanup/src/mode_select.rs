@@ -24,6 +24,11 @@ const COLOR_DOMINANT_MAX_TEXT_LINES: usize = 6;
 const COLOR_TEXT_MAX_INK_FRACTION: f64 = 0.70;
 const SIGNIFICANT_CHROMA_COMPONENT_PIXELS: usize = 500;
 const CHROMA_COMPONENT_HYSTERESIS_PIXELS: usize = 80;
+/// Separate vivid pen marks: too sparse for the fraction arm and too small
+/// for the component arm, but far more saturated than glyph fringes (about
+/// 0.30) or paper and fold shade (0.12 to 0.16).
+const VIVID_MARK_FRACTION_FLOOR: f64 = 0.001;
+const VIVID_MARK_SATURATION_FLOOR: f64 = 0.40;
 #[cfg(test)]
 const MIN_PICTURE_COMPONENT_PIXELS: usize = 1_024;
 const PICTURE_NOISE_FLOOR: f64 = 0.012;
@@ -1255,6 +1260,8 @@ fn has_significant_chroma(chroma: ChromaEvidence) -> bool {
             .largest_component_pixels
             .saturating_add(CHROMA_COMPONENT_HYSTERESIS_PIXELS)
             >= SIGNIFICANT_CHROMA_COMPONENT_PIXELS
+        || (chroma.colored_fraction >= VIVID_MARK_FRACTION_FLOOR
+            && chroma.mean_saturation >= VIVID_MARK_SATURATION_FLOOR)
 }
 
 fn is_blank_luminance(luminance: LuminanceEvidence) -> bool {
@@ -2674,6 +2681,47 @@ mod tests {
             recommendation.diagnostics.significant_color,
             "{recommendation:?}"
         );
+    }
+
+    /// A 1240 x 1755 text page with twelve separate 8 x 35 strokes between
+    /// its lines: 0.15% of the page, each far below the component arm.
+    fn glossed_text_page(gloss: [u8; 3]) -> RgbImage {
+        let mut rgb = RgbImage::new(1_240, 1_755, [245; 3]);
+        for row in 0..36 {
+            for column in 0..44 {
+                let left = 120 + column * 22;
+                let top = 120 + row * 42;
+                for y in top..top + 14 {
+                    for x in left..left + 12 {
+                        if x < left + 2 || x >= left + 10 || y < top + 2 || y >= top + 12 {
+                            rgb.set(x, y, [35, 32, 28]);
+                        }
+                    }
+                }
+            }
+        }
+        for gloss_index in 0..12 {
+            let left = 200 + (gloss_index % 4) * 220;
+            let top = 300 + (gloss_index / 4) * 420;
+            fill(&mut rgb, left..left + 35, top..top + 8, gloss);
+        }
+        rgb
+    }
+
+    #[test]
+    fn separated_red_pen_glosses_keep_a_text_page_in_color() {
+        let rgb = glossed_text_page([200, 90, 90]);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("separated-red-pen-glosses", recommendation);
+        assert_ne!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
+    }
+
+    #[test]
+    fn the_same_area_of_pale_tint_does_not() {
+        let rgb = glossed_text_page(WEAK_TINT);
+        let recommendation = classify(&rgb_to_gray(&rgb), Some(&rgb));
+        report("separated-pale-tint", recommendation);
+        assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
     }
 
     #[test]
