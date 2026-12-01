@@ -11,7 +11,7 @@ import {
 } from '@tests/e2e/electron/helpers/fixtures';
 import {readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import {clickAsUser, clickFoundAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
 import {
     goToPageViaToolbar,
     openDjvuInApp,
@@ -323,6 +323,85 @@ describe('Electron E2E - page numbering start limit', () => {
         await waitForToolbarCurrentPage(page, 2);
         await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toMatch(/^M+…$/u);
     }, 90_000);
+
+    it('keeps thumbnail selection toggle tooltips unambiguous when page labels contain hyphenated prefixes', async () => {
+        const {page} = sessions.getSession();
+        const fixture = await createPageLabelRangesFixturePdf(`page-label-hyphen-tooltip-${Date.now()}.pdf`, 4, [
+            {
+                startPage: 1,
+                style: 'D',
+                prefix: '1-',
+                startNumber: 1,
+            },
+        ]);
+        await openPdfInApp(page, fixture);
+        await waitForPdfLoaded(page);
+        await openDocumentSidebarTab(page, 'Pages');
+
+        const toggleSelector = (pageNumber: number) =>
+            `.editor-pane.is-active ${PAGES_PANEL} [data-thumbnail-page="${String(pageNumber)}"] .pdf-thumbnail-selection-toggle`;
+
+        const readVisibleTooltipText = () =>
+            page.evaluate(() => {
+                const visible = Array.from(document.querySelectorAll<HTMLElement>('.app-tooltip-content .app-tooltip-text')).find(
+                    (element) => {
+                        const content = element.closest<HTMLElement>('.app-tooltip-content');
+                        const rect = element.getBoundingClientRect();
+                        const style = getComputedStyle(element);
+                        const contentStyle = content ? getComputedStyle(content) : style;
+                        return (
+                            rect.width > 1 &&
+                            rect.height > 1 &&
+                            style.visibility !== 'hidden' &&
+                            style.display !== 'none' &&
+                            contentStyle.visibility !== 'hidden' &&
+                            contentStyle.display !== 'none' &&
+                            Number(contentStyle.opacity) > 0
+                        );
+                    },
+                );
+                return visible?.textContent?.trim() ?? null;
+            });
+
+        const hoverToggleAndReadTooltip = async (pageNumber: number) => {
+            await page.mouse.move(1, 1);
+            await expect.poll(readVisibleTooltipText, {timeout: 5_000}).toBeNull();
+            await revealForPointer(page, toggleSelector(pageNumber));
+            let text: string | null = null;
+            await expect
+                .poll(
+                    async () => {
+                        text = await readVisibleTooltipText();
+                        return text;
+                    },
+                    {timeout: 5_000},
+                )
+                .not.toBeNull();
+            return text;
+        };
+
+        await expect
+            .poll(
+                () =>
+                    page.$$eval(`.editor-pane.is-active ${PAGES_PANEL} [data-document-thumbnail-label]`, (nodes) =>
+                        nodes.map((node) => node.textContent?.trim() ?? ''),
+                    ),
+                {timeout: 15_000},
+            )
+            .toEqual(expect.arrayContaining(['1-1 (1)', '1-2 (2)']));
+
+        expect(await hoverToggleAndReadTooltip(2)).toBe('Select page');
+        expect(await page.$eval(toggleSelector(2), (button) => button.getAttribute('aria-label'))).toBe('Select page 2');
+
+        expect(await hoverToggleAndReadTooltip(4)).toBe('Select page');
+        expect(await page.$eval(toggleSelector(4), (button) => button.getAttribute('aria-label'))).toBe('Select page 4');
+
+        await clickAsUser(page, toggleSelector(4));
+        await page.waitForSelector(`${toggleSelector(4)}[aria-pressed="true"]`, {timeout: 10_000});
+
+        expect(await hoverToggleAndReadTooltip(4)).toBe('Deselect page');
+        expect(await page.$eval(toggleSelector(4), (button) => button.getAttribute('aria-label'))).toBe('Deselect page 4');
+    });
 });
 
 async function openPagesPanel(page: Page) {
