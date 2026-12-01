@@ -1811,6 +1811,11 @@ describe('runOcrJob', () => {
                 );
             const rasterPathsByPage = new Map<number, string>();
             const engineCalls: Array<{pageNumber: number; languages: string[]; path: string; exists: boolean}> = [];
+            mocks.prepareOcrPageRasterFile.mockImplementation(async ({renderedPath}: {renderedPath: string}) => ({
+                width: 800,
+                height: 100,
+                image: {kind: 'file', path: renderedPath, width: 800, height: 100},
+            }));
             mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
                 const pageNumber = args[2] as number;
                 const outputPath = args[4] as string;
@@ -1875,7 +1880,8 @@ describe('runOcrJob', () => {
             // Only ONE fused checkpoint file pair exists per page (no intermediate per-language checkpoints).
             const checkpointDirs = await readdir(join(tempDir, 'ocr-checkpoints'));
             expect(checkpointDirs).toHaveLength(1);
-            const checkpointFiles = (await readdir(join(tempDir, 'ocr-checkpoints', checkpointDirs[0]!))).sort();
+            const checkpointDir = join(tempDir, 'ocr-checkpoints', checkpointDirs[0]!);
+            const checkpointFiles = (await readdir(checkpointDir)).sort();
             expect(checkpointFiles).toEqual([
                 'page-1.json',
                 'page-1.layer.json',
@@ -1884,6 +1890,11 @@ describe('runOcrJob', () => {
                 'page-3.json',
                 'page-3.layer.json',
             ]);
+            for (const pageNumber of [1, 2, 3]) {
+                const layer = decodeOcrStructuredPageLayer(await readFile(join(checkpointDir, `page-${pageNumber}.layer.json`)));
+                expect(layer).not.toBeNull();
+                expect(ocrPageLayerText(layer!)).toBe(`Hello${pageNumber} שלום`);
+            }
 
             // Now verify canceling mid-chunk releases all rendered rasters and persists zero partial checkpoints.
             const cancelController = new AbortController();
@@ -1959,6 +1970,11 @@ describe('runOcrJob', () => {
             const livePaths1 = new Set<string>();
             let maxLiveBeforePass1 = 0;
             const calls1: string[] = [];
+            mocks.prepareOcrPageRasterFile.mockImplementation(async ({renderedPath}: {renderedPath: string}) => ({
+                width: 800,
+                height: 100,
+                image: {kind: 'file', path: renderedPath, width: 800, height: 100},
+            }));
             mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
                 const outputPath = args[4] as string;
                 livePaths1.add(outputPath);

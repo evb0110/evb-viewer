@@ -366,6 +366,30 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         }
     };
 
+    const rethrowIfJobFatal = (error: unknown) => {
+        if (signal.aborted) {
+            throwIfAborted(signal);
+        }
+        if (isOcrFatalJobError(error)) {
+            recordFatalError(error);
+            throw error;
+        }
+        if (hasFatalError) {
+            throw fatalError;
+        }
+    };
+
+    const startPage = (pageNumber: number) => {
+        activePages.add(pageNumber);
+        input.onPageStart?.(pageNumber, [...activePages]);
+    };
+
+    const finishPage = (pageNumber: number) => {
+        activePages.delete(pageNumber);
+        processedCount += 1;
+        input.onPageDone?.(pageNumber, [...activePages], processedCount);
+    };
+
     const runWithLanes = async <TItem>(items: readonly TItem[], work: (item: TItem) => Promise<void>) => {
         if (items.length === 0) {
             return;
@@ -521,6 +545,21 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         return {pages, edits: new Map(edits.map((edit) => [edit.word, edit.to]))};
     };
 
+    const invokeReleaseRaster = (pageNumber: number, raster: IOcrPageRaster<TImage>): Promise<void> | undefined => {
+        try {
+            const released = input.releaseRaster?.(pageNumber, raster);
+            if (released && typeof (released as PromiseLike<unknown>).then === 'function') {
+                return Promise.resolve(released).then(
+                    () => undefined,
+                    () => undefined,
+                );
+            }
+        } catch {
+            // Cleanup failures must not turn a recognized page into an OCR error or abort chunk cleanup.
+        }
+        return undefined;
+    };
+
     const recognizeSinglePassPage = async (request: IOcrPageRequest, plan: IMultilingualPassPlan | null): Promise<IOcrRecognizedPage> => {
         const pageNumber = requirePageNumber(request.pageNumber);
         const resolvedPlan = plan ?? planMultilingualScriptPasses(request.languages as readonly TOcrLanguageCode[]);
@@ -588,35 +627,23 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             const releasedRaster = raster;
             raster = null;
             if (releasedRaster) {
-                await Promise.resolve(input.releaseRaster?.(pageNumber, releasedRaster)).catch(() => undefined);
+                await invokeReleaseRaster(pageNumber, releasedRaster);
             }
         }
     };
 
     const runSinglePassPage = async (entry: {request: IOcrPageRequest; plan: IMultilingualPassPlan | null}) => {
         const {request, plan} = entry;
-        activePages.add(request.pageNumber);
-        input.onPageStart?.(request.pageNumber, [...activePages]);
+        startPage(request.pageNumber);
         try {
             const restored = (await input.restorePage?.(request.pageNumber)) ?? null;
             const page = restored ?? (await recognizeSinglePassPage(request, plan));
             await acceptOrReportEmpty(page, restored !== null);
         } catch (error) {
-            if (signal.aborted) {
-                throwIfAborted(signal);
-            }
-            if (isOcrFatalJobError(error)) {
-                recordFatalError(error);
-                throw error;
-            }
-            if (hasFatalError) {
-                throw fatalError;
-            }
+            rethrowIfJobFatal(error);
             errors.push(`Page ${request.pageNumber}: ${errorMessage(error)}`);
         } finally {
-            activePages.delete(request.pageNumber);
-            processedCount += 1;
-            input.onPageDone?.(request.pageNumber, [...activePages], processedCount);
+            finishPage(request.pageNumber);
         }
     };
 
@@ -646,9 +673,9 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 return;
             }
             state.raster = null;
-            const released = input.releaseRaster?.(state.pageNumber, raster);
-            if (typeof released === 'object' && released !== null && 'then' in released) {
-                pendingReleases.push(Promise.resolve(released).catch(() => undefined));
+            const pending = invokeReleaseRaster(state.pageNumber, raster);
+            if (pending) {
+                pendingReleases.push(pending);
             }
         };
         const settleChunkPage = (state: IMultilingualChunkPage<TImage>) => {
@@ -657,29 +684,17 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             }
             state.settled = true;
             releaseChunkPageRaster(state);
-            activePages.delete(state.pageNumber);
-            processedCount += 1;
-            input.onPageDone?.(state.pageNumber, [...activePages], processedCount);
+            finishPage(state.pageNumber);
         };
         const handleChunkPageError = (state: IMultilingualChunkPage<TImage>, error: unknown) => {
-            if (signal.aborted) {
-                throwIfAborted(signal);
-            }
-            if (isOcrFatalJobError(error)) {
-                recordFatalError(error);
-                throw error;
-            }
-            if (hasFatalError) {
-                throw fatalError;
-            }
+            rethrowIfJobFatal(error);
             diagnostics.push(...state.diagnostics);
             errors.push(`Page ${state.pageNumber}: ${errorMessage(error)}`);
             settleChunkPage(state);
         };
 
         for (const state of chunkPages) {
-            activePages.add(state.pageNumber);
-            input.onPageStart?.(state.pageNumber, [...activePages]);
+            startPage(state.pageNumber);
         }
         try {
             await runWithLanes(chunkPages, async (state) => {
@@ -760,12 +775,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         } finally {
             for (const state of chunkPages) {
                 releaseChunkPageRaster(state);
-                if (!state.settled) {
-                    state.settled = true;
-                    activePages.delete(state.pageNumber);
-                    processedCount += 1;
-                    input.onPageDone?.(state.pageNumber, [...activePages], processedCount);
-                }
+                settleChunkPage(state);
             }
             if (pendingReleases.length > 0) {
                 await Promise.allSettled(pendingReleases);
@@ -794,48 +804,24 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 try {
                     restored = (await input.restorePage(request.pageNumber)) ?? null;
                 } catch (error) {
-                    if (signal.aborted) {
-                        throwIfAborted(signal);
-                    }
-                    if (isOcrFatalJobError(error)) {
-                        recordFatalError(error);
-                        throw error;
-                    }
-                    if (hasFatalError) {
-                        throw fatalError;
-                    }
+                    rethrowIfJobFatal(error);
                     restoreFailed = true;
-                    activePages.add(request.pageNumber);
-                    input.onPageStart?.(request.pageNumber, [...activePages]);
+                    startPage(request.pageNumber);
                     errors.push(`Page ${request.pageNumber}: ${errorMessage(error)}`);
-                    activePages.delete(request.pageNumber);
-                    processedCount += 1;
-                    input.onPageDone?.(request.pageNumber, [...activePages], processedCount);
+                    finishPage(request.pageNumber);
                 }
                 if (restoreFailed) {
                     continue;
                 }
                 if (restored !== null) {
-                    activePages.add(request.pageNumber);
-                    input.onPageStart?.(request.pageNumber, [...activePages]);
+                    startPage(request.pageNumber);
                     try {
                         await acceptOrReportEmpty(restored, true);
                     } catch (error) {
-                        if (signal.aborted) {
-                            throwIfAborted(signal);
-                        }
-                        if (isOcrFatalJobError(error)) {
-                            recordFatalError(error);
-                            throw error;
-                        }
-                        if (hasFatalError) {
-                            throw fatalError;
-                        }
+                        rethrowIfJobFatal(error);
                         errors.push(`Page ${request.pageNumber}: ${errorMessage(error)}`);
                     } finally {
-                        activePages.delete(request.pageNumber);
-                        processedCount += 1;
-                        input.onPageDone?.(request.pageNumber, [...activePages], processedCount);
+                        finishPage(request.pageNumber);
                     }
                     continue;
                 }

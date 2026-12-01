@@ -897,6 +897,161 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lines(read(90))[0]!.box).toEqual([100, 100, 140, 700]);
     });
 
+    it('splits and places unmatched secondary rows across column gutters on 90° and 270° rotated layouts', () => {
+        const rotatedLine = (
+            angle: 90 | 270,
+            left: number,
+            right: number,
+            spec: [text: string, top: number, bottom: number, confidence?: number][],
+            label: ILineOptions,
+        ): THocrTextLine => {
+            const lineWords = spec.map(([text, top, bottom, confidence = 95]): IHocrTextWord => ({
+                text,
+                box: [left, top, right, bottom],
+                confidence,
+                direction: label.direction ?? 'ltr',
+                ...(label.lang === undefined ? {} : {lang: label.lang}),
+            }));
+            const top = Math.min(...spec.map(([, y0]) => y0));
+            const bottom = Math.max(...spec.map(([, , y1]) => y1));
+            return {
+                kind: 'line',
+                box: [left, top, right, bottom],
+                textAngle: angle,
+                direction: label.direction ?? 'ltr',
+                ...(label.lang === undefined ? {} : {lang: label.lang}),
+                words: lineWords,
+            };
+        };
+
+        // 90° CCW (text reads bottom-to-top along -y, lines progress left-to-right along +x):
+        // logical left column is physical bottom (y: 600..900), logical right column is physical top (y: 100..400).
+        const primary90 = hocrPass(
+            'eng',
+            hocrPage(
+                [hocrParagraph([rotatedLine(90, 100, 140, [['Left', 600, 900]], eng)])],
+                [hocrParagraph([rotatedLine(90, 100, 140, [['Right', 100, 400]], eng)])],
+            ),
+        );
+        const split90 = fuseMultilingualHocrPages([
+            primary90,
+            hocrPass(
+                'heb',
+                hocrPage([
+                    hocrParagraph([
+                        rotatedLine(
+                            90,
+                            200,
+                            240,
+                            [
+                                ['עולם', 150, 350],
+                                ['שלום', 650, 850],
+                            ],
+                            rtl,
+                        ),
+                        rotatedLine(
+                            90,
+                            260,
+                            300,
+                            [
+                                ['רביעי', 150, 350],
+                                ['שני', 650, 850],
+                            ],
+                            rtl,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(blockLineTexts(split90)).toEqual([['Left'], ['שלום', 'שני'], ['Right'], ['עולם', 'רביעי']]);
+        for (const block of split90[0]!.blocks) {
+            expect(block.box[3] < 500 || block.box[1] > 500).toBe(true);
+        }
+        const bridged90 = fuseMultilingualHocrPages([
+            primary90,
+            hocrPass('heb', hocrPage([hocrParagraph([rotatedLine(90, 200, 240, [['שלוםעולם', 150, 850]], rtl)])])),
+        ]);
+        expect(blockLineTexts(bridged90)).toEqual([['Left'], ['Right']]);
+
+        // 90° CCW with RTL Primary: logical right column (physical top) comes before logical left column (physical bottom).
+        const split90Rtl = fuseMultilingualHocrPages([
+            hocrPass(
+                'heb',
+                hocrPage(
+                    [hocrParagraph([rotatedLine(90, 100, 140, [['ימין', 100, 400]], rtl)])],
+                    [hocrParagraph([rotatedLine(90, 100, 140, [['שמאל', 600, 900]], rtl)])],
+                ),
+            ),
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        rotatedLine(
+                            90,
+                            200,
+                            240,
+                            [
+                                ['Left', 650, 850],
+                                ['Right', 150, 350],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(blockLineTexts(split90Rtl)).toEqual([['ימין'], ['Right'], ['שמאל'], ['Left']]);
+
+        // 270° CW (text reads top-to-bottom along +y, lines progress right-to-left along -x):
+        // logical left column is physical top (y: 100..400), logical right column is physical bottom (y: 600..900).
+        const primary270 = hocrPass(
+            'eng',
+            hocrPage(
+                [hocrParagraph([rotatedLine(270, 860, 900, [['Left', 100, 400]], eng)])],
+                [hocrParagraph([rotatedLine(270, 860, 900, [['Right', 600, 900]], eng)])],
+            ),
+        );
+        const split270 = fuseMultilingualHocrPages([
+            primary270,
+            hocrPass(
+                'heb',
+                hocrPage([
+                    hocrParagraph([
+                        rotatedLine(
+                            270,
+                            760,
+                            800,
+                            [
+                                ['עולם', 650, 850],
+                                ['שלום', 150, 350],
+                            ],
+                            rtl,
+                        ),
+                        rotatedLine(
+                            270,
+                            700,
+                            740,
+                            [
+                                ['רביעי', 650, 850],
+                                ['שני', 150, 350],
+                            ],
+                            rtl,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(blockLineTexts(split270)).toEqual([['Left'], ['שלום', 'שני'], ['Right'], ['עולם', 'רביעי']]);
+        for (const block of split270[0]!.blocks) {
+            expect(block.box[3] < 500 || block.box[1] > 500).toBe(true);
+        }
+        const bridged270 = fuseMultilingualHocrPages([
+            primary270,
+            hocrPass('heb', hocrPage([hocrParagraph([rotatedLine(270, 760, 800, [['שלוםעולם', 150, 850]], rtl)])])),
+        ]);
+        expect(blockLineTexts(bridged270)).toEqual([['Left'], ['Right']]);
+    });
+
     it('reads only letters as script evidence and keeps the labels of a script no pass owns', () => {
         // Arabic-Indic digits are digits: the English run's own 12 stays.
         const digits = fuseMultilingualHocrPages([
@@ -1609,6 +1764,115 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
         expect(events.indexOf('release:2')).toBeLessThan(events.indexOf('accept:2'));
         expect(result.acceptedPages).toEqual([2]);
         expect(result.errors.items).toEqual(['Page 1: page 1 engine failed in pass 1']);
+    });
+
+    it('swallows synchronous throws and async rejections from releaseRaster in multi-script chunks without failing pages or aborting cleanup', async () => {
+        const accepted: IOcrRecognizedPage[] = [];
+        const released: number[] = [];
+
+        const result = await recognizeOcrPages<{pageNumber: number}>({
+            pages: [
+                {pageNumber: 1, languages: ['eng', 'heb']},
+                {pageNumber: 2, languages: ['eng', 'heb']},
+                {pageNumber: 3, languages: ['eng', 'heb']},
+            ],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+            releaseRaster: (pageNumber) => {
+                released.push(pageNumber);
+                if (pageNumber === 1) {
+                    throw new Error('sync cleanup failure on page 1');
+                }
+                if (pageNumber === 2) {
+                    return Promise.reject(new Error('async cleanup failure on page 2'));
+                }
+                return undefined;
+            },
+            runEngine: async (request) => {
+                const {pageNumber} = request.image;
+                const lang = request.passes[0]!.languages[0]!;
+                return {
+                    passes: [
+                        {
+                            stderr: '',
+                            outputs: [
+                                encodeHocrLine([
+                                    {
+                                        text: lang === 'eng' ? `Hello${pageNumber}` : 'שלום',
+                                        left: lang === 'eng' ? 20 : 200,
+                                        right: lang === 'eng' ? 140 : 320,
+                                        conf: 95,
+                                        lang,
+                                        dir: lang === 'eng' ? 'ltr' : 'rtl',
+                                    },
+                                ]),
+                            ],
+                        },
+                    ],
+                };
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(result.errors.items).toEqual([]);
+        expect(result.acceptedPages).toEqual([1, 2, 3]);
+        expect(accepted.map((page) => ocrPageLayerText(page.layer))).toEqual(['Hello1 שלום', 'Hello2 שלום', 'Hello3 שלום']);
+        expect(released).toEqual([1, 2, 3]);
+
+        // Also verify finally-block cleanup continues releasing remaining rasters when an earlier page throws synchronously on cancel.
+        const cancelController = new AbortController();
+        const cancelReleased: number[] = [];
+        const cancelDone: number[] = [];
+
+        await expect(
+            recognizeOcrPages<{pageNumber: number}>({
+                pages: [
+                    {pageNumber: 1, languages: ['eng', 'heb']},
+                    {pageNumber: 2, languages: ['eng', 'heb']},
+                    {pageNumber: 3, languages: ['eng', 'heb']},
+                ],
+                extractionDpi: 300,
+                sourceDpiByPage: new Map(),
+                options: {},
+                lanes: 1,
+                signal: cancelController.signal,
+                renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+                releaseRaster: (pageNumber) => {
+                    cancelReleased.push(pageNumber);
+                    if (pageNumber === 1) {
+                        throw new Error('sync cleanup failure during abort');
+                    }
+                    if (pageNumber === 2) {
+                        return Promise.reject(new Error('async cleanup failure during abort'));
+                    }
+                    return undefined;
+                },
+                runEngine: async (request) => {
+                    if (request.passes[0]!.languages[0] === 'eng' && request.image.pageNumber === 1) {
+                        cancelController.abort(new DOMException('Canceled mid-chunk', 'AbortError'));
+                        throw cancelController.signal.reason;
+                    }
+                    return {passes: [{stderr: '', outputs: [encodeHocrLine([{text: 'word', left: 20, right: 120, conf: 95}])]}]};
+                },
+                onPageDone: (pageNumber) => {
+                    cancelDone.push(pageNumber);
+                },
+                prepareEarlyPrintModels: async () => {},
+                readModel: async () => new Uint8Array(),
+                acceptPage: async () => {},
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+
+        expect(cancelReleased.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+        expect(cancelDone.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
     });
 
     it('gates early-print rereads off for mixed-script selections and keeps them enabled for all-Latin selections', async () => {

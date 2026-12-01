@@ -16,8 +16,9 @@ import {
     persistOcrPageCheckpoint,
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import {MULTILINGUAL_FUSION_RECIPE_REVISION} from '@ocr-core/multilingualFusion';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
 import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
 import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
@@ -274,36 +275,76 @@ describe('createOcrCheckpointFingerprint', () => {
         });
     });
     it('distinguishes Primary language order for multi-script selections and includes fusion revision metadata', () => {
-        const engPrimary = createOcrCheckpointFingerprint({
+        const engPrimaryJob = {
             ...job,
             pages: [{pageNumber: requirePageNumber(1), languages: ['eng', 'heb']}],
-        });
-        const hebPrimary = createOcrCheckpointFingerprint({
+        };
+        const hebPrimaryJob = {
             ...job,
             pages: [{pageNumber: requirePageNumber(1), languages: ['heb', 'eng']}],
-        });
+        };
+        const engPrimary = createOcrCheckpointFingerprint(engPrimaryJob);
+        const hebPrimary = createOcrCheckpointFingerprint(hebPrimaryJob);
         expect(engPrimary).not.toBe(hebPrimary);
 
-        const [engPlan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['eng', 'heb']}], job.options);
-        const [hebPlan] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['heb', 'eng']}], job.options);
-        expect(engPlan).toMatchObject({
+        const [engPlan] = describeOcrRecipePlan(engPrimaryJob.pages, job.options);
+        const [hebPlan] = describeOcrRecipePlan(hebPrimaryJob.pages, job.options);
+        const expectedModels = [
+            ['eng', OCR_LANGUAGE_MODEL_SHA256.eng],
+            ['heb', OCR_LANGUAGE_MODEL_SHA256.heb],
+        ];
+        const expectedEngPlan = {
+            passes: [resolveTesseractRecipe(['eng'], job.options), resolveTesseractRecipe(['heb'], job.options)],
+            models: expectedModels,
             multilingualFusion: {
-                revision: 1,
+                revision: MULTILINGUAL_FUSION_RECIPE_REVISION,
                 primaryLanguage: 'eng',
                 primaryDirection: 'ltr',
                 scripts: ['latin', 'hebrew'],
             },
-        });
-        expect(hebPlan).toMatchObject({
+        };
+        const expectedHebPlan = {
+            passes: [resolveTesseractRecipe(['heb'], job.options), resolveTesseractRecipe(['eng'], job.options)],
+            models: expectedModels,
             multilingualFusion: {
-                revision: 1,
+                revision: MULTILINGUAL_FUSION_RECIPE_REVISION,
                 primaryLanguage: 'heb',
                 primaryDirection: 'rtl',
                 scripts: ['hebrew', 'latin'],
             },
-        });
+        };
+        expect(engPlan).toEqual(expectedEngPlan);
+        expect(hebPlan).toEqual(expectedHebPlan);
         expect(engPlan).not.toHaveProperty('earlyPrint');
         expect(hebPlan).not.toHaveProperty('earlyPrint');
+
+        const buildExpectedFingerprint = (targetJob: typeof engPrimaryJob, plan: Record<string, unknown>, recipeVersion = 7) =>
+            createHash('sha256')
+                .update(
+                    JSON.stringify({
+                        sourcePdfPath: targetJob.sourcePdfPath,
+                        documentRevision: targetJob.documentRevision.token,
+                        pages: targetJob.pages,
+                        options: targetJob.options,
+                        recipe: {
+                            version: recipeVersion,
+                            engine: BROWSER_OCR_ENGINE_REVISION,
+                            scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
+                            pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
+                            poppler: getRuntimeToolArchiveIdentity('poppler'),
+                            qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                            plan: [plan],
+                        },
+                    }),
+                )
+                .digest('hex');
+
+        expect(engPrimary).toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan));
+        expect(hebPrimary).toBe(buildExpectedFingerprint(hebPrimaryJob, expectedHebPlan));
+        // Dropping the Primary-order fusion metadata (for the exact same `pages`) must change the fingerprint.
+        const {multilingualFusion: _omitted, ...planWithoutFusion} = expectedEngPlan;
+        expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, planWithoutFusion));
+        expect(engPrimary).not.toBe(buildExpectedFingerprint(engPrimaryJob, expectedEngPlan, 6));
     });
 
     it('gates early-print recipe metadata strictly to all-Latin selections', () => {

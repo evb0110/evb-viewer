@@ -17,9 +17,9 @@ script and writes its own script, at low confidence, where the page holds
 another: in those readings `eng` wrote Hebrew words as Latin junk and `heb` and
 `ara` wrote English mostly as digits.
 
-`resolveTesseractLanguageConfig` also orders right-to-left languages first, so
-a selection's layout direction comes from its scripts rather than from the
-language the user chose first.
+Previously, `resolveTesseractLanguageConfig` also ordered right-to-left
+languages first, so a selection's layout direction came from its scripts rather
+than from the language the user chose first.
 
 ## Decision
 

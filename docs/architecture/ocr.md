@@ -256,10 +256,12 @@ mounts (`ell+grc` runs as `ell`).
   `['eng', 'heb']`, `['heb', 'eng']`, or `['eng', 'rus', 'ell']`) execute
   **language-major** in chunks of up to `OCR_RASTER_BATCH_CHUNK_SIZE`
   un-restored pages (checked after `restorePage` so restored checkpoints are
-  never rasterized). Each page renders once and keeps its page-owned raster
-  across all script passes; the chunk runs script pass 1 across every page in
-  the chunk while engine workers stay warm on pass 1's `initKey`, then script
-  pass 2 across the chunk, and so on. After each page's final pass, its raster
+  never rasterized). On the normal path, each page renders once and keeps its
+  page-owned raster across all script passes (if browser scan preprocessing
+  fails, `browserOcrJob` falls back to a raw re-render before recognition); the
+  chunk runs script pass 1 across every page in the chunk while engine workers
+  stay warm on pass 1's `initKey`, then script pass 2 across the chunk, and so
+  on. After each page's final pass, its raster
   is released, `fuseMultilingualHocrPages` fuses the per-script `IHocrPage[]`
   readings on Primary's layout skeleton (see
   [ADR 0012](adr/0012-multilingual-ocr-fusion.md)), `buildOcrPageLayer` builds

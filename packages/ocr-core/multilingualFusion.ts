@@ -398,6 +398,18 @@ function findSkeletonLine(blocks: readonly IWorkBlock[], box: THocrBox) {
     return best?.line;
 }
 
+/** Snaps a line's axis to the nearest cardinal direction so block-level column checks do not drift with small baseline slopes. */
+function columnAxis(axis: IAxis): IAxis {
+    if (Math.abs(axis.y) > Math.abs(axis.x)) {
+        return {x: 0, y: axis.y > 0 ? 1 : -1};
+    }
+    return {x: axis.x < 0 ? -1 : 1, y: 0};
+}
+
+function blockColumnAxis(block: IWorkBlock): IAxis {
+    return columnAxis(block.paragraphs[0]?.lines[0]?.axis ?? UPRIGHT);
+}
+
 /**
  * Divides the words of a line Primary missed at the gutters between Primary's
  * columns: blocks side by side that share no column. A box that reaches into
@@ -405,7 +417,8 @@ function findSkeletonLine(blocks: readonly IWorkBlock[], box: THocrBox) {
  * either, and is dropped.
  */
 function splitAtColumns(pieces: IPiece[], axis: IAxis, blocks: readonly IWorkBlock[]): IPiece[][] {
-    const columns = blocks.map((block) => measure(block.box, axis));
+    const layoutAxis = columnAxis(axis);
+    const columns = blocks.map((block) => measure(block.box, layoutAxis));
     const gutters: [number, number][] = [];
     columns.forEach((a, index) => {
         for (let other = index + 1; other < columns.length; other += 1) {
@@ -419,7 +432,7 @@ function splitAtColumns(pieces: IPiece[], axis: IAxis, blocks: readonly IWorkBlo
     if (gutters.length === 0) {
         return [pieces];
     }
-    const entries = pieces.map((piece) => ({piece, extent: measure(piece.word.box, axis)}));
+    const entries = pieces.map((piece) => ({piece, extent: measure(piece.word.box, layoutAxis)}));
     entries.sort((a, b) => a.extent.start - b.extent.start || a.extent.end - b.extent.end);
     const parts: IPiece[][] = [];
     let part: IPiece[] = [];
@@ -445,12 +458,14 @@ function splitAtColumns(pieces: IPiece[], axis: IAxis, blocks: readonly IWorkBlo
     return parts;
 }
 
-/** Whether block `a` comes before block `b` in a reading order running in `direction`. */
-function readsBefore(a: THocrBox, b: THocrBox, direction: TOcrLanguageDirection) {
-    if (sharesExtent(a[0], a[2], b[0], b[2])) {
-        return a[1] < b[1];
+/** Whether block `a` comes before block `b` in a reading order running in `direction` along `axis`. */
+function readsBefore(a: THocrBox, b: THocrBox, direction: TOcrLanguageDirection, axis: IAxis = UPRIGHT) {
+    const aExtent = measure(a, axis);
+    const bExtent = measure(b, axis);
+    if (sharesExtent(aExtent.start, aExtent.end, bExtent.start, bExtent.end)) {
+        return aExtent.near < bExtent.near;
     }
-    return direction === 'rtl' ? a[2] > b[2] : a[0] < b[0];
+    return direction === 'rtl' ? aExtent.end > bExtent.end : aExtent.start < bExtent.start;
 }
 
 function insertInOrder<T>(items: T[], item: T, position: (entry: T) => number) {
@@ -474,10 +489,11 @@ function placeUnmatchedLines(blocks: IWorkBlock[], lines: readonly IUnmatchedLin
     const newParagraphs = new Map<IWorkBlock, Map<IHocrParagraph, IWorkParagraph>>();
     for (const {paragraph, line} of lines) {
         const {box, axis} = line;
+        const layoutAxis = columnAxis(axis);
         const x = (box[0] + box[2]) / 2;
         const y = (box[1] + box[3]) / 2;
         // Lines follow one another across their direction, top to bottom on an upright page.
-        const position = (entryBox: THocrBox) => measure(entryBox, axis).near;
+        const position = (entryBox: THocrBox) => measure(entryBox, layoutAxis).near;
         const existing = blocks
             .flatMap((block) => block.paragraphs.map((entry) => ({block, entry})))
             .find(({entry}) => containsPoint(entry.box, x, y));
@@ -489,9 +505,9 @@ function placeUnmatchedLines(blocks: IWorkBlock[], lines: readonly IUnmatchedLin
         }
         let holder = blocks.find((block) => containsPoint(block.box, x, y));
         if (!holder) {
-            const extent = line.extent;
+            const extent = measure(box, layoutAxis);
             holder = created.find((block) => {
-                const column = measure(block.box, axis);
+                const column = measure(block.box, layoutAxis);
                 return sharesExtent(column.start, column.end, extent.start, extent.end);
             });
         }
@@ -512,7 +528,8 @@ function placeUnmatchedLines(blocks: IWorkBlock[], lines: readonly IUnmatchedLin
         holder.box = unionBoxes([holder.box, box])!;
     }
     for (const block of created) {
-        const index = blocks.findIndex((entry) => readsBefore(block.box, entry.box, fusion.primaryDirection));
+        const layoutAxis = blockColumnAxis(block);
+        const index = blocks.findIndex((entry) => readsBefore(block.box, entry.box, fusion.primaryDirection, layoutAxis));
         blocks.splice(index < 0 ? blocks.length : index, 0, block);
     }
 }
