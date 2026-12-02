@@ -1044,7 +1044,15 @@ export function createPdfPageOpsWasmRunner(
                 }
             },
             evb_host_source_copy(index: number, offset: number, len: number, at: number): number {
-                if (!activeIo || !Number.isFinite(offset) || !Number.isFinite(len) || !Number.isFinite(at) || offset < 0 || len < 0 || at < 0) {
+                if (
+                    !activeIo ||
+                    !Number.isFinite(offset) ||
+                    !Number.isFinite(len) ||
+                    !Number.isFinite(at) ||
+                    offset < 0 ||
+                    len < 0 ||
+                    at < 0
+                ) {
                     return -1;
                 }
                 try {

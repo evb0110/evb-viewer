@@ -464,7 +464,8 @@ async function runBrowserPrintAppearancesAcceptance() {
             const canvas = window.document.createElement('canvas');
             canvas.width = Math.ceil(viewport.width);
             canvas.height = Math.ceil(viewport.height);
-            const context = canvas.getContext('2d', {alpha: false})!;
+            // Keep alpha enabled so Linux Chromium does not add RGB subpixel LCD fringes to black text.
+            const context = canvas.getContext('2d')!;
             context.fillStyle = '#ffffff';
             context.fillRect(0, 0, canvas.width, canvas.height);
             await pdfPage.render({

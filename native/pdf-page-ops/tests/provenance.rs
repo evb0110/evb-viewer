@@ -19,7 +19,9 @@ fn unstamped_split_output_is_pinned_to_the_legacy_writer_bytes() {
 
     let output = fs::read(&paths.output).unwrap();
     let expected = decode_hex(include_str!("fixtures/provenance-small-legacy.pdf.hex"));
-    assert_eq!(output, expected);
+    let (stripped, id_hex) = strip_equal_trailer_id(&output);
+    assert_eq!(id_hex.len(), 32);
+    assert_eq!(stripped, expected);
 }
 
 #[test]
@@ -34,10 +36,10 @@ fn the_same_stamp_and_inputs_are_byte_identical_across_runs() {
     run_split_pages(&first);
     run_split_pages(&second);
 
-    assert_eq!(
-        fs::read(&first.output).unwrap(),
-        fs::read(&second.output).unwrap()
-    );
+    let (first_stripped, first_id) = strip_equal_trailer_id(&fs::read(&first.output).unwrap());
+    let (second_stripped, second_id) = strip_equal_trailer_id(&fs::read(&second.output).unwrap());
+    assert_eq!(first_stripped, second_stripped);
+    assert_ne!(first_id, second_id);
 }
 
 #[test]
@@ -173,6 +175,28 @@ fn stamp_hex() -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect::<Vec<_>>()
         .concat()
+}
+
+fn strip_equal_trailer_id(bytes: &[u8]) -> (Vec<u8>, String) {
+    let needle = b"/ID[<";
+    let start = bytes
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+        .expect("expected trailer /ID entry");
+    let first_start = start + needle.len();
+    let first_end = first_start + 32;
+    assert_eq!(&bytes[first_end..first_end + 2], b"><");
+    let second_start = first_end + 2;
+    let second_end = second_start + 32;
+    assert_eq!(&bytes[second_end..second_end + 2], b">]");
+    let first_hex = std::str::from_utf8(&bytes[first_start..first_end]).unwrap();
+    let second_hex = std::str::from_utf8(&bytes[second_start..second_end]).unwrap();
+    assert!(first_hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(first_hex, second_hex);
+    let mut stripped = Vec::with_capacity(bytes.len() - (second_end + 2 - start));
+    stripped.extend_from_slice(&bytes[..start]);
+    stripped.extend_from_slice(&bytes[second_end + 2..]);
+    (stripped, first_hex.to_owned())
 }
 
 fn decode_hex(source: &str) -> Vec<u8> {

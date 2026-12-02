@@ -8210,14 +8210,14 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
             const beforeZoom = await readRotatedRelativeHighlight();
             expect(beforeZoom).not.toBeNull();
             assertRotatedEdges(beforeZoom!);
-            await clickVisibleToolbarButton(session.page, 'Zoom In');
+            await clickVisibleToolbarButton(session.page, 'Zoom Out');
             await waitForFunctionInPage(
                 session.page,
                 (prevWidth: number) => {
                     const img = document.querySelector<HTMLImageElement>(
                         '.editor-pane.is-active [data-testid="document-page-source-page"][data-page-number="1"] [data-testid="document-page-source-image"]',
                     );
-                    return Boolean(img && img.getBoundingClientRect().width > prevWidth + 2);
+                    return Boolean(img && img.getBoundingClientRect().width < prevWidth - 2);
                 },
                 {timeout: 15_000},
                 beforeZoom!.imgWidth,
