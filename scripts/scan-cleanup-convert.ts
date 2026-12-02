@@ -673,6 +673,7 @@ export async function main() {
     const sourceStats = await stat(argumentsValue.sourcePdfPath);
     const qpdfBinary = resolveTool('qpdf', 'qpdf');
     const pdftoppmBinary = resolveTool('pdftoppm', 'poppler');
+    const pdfinfoBinary = resolveCliNativeToolPath('pdfinfo', 'poppler', process.cwd()) ?? undefined;
     const pdfimagesBinary = resolveTool('pdfimages', 'poppler');
     const scanCleanupBinary = resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH');
     // Page geometry and annotation overlays share the native page-ops owner.
@@ -820,10 +821,13 @@ export async function main() {
             getAvailableScratchBytes: readAvailableScratchBytes,
             getTempDir: () => temporaryRoot,
             getPdftoppmBinary: () => pdftoppmBinary,
+            ...(pdfinfoBinary === undefined ? {} : {getPdfinfoBinary: () => pdfinfoBinary}),
+            getQpdfBinary: () => qpdfBinary,
             resolveBinary: () => scanCleanupBinary,
             renderPage: renderers.renderPage,
             renderPagePpm: renderers.renderPagePpm,
             runSidecar: runCliScanCleanupSidecar,
+            runCommand,
         };
         const documentRevision = `${String(sourceStats.mtimeMs)}:${String(sourceStats.size)}`;
         const detection: IScanCleanupDetectionRunResult & Pick<IRunScanCleanupPipelineRequest, 'placementAnchorSummary'> =
@@ -934,6 +938,7 @@ export async function main() {
         const paths: IScanCleanupWorkerPaths = {
             qpdfBinary,
             pdftoppmBinary,
+            ...(pdfinfoBinary === undefined ? {} : {pdfinfoBinary}),
             pdfimagesBinary,
             scanCleanupBinary,
             pdfImageCombineBinary: imageCombineBinary,

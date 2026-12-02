@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     selectOcrPagesForSupersession: vi.fn(),
     detectSourceDpiDetails: vi.fn(),
     createOcrPageSizeSource: vi.fn(),
+    prepareOcrCanonicalRotationPdf: vi.fn(),
     preparePdfForPoppler: vi.fn(),
     renderOcrPageToPpm: vi.fn(),
     renderOcrPageBatchToPpm: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('@electron/features/ocr/pipeline/pdfPageSizeProbe', async (importOrigina
 }));
 vi.mock('@electron/features/ocr/pipeline/popplerStage', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
+    prepareOcrCanonicalRotationPdf: mocks.prepareOcrCanonicalRotationPdf,
     preparePdfForPoppler: mocks.preparePdfForPoppler,
     renderOcrPageToPpm: mocks.renderOcrPageToPpm,
     renderOcrPageBatchToPpm: mocks.renderOcrPageBatchToPpm,
@@ -141,6 +143,7 @@ describe('runOcrJob', () => {
         mergedPageNumbers = [];
         onMergeStart = undefined;
         mocks.createOcrPageSizeSource.mockReturnValue({read: pageSizeRead, close: pageSizeClose});
+        mocks.prepareOcrCanonicalRotationPdf.mockResolvedValue(null);
         mocks.detectSourceDpiDetails.mockResolvedValue(null);
         mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: unknown[]}) => ({
             pages,
@@ -2127,5 +2130,102 @@ describe('runOcrJob', () => {
             policySpy.mockRestore();
             vi.unstubAllEnvs();
         }
+    });
+
+    it('uses the repaired Poppler PDF and keeps the memoized fallback for later pages in the same batch (S2)', async () => {
+        const repairedPdfPath = join(tempDir, 'repaired-mid-batch.pdf');
+        await writeFile(repairedPdfPath, '%PDF-1.7\nrepaired\n%%EOF\n');
+        mocks.preparePdfForPoppler.mockResolvedValue({
+            pdfPath: repairedPdfPath,
+            warnings: ['Normalized PDF for Poppler'],
+        });
+        const observedInputs: Array<{pageNumber: number; pdfPath: string; fallbackPath: string}> = [];
+        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
+            globalPageSlots: 1,
+            modelDownloadConcurrency: 1,
+        });
+        vi.stubEnv('OCR_CONCURRENCY', '1');
+        try {
+            mocks.renderOcrPageToPpm.mockImplementation(
+                async (args: unknown[], prepareFallback: () => Promise<{pdfPath: string; warnings: string[]}>) => {
+                    const pageNumber = args[2] as number;
+                    const pdfPath = args[3] as string;
+                    const renderedPath = args[4] as string;
+                    const fallback = await prepareFallback();
+                    observedInputs.push({pageNumber, pdfPath, fallbackPath: fallback.pdfPath});
+                    await writeFile(renderedPath, 'P5\n1 1\n255\n\x00');
+                },
+            );
+
+            const result = await runOcrJob(
+                createJob({
+                    pages: [
+                        {pageNumber: requirePageNumber(1), languages: ['eng']},
+                        {pageNumber: requirePageNumber(2), languages: ['eng']},
+                    ],
+                }),
+            );
+
+            expect(result.success).toBe(true);
+            expect(mocks.preparePdfForPoppler).toHaveBeenCalledOnce();
+            expect(observedInputs).toEqual([
+                {pageNumber: 1, pdfPath: sourcePdfPath, fallbackPath: repairedPdfPath},
+                {pageNumber: 2, pdfPath: repairedPdfPath, fallbackPath: repairedPdfPath},
+            ]);
+        } finally {
+            policySpy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('releases each batch canonical-rotation PDF after its renders settle, and retains it on unproven termination (S3)', async () => {
+        const canonicalPath1 = join(tempDir, 'batch-1-canonical.pdf');
+        const canonicalPath2 = join(tempDir, 'batch-2-canonical.pdf');
+        await writeFile(canonicalPath1, '%PDF-1.7\nrot1\n%%EOF\n');
+        await writeFile(canonicalPath2, '%PDF-1.7\nrot2\n%%EOF\n');
+        let canonicalBatch1ExistsWhenBatch2Starts: boolean | undefined;
+        mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: unknown[]}) => ({
+            pages: pages.slice(0, 1),
+            warnings: [],
+            diagnostics: [],
+        }));
+        mocks.prepareOcrCanonicalRotationPdf
+            .mockImplementationOnce(async () => canonicalPath1)
+            .mockImplementationOnce(async () => {
+                canonicalBatch1ExistsWhenBatch2Starts = existsSync(canonicalPath1);
+                return canonicalPath2;
+            });
+
+        const result = await runOcrJob(
+            createJob({
+                pages: {
+                    kind: 'range',
+                    firstPage: requirePageNumber(1),
+                    lastPage: requirePageNumber(5001),
+                    languages: ['eng'],
+                },
+            }),
+        );
+
+        expect(result.success).toBe(true);
+        expect(canonicalBatch1ExistsWhenBatch2Starts).toBe(false);
+        expect(existsSync(canonicalPath2)).toBe(false);
+
+        // On unproven native termination, the active batch's canonical PDF stays retained.
+        const retainedCanonical = join(tempDir, 'batch-unproven-canonical.pdf');
+        await writeFile(retainedCanonical, '%PDF-1.7\nrot-unproven\n%%EOF\n');
+        mocks.prepareOcrCanonicalRotationPdf.mockResolvedValueOnce(retainedCanonical);
+        mocks.renderOcrPageToPpm.mockRejectedValueOnce(
+            markUnprovenNativeTermination(new Error('pdftoppm timed out'), 'pdftoppm child still alive'),
+        );
+
+        await expect(
+            runOcrJob(
+                createJob({
+                    pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+                }),
+            ),
+        ).rejects.toThrow('pdftoppm timed out');
+        expect(existsSync(retainedCanonical)).toBe(true);
     });
 });

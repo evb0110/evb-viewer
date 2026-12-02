@@ -454,7 +454,7 @@ export type PdfImagePlacement = { xPoints: number, yPoints: number, widthPoints:
  * resolution of its raster, which is the grid margins are fitted on.
  */
 
-export type PdfPageGeometry = { xPoints: number, yPoints: number, widthPoints: number, heightPoints: number, rotation: number, sourceDpi: number, };
+export type PdfPageGeometry = { xPoints: number, yPoints: number, widthPoints: number, heightPoints: number, rotation: number, sourceDpi: number, userUnit?: number, };
 
 export type PdfRect = { x: number, y: number, width: number, height: number, };
 

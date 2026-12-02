@@ -934,6 +934,51 @@ describe('browser OCR model cache self-heal', () => {
         expect(fetchModel).toHaveBeenCalledOnce();
     });
 
+    it('lets a separate worker context wait on navigator.locks when another worker deleted a damaged model mid-repair', async () => {
+        const damaged = new Uint8Array(pinned.byteLength).fill(7);
+        const {entries, fetchModel} = stubModelStorage(damaged, pinned);
+        const lockQueues = new Map<string, Promise<void>>();
+        vi.stubGlobal('navigator', {
+            locks: {
+                request: async <T>(name: string, _options: unknown, callback: () => Promise<T>): Promise<T> => {
+                    const previous = lockQueues.get(name) ?? Promise.resolve();
+                    const release = Promise.withResolvers<void>();
+                    lockQueues.set(
+                        name,
+                        previous.then(() => release.promise),
+                    );
+                    await previous;
+                    try {
+                        return await callback();
+                    } finally {
+                        release.resolve();
+                    }
+                },
+            },
+        });
+        const served = Promise.withResolvers<void>();
+        fetchModel.mockImplementation(async () => {
+            await served.promise;
+            return new Response(pinned.slice() as Uint8Array<ArrayBuffer>);
+        });
+
+        const workerA = await import('@app/platform/browser-api/browserOcrModels');
+        vi.resetModules();
+        const workerB = await import('@app/platform/browser-api/browserOcrModels');
+
+        const repairing = workerA.readCachedOcrModel(code);
+        await vi.waitFor(() => expect(fetchModel).toHaveBeenCalledOnce());
+        expect(entries.has('model')).toBe(false);
+
+        const siblingWorkerRead = workerB.readCachedOcrModel(code);
+        served.resolve();
+
+        const [first, second] = await Promise.all([repairing, siblingWorkerRead]);
+        expect(first.every((byte) => byte === 0)).toBe(true);
+        expect(second.every((byte) => byte === 0)).toBe(true);
+        expect(fetchModel).toHaveBeenCalledOnce();
+    });
+
     it('fails a read of a model never downloaded without downloading it', async () => {
         const {fetchModel} = stubModelStorage(null, pinned);
         const {readCachedOcrModel, BrowserOcrModelError} = await import('@app/platform/browser-api/browserOcrModels');

@@ -46,7 +46,12 @@ import type {
 } from '@contracts/scan-cleanup/nativeWire.generated';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {detectPageRasterFromPageSize, type IPdfPageSize, type IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import {
+    buildScanCleanupPdfPageGeometry,
+    detectPageRasterFromPageSize,
+    type IPdfPageSize,
+    type IScanCleanupDetectionResultStore,
+} from '@evb/scan-cleanup/core/types';
 import {buildScanCleanupPreviewCanvasAccumulator} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     PREVIEW_DPI,
@@ -543,14 +548,7 @@ async function renderBase(
                     options,
                     sourcePageIndex: request.pageNumber - 1,
                     ...documentPrior,
-                    pdfPage: {
-                        xPoints: pageSize.xPoints,
-                        yPoints: pageSize.yPoints,
-                        widthPoints: pageSize.widthPoints,
-                        heightPoints: pageSize.heightPoints,
-                        rotation: pageSize.rotation,
-                        sourceDpi: plan.sourceDpi,
-                    },
+                    pdfPage: buildScanCleanupPdfPageGeometry(pageSize, plan.sourceDpi),
                 },
             ],
             canvasScope: 'page',

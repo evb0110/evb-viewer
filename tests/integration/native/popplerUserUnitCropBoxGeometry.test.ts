@@ -89,7 +89,7 @@ const {createRasterPrintHtmlPath} = await import('@electron/utils/printHandoff')
 const {exportPdfAsMultiPageTiff, exportPdfPagesAsImages} = await import('@electron/features/image-export/main/export');
 const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
 const {createOcrPageSizeSource} = await import('@electron/features/ocr/pipeline/pdfPageSizeProbe');
-const {planOcrPageRaster, renderOcrPageBatchToPpm, renderOcrPageToPpm} = await import(
+const {planOcrPageRaster, prepareOcrCanonicalRotationPdf, renderOcrPageBatchToPpm, renderOcrPageToPpm} = await import(
     '@electron/features/ocr/pipeline/popplerStage'
 );
 const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
@@ -1207,5 +1207,77 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             }
             expect(darkLeftBorderPixels).toBe(0);
         }
+    });
+
+    it('canonicalizes Real /Rotate 90.0 in desktop OCR so 170x80 CropBox renders exact 80x170 with artwork preserved', async () => {
+        const realRotCropPdf = await buildFixturePdf(join(tempDir, 'ocr-real-rot-90.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 100],
+                cropBox: [10, 10, 180, 90],
+                realRotation: '90.0',
+                markers: [{x: 120, y: 20, width: 50, height: 60, color: {r: 220, g: 20, b: 20}}],
+            },
+        ]);
+
+        const pages = await readAllPageSizes(realRotCropPdf, tempDir);
+        expect(pages).toHaveLength(1);
+        expect(pages[0]!.rotation).toBe(90);
+
+        const page = pages[0]!;
+        const pageSizes = new Map([
+            [
+                1,
+                {
+                    width: page.heightPoints / 72,
+                    height: page.widthPoints / 72,
+                    geometry: page,
+                },
+            ],
+        ]);
+        const toolPaths = getPdfNativeToolPaths();
+        const ocrPaths = {
+            tessdataPath: tempDir,
+            pdftoppmBinary: toolPaths.pdftoppm,
+            pdfinfoBinary: toolPaths.pdfinfo,
+            tempDir,
+        };
+        const canonicalPdf = await prepareOcrCanonicalRotationPdf({
+            paths: ocrPaths,
+            sourcePdfPath: realRotCropPdf,
+            sessionId: 'ocr-rot-test',
+            pageSizes,
+            pageNumbers: [1],
+            popplerEnv: undefined,
+            log: () => undefined,
+            signal: new AbortController().signal,
+        });
+        expect(canonicalPdf).not.toBeNull();
+
+        const plan = planOcrPageRaster(pageSizes.get(1), 72);
+        expect(plan.renderBox).toBe('mediabox');
+        expect(plan.crop).toEqual({x: 10, y: 10, width: 80, height: 170});
+
+        const outPpm = join(tempDir, 'ocr-real-rot-90.ppm');
+        await renderOcrPageToPpm(
+            [
+                ocrPaths,
+                () => undefined,
+                1,
+                canonicalPdf!,
+                outPpm,
+                plan.popplerDpi,
+                undefined,
+                new AbortController().signal,
+                plan.crop,
+                plan.limits,
+                plan.renderBox,
+            ],
+            async () => ({pdfPath: canonicalPdf!, warnings: []}),
+        );
+        const rawBytes = await readFile(outPpm);
+        const ppm = parsePpmImage(rawBytes);
+        expect({width: ppm.width, height: ppm.height}).toEqual({width: 80, height: 170});
+        const offset = ppm.dataOffset + (135 * ppm.width + 40) * 3;
+        expectDominantColor({r: rawBytes[offset]!, g: rawBytes[offset + 1]!, b: rawBytes[offset + 2]!}, 'red');
     });
 });

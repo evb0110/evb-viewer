@@ -6282,3 +6282,65 @@ fn ocr_text_layer_inherits_parent_resources_through_null_direct_and_indirect_dic
         }
     }
 }
+
+#[test]
+fn ocr_text_layer_keeps_dates_and_numbers_upright_in_rtl_lines_for_pdftotext() {
+    let input = path("rtl-numbers-in", "pdf");
+    let output = path("rtl-numbers-out", "pdf");
+    let layer_json = path("rtl-numbers-layer", "json");
+    let instructions = path("rtl-numbers-inst", "json");
+
+    save_empty_pages(&input, 1);
+    write(
+        &layer_json,
+        r#"{"rasterWidthPx":1500,"rasterHeightPx":350,"blocks":[{"lines":[{"bbox":[809,44,1396,87],"direction":"rtl","baseline":{"slope":0,"intercept":-2},"words":[{"text":"היום","bbox":[1297,52,1396,85],"direction":"rtl","spaceAfter":true},{"text":"12.03.2024","bbox":[983,44,1263,85],"direction":"rtl","spaceAfter":true},{"text":"בשעה","bbox":[809,52,945,87],"direction":"rtl","spaceAfter":true}]},{"bbox":[936,134,1396,177],"direction":"rtl","baseline":{"slope":0,"intercept":-2},"words":[{"text":"היום","bbox":[1297,142,1396,175],"direction":"rtl","spaceAfter":true},{"text":"12345","bbox":[1109,134,1260,175],"direction":"rtl","spaceAfter":true},{"text":"בשעה","bbox":[936,142,1071,177],"direction":"rtl","spaceAfter":false}]}]}]}"#,
+    )
+    .unwrap();
+    write(
+        &instructions,
+        serde_json::json!({
+            "pages": [{ "pageNumber": 1, "source": layer_json }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+        .args(["ocr-text-layer", "--input"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .arg("--instructions-file")
+        .arg(&instructions)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "ocr-text-layer failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+
+    let extracted_layout = pdftotext_all(&output, &["-layout"]);
+    assert!(
+        extracted_layout.contains("12.03.2024"),
+        "expected forward date in pdftotext -layout: {extracted_layout:?}"
+    );
+    assert!(
+        extracted_layout.contains("12345"),
+        "expected forward number in pdftotext -layout: {extracted_layout:?}"
+    );
+    assert!(
+        !extracted_layout.contains("4202.30.21") && !extracted_layout.contains("54321"),
+        "reversed digits found in pdftotext -layout: {extracted_layout:?}"
+    );
+
+    let extracted_plain = pdftotext_all(&output, &[]);
+    assert!(
+        extracted_plain.contains("12.03.2024") && extracted_plain.contains("12345"),
+        "expected forward numbers in plain pdftotext: {extracted_plain:?}"
+    );
+
+    for file in [input, output, layer_json, instructions] {
+        remove_file(file).unwrap();
+    }
+}

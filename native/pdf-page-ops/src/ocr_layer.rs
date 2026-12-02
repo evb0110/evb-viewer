@@ -957,7 +957,7 @@ pub(crate) fn word_operations(
         };
         content.push(select(size))?;
         content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
-        if word.direction == OcrTextDirection::Ltr && !right_to_left_letters {
+        if !right_to_left_letters {
             content.push(matrix(1.0, origin.0, origin.1))?;
             return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
         }
@@ -965,10 +965,6 @@ pub(crate) fn word_operations(
             origin.0 + frame.along.0 * frame.length,
             origin.1 + frame.along.1 * frame.length,
         );
-        if !right_to_left_letters {
-            content.push(matrix(-1.0, end.0, end.1))?;
-            return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
-        }
         let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
         let mut index = 0;
         for character in text.chars() {
@@ -1011,7 +1007,7 @@ pub(crate) fn word_operations(
     };
     content.push(select(size))?;
     content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
-    if word.direction == OcrTextDirection::Ltr && !right_to_left_letters {
+    if !right_to_left_letters {
         content.push(matrix(1.0, origin.0, origin.1))?;
         let trailing = word.space_after.then_some(' ');
         return content.push(show_cids(encode_companion_cids(
@@ -1039,27 +1035,6 @@ pub(crate) fn word_operations(
             }),
         ],
     ))?;
-    if !right_to_left_letters {
-        content.push(matrix(-1.0, end.0, end.1))?;
-        content.push(show_cids(encode_companion_cids(
-            &companion.codebook,
-            word.text.chars(),
-        )?))?;
-        content.push(ContentOperation::new("EMC", Vec::new()))?;
-        if word.space_after {
-            let offset = advance * scalar_count as f64;
-            content.push(matrix(
-                -1.0,
-                end.0 - frame.along.0 * offset,
-                end.1 - frame.along.1 * offset,
-            ))?;
-            content.push(show_cids(encode_companion_cids(
-                &companion.codebook,
-                std::iter::once(' '),
-            )?))?;
-        }
-        return Ok(());
-    }
 
     for (index, character) in word.text.chars().enumerate() {
         if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {

@@ -27,6 +27,7 @@ export function resolveOcrPipelinePaths(): IOcrPipelinePaths {
         pdftoppmBinary: pdfPaths.pdftoppm,
         pdftotextBinary: pdfPaths.pdftotext,
         tempDir: getAppTempDir(),
+        ...(pdfPaths.pdfinfo === undefined ? {} : {pdfinfoBinary: pdfPaths.pdfinfo}),
         ...(pdfPaths.pdfimages === undefined ? {} : {pdfimagesBinary: pdfPaths.pdfimages}),
         ...(pdfPaths.popplerDataDir === undefined ? {} : {popplerDataDir: pdfPaths.popplerDataDir}),
         ...(pdfPaths.popplerFontConfigDir === undefined ? {} : {popplerFontConfigDir: pdfPaths.popplerFontConfigDir}),

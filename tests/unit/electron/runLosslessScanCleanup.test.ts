@@ -10,6 +10,7 @@ import {createScanCleanupProgressReporter, type TEmitScanCleanupProgress} from '
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import type {IPdfPageSize, IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
+import {prepareScanCleanupPopplerRotationPdf} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {runScanCleanupConversion} from '@evb/scan-cleanup/core/runScanCleanupConversion';
 import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 import type {
@@ -833,5 +834,241 @@ describe('runLosslessScanCleanup', () => {
         }
         expect(highWaterRasterized).toBe(documentPageCount);
         expect(highWaterBuffer).toBe(1);
+    });
+
+    it('canonicalizes Poppler rotation for lossless analysis while preserving source input for split-pages and forwarding userUnit', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-rot-unit-'));
+        roots.push(root);
+        const sourcePdfPath = join(root, 'source.pdf');
+        const stagedPdfPath = join(root, 'staged.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
+
+        const page: IPdfPageSize = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 306,
+            heightPoints: 396,
+            rotation: 90,
+            userUnit: 2,
+        };
+        const pageSizeStore: IPdfPageSizeStore = {
+            pageCount: 1,
+            getPage: async () => page,
+            readRange: async () => [page],
+            forEachChunk: async (onChunk) =>
+                onChunk({pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page]}),
+            close: async () => undefined,
+        };
+        const renderedSources: string[] = [];
+        let splitPagesInput: string | undefined;
+        let submittedPdfPage: Record<string, unknown> | undefined;
+
+        const sourceDpi: IScanCleanupPageRasterSource = {
+            detected: true,
+            documentDpi: 300,
+            getPageRaster: async () => ({dpi: 300, width: 2550, height: 3300}),
+        };
+        const dependencies: IRunScanCleanupPipelineDependencies = {
+            getPageCount: async () => 1,
+            getPageSizeStore: async () => pageSizeStore,
+            detectSourceDpi: async () => sourceDpi,
+            renderPage: async (_paths, _log, _pageNumber, pdfPath, outputPath) => {
+                renderedSources.push(pdfPath);
+                await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
+            },
+            renderPagePpm: async (_paths, _log, _pageNumber, pdfPath, outputPath) => {
+                renderedSources.push(pdfPath);
+                await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
+            },
+            runSidecar: async (_binary, manifestPath) => {
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+                    pages: Array<{pageMetadataPath: string; pdfPage?: Record<string, unknown>}>;
+                };
+                submittedPdfPage = manifest.pages[0]!.pdfPage;
+                await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
+            },
+            runCommand: async (command, args) => {
+                if (command.endsWith('pdfinfo')) {
+                    return {exitCode: 0, stdout: 'Page    1 rot:  0\n', stderr: ''};
+                }
+                if (command.endsWith('qpdf')) {
+                    const out = args.at(-1)!;
+                    await writeFile(out, '%PDF-1.7\n%%EOF\n');
+                    return {exitCode: 0, stdout: '', stderr: ''};
+                }
+                if (args[0] === 'split-pages') {
+                    splitPagesInput = args[args.indexOf('--input') + 1];
+                    await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
+                    return {exitCode: 0, stdout: JSON.stringify({accessibilityTagsRemoved: false}), stderr: ''};
+                }
+                return {exitCode: 0, stdout: '', stderr: ''};
+            },
+            getAvailableScratchBytes: async () => null,
+            hashNativeBinary: async () => 'a'.repeat(64),
+        };
+
+        await runLosslessScanCleanup(
+            {
+                sourcePdfPath,
+                outputPdfPath: join(root, 'output.pdf'),
+                options: {...options, outputMode: 'color'},
+            },
+            {...paths(root), pdfinfoBinary: '/bin/pdfinfo'},
+            sourcePdfPath,
+            [],
+            resolveScanCleanupPageScopeLazy(undefined, 1),
+            pageSizeStore,
+            sourceDpi,
+            root,
+            stagedPdfPath,
+            new AbortController().signal,
+            createScanCleanupProgressReporter(
+                () => undefined,
+                () => true,
+            ),
+            () => undefined,
+            policy,
+            dependencies,
+        );
+
+        expect(renderedSources).toHaveLength(1);
+        expect(renderedSources[0]).not.toBe(sourcePdfPath);
+        expect(renderedSources[0]).toContain('canonical-rotation-');
+        expect(splitPagesInput).toBe(sourcePdfPath);
+        expect(submittedPdfPage).toMatchObject({
+            widthPoints: 306,
+            heightPoints: 396,
+            rotation: 90,
+            userUnit: 2,
+        });
+    });
+
+    it('fails closed instead of rendering mismatched rotations when qpdf canonicalization fails after a confirmed mismatch', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-rot-fail-'));
+        roots.push(root);
+        const sourcePdfPath = join(root, 'real90.pdf');
+        const stagedPdfPath = join(root, 'staged.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
+
+        const page: IPdfPageSize = {
+            pageNumber: 1,
+            xPoints: 10,
+            yPoints: 10,
+            widthPoints: 170,
+            heightPoints: 80,
+            rotation: 90,
+            mediaXPoints: 0,
+            mediaYPoints: 0,
+            mediaWidthPoints: 200,
+            mediaHeightPoints: 100,
+        };
+        const pageSizeStore: IPdfPageSizeStore = {
+            pageCount: 1,
+            getPage: async () => page,
+            readRange: async () => [page],
+            forEachChunk: async (onChunk) =>
+                onChunk({pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page]}),
+            close: async () => undefined,
+        };
+        const sourceDpi: IScanCleanupPageRasterSource = {
+            detected: true,
+            documentDpi: 300,
+            getPageRaster: async () => ({dpi: 300, width: 2550, height: 3300}),
+        };
+        const renderPage = vi.fn();
+        const renderPagePpm = vi.fn();
+        let partialStagedPath: string | undefined;
+        const dependencies: IRunScanCleanupPipelineDependencies = {
+            getPageCount: async () => 1,
+            getPageSizeStore: async () => pageSizeStore,
+            detectSourceDpi: async () => sourceDpi,
+            renderPage,
+            renderPagePpm,
+            runSidecar: vi.fn(),
+            runCommand: async (command, args) => {
+                if (command.endsWith('pdfinfo')) {
+                    return {exitCode: 0, stdout: 'Page    1 rot:  0\n', stderr: ''};
+                }
+                if (command.endsWith('qpdf')) {
+                    partialStagedPath = args.at(-1)!;
+                    await writeFile(partialStagedPath, 'partial');
+                    throw new Error('qpdf failed: disk full');
+                }
+                return {exitCode: 0, stdout: '', stderr: ''};
+            },
+            getAvailableScratchBytes: async () => null,
+            hashNativeBinary: async () => 'a'.repeat(64),
+        };
+
+        await expect(
+            runLosslessScanCleanup(
+                {
+                    sourcePdfPath,
+                    outputPdfPath: join(root, 'output.pdf'),
+                    options: {...options, outputMode: 'color'},
+                },
+                {...paths(root), pdfinfoBinary: '/bin/pdfinfo'},
+                sourcePdfPath,
+                [],
+                resolveScanCleanupPageScopeLazy(undefined, 1),
+                pageSizeStore,
+                sourceDpi,
+                root,
+                stagedPdfPath,
+                new AbortController().signal,
+                createScanCleanupProgressReporter(
+                    () => undefined,
+                    () => true,
+                ),
+                () => undefined,
+                policy,
+                dependencies,
+            ),
+        ).rejects.toThrow('qpdf failed: disk full');
+        expect(renderPage).not.toHaveBeenCalled();
+        expect(renderPagePpm).not.toHaveBeenCalled();
+        expect(partialStagedPath).toBeDefined();
+        await expect(stat(partialStagedPath!)).rejects.toThrow();
+    });
+
+    it('probes sparse scan-cleanup page scopes in bounded pdfinfo chunks before one qpdf rewrite', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-rot-chunks-'));
+        roots.push(root);
+        const sourcePdfPath = join(root, 'large.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
+        const pdfinfoCalls: string[][] = [];
+        const qpdfCalls: string[][] = [];
+
+        const staged = await prepareScanCleanupPopplerRotationPdf({
+            sourcePdfPath,
+            scratchDir: root,
+            pages: [
+                {pageNumber: 5000, rotation: 90},
+                {pageNumber: 1, rotation: 90},
+            ],
+            pdftoppmBinary: '/bin/pdftoppm',
+            pdfinfoBinary: '/bin/pdfinfo',
+            qpdfBinary: '/bin/qpdf',
+            runCommand: async (command, args) => {
+                if (command.endsWith('pdfinfo')) {
+                    pdfinfoCalls.push([...args]);
+                    const page = args[1];
+                    return {exitCode: 0, stdout: `Page ${page} rot: 0\n`, stderr: ''};
+                }
+                qpdfCalls.push([...args]);
+                await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
+                return {exitCode: 0, stdout: '', stderr: ''};
+            },
+            signal: new AbortController().signal,
+            log: () => undefined,
+        });
+
+        expect(staged).toContain('canonical-rotation-');
+        expect(pdfinfoCalls).toEqual([
+            ['-f', '1', '-l', '1', sourcePdfPath],
+            ['-f', '5000', '-l', '5000', sourcePdfPath],
+        ]);
+        expect(qpdfCalls).toEqual([[sourcePdfPath, '--rotate=90:1,5000', staged]]);
     });
 });

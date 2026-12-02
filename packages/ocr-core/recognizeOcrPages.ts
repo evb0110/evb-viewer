@@ -42,11 +42,6 @@ export interface IOcrRecognizedPage {
     diagnostics: IOcrDiagnostic[];
 }
 
-/**
- * The ports a host gives the OCR job: page rasters (PDF.js in the browser,
- * Poppler on desktop), the engine pool (Web Workers or Node worker threads
- * running `createTesseractEngine`), and where recognized pages go.
- */
 /** A page to recognize, in the languages chosen for it. */
 interface IOcrPageRequest {
     pageNumber: number;
@@ -223,27 +218,6 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     const preparedEarlyPrintModels = input.earlyPrintModels ?? new Map<TOcrModelCode, Promise<void>>();
     const dictionaries = input.earlyPrintDictionaries ?? new Map<string, Promise<ReadonlySet<string>>>();
 
-    const ensureEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
-        const uniqueCodes = [...new Set(codes)];
-        const pending: Promise<void>[] = [];
-        for (const code of uniqueCodes) {
-            let loading = preparedEarlyPrintModels.get(code);
-            if (!loading) {
-                const tracked = input.prepareEarlyPrintModels([code], laneSignal);
-                tracked.catch(() => {
-                    if (preparedEarlyPrintModels.get(code) === tracked) {
-                        preparedEarlyPrintModels.delete(code);
-                    }
-                });
-                preparedEarlyPrintModels.set(code, tracked);
-                loading = tracked;
-            }
-            pending.push(loading);
-        }
-        await Promise.all(pending);
-        throwIfAborted(laneSignal);
-    };
-
     const recordFatalError = (error: unknown) => {
         if (!hasFatalError) {
             hasFatalError = true;
@@ -252,10 +226,39 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         }
     };
 
-    const rethrowIfJobFatal = (error: unknown) => {
-        if (signal.aborted) {
-            throwIfAborted(signal);
+    const ensureEarlyPrintModels = async (codes: readonly TOcrModelCode[]) => {
+        const results = await Promise.allSettled(
+            [...new Set(codes)].map((code) => {
+                let loading = preparedEarlyPrintModels.get(code);
+                if (!loading) {
+                    const tracked = input.prepareEarlyPrintModels([code], laneSignal);
+                    tracked.catch((error) => {
+                        if (preparedEarlyPrintModels.get(code) === tracked) {
+                            preparedEarlyPrintModels.delete(code);
+                        }
+                        if (isOcrFatalJobError(error)) {
+                            recordFatalError(error);
+                        }
+                    });
+                    preparedEarlyPrintModels.set(code, tracked);
+                    loading = tracked;
+                }
+                return loading;
+            }),
+        );
+        const rejections = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+        const fatal = rejections.find(isOcrFatalJobError);
+        if (fatal !== undefined) {
+            throw fatal;
         }
+        throwIfAborted(laneSignal);
+        if (rejections.length > 0) {
+            throw rejections[0];
+        }
+    };
+
+    const rethrowIfJobFatal = (error: unknown) => {
+        throwIfAborted(signal);
         if (isOcrFatalJobError(error)) {
             recordFatalError(error);
             throw error;
@@ -290,9 +293,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 }
             }),
         );
-        if (signal.aborted) {
-            throwIfAborted(signal);
-        }
+        throwIfAborted(signal);
         if (hasFatalError) {
             throw fatalError;
         }
@@ -467,7 +468,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                     throwIfAborted(laneSignal);
                     laneState.lastPassInitKey = passPlan.initKey;
                     const recognized = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
-                    if (attempt === 0 && orderIndex === 0) {
+                    if (attempt === 0 && passIndex === 0) {
                         const liftedDpi = resolveSmallTextUpsampleDpi(dpi, raster, recognized);
                         if (liftedDpi !== null) {
                             await releaseCurrentRaster();
@@ -495,9 +496,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                                 ({pages, edits} = earlyPrint);
                             }
                         } catch (error) {
-                            if (isOcrFatalJobError(error)) {
-                                throw error;
-                            }
+                            rethrowIfJobFatal(error);
                             throwIfAborted(laneSignal);
                             pageDiagnostics.push({
                                 code: 'OCR_EARLY_PRINT_UNAVAILABLE',
@@ -556,9 +555,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     };
 
     await runWithLanes(input.pages, runPage);
-    if (signal.aborted) {
-        throwIfAborted(signal);
-    }
+    throwIfAborted(signal);
     if (hasFatalError) {
         throw fatalError;
     }

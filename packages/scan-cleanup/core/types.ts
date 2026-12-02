@@ -199,6 +199,22 @@ export function normalizeScanCleanupUserUnit(userUnit?: number): number {
     return typeof userUnit === 'number' && Number.isFinite(userUnit) && userUnit > 0 ? userUnit : 1;
 }
 
+export function buildScanCleanupPdfPageGeometry(
+    page: Pick<IPdfPageSize, 'xPoints' | 'yPoints' | 'widthPoints' | 'heightPoints' | 'rotation' | 'userUnit'>,
+    sourceDpi: number,
+) {
+    const userUnit = normalizeScanCleanupUserUnit(page.userUnit);
+    return {
+        xPoints: page.xPoints,
+        yPoints: page.yPoints,
+        widthPoints: page.widthPoints,
+        heightPoints: page.heightPoints,
+        rotation: page.rotation,
+        sourceDpi,
+        ...(userUnit === 1 ? {} : {userUnit}),
+    };
+}
+
 export function scaleScanCleanupDpiForPoppler(physicalDpi: number, userUnit?: number): number {
     const scaled = physicalDpi * normalizeScanCleanupUserUnit(userUnit);
     const rounded = Math.round(scaled);

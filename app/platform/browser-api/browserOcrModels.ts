@@ -146,9 +146,6 @@ export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSign
     if (bytes && (await isPinnedModel(code, bytes))) {
         return bytes;
     }
-    if (!bytes && !downloads.has(code) && !repairs.has(code)) {
-        throw notDownloaded();
-    }
     return underRepairLock(code, signal, async () => {
         const current = await read();
         if (current && (await isPinnedModel(code, current))) {
