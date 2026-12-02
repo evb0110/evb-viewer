@@ -1,10 +1,16 @@
 import type {ComputedRef, InjectionKey, MaybeRefOrGetter} from 'vue';
+import {requirePageIndex, type TPageNumber} from '@contracts/pageNumbers';
 import type {IContentInsets} from '@app/types/pdfUi';
+import {getLayoutPageHeight, getLayoutPageWidth, type IPdfPageLayoutMetrics} from '@app/modules/document-viewer/public';
 import {clamp} from 'es-toolkit/math';
 
 interface IPdfSkeletonContext {
     scaledSkeletonPadding: ComputedRef<IContentInsets | null>;
     scaledPageHeight: ComputedRef<number | null>;
+    resolvePageSkeletonMetrics: (pageNumber: TPageNumber) => {
+        padding: IContentInsets;
+        height: number;
+    } | null;
 }
 
 const pdfSkeletonContextKey: InjectionKey<IPdfSkeletonContext> = Symbol('PdfSkeletonContext');
@@ -33,6 +39,7 @@ export const usePdfSkeletonInsets = (
     basePageWidth: MaybeRefOrGetter<number | null>,
     basePageHeight: MaybeRefOrGetter<number | null>,
     effectiveScale: MaybeRefOrGetter<number>,
+    getPageLayout?: () => IPdfPageLayoutMetrics | null,
 ) => {
     const skeletonContentInsets = computed<IContentInsets | null>(() => {
         const width = toValue(basePageWidth);
@@ -66,9 +73,27 @@ export const usePdfSkeletonInsets = (
         return Math.floor(height * toValue(effectiveScale));
     });
 
+    function resolvePageSkeletonMetrics(pageNumber: TPageNumber) {
+        const layout = getPageLayout?.();
+        if (!layout || pageNumber < 1 || pageNumber > layout.base.totalPages) {
+            return null;
+        }
+        const pageIndex = requirePageIndex(pageNumber - 1, layout.base.totalPages);
+        const width = getLayoutPageWidth(layout, pageIndex);
+        const height = getLayoutPageHeight(layout, pageIndex);
+        if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+            return null;
+        }
+        return {
+            padding: buildFallbackInsets(width, height),
+            height: Math.floor(height),
+        };
+    }
+
     provide(pdfSkeletonContextKey, {
         scaledSkeletonPadding,
         scaledPageHeight,
+        resolvePageSkeletonMetrics,
     });
 
     // Insets derive purely from admitted page dimensions; kept as a no-op for viewport reset callers.
@@ -78,6 +103,7 @@ export const usePdfSkeletonInsets = (
         skeletonContentInsets,
         scaledSkeletonPadding,
         scaledPageHeight,
+        resolvePageSkeletonMetrics,
         resetInsets,
     };
 };

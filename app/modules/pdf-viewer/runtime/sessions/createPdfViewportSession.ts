@@ -11,14 +11,17 @@ import {
     hasCommittedDocumentOpeningLayout,
     type IDocumentViewerRuntime,
     createPageNavigationRequest,
+    createPdfViewportGeometryFromLayout,
     getPageRowBoundsForViewMode,
     normalizePageMetrics,
     type IPdfPageLayoutMetrics,
+    getLayoutPageScale,
     getLayoutPageTop,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
     type IPdfSemanticAnchor,
     type IDocumentNavigationTicket,
+    type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
@@ -210,7 +213,12 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         options.continuousScroll,
     );
     const reloadTransition = usePdfViewerReloadTransition({summarizeViewerStateForLog: options.summarizeViewerStateForLog});
-    const skeletonInsets = usePdfSkeletonInsets(basePageWidth, basePageHeight, scale.effectiveScale);
+    const skeletonInsets = usePdfSkeletonInsets(
+        basePageWidth,
+        basePageHeight,
+        scale.effectiveScale,
+        () => pageLayoutOwner.value?.value ?? null,
+    );
     const currentPage = scroll.currentPage;
     // A measurement describes the document it was taken in; a deleted page or
     // shorter replacement publishes its page count before the next measurement.
@@ -278,11 +286,16 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         if (!chassisAuthority || (pdfDocument.value && pageMetrics.value.length > 0)) {
             return false;
         }
-        const preparedScale = resolvePdfPreparedOpeningFitScale(
-            chassisAuthority.openSurface.snapshot.value,
-            options.zoomMode.value === 'custom',
-        );
-        return preparedScale === null ? false : scale.seedOpeningFitScale(preparedScale);
+        const snapshot = chassisAuthority.openSurface.snapshot.value;
+        const preparedScale = resolvePdfPreparedOpeningFitScale(snapshot, options.zoomMode.value === 'custom', viewRotation.value);
+        const preparedTargetRowHeight =
+            options.zoomMode.value === 'fit-height' && options.continuousScroll.value
+                ? snapshot.openingPageFrame?.targetRowHeight
+                : undefined;
+        if (preparedScale === null && preparedTargetRowHeight === undefined) {
+            return false;
+        }
+        return scale.seedOpeningFitScale(preparedScale ?? scale.fitWidthScale.value, preparedTargetRowHeight);
     }
     watchEffect(seedPreparedOpeningFitScale);
     function shouldPreserveOpeningLayout() {
@@ -327,8 +340,10 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         if (signal.aborted || options.zoomMode.value === 'custom') {
             return;
         }
-        scale.invalidateScaleCache();
-        scale.computeFitWidthScale(options.viewerContainer.value, {page: pageNumber});
+        if (!scale.isPerRowFitHeight.value || scale.perRowFitHeightTarget.value === null) {
+            scale.invalidateScaleCache();
+            scale.computeFitWidthScale(options.viewerContainer.value, {page: pageNumber});
+        }
         setupPagePlaceholders();
         await nextTick();
     }
@@ -454,6 +469,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         activeWorkKind: viewportAuthority.activeWorkKind,
         commitVisibleRange,
     };
+    const rowScaleMode = computed<TPdfLayoutRowScaleMode>(() => (scale.isPerRowFitHeight.value ? 'fit-height' : 'uniform'));
     const viewModel = usePdfViewportViewModel({
         performancePolicy: options.performancePolicy,
         isActive: options.isActive,
@@ -469,6 +485,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         pageMetrics,
         pageMetricsVersion,
         effectiveScale: scale.effectiveScale,
+        rowScaleMode,
+        targetRowHeight: scale.perRowFitHeightTarget,
+        shouldReserveFitHeightHorizontalScrollbar: scale.shouldReserveFitHeightHorizontalScrollbar,
         doesFitHeightSpreadFitWidth: scale.doesFitHeightSpreadFitWidth,
         scaledMargin: scale.scaledMargin,
         visibleRange,
@@ -511,11 +530,42 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     let resolvePendingMandatoryRaster = (_settled: boolean) => {};
     let demandRevision = 0;
     let lastPublishedDemandInputsKey: string | null = null;
+    function getPageRenderScale(pageNumber: TPageNumber) {
+        const layout = viewModel.pageLayout.value;
+        if (layout && numPages.value > 0) {
+            return getLayoutPageScale(layout, requirePageIndex(clampPageNumber(pageNumber, numPages.value) - 1, layout.base.totalPages));
+        }
+        return scale.getScaleForPage(pageNumber);
+    }
+    /**
+     * F3 unified zoom reference (`refRow`): resolves the painted anchor row
+     * through the same anchor resolver used for placement (viewport center for
+     * toolbar/keyboard/readout, pointer for wheel/pinch) so starting scale and
+     * placement never disagree in gutters or during visual handoffs.
+     */
+    function resolveReferenceZoomScale(point?: {x: number; y: number}) {
+        if (!scale.isPerRowFitHeight.value) {
+            return scale.effectiveScale.value;
+        }
+        if (numPages.value <= 0) {
+            return scale.effectiveScale.value;
+        }
+        const anchor = singlePageScroll.captureRelayoutAnchor(point);
+        const anchorPage = clampPageNumber(anchor?.page ?? currentPage.value, numPages.value);
+        return viewModel.getPageLayoutScale(anchorPage);
+    }
+    const displayEffectiveScale = computed(() => {
+        void scrollClipRevision.value;
+        void scale.layoutScaleKey.value;
+        void pageMetricsVersion.value;
+        void currentPage.value;
+        return resolveReferenceZoomScale();
+    });
     function estimatePageRasterPixels(pageNumber: TPageNumber) {
         const metric = pageMetrics.value[pageNumber - 1];
         const width = metric?.width ?? basePageWidth.value ?? 1;
         const height = metric?.height ?? basePageHeight.value ?? 1;
-        const scaled = scale.effectiveScale.value * options.outputScale.value;
+        const scaled = getPageRenderScale(pageNumber) * options.outputScale.value;
         const requestedPixels = Math.max(1, Math.round(width * scaled)) * Math.max(1, Math.round(height * scaled));
         return Math.min(requestedPixels, options.settledMaxCanvasPixels);
     }
@@ -539,7 +589,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return 'inactive';
         }
         return [
-            scale.effectiveScale.value,
+            scale.layoutScaleKey.value,
             viewRotation.value,
             pageMetricsVersion.value,
             options.outputScale.value,
@@ -742,7 +792,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 visibleRange.value.end,
                 renderedPagesKey.value,
                 options.bufferPages.value,
-                scale.effectiveScale.value,
+                scale.layoutScaleKey.value,
                 viewRotation.value,
                 pageMetricsVersion.value,
                 options.outputScale.value,
@@ -977,14 +1027,16 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     // does not split the gesture with a viewer-owned zoom write mid-pinch.
     function snapCustomZoomToFitWidth() {
         if (
-            !isZoomGestureActive.value &&
-            options.zoomMode.value === 'custom' &&
-            options.continuousScroll.value &&
-            pdfDocument.value &&
-            !isLoading.value &&
-            Math.abs(scale.effectiveScale.value - scale.fitWidthScale.value) < 0.001 &&
-            scale.isFitWidthScaleCurrent(options.viewerContainer.value)
+            isZoomGestureActive.value ||
+            options.zoomMode.value !== 'custom' ||
+            !options.continuousScroll.value ||
+            !pdfDocument.value ||
+            isLoading.value
         ) {
+            return;
+        }
+        const continuousFitWidthScale = scale.resolveContinuousFitWidthScale(options.viewerContainer.value);
+        if (continuousFitWidthScale !== null && Math.abs(scale.effectiveScale.value - continuousFitWidthScale) < 0.001) {
             options.emitZoomState({
                 kind: 'fit',
                 axis: 'width',
@@ -999,7 +1051,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 options.fitMode.value,
                 options.continuousScroll.value,
                 currentPage.value,
-                scale.effectiveScale.value,
+                scale.layoutScaleKey.value,
                 options.viewMode.value,
                 viewRotation.value,
                 numPages.value,
@@ -1015,8 +1067,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     // with the layout or a navigation target, before Vue lays the track out.
     // A zoom, fit or view-mode change goes through relayout, which restores
     // the reading point at the new origin. Page metrics that reflow rows at
-    // the same scale keep the reading offset under a row-start origin, and
-    // the reading point through rows that change above it.
+    // the same scale policy keep the reading offset under a row-start origin,
+    // and the reading point whenever the anchor page's rect moves or resizes.
     watch(
         [viewModel.pageLayout, options.continuousScroll],
         ([layout, continuous], [previous, wasContinuous]) => {
@@ -1024,11 +1076,18 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 return;
             }
             const container = options.viewerContainer.value;
+            const sameScalePolicy =
+                previous !== null &&
+                previous !== undefined &&
+                ((previous.rowScaleMode === 'fit-height' &&
+                    layout.rowScaleMode === 'fit-height' &&
+                    previous.targetRowHeight === layout.targetRowHeight) ||
+                    (previous.rowScaleMode !== 'fit-height' && layout.rowScaleMode !== 'fit-height' && previous.scale === layout.scale));
             const reflow =
                 continuous &&
                 continuous === wasContinuous &&
                 container &&
-                previous?.scale === layout.scale &&
+                sameScalePolicy &&
                 previous.gap === layout.gap &&
                 previous.base.totalPages === layout.base.totalPages &&
                 previous.base.rowHeights.length === layout.base.rowHeights.length;
@@ -1036,10 +1095,32 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 placePhysicalScrollOrigin(layout, singlePageScroll.navigationAnchorPage.value ?? currentPage.value, 0);
                 return;
             }
-            // Rows above the reading page that grow or shrink, as late metrics of
-            // a sparse PDF do, move it: keep its point, which the DOM still shows.
-            const readingPageIndex = requirePageIndex(clampPageNumber(currentPage.value, layout.base.totalPages) - 1);
-            if (getLayoutPageTop(previous, readingPageIndex) !== getLayoutPageTop(layout, readingPageIndex)) {
+            // Rows above or beside the reading anchor that grow or shrink, as
+            // late metrics of a sparse PDF do, move it: keep its point, which
+            // the DOM still shows. Compare full (left, top, width, height) of
+            // the committed anchor page (or position of currentPage before any
+            // placement commits).
+            const committedAnchor = toRaw(viewportAuthority.committedAnchor.value);
+            const anchorPage = clampPageNumber(committedAnchor?.page ?? currentPage.value, layout.base.totalPages);
+            const viewportBox = {
+                width: container.clientWidth,
+                height: container.clientHeight,
+                paddingInline: scale.scaledMargin.value,
+            };
+            const previousRect = createPdfViewportGeometryFromLayout(previous, viewportBox, 0, physicalScrollOrigin.value).pageRects[
+                anchorPage - 1
+            ];
+            const nextRect = createPdfViewportGeometryFromLayout(layout, viewportBox, 0, physicalScrollOrigin.value).pageRects[
+                anchorPage - 1
+            ];
+            const rectChanged =
+                !previousRect ||
+                !nextRect ||
+                Math.abs(previousRect.left - nextRect.left) > 0.01 ||
+                Math.abs(previousRect.top - nextRect.top) > 0.01 ||
+                (committedAnchor !== null &&
+                    (Math.abs(previousRect.width - nextRect.width) > 0.01 || Math.abs(previousRect.height - nextRect.height) > 0.01));
+            if (rectChanged) {
                 anchoringLayout = previous;
                 let anchor: IPdfSemanticAnchor | null;
                 try {
@@ -1333,7 +1414,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             if (!transition.isCurrent()) {
                 return;
             }
-            if (!plan.isSelectiveReload || options.zoomMode.value === 'fit-width') {
+            if (!plan.isSelectiveReload || options.zoomMode.value === 'fit-width' || options.zoomMode.value === 'fit-height') {
+                scale.invalidateScaleCache();
                 scale.computeFitWidthScale(options.viewerContainer.value, {page: currentPage.value});
             }
             // The scale reads the restored zoom at once. The relayout it asks
@@ -1459,6 +1541,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         pageSlots,
         scroll,
         scale,
+        displayEffectiveScale,
+        getPageRenderScale,
+        resolveReferenceZoomScale,
         relayoutRotation,
         whenLayoutPlaced,
         skeletonInsets,

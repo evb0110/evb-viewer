@@ -28,6 +28,7 @@ interface IUsePdfImagePlacementOptions {
     currentPage: Ref<number>;
     numPages: Ref<number>;
     effectiveScale: Ref<number>;
+    getPageScale?: ((pageNumber: TPageNumber) => number) | undefined;
     viewRotation?: Ref<number>;
     getPageDimensions?: (pageNumber: number) => {
         width: number;
@@ -296,13 +297,15 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
     }
 
     function getPendingImagePlacementTargetPixels(placement: IPdfImagePlacementDraft) {
-        const pageContainer = getPageContainer(viewerContainer.value, requirePageNumber(placement.pageNumber, numPages.value));
+        const normalizedPage = requirePageNumber(placement.pageNumber, numPages.value);
+        const pageContainer = getPageContainer(viewerContainer.value, normalizedPage);
         const canvas = pageContainer?.querySelector<HTMLCanvasElement>('.page_canvas canvas') ?? null;
         const devicePixelRatioValue = resolveDevicePixelRatio();
         const renderedPagePixelWidth = canvas?.width ?? Math.max(1, Math.round((pageContainer?.clientWidth ?? 1) * devicePixelRatioValue));
         const renderedPagePixelHeight =
             canvas?.height ?? Math.max(1, Math.round((pageContainer?.clientHeight ?? 1) * devicePixelRatioValue));
-        const renderScale = effectiveScale.value > 0 ? effectiveScale.value : 1;
+        const pageScale = options.getPageScale?.(normalizedPage) ?? effectiveScale.value;
+        const renderScale = Number.isFinite(pageScale) && pageScale > 0 ? pageScale : 1;
         const basePagePixelWidth = Math.max(1, Math.round(renderedPagePixelWidth / renderScale));
         const basePagePixelHeight = Math.max(1, Math.round(renderedPagePixelHeight / renderScale));
 

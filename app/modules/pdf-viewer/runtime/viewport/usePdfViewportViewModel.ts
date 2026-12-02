@@ -4,7 +4,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 
 import {onScopeDispose, type ComputedRef, type Ref} from 'vue';
 import {useResizeObserver} from '@vueuse/core';
-import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
+import {getLayoutContentWidth, getPageRowBoundsForViewMode, type TPdfLayoutRowScaleMode} from '@app/modules/document-viewer/public';
 import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
 import {resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {HORIZONTAL_SCROLL_CLAMP_EPSILON_PX} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';
@@ -28,6 +28,9 @@ interface IUsePdfViewportViewModelOptions {
     pageMetrics: Ref<IPdfPageMetric[]>;
     pageMetricsVersion: Ref<number>;
     effectiveScale: Ref<number>;
+    rowScaleMode?: ComputedRef<TPdfLayoutRowScaleMode> | undefined;
+    targetRowHeight?: Readonly<Ref<number | null>> | undefined;
+    shouldReserveFitHeightHorizontalScrollbar?: ((container: HTMLElement, page: TPageNumber) => boolean) | undefined;
     doesFitHeightSpreadFitWidth: (container: HTMLElement, page: TPageNumber) => boolean;
     scaledMargin: Ref<number>;
     visibleRange: Ref<{
@@ -132,6 +135,8 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         pageMetrics: options.pageMetrics,
         pageMetricsVersion: options.pageMetricsVersion,
         effectiveScale: options.effectiveScale,
+        rowScaleMode: options.rowScaleMode,
+        targetRowHeight: options.targetRowHeight,
         scaledMargin: options.scaledMargin,
         visibleRange: options.visibleRange,
         navigationAnchorPage: options.navigationAnchorPage,
@@ -160,13 +165,88 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             : null;
     });
 
+    function resolveVisibleContinuousOuterWidth(container: HTMLElement, currentPage: TPageNumber) {
+        const layout = virtualization.pageLayout.value;
+        const margin = options.scaledMargin.value;
+        const activeWidth = renderedSpreadBounds.value ? renderedSpreadBounds.value.width + margin * 2 : 0;
+        if (!layout || !options.continuousScroll.value || options.numPages.value <= 0) {
+            return activeWidth;
+        }
+        let maxOuterWidth = activeWidth;
+        const rangeStart = Math.max(1, Math.min(options.numPages.value, options.visibleRange.value.start));
+        const rangeEnd = Math.max(rangeStart, Math.min(options.numPages.value, options.visibleRange.value.end));
+        const visitedRows = new Set<number>();
+        const inspectPage = (pageNumber: number) => {
+            const normalized = requirePageNumber(pageNumber, options.numPages.value);
+            const row = getPageRowBoundsForViewMode({
+                pageNumber: normalized,
+                viewMode: options.viewMode.value,
+                totalPages: options.numPages.value,
+            });
+            if (visitedRows.has(row.start)) {
+                return;
+            }
+            visitedRows.add(row.start);
+            const bounds = getCurrentSpreadRenderedBoundsFromMetrics({
+                container,
+                basePageWidth: options.basePageWidth.value,
+                basePageHeight: options.basePageHeight.value,
+                numPages: options.numPages.value,
+                pageWidths: layout.base.pageWidths,
+                currentPage: row.start,
+                viewMode: options.viewMode.value,
+                effectiveScale: options.effectiveScale.value,
+                getScaleForPage: virtualization.getPageLayoutScale,
+                scaledMargin: margin,
+            });
+            if (bounds) {
+                maxOuterWidth = Math.max(maxOuterWidth, bounds.width + margin * 2);
+            }
+        };
+        inspectPage(currentPage);
+        for (let pageNumber = rangeStart; pageNumber <= rangeEnd; pageNumber += 1) {
+            inspectPage(pageNumber);
+        }
+        return maxOuterWidth;
+    }
+
+    // Output 3 (§5.2): one horizontal content extent shared with pdfViewportGeometry.
+    const virtualScrollWidth = computed(() => {
+        void viewportDimensionVersion.value;
+        const container = options.viewerContainer.value;
+        const layout = virtualization.pageLayout.value;
+        if (options.continuousScroll.value && layout && container) {
+            return getLayoutContentWidth(layout, container.clientWidth, options.scaledMargin.value);
+        }
+        return (renderedSpreadBounds.value?.width ?? 0) + options.scaledMargin.value * 2;
+    });
+
     const containerStyle = computed(() => ({
         ...options.scaleContainerStyle.value,
         ...(options.selectionMarkupStyle.value ?? {}),
         '--pdf-virtual-scroll-height': `${virtualization.virtualScrollHeight.value}px`,
-        '--pdf-virtual-scroll-width': `${(renderedSpreadBounds.value?.width ?? 0) + options.scaledMargin.value * 2}px`,
+        '--pdf-virtual-scroll-width': `${virtualScrollWidth.value}px`,
     }));
 
+    // Output 1 (§5.2): classic horizontal scrollbar height reservation (decided
+    // from unobstructed height before solving Fit Height to prevent hysteresis).
+    const reserveFitHeightHorizontalScrollbar = computed(() => {
+        void viewportDimensionVersion.value;
+        void options.pageMetricsVersion.value;
+        const container = options.viewerContainer.value;
+        const currentPage = parsePageNumber(options.currentPage.value, options.numPages.value);
+        if (!container || currentPage === null || options.classState.zoomMode.value !== 'fit-height') {
+            return false;
+        }
+        if (options.shouldReserveFitHeightHorizontalScrollbar) {
+            return options.shouldReserveFitHeightHorizontalScrollbar(container, currentPage);
+        }
+        return !options.doesFitHeightSpreadFitWidth(container, currentPage);
+    });
+
+    // Output 2 (§5.2): lateral pan availability derived from actual rendered
+    // geometry under the active policy, never locking pan while a wider visible
+    // row or the reserved track overflows.
     const isActiveSpreadHorizontalScrollLocked = computed(() => {
         void viewportDimensionVersion.value;
         const container = options.viewerContainer.value;
@@ -174,8 +254,16 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         if (!container || currentPage === null) {
             return false;
         }
-        if (options.classState.zoomMode.value === 'fit-height') {
-            return options.doesFitHeightSpreadFitWidth(container, currentPage);
+        const zoomMode = options.classState.zoomMode.value;
+        if (zoomMode === 'fit-height' && reserveFitHeightHorizontalScrollbar.value) {
+            return false;
+        }
+        if (options.continuousScroll.value && virtualization.pageLayout.value) {
+            const outerWidth =
+                zoomMode === 'custom'
+                    ? resolveVisibleContinuousOuterWidth(container, currentPage)
+                    : Math.max(virtualScrollWidth.value, resolveVisibleContinuousOuterWidth(container, currentPage));
+            return outerWidth <= container.clientWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX;
         }
         return renderedSpreadBounds.value
             ? renderedSpreadBounds.value.width + options.scaledMargin.value * 2 <=
@@ -198,7 +286,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         'pdfViewer--fit-width': options.classState.zoomMode.value === 'fit-width',
         'pdfViewer--fit-width-page-fits': fitWidthHorizontalScrollLocked.value,
         'pdfViewer--fit-height': options.classState.fitMode.value === 'height',
-        'pdfViewer--fit-height-overflow': options.classState.zoomMode.value === 'fit-height' && !isActiveSpreadHorizontalScrollLocked.value,
+        'pdfViewer--fit-height-overflow': reserveFitHeightHorizontalScrollbar.value,
         'pdfViewer--active-spread-fits-width': isActiveSpreadHorizontalScrollLocked.value,
     }));
 
@@ -226,6 +314,17 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
 
         const currentPage = parsePageNumber(options.currentPage.value, options.numPages.value);
         if (currentPage === null) {
+            fitWidthHorizontalScrollLocked.value = false;
+            invalidateHorizontalClampCache();
+            return null;
+        }
+        // In continuous scroll, a narrow R1 indicator row must never clamp or
+        // lock horizontal pan while a wider visible row (or a 10%-floor row)
+        // overflows the viewport (§5.2).
+        if (
+            options.continuousScroll.value &&
+            resolveVisibleContinuousOuterWidth(container, currentPage) > container.clientWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX
+        ) {
             fitWidthHorizontalScrollLocked.value = false;
             invalidateHorizontalClampCache();
             return null;

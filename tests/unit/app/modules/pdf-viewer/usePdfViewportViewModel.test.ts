@@ -403,4 +403,75 @@ describe('usePdfViewportViewModel', () => {
             scope.stop();
         }
     });
+
+    it('never locks horizontal pan on a narrow R1 cover while a wider row is visible and aligns virtual scroll width (D1)', () => {
+        const scope = effectScope();
+        const writePort = createTestPdfViewportWritePort();
+        const container = document.createElement('div');
+        Object.defineProperty(container, 'clientWidth', {
+            configurable: true,
+            value: 900,
+        });
+        Object.defineProperty(container, 'scrollWidth', {
+            configurable: true,
+            value: 1400,
+        });
+        container.scrollLeft = 80;
+
+        const viewModel = scope.run(() =>
+            usePdfViewportViewModel({
+                performancePolicy,
+                isActive: computed(() => true),
+                viewportWritePort: writePort.port,
+                viewerContainer: ref(container),
+                bufferPages: computed(() => 2),
+                viewMode: computed(() => 'single' as const),
+                numPages: ref(3),
+                currentPage: ref(1),
+                continuousScroll: computed(() => true),
+                basePageWidth: ref(180),
+                basePageHeight: ref(260),
+                pageMetrics: ref([
+                    {width: 180, height: 260}, // narrow cover (R1 indicator)
+                    {width: 438, height: 632}, // body
+                    {width: 1100, height: 500}, // wide fold-out -> 1320px at 600px row height
+                ]),
+                pageMetricsVersion: ref(0),
+                effectiveScale: ref(1),
+                rowScaleMode: computed(() => 'fit-height' as const),
+                targetRowHeight: ref(600),
+                shouldReserveFitHeightHorizontalScrollbar: () => true,
+                doesFitHeightSpreadFitWidth: () => false,
+                scaledMargin: ref(20),
+                visibleRange: ref({
+                    start: 1,
+                    end: 3,
+                }),
+                navigationAnchorPage: computed(() => null),
+                physicalScrollOrigin: ref(0),
+                scaleContainerStyle: computed(() => ({})),
+                selectionMarkupStyle: computed(() => null),
+                classState: {
+                    isAnySaving: computed(() => false),
+                    isDragging: ref(false),
+                    isViewerPanDragModeActive: computed(() => false),
+                    isSelectionMarkupToolActive: computed(() => false),
+                    isTextSelectionModeActive: computed(() => false),
+                    fitMode: computed(() => 'height' as const),
+                    zoomMode: computed(() => 'fit-height' as const),
+                },
+            }),
+        )!;
+        try {
+            expect(viewModel.viewerClass.value['pdfViewer--fit-height-overflow']).toBe(true);
+            expect(viewModel.viewerClass.value['pdfViewer--active-spread-fits-width']).toBe(false);
+            expect(viewModel.isHorizontalScrollLocked.value).toBe(false);
+            // Unified horizontal extent: 1100 * (600/500) + 40 = 1360px (not the narrow cover's width!).
+            expect(viewModel.containerStyle.value['--pdf-virtual-scroll-width']).toBe('1360px');
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
+            expect(container.scrollLeft).toBe(80);
+        } finally {
+            scope.stop();
+        }
+    });
 });

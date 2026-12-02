@@ -15,6 +15,12 @@ export interface IDocumentOpenSurfacePageFrame {
     readonly pageNumber: number;
     readonly intentKey: string;
     readonly style: Readonly<Record<string, string>>;
+    /** Fit scale computed for this opening frame, avoiding reverse CSS-width inference. */
+    readonly scale?: number | undefined;
+    /** Target available row height when opened in continuous per-row Fit Height. */
+    readonly targetRowHeight?: number | undefined;
+    /** Modeled trailing virtual spacer height when full page geometry is available. */
+    readonly trailingSpacerHeight?: number | undefined;
 }
 
 export interface IDocumentOpenSurfacePageGeometry {

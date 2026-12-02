@@ -139,7 +139,7 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
 
     return {
         getViewerContainer: () => options.viewerContainer.value,
-        getEffectiveZoom: () => viewportSession.scale.effectiveScale.value,
+        getEffectiveZoom: () => viewportSession.displayEffectiveScale.value,
         getCurrentPage: () => currentPage.value,
         scrollToPage: (pageNumber, scrollOptions) => {
             options.cancelPendingSearchScroll();

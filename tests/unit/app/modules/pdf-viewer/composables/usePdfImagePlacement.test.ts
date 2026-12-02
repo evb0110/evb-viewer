@@ -660,6 +660,52 @@ describe('usePdfImagePlacement', () => {
             scope.stop();
         }
     });
+
+    it('uses per-page scale instead of global effectiveScale when computing target pixels (D8)', async () => {
+        vi.stubGlobal(
+            'createImageBitmap',
+            vi.fn(async () => ({
+                width: 400,
+                height: 200,
+                close: vi.fn(),
+            })),
+        );
+
+        const viewerContainer = ref<HTMLElement | null>(createViewerContainer());
+        const finalized = vi.fn();
+        const scope = effectScope();
+        const imagePlacement = scope.run(() =>
+            usePdfImagePlacement({
+                viewerContainer,
+                currentPage: ref(1),
+                numPages: ref(4),
+                effectiveScale: ref(4),
+                getPageScale: () => 2,
+                finalizePlacement: finalized,
+                probeImage: probeImageForTest,
+                createPreview: createPreviewForTest,
+            }),
+        )!;
+        try {
+            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.png', {type: 'image/png'}));
+            imagePlacement.updatePendingImagePlacementRect({
+                x: 0.1,
+                y: 0.2,
+                width: 0.25,
+                height: 0.5,
+                rotationDegrees: 0,
+            });
+            imagePlacement.requestPendingImagePlacementFinalize();
+            expect(finalized).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    targetPixelWidth: 150,
+                    targetPixelHeight: 400,
+                }),
+            );
+        } finally {
+            scope.stop();
+        }
+    });
 });
 
 beforeEach(() => {

@@ -25,7 +25,6 @@ interface IUsePdfRenderViewModelOptions {
     zoom: ComputedRef<number>;
     zoomMode: ComputedRef<TZoomMode>;
     fitMode: ComputedRef<TFitMode>;
-    effectiveScale: Ref<number>;
     continuousScroll: ComputedRef<boolean>;
     numPages: Ref<number>;
     linksByPage: ReadonlyMap<number, readonly ILinkAnnotation[]>;

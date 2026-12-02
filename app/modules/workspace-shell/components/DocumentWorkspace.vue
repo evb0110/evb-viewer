@@ -407,8 +407,14 @@ const workspaceToolbarSnapshot = computed(workspaceExpose.getToolbarSnapshot);
 const isTabStaged = inject(documentViewStagedKey, () => false);
 const viewerHost = useTemplateRef<HTMLElement>('viewerHost');
 function readViewerViewport() {
-    const viewport = viewerHost.value?.getBoundingClientRect();
-    return viewport && viewport.width > 0 && viewport.height > 0 ? viewport : null;
+    const host = viewerHost.value?.querySelector<HTMLElement>('[data-document-viewer-chassis-viewport], #pdf-viewer') ?? viewerHost.value;
+    if (!host) {
+        return null;
+    }
+    const rect = host.getBoundingClientRect();
+    const width = host.clientWidth > 0 ? host.clientWidth : rect.width;
+    const height = host.clientHeight > 0 ? Math.min(host.clientHeight, Math.floor(rect.height || host.clientHeight)) : rect.height;
+    return width > 0 && height > 0 ? {width, height} : null;
 }
 const documentLifecycle = useWorkspaceDocumentLifecycle({
     documentSession,
@@ -417,7 +423,23 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
     isShown: () => isActive || isRenderActive,
     isStaged: () => isTabStaged(tabId),
     resolveWholePageFit: (shape) =>
-        context.viewerDefaults.resolveWholePageFit(shape && {...shape, pageSize: () => shape}, readViewerViewport()),
+        context.viewerDefaults.resolveWholePageFit(
+            shape && {
+                ...shape,
+                pageSize: (pageNumber) => {
+                    const entry = shape.pages?.[pageNumber - 1];
+                    if (entry) {
+                        const turned = entry.rotation === 90 || entry.rotation === 270;
+                        return {
+                            width: (turned ? entry.heightPoints : entry.widthPoints) * entry.userUnit,
+                            height: (turned ? entry.widthPoints : entry.heightPoints) * entry.userUnit,
+                        };
+                    }
+                    return shape;
+                },
+            },
+            readViewerViewport(),
+        ),
     measuredWholePageFit: () => {
         const viewer = context.view.pdfViewerRef.value;
         const pageCount = context.view.totalPages.value;

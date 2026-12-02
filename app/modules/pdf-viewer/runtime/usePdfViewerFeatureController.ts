@@ -120,6 +120,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         currentPage: viewerCurrentPage,
         numPages: documentSession.numPages,
         effectiveScale: viewerEffectiveScale,
+        getPageScale: (pageNumber) => viewportSessionRef.value?.getPageRenderScale(pageNumber) ?? viewerEffectiveScale.value,
         viewRotation,
         getPageDimensions: (pageNumber) => documentSession.pageMetrics.value[pageNumber - 1] ?? null,
         finalizePlacement: (payload) => annotationSessionRef.value?.finalizeImagePlacement(payload) ?? Promise.resolve(false),
@@ -212,7 +213,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     const {handleViewerWheel} = usePdfViewerWheelZoom({
         viewerContainer,
         isReady: () => Boolean(src.value) && !documentSession.isLoading.value,
-        effectiveScale: viewportSession.scale.effectiveScale,
+        effectiveScale: viewportSession.displayEffectiveScale,
+        resolveScaleAtPoint: viewportSession.resolveReferenceZoomScale,
         readZoom,
         handlePagedWheel: viewportSession.singlePageScroll.handleWheel,
         cancelPendingSearchScroll: renderingSession.cancelPendingSearchScroll,
@@ -286,7 +288,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         zoom,
         zoomMode,
         fitMode,
-        effectiveScale: viewportSession.scale.effectiveScale,
         continuousScroll,
         numPages: documentSession.numPages,
         linksByPage: annotationSession.linksByPage,
@@ -358,7 +359,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     function updatePageMutationFitWidth(pages?: readonly number[], rotationDelta?: 90 | 180 | 270 | null) {
         viewportSession.relayoutRotation(
             () => {
-                if (zoomMode.value === 'fit-width') {
+                if (zoomMode.value === 'fit-width' || zoomMode.value === 'fit-height') {
                     viewportSession.scale.invalidateScaleCache();
                     viewportSession.scale.computeFitWidthScale(viewerContainer.value, {
                         page: requirePageNumber(viewportSession.currentPage.value, documentSession.numPages.value),

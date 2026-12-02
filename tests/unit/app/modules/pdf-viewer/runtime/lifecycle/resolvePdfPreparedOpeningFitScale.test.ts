@@ -54,4 +54,30 @@ describe('resolvePdfPreparedOpeningFitScale', () => {
         const zeroWidthSnapshot = createSnapshot({openingPageGeometry});
         expect(resolvePdfPreparedOpeningFitScale(zeroWidthSnapshot, false)).toBeNull();
     });
+
+    it('uses explicit frame scale and projects quarter-turned geometry when inferring from width (D4)', () => {
+        const explicitScaleSnapshot = createSnapshot({
+            openingPageFrame: {
+                generation: 4,
+                ownerId: 'document-viewer-runtime:1',
+                pageNumber: 2,
+                intentKey: 'test-intent',
+                style: {width: '800px'},
+                scale: 1.75,
+            },
+        });
+        expect(resolvePdfPreparedOpeningFitScale(explicitScaleSnapshot, false, 90)).toBe(1.75);
+
+        // Without frame.scale, a 90-degree rotated 400x600 page has projected width 600, so 900px / 600 = 1.5.
+        const rotatedFallbackSnapshot = createSnapshot({
+            openingPageFrame: {
+                generation: 4,
+                ownerId: 'document-viewer-runtime:1',
+                pageNumber: 2,
+                intentKey: 'test-intent',
+                style: {width: '900px'},
+            },
+        });
+        expect(resolvePdfPreparedOpeningFitScale(rotatedFallbackSnapshot, false, 90)).toBeCloseTo(1.5, 6);
+    });
 });
