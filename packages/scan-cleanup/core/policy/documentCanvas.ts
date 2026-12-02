@@ -194,10 +194,10 @@ function recordScanCleanupCroppedOutputs(
         options.pageOverrideDefaults,
         options.marginsMm,
     );
-    const orientedSheet = orient(
-        resolveScanCleanupOrientedPageRect(pageSize),
-        normalizeScanCleanupQuarterTurns(pageOverride.rotationDegrees),
-    );
+    const orientedSheet = resolveScanCleanupOrientedPageRect({
+        ...pageSize,
+        rotation: pageSize.rotation + pageOverride.rotationDegrees,
+    });
     const marginsMm = resolveScanCleanupMarginsMm(options.marginsMm, pageOverride);
     const placementScale = resolvePlaceholderPlacementScale(pageSize, orientedSheet);
     const marginWidthPoints = (marginsMm.leftMm + marginsMm.rightMm) * POINTS_PER_MM * placementScale;
