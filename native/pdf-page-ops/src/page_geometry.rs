@@ -361,9 +361,15 @@ pub(crate) fn rotate_pages(
         ));
     }
     for (page_id, rotation) in targets {
-        document
-            .dictionary_mut(page_id)?
-            .set("Rotate", Object::Integer(rotation));
+        let needs_letter = matches!(
+            media_box_uses_letter_fallback(document, page_id, None),
+            Ok(true)
+        );
+        let page = document.dictionary_mut(page_id)?;
+        if needs_letter {
+            page.set("MediaBox", us_letter_media_box_object());
+        }
+        page.set("Rotate", Object::Integer(rotation));
     }
     Ok(())
 }
@@ -388,14 +394,19 @@ pub(crate) fn apply_page_crops(
             .checked_add(1)
             .ok_or("Page crop index is outside the supported range")?;
         let page_id = pages.page_id(document, page_number)?;
+        let needs_letter = media_box_uses_letter_fallback(document, page_id, None)
+            .map_err(|error| format!("{error} {page_number}"))?;
         let crop_box = crop
             .margins()
             .crop_box(document, page_id)
             .map_err(|error| format!("{error} {page_number}"))?;
-        preflighted.push((page_id, crop_box));
+        preflighted.push((page_id, crop_box, needs_letter));
     }
-    for (page_id, crop_box) in preflighted {
+    for (page_id, crop_box, needs_letter) in preflighted {
         let page = document.dictionary_mut(page_id)?;
+        if needs_letter {
+            page.set("MediaBox", us_letter_media_box_object());
+        }
         set_page_crop_box_on_dictionary(page, crop_box);
     }
     Ok(())
@@ -417,11 +428,15 @@ pub(crate) fn apply_page_crop_removals(
             .checked_add(1)
             .ok_or("Page crop removal index is outside the supported range")?;
         let page_id = pages.page_id(document, page_number)?;
+        let needs_letter = media_box_uses_letter_fallback(document, page_id, None)?;
         let media_box = resolve_inherited_box(document, page_id, b"MediaBox")?;
-        preflighted.push((page_id, media_box));
+        preflighted.push((page_id, media_box, needs_letter));
     }
-    for (page_id, media_box) in preflighted {
+    for (page_id, media_box, needs_letter) in preflighted {
         let page = document.dictionary_mut(page_id)?;
+        if needs_letter {
+            page.set("MediaBox", us_letter_media_box_object());
+        }
         set_page_crop_box_on_dictionary(page, media_box);
     }
     Ok(())
@@ -678,17 +693,24 @@ pub(crate) fn crop_pages_incremental(
         .try_reserve_exact(selected_pages.len())
         .map_err(|_| "Too many pages selected for crop")?;
     for (page_number, page_id) in selected_pages {
+        let prev = incremental.get_prev_documents();
+        let needs_letter = media_box_uses_letter_fallback(prev, page_id, None)
+            .map_err(|error| format!("{error} {page_number}"))?;
         preflighted_pages.push((
             page_id,
             margins
-                .crop_box(incremental.get_prev_documents(), page_id)
+                .crop_box(prev, page_id)
                 .map_err(|error| format!("{error} {page_number}"))?,
+            needs_letter,
         ));
     }
 
-    for (page_id, crop_box) in preflighted_pages {
+    for (page_id, crop_box, needs_letter) in preflighted_pages {
         incremental.opt_clone_object_to_new_document(page_id)?;
         let page = incremental.new_document.get_dictionary_mut(page_id)?;
+        if needs_letter {
+            page.set("MediaBox", us_letter_media_box_object());
+        }
         set_page_crop_box_on_dictionary(page, crop_box);
     }
     Ok(())
@@ -718,14 +740,18 @@ pub(crate) fn remove_crop_from_pages_incremental(
         .try_reserve_exact(selected_pages.len())
         .map_err(|_| "Too many pages selected for crop removal")?;
     for (page_number, page_id) in selected_pages {
-        let media_box =
-            resolve_inherited_box(incremental.get_prev_documents(), page_id, b"MediaBox")?;
-        preflighted_pages.push((page_number, page_id, media_box));
+        let prev = incremental.get_prev_documents();
+        let needs_letter = media_box_uses_letter_fallback(prev, page_id, None)?;
+        let media_box = resolve_inherited_box(prev, page_id, b"MediaBox")?;
+        preflighted_pages.push((page_number, page_id, media_box, needs_letter));
     }
 
-    for (_page_number, page_id, media_box) in preflighted_pages {
+    for (_page_number, page_id, media_box, needs_letter) in preflighted_pages {
         incremental.opt_clone_object_to_new_document(page_id)?;
         let page = incremental.new_document.get_dictionary_mut(page_id)?;
+        if needs_letter {
+            page.set("MediaBox", us_letter_media_box_object());
+        }
         set_page_crop_box_on_dictionary(page, media_box);
     }
     Ok(())
@@ -764,44 +790,400 @@ pub(crate) fn resolve_page_id(
     })
 }
 
+/// The page properties a page takes from its ancestors when it lacks them.
+pub(crate) const INHERITABLE_PAGE_KEYS: [&[u8]; 4] =
+    [b"MediaBox", b"CropBox", b"Resources", b"Rotate"];
+
+/// Reader default (US Letter, 8.5 x 11 in) when a page has no usable `/MediaBox`.
+pub(crate) const US_LETTER_MEDIA_BOX: PdfRect = PdfRect {
+    x1: 0.0,
+    y1: 0.0,
+    x2: 612.0,
+    y2: 792.0,
+};
+
+const INHERITANCE_DEREF_LIMIT: usize = 128;
+const INHERITANCE_TREE_DEPTH_LIMIT: usize = 256;
+const ISO_32000_ANNEX_C_COORD_LIMIT: f32 = 14_400.0;
+
+pub(crate) fn us_letter_media_box_object() -> Object {
+    Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()])
+}
+
+/// Whether an inheritable entry is set: absent, `null`, or a dangling indirect
+/// reference counts as not set; an explicit empty dictionary `<< >>` or any
+/// other non-null value counts as set and shadows ancestors.
+fn inherited_entry_is_set<'a>(
+    document: &'a impl PdfObjectSource,
+    mut value: &'a Object,
+) -> Result<bool> {
+    for _ in 0..INHERITANCE_DEREF_LIMIT {
+        match value {
+            Object::Null => return Ok(false),
+            Object::Reference(id) => match document.stored_object(*id) {
+                Some(target) => value = target,
+                None => return Ok(false),
+            },
+            _ => return Ok(true),
+        }
+    }
+    Err("PDF reference chain exceeded the dereference limit".into())
+}
+
+fn dict_has_inheritable_value(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+    key: &[u8],
+) -> Result<bool> {
+    let Ok(value) = dict.get(key) else {
+        return Ok(false);
+    };
+    inherited_entry_is_set(document, value)
+}
+
+fn optional_dictionary(
+    document: &impl PdfObjectSource,
+    mut object_id: ObjectId,
+) -> Result<Option<&Dictionary>> {
+    for _ in 0..INHERITANCE_DEREF_LIMIT {
+        let Some(object) = document.stored_object(object_id) else {
+            return Ok(None);
+        };
+        match object {
+            Object::Null => return Ok(None),
+            Object::Reference(next_id) => object_id = *next_id,
+            Object::Dictionary(dict) => return Ok(Some(dict)),
+            _ => {
+                return Err(format!(
+                    "PDF object {}R{} is not a dictionary",
+                    object_id.0, object_id.1
+                )
+                .into());
+            }
+        }
+    }
+    Err("PDF reference chain exceeded the dereference limit".into())
+}
+
+fn catalog_root_pages_id(document: &impl PdfObjectSource) -> Option<ObjectId> {
+    let catalog = document.dictionary(document.root_id().ok()?).ok()?;
+    let pages_id = catalog.get(b"Pages").ok()?.as_reference().ok()?;
+    let pages = document.dictionary(pages_id).ok()?;
+    (pages.get(b"Type").and_then(Object::as_name).ok() == Some(b"Pages") || pages.has(b"Kids"))
+        .then_some(pages_id)
+}
+
+fn parent_kids_plausibly_contains(
+    document: &impl PdfObjectSource,
+    parent_dict: &Dictionary,
+    child_id: ObjectId,
+) -> bool {
+    let Ok(kids_obj) = parent_dict.get(b"Kids") else {
+        return false;
+    };
+    let Ok(Object::Array(kids)) = document.resolved(kids_obj) else {
+        return false;
+    };
+    if kids.len() > 64 {
+        return true;
+    }
+    kids.iter()
+        .any(|kid| kid.as_reference().ok() == Some(child_id))
+}
+
+fn find_page_ancestors_in_tree(
+    document: &impl PdfObjectSource,
+    root_id: ObjectId,
+    target_page_id: ObjectId,
+) -> Option<Vec<ObjectId>> {
+    fn visit(
+        document: &impl PdfObjectSource,
+        node_id: ObjectId,
+        target_page_id: ObjectId,
+        visited: &mut HashSet<ObjectId>,
+        ancestors: &mut Vec<ObjectId>,
+        depth: usize,
+    ) -> bool {
+        if depth >= INHERITANCE_TREE_DEPTH_LIMIT || !visited.insert(node_id) {
+            return false;
+        }
+        let Ok(Some(dict)) = optional_dictionary(document, node_id) else {
+            return false;
+        };
+        let Ok(kids_obj) = dict.get(b"Kids") else {
+            return false;
+        };
+        let Ok(Object::Array(kids)) = document.resolved(kids_obj) else {
+            return false;
+        };
+        ancestors.push(node_id);
+        for kid in kids {
+            let Ok(kid_id) = kid.as_reference() else {
+                continue;
+            };
+            if kid_id == target_page_id {
+                return true;
+            }
+            if let Ok(Some(kid_dict)) = optional_dictionary(document, kid_id) {
+                if kid_dict.has(b"Kids")
+                    && visit(
+                        document,
+                        kid_id,
+                        target_page_id,
+                        visited,
+                        ancestors,
+                        depth + 1,
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        ancestors.pop();
+        false
+    }
+
+    let mut visited = HashSet::new();
+    let mut ancestors = Vec::new();
+    visit(
+        document,
+        root_id,
+        target_page_id,
+        &mut visited,
+        &mut ancestors,
+        0,
+    )
+    .then_some(ancestors)
+}
+
 /// The value a page sets for an inheritable key, or its nearest ancestor's.
 pub(crate) fn resolve_inherited_object<'a>(
     document: &'a impl PdfObjectSource,
     page_id: ObjectId,
     key: &[u8],
 ) -> Result<Option<&'a Object>> {
-    inherited_owner(document, page_id, key)?
+    resolve_inherited_object_with_ancestors(document, page_id, key, None)
+}
+
+/// The value a page sets for an inheritable key, using `ancestors` when the
+/// caller recorded them while walking `/Kids`.
+pub(crate) fn resolve_inherited_object_with_ancestors<'a>(
+    document: &'a impl PdfObjectSource,
+    page_id: ObjectId,
+    key: &[u8],
+    ancestors: Option<&[ObjectId]>,
+) -> Result<Option<&'a Object>> {
+    inherited_owner(document, page_id, key, ancestors)?
         .map(|owner| Ok(document.dictionary(owner)?.get(key)?))
         .transpose()
 }
 
 /// The page, or its nearest ancestor, that sets an inheritable key.
+///
+/// When `ancestors` is provided (root-to-parent order from walking `/Kids`),
+/// inheritance walks that stack without consulting `/Parent`. Otherwise it
+/// prefers the traversed `/Kids` path when `/Parent` is missing or disagrees
+/// with the catalog page tree, falling back to `/Parent` alone when no page
+/// tree context exists.
 pub(crate) fn inherited_owner(
     document: &impl PdfObjectSource,
     page_id: ObjectId,
     key: &[u8],
+    ancestors: Option<&[ObjectId]>,
 ) -> Result<Option<ObjectId>> {
-    let mut current_id = Some(page_id);
-    let mut seen = HashSet::new();
-
-    while let Some(object_id) = current_id {
-        if !seen.insert(object_id) {
-            return Err(format!(
-                "Page tree cycle while resolving {}",
-                String::from_utf8_lossy(key)
-            )
-            .into());
-        }
-
-        let dict = document.dictionary(object_id)?;
-        if dict.has(key) {
-            return Ok(Some(object_id));
-        }
-
-        current_id = dict.get(b"Parent").and_then(Object::as_reference).ok();
+    let page_dict = document.dictionary(page_id)?;
+    if dict_has_inheritable_value(document, page_dict, key)? {
+        return Ok(Some(page_id));
     }
 
+    if let Some(ancestors) = ancestors {
+        let mut seen = HashSet::new();
+        seen.insert(page_id);
+        for &ancestor_id in ancestors.iter().rev() {
+            if !seen.insert(ancestor_id) {
+                return Err(format!(
+                    "Page tree cycle while resolving {}",
+                    String::from_utf8_lossy(key)
+                )
+                .into());
+            }
+            let dict = document.dictionary(ancestor_id)?;
+            if dict_has_inheritable_value(document, dict, key)? {
+                return Ok(Some(ancestor_id));
+            }
+        }
+        return Ok(None);
+    }
+
+    let root_pages_id = catalog_root_pages_id(document);
+    let mut current_child = page_id;
+    let mut current_parent = page_dict.get(b"Parent").and_then(Object::as_reference).ok();
+    let mut seen = HashSet::new();
+    seen.insert(page_id);
+    let mut parent_chain = Vec::new();
+    let mut parent_cycle = false;
+    let mut parent_error: Option<Box<dyn Error>> = None;
+    let mut parent_matches_tree = true;
+
+    while let Some(parent_id) = current_parent {
+        if !seen.insert(parent_id) {
+            parent_cycle = true;
+            parent_matches_tree = false;
+            break;
+        }
+        let parent_dict = match optional_dictionary(document, parent_id) {
+            Ok(Some(dict)) => dict,
+            Ok(None) => {
+                parent_matches_tree = false;
+                break;
+            }
+            Err(error) => {
+                parent_error = Some(error);
+                parent_matches_tree = false;
+                break;
+            }
+        };
+        if root_pages_id.is_some()
+            && !parent_kids_plausibly_contains(document, parent_dict, current_child)
+        {
+            parent_matches_tree = false;
+            break;
+        }
+        parent_chain.push(parent_id);
+        current_child = parent_id;
+        current_parent = parent_dict
+            .get(b"Parent")
+            .and_then(Object::as_reference)
+            .ok();
+    }
+
+    if let Some(root_id) = root_pages_id {
+        if parent_matches_tree && parent_chain.last() == Some(&root_id) {
+            for ancestor_id in parent_chain {
+                let dict = document.dictionary(ancestor_id)?;
+                if dict_has_inheritable_value(document, dict, key)? {
+                    return Ok(Some(ancestor_id));
+                }
+            }
+            return Ok(None);
+        }
+        if let Some(tree_ancestors) = find_page_ancestors_in_tree(document, root_id, page_id) {
+            return inherited_owner(document, page_id, key, Some(&tree_ancestors));
+        }
+    }
+
+    if parent_cycle {
+        return Err(format!(
+            "Page tree cycle while resolving {}",
+            String::from_utf8_lossy(key)
+        )
+        .into());
+    }
+    if let Some(error) = parent_error {
+        return Err(error);
+    }
+    for ancestor_id in parent_chain {
+        let dict = document.dictionary(ancestor_id)?;
+        if dict_has_inheritable_value(document, dict, key)? {
+            return Ok(Some(ancestor_id));
+        }
+    }
     Ok(None)
+}
+
+/// Checks whether a normalized 4-number box collapsed to zero width or height
+/// only because of `f32` (or `f64` for large `i64`) precision loss (L-24).
+fn box_collapsed_by_precision(document: &impl PdfObjectSource, values: &[Object]) -> Result<bool> {
+    let resolved = [
+        document.resolved(&values[0])?,
+        document.resolved(&values[1])?,
+        document.resolved(&values[2])?,
+        document.resolved(&values[3])?,
+    ];
+    let numbers = [
+        object_to_f64(resolved[0])?,
+        object_to_f64(resolved[1])?,
+        object_to_f64(resolved[2])?,
+        object_to_f64(resolved[3])?,
+    ];
+    let axis_collapsed_by_precision = |a: &Object, b: &Object, av: f64, bv: f64| -> bool {
+        if av != bv {
+            return false;
+        }
+        match (a, b) {
+            (Object::Integer(x), Object::Integer(y)) => x != y,
+            (Object::Real(r), _) | (_, Object::Real(r)) => r.abs() > ISO_32000_ANNEX_C_COORD_LIMIT,
+            _ => false,
+        }
+    };
+    Ok(
+        axis_collapsed_by_precision(resolved[0], resolved[2], numbers[0], numbers[2])
+            || axis_collapsed_by_precision(resolved[1], resolved[3], numbers[1], numbers[3]),
+    )
+}
+
+/// Whether a page's effective `/MediaBox` is absent or non-positive and needs
+/// the US Letter `[0 0 612 792]` fallback on write. Malformed or
+/// precision-collapsed boxes still return an error.
+pub(crate) fn media_box_uses_letter_fallback(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+    ancestors: Option<&[ObjectId]>,
+) -> Result<bool> {
+    let Some(object) =
+        resolve_inherited_object_with_ancestors(document, page_id, b"MediaBox", ancestors)?
+    else {
+        return Ok(true);
+    };
+    if read_normalized_rect(document, object)?.is_some() {
+        return Ok(false);
+    }
+    let values = document.resolved(object)?.as_array()?;
+    if values.len() == 4 && !box_collapsed_by_precision(document, values)? {
+        return Ok(true);
+    }
+    Err("Invalid PDF rectangle dimensions".into())
+}
+
+/// Materializes one inheritable page key onto `page` through `inherited_owner`,
+/// writing US Letter for absent/non-positive `/MediaBox` and an empty
+/// dictionary for absent `/Resources` so written pages satisfy strict checks.
+pub(crate) fn materialize_inherited_page_property(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+    page: &mut Dictionary,
+    key: &[u8],
+    ancestors: Option<&[ObjectId]>,
+) -> Result<()> {
+    if key == b"MediaBox" && media_box_uses_letter_fallback(document, page_id, ancestors)? {
+        page.set("MediaBox", us_letter_media_box_object());
+        return Ok(());
+    }
+    match resolve_inherited_object_with_ancestors(document, page_id, key, ancestors)? {
+        Some(object) => {
+            page.set(key.to_vec(), object.clone());
+        }
+        None => {
+            page.remove(key);
+            if key == b"Resources" {
+                page.set("Resources", Dictionary::new());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Materializes every inheritable page key onto `page` through `inherited_owner`.
+pub(crate) fn materialize_inherited_page_properties(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+    page: &mut Dictionary,
+    ancestors: Option<&[ObjectId]>,
+) -> Result<()> {
+    for key in INHERITABLE_PAGE_KEYS {
+        materialize_inherited_page_property(document, page_id, page, key, ancestors)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_inherited_box(
@@ -809,9 +1191,22 @@ pub(crate) fn resolve_inherited_box(
     page_id: ObjectId,
     key: &[u8],
 ) -> Result<PdfRect> {
-    let object = resolve_inherited_object(document, page_id, key)?
-        .ok_or_else(|| format!("Missing inherited {}", String::from_utf8_lossy(key)))?;
-    read_normalized_rect(document, object)?.ok_or("Invalid PDF rectangle dimensions".into())
+    let Some(object) = resolve_inherited_object(document, page_id, key)? else {
+        if key == b"MediaBox" {
+            return Ok(US_LETTER_MEDIA_BOX);
+        }
+        return Err(format!("Missing inherited {}", String::from_utf8_lossy(key)).into());
+    };
+    if let Some(rect) = read_normalized_rect(document, object)? {
+        return Ok(rect);
+    }
+    if key == b"MediaBox" {
+        let values = document.resolved(object)?.as_array()?;
+        if values.len() == 4 && !box_collapsed_by_precision(document, values)? {
+            return Ok(US_LETTER_MEDIA_BOX);
+        }
+    }
+    Err("Invalid PDF rectangle dimensions".into())
 }
 
 pub(crate) fn parse_rect(object: &Object) -> Result<PdfRect> {
@@ -833,7 +1228,10 @@ pub(crate) fn parse_rect(object: &Object) -> Result<PdfRect> {
 }
 
 pub(crate) fn object_to_f64(object: &Object) -> Result<f64> {
-    let value = object.as_float()? as f64;
+    let value = match object {
+        Object::Integer(value) => *value as f64,
+        _ => object.as_float()? as f64,
+    };
     if !value.is_finite() {
         return Err("PDF rectangle contains a non-finite value".into());
     }

@@ -1,3 +1,6 @@
+#[path = "../../test-support/external_tool.rs"]
+mod external_tool;
+
 use lopdf::{content::Content, dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
 use std::{
@@ -748,5 +751,129 @@ fn replacement_keeps_the_original_page_when_source_actual_text_is_not_supported(
             assert_eq!(extract(&output).stdout, original.stdout);
             Document::load(&output).unwrap();
         }
+    }
+}
+
+#[test]
+fn replacement_preserves_inherited_resources_on_replacement_pages() {
+    for (label, page_resources_null, indirect_parent_resources) in [
+        ("null-direct-parent", true, false),
+        ("omitted-indirect-parent", false, true),
+    ] {
+        let scratch = Scratch::new(&format!("inherited-replacement-{label}"));
+        let source_path = scratch.path("source.pdf");
+        save_source(&source_path, false, false, false);
+
+        // Build replacement PDF whose dark-gray image resource is inherited from /Pages.
+        let replacement_path = scratch.path("replacement.pdf");
+        let mut replacement = Document::with_version("1.7");
+        let pages = replacement.new_object_id();
+        let dark = replacement.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 1,
+                "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![16u8],
+        ));
+        let contents = replacement.add_object(Stream::new(
+            dictionary! {},
+            b"q 200 0 0 120 0 0 cm /Scan Do Q\n".to_vec(),
+        ));
+        let mut page_dict = dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 120.into()],
+            "Contents" => contents,
+        };
+        if page_resources_null {
+            page_dict.set("Resources", Object::Null);
+        }
+        let page = replacement.add_object(page_dict);
+        let parent_resources = if indirect_parent_resources {
+            let res_id = replacement.add_object(dictionary! {
+                "XObject" => dictionary! { "Scan" => dark },
+            });
+            Object::Reference(res_id)
+        } else {
+            Object::Dictionary(dictionary! {
+                "XObject" => dictionary! { "Scan" => dark },
+            })
+        };
+        replacement.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![Object::Reference(page)],
+                "Resources" => parent_resources,
+            },
+        );
+        let catalog = replacement.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages,
+        });
+        replacement.trailer.set("Root", catalog);
+        replacement.save(&replacement_path).unwrap();
+
+        let original_text = Command::new(external_tool::tool_path(
+            "PDFTOTEXT_PATH",
+            "poppler",
+            "pdftotext",
+        ))
+        .arg(&source_path)
+        .arg("-")
+        .output()
+        .unwrap();
+        assert!(original_text.status.success());
+
+        report(&run(&scratch, instructions(&scratch)), "replaced");
+        let output_path = scratch.path("output.pdf");
+
+        let rendered = Command::new(external_tool::tool_path(
+            "PDFTOPPM_PATH",
+            "poppler",
+            "pdftoppm",
+        ))
+        .args(["-r", "72", "-singlefile", "-f", "1", "-l", "1"])
+        .arg(&output_path)
+        .output()
+        .unwrap();
+        assert!(
+            rendered.status.success(),
+            "pdftoppm failed for {label}: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&rendered.stderr);
+        assert!(
+            !stderr.contains("unknown") && !stderr.contains("Syntax Error"),
+            "unexpected pdftoppm stderr for {label}: {stderr}"
+        );
+        let mut parts = rendered.stdout.splitn(4, |byte| *byte == b'\n');
+        assert_eq!(parts.next().unwrap(), b"P6");
+        let _dims = parts.next().unwrap();
+        assert_eq!(parts.next().unwrap(), b"255");
+        let pixels = parts.next().unwrap();
+        assert!(!pixels.is_empty());
+        // The replacement image is dark gray (16), not blank white (255).
+        assert!(
+            pixels.iter().all(|&channel| channel < 40),
+            "expected dark replacement pixels for {label}, got sample {:?}",
+            &pixels[..pixels.len().min(12)]
+        );
+
+        let replaced_text = Command::new(external_tool::tool_path(
+            "PDFTOTEXT_PATH",
+            "poppler",
+            "pdftotext",
+        ))
+        .arg(&output_path)
+        .arg("-")
+        .output()
+        .unwrap();
+        assert!(replaced_text.status.success());
+        assert_eq!(
+            replaced_text.stdout, original_text.stdout,
+            "pdftotext output changed for {label}"
+        );
     }
 }

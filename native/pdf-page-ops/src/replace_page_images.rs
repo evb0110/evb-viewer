@@ -597,11 +597,14 @@ fn replace_page_images(
     let mut page_stream = Stream::new(Dictionary::new(), Content { operations }.encode()?);
     page_stream.compress()?;
 
-    let replacement_page = replacement.document.get_dictionary(replacement_page_id)?;
-    let replacement_resources = replacement_page
-        .get(b"Resources")
-        .cloned()
-        .unwrap_or_else(|_| Object::Dictionary(Dictionary::new()));
+    let replacement_resources =
+        match resolve_inherited_object(&replacement.document, replacement_page_id, b"Resources")? {
+            Some(resources) => {
+                replacement.document.resolved(resources)?.as_dict()?;
+                resources.clone()
+            }
+            None => Object::Dictionary(Dictionary::new()),
+        };
     let mut form = Stream::new(
         Dictionary::new(),
         page_content_with_limit(

@@ -122,16 +122,13 @@ impl PageSubset {
         source.spelling(id, path, value).or_else(|| {
             let key = path_first_key(path).filter(|key| INHERITABLE_PAGE_KEYS.contains(key))?;
             source.spelling(
-                inherited_owner(&source.document, id, key).ok()??,
+                inherited_owner(&source.document, id, key, None).ok()??,
                 path,
                 value,
             )
         })
     }
 }
-
-/// The page properties a page takes from its ancestors when it lacks them.
-const INHERITABLE_PAGE_KEYS: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Resources", b"Rotate"];
 
 pub(crate) fn edit_page_structure<S>(
     edit: PageStructureEdit,
@@ -1035,22 +1032,9 @@ pub(crate) fn materialize_page_inherited_object(
     page_id: ObjectId,
     page: &mut Dictionary,
     key: &[u8],
-    required: bool,
+    _required: bool,
 ) -> Result<()> {
-    if page.get(key).is_ok() {
-        return Ok(());
-    }
-
-    if let Some(object) = resolve_inherited_object(document, page_id, key)? {
-        page.set(key.to_vec(), object.clone());
-        return Ok(());
-    }
-
-    if required {
-        return Err(format!("Missing inherited {}", String::from_utf8_lossy(key)).into());
-    }
-
-    Ok(())
+    materialize_inherited_page_property(document, page_id, page, key, None)
 }
 
 /// Walk direct containers for overlay extraction, resolving named destinations

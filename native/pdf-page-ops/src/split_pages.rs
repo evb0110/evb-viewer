@@ -78,38 +78,7 @@ pub(crate) fn materialized_page_dictionary(
     page_id: ObjectId,
 ) -> Result<Dictionary> {
     let mut page = document.get_dictionary(page_id)?.clone();
-    for (key, required) in [
-        (b"MediaBox".as_slice(), true),
-        (b"CropBox".as_slice(), false),
-        (b"Resources".as_slice(), false),
-        (b"Rotate".as_slice(), false),
-    ] {
-        if page.get(key).is_ok() {
-            continue;
-        }
-        let mut current_id = Some(page_id);
-        let mut inherited = None;
-        let mut seen = HashSet::new();
-        while let Some(object_id) = current_id {
-            if !seen.insert(object_id) {
-                return Err("Page tree cycle while materializing split page".into());
-            }
-            let dictionary = document.get_dictionary(object_id)?;
-            if let Ok(value) = dictionary.get(key) {
-                inherited = Some(value.clone());
-                break;
-            }
-            current_id = dictionary
-                .get(b"Parent")
-                .and_then(Object::as_reference)
-                .ok();
-        }
-        if let Some(value) = inherited {
-            page.set(key.to_vec(), value);
-        } else if required {
-            return Err(format!("Missing inherited {}", String::from_utf8_lossy(key)).into());
-        }
-    }
+    materialize_inherited_page_properties(document, page_id, &mut page, None)?;
     page.remove(b"Parent");
     page.set("Type", "Page");
     Ok(page)

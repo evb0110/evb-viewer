@@ -6165,3 +6165,102 @@ fn overlay_moves_an_annotation_whose_rect_and_appearance_are_indirect() {
         remove_file(file).unwrap();
     }
 }
+
+#[test]
+fn ocr_text_layer_inherits_parent_resources_through_null_direct_and_indirect_dicts() {
+    for (label, page_resources, indirect_parent, hidden_text) in [
+        ("resource-inherited", Some(Object::Null), true, false),
+        ("resource-direct-parent", Some(Object::Null), false, false),
+        ("resource-null-hidden", Some(Object::Null), true, true),
+        ("resource-inherited-clean", None, true, true),
+    ] {
+        let input = path(label, "pdf");
+        let output = path(&format!("{label}-ocr"), "pdf");
+        let layer_json = path(&format!("{label}-layer"), "json");
+        let instructions = path(&format!("{label}-instructions"), "json");
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let content_bytes = if hidden_text {
+            b"BT /F1 15 Tf 3 Tr 20 100 Td (HIDDEN-REPLACE) Tj ET\n".to_vec()
+        } else {
+            b"BT /F1 15 Tf 20 100 Td (RESOURCE-KEEP) Tj ET\n".to_vec()
+        };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content_bytes));
+        let mut page_dict = dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Contents" => content_id,
+        };
+        if let Some(res) = page_resources {
+            page_dict.set("Resources", res);
+        }
+        let page_id = doc.add_object(page_dict);
+        let parent_resources = if indirect_parent {
+            let fonts_id = doc.add_object(dictionary! { "F1" => font_id });
+            let res_id = doc.add_object(dictionary! { "Font" => fonts_id });
+            Object::Reference(res_id)
+        } else {
+            Object::Dictionary(dictionary! { "Font" => dictionary! { "F1" => font_id } })
+        };
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![Object::Reference(page_id)],
+                "Resources" => parent_resources,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        doc.save(&input).unwrap();
+
+        write(
+            &layer_json,
+            r#"{"rasterWidthPx":200,"rasterHeightPx":200,"blocks":[{"lines":[{"bbox":[20,20,75,35],"direction":"ltr","words":[{"text":"NEW-OCR","bbox":[20,20,75,35],"direction":"ltr","spaceAfter":false}]}]}]}"#,
+        )
+        .unwrap();
+        write(
+            &instructions,
+            serde_json::json!({
+                "pages": [{ "pageNumber": 1, "source": layer_json }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let status = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+            .args(["ocr-text-layer", "--input"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .arg("--instructions-file")
+            .arg(&instructions)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "ocr-text-layer failed on {label}: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let extracted = pdftotext_all(&output, &[]);
+        assert!(
+            extracted.contains("NEW-OCR"),
+            "missing OCR text on {label}: {extracted:?}"
+        );
+        if !hidden_text {
+            assert!(
+                extracted.contains("RESOURCE-KEEP"),
+                "lost visible text on {label}: {extracted:?}"
+            );
+        }
+        for file in [input, output, layer_json, instructions] {
+            remove_file(file).unwrap();
+        }
+    }
+}

@@ -269,29 +269,10 @@ pub(crate) fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<Op
 }
 
 pub(crate) fn page_resources(document: &Document, page_id: ObjectId) -> Result<Dictionary> {
-    // Incremental page dictionaries live in `new_document`, while their
-    // preserved `/Parent` points into the base document. Resolve a direct
-    // `/Resources` value before walking parents so materialized pages do not
-    // require copying the entire base page tree into the new revision.
-    if let Ok(page) = document.get_dictionary(page_id) {
-        if let Ok(resources) = page.get(b"Resources") {
-            if let Ok((_, resources)) = document.dereference(resources) {
-                if let Ok(resources) = resources.as_dict() {
-                    return Ok(resources.clone());
-                }
-            }
-        }
-    }
-    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
-    if let Some(resources) = direct_resources {
-        return Ok(resources.clone());
-    }
-    for resource_id in inherited_resource_ids {
-        if let Ok(resources) = document.get_dictionary(resource_id) {
-            return Ok(resources.clone());
-        }
-    }
-    Ok(Dictionary::new())
+    let Some(resources) = resolve_inherited_object(document, page_id, b"Resources")? else {
+        return Ok(Dictionary::new());
+    };
+    Ok(document.resolved(resources)?.as_dict()?.clone())
 }
 
 enum FontMetrics {
