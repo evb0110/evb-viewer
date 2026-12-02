@@ -1,4 +1,3 @@
-import {SerializableError} from '@contracts/serializableError';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDjvuPagePreviewOptions} from '@contracts/electronApiDjvu';
@@ -26,7 +25,11 @@ import {
     type IBrowserDjvuSourceLayout,
     type TDjvuRangeReader,
 } from '@app/platform/browser-api/browserDjvuSource';
-import {getBrowserDjvuComponentFiles} from '@app/platform/browser-api/browserDjvuComponents';
+import {
+    createBrowserDjvuComponentSession,
+    createDjvuComponentReader,
+    readValidatedDjvuComponentDirectory,
+} from '@app/platform/browser-api/browserDjvuComponents';
 import type {IPagePreviewOutlineItem} from '@app/modules/document-viewer/public';
 import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
@@ -262,17 +265,6 @@ async function readDjvuPageTable(
     });
     throwIfCanceled(signal);
     return heads.map((head, pageIndex) => parseDjvuPageHead(head, pageIndex + 1));
-}
-
-async function readDjvuComponentDirectory(worker: IDjvuWorker) {
-    const directory = await worker.getComponentDirectory();
-    if (!directory) {
-        throw new SerializableError({
-            code: 'invalid-djvu',
-            message: 'The DjVu document has no component directory',
-        });
-    }
-    return directory;
 }
 
 function readCachedDjvuPageTable(versionKey: string, read: (signal?: AbortSignal) => Promise<IDjvuPageSize[]>, signal?: AbortSignal) {
@@ -610,6 +602,7 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
     }
     throwIfCanceled(options.signal);
     let worker: IDjvuWorker | null = null;
+    const components = isBrowserRef ? createBrowserDjvuComponentSession(djvuPath) : null;
     let abortHandler: (() => void) | null = null;
 
     try {
@@ -618,21 +611,17 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         const layout = await readBrowserDjvuSourceLayout({
             fileSize: source.fileSize,
             readRange: source.readRange,
-            componentFiles: isBrowserRef ? getBrowserDjvuComponentFiles(djvuPath) : null,
+            componentFiles: components?.componentFiles ?? null,
             signal: options.signal,
         });
         throwIfCanceled(options.signal);
-        let componentIndexes: Map<string, number> | null = null;
-        const readComponent = (name: string) => {
-            const index = componentIndexes?.get(name);
-            return index === undefined
-                ? Promise.reject(new Error(`DjVu component ${name} is not in the document directory`))
-                : layout.readComponent({
-                      index,
-                      name,
-                  });
-        };
-        const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? readComponent : undefined);
+        if (components && layout.isIndirect) {
+            await components.hydrate(layout.documentBytes, options.signal);
+            throwIfCanceled(options.signal);
+        }
+        const reader = createDjvuComponentReader(layout);
+        const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined);
+        components?.attachToWorker(openedWorker);
         worker = openedWorker;
         if (options.signal) {
             abortHandler = () => {
@@ -642,11 +631,13 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         }
         await openedWorker.open(layout.documentBytes.slice().buffer, layout.hasComponents);
         throwIfCanceled(options.signal);
-        const directory = layout.hasComponents ? await readDjvuComponentDirectory(openedWorker) : null;
-        componentIndexes = directory ? new Map(directory.names.map((name, index) => [name, index] as const).toReversed()) : null;
+        const directory = layout.hasComponents
+            ? await readValidatedDjvuComponentDirectory(openedWorker, isBrowserRef && layout.isIndirect)
+            : null;
+        reader.setDirectory(directory);
         throwIfCanceled(options.signal);
         const pageTable = await readCachedDjvuPageTable(
-            source.versionKey,
+            components ? components.versionKey(source.versionKey) : source.versionKey,
             (sharedSignal) => readDjvuPageTable(layout, directory, sharedSignal),
             options.signal,
         );
@@ -661,6 +652,7 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         return openedWorker;
     } catch (error) {
         worker?.terminate();
+        components?.release();
         throw error;
     } finally {
         // The store entry stays loaded: it holds the file snapshot every later

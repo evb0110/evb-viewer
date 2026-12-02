@@ -23,7 +23,7 @@ import {
     buildOpenPdfPickerTypes,
     buildPdfSaveTypes,
 } from '@app/platform/browser-api/browserFileAccepts';
-import {ensureDocxExtension, ensurePdfExtension, getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
+import {ensureDocxExtension, ensurePdfExtension, getOptimizedPdfName, isDjvuFileName} from '@app/platform/browser-api/browserFileName';
 import {analyzeBrowserPdfConformance, validateBrowserPdfData, validateBrowserPdfPath} from '@app/platform/browser-api/browserPdfValidation';
 import {
     openBrowserOutputSink,
@@ -46,7 +46,11 @@ import {
     saveWorkingBytesToSourceStructured,
 } from '@app/platform/browser-api/browserSaveTargets';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {findIndirectDjvuSelection, setBrowserDjvuComponentFiles} from '@app/platform/browser-api/browserDjvuComponents';
+import {
+    acquireBrowserDjvuDirectOpenLease,
+    findIndirectDjvuSelection,
+    openPickedIndirectDjvu,
+} from '@app/platform/browser-api/browserDjvuComponents';
 import {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
 import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
@@ -179,16 +183,12 @@ export function createBrowserDocumentsFileCapability(
     }
 
     // One picked file opens as itself, saved back to its handle and kept in Recent.
-    // An indirect DjVu index reads its pages from the component files picked with it.
-    async function openPickedDocument(picked: IPickedBrowserFile, djvuComponents?: readonly File[]) {
+    async function openPickedDocument(picked: IPickedBrowserFile) {
         const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
             kind: 'source',
             saveKind: 'pdf',
             saveHandle: picked.handle ?? null,
         });
-        if (djvuComponents) {
-            setBrowserDjvuComponentFiles(registered.ref, djvuComponents);
-        }
 
         try {
             return await openDocumentPaths([registered.ref]);
@@ -232,11 +232,14 @@ export function createBrowserDocumentsFileCapability(
                 pickerTypes: buildOpenPdfPickerTypes(),
             });
             const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
-            if (pickedFiles.length > 1 && !indirectDjvu) {
+            if (indirectDjvu) {
+                return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
+            }
+            if (pickedFiles.length > 1) {
                 return openPickedBatch(pickedFiles);
             }
-            const picked = indirectDjvu?.index ?? pickedFiles[0];
-            return picked ? openPickedDocument(picked, indirectDjvu?.components) : null;
+            const picked = pickedFiles[0];
+            return picked ? openPickedDocument(picked) : null;
         },
         async openCombineDialog() {
             const pickedFiles = await pickFiles({
@@ -263,7 +266,24 @@ export function createBrowserDocumentsFileCapability(
             });
         },
         async openDocumentDirect(path, request) {
-            return isBrowserDocumentRef(path) ? openDocumentPaths([path], undefined, request) : null;
+            if (!isBrowserDocumentRef(path)) {
+                return null;
+            }
+            const parsedRef = parseDocumentRef(path);
+            const releaseDirectLease =
+                parsedRef && isDjvuFileName(getBrowserDocumentFileName(parsedRef))
+                    ? await acquireBrowserDjvuDirectOpenLease(parsedRef)
+                    : null;
+            try {
+                const result = await openDocumentPaths([path], undefined, request);
+                if (result === null) {
+                    releaseDirectLease?.();
+                }
+                return result;
+            } catch (error) {
+                releaseDirectLease?.();
+                throw error;
+            }
         },
         async openDocumentDirectBatch(paths, requestId) {
             return paths.every((path) => isBrowserDocumentRef(path)) ? openDocumentPaths(paths, requestId ? {requestId} : undefined) : null;

@@ -15,7 +15,7 @@ import {
     serializeRecentFilesPayload,
     writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
-import {forgetPickedFileCopies} from '@app/platform/browser/browserPickedFileCopies';
+import {BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, forgetRecentCopies} from '@app/platform/browser/browserRecentSourceRoots';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
 
 export class BrowserRecentFilesStorageUnavailableError extends Error {
@@ -26,7 +26,7 @@ export class BrowserRecentFilesStorageUnavailableError extends Error {
     }
 }
 
-export const BROWSER_RECENT_FILES_STORAGE_LOCK_KEY = '__evb_recent_files_storage_lock__';
+export {BROWSER_RECENT_FILES_STORAGE_LOCK_KEY};
 
 // Where a reader left a Recent document, with the witness of the source file
 // it was left on. As on desktop it rides on its Recent entry, so
@@ -177,7 +177,7 @@ export class BrowserRecentFilesStore {
             const {recentFiles, evictedRefs} = pruneRecentFiles(nextRecentFiles);
             return {files: recentFiles, value: evictedRefs};
         });
-        await forgetPickedFileCopies(evicted);
+        await forgetRecentCopies(evicted);
     }
 
     public list() {
@@ -197,7 +197,7 @@ export class BrowserRecentFilesStore {
             const nextRecentFiles = currentRecentFiles.filter((candidate) => candidate.originalPath !== ref);
             return {files: nextRecentFiles, value: nextRecentFiles.length !== currentRecentFiles.length};
         });
-        await forgetPickedFileCopies([ref]);
+        await forgetRecentCopies([ref]);
         return removed;
     }
 
@@ -220,6 +220,6 @@ export class BrowserRecentFilesStore {
 
     public async clear() {
         await runSerializedRecentFilesStorageMutation(() => ({files: [], value: undefined}));
-        await forgetPickedFileCopies();
+        await forgetRecentCopies();
     }
 }

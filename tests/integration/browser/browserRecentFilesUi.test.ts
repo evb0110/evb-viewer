@@ -843,4 +843,117 @@ describe('browser document lifecycle UI', () => {
         },
         240_000,
     );
+
+    it('reopens an indirect DjVu from Recent Files across reload and retains its component group while open in another window', async () => {
+        const context = await lifecycle.browser.newContext({
+            viewport: {
+                width: 1_280,
+                height: 900,
+            },
+        });
+        try {
+            const page = await context.newPage();
+            const problems = collectConsoleProblems(page);
+            await page.addInitScript(() => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                Reflect.deleteProperty(window, 'showOpenFilePicker');
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+            });
+            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(page);
+            keepFileChooserInterceptionEnabled(page);
+
+            const indirectDir = resolve(process.cwd(), 'tests/fixtures/djvu/sources/indirect');
+            const chooser = page.waitForEvent('filechooser');
+            await page.locator('.start-open-panel .open-panel-cta').click();
+            await (
+                await chooser
+            ).setFiles(
+                ['index.djvu', 'low-dpi.djvu', 'high-dpi.djvu'].map((name) => ({
+                    name,
+                    mimeType: 'image/vnd.djvu',
+                    buffer: readFileSync(resolve(indirectDir, name)),
+                })),
+            );
+
+            const firstImage = page.locator('[data-testid="document-page-source-image"]').first();
+            await firstImage.waitFor({state: 'visible', timeout: 60_000});
+            await expect.poll(() => firstImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+
+            await page.getByRole('button', {name: 'Close Tab', exact: true}).click();
+            await page.locator('.workspace-host[data-workspace-active="true"] .workspace-host__start').waitFor();
+
+            // Reload and verify exactly one Recent entry exists for the indirect DjVu.
+            await page.reload({waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(page);
+            const recentNames = () =>
+                page
+                    .locator('.recent-file-name')
+                    .allTextContents()
+                    .then((names) => names.map((name) => name.trim()));
+            await expect.poll(recentNames).toEqual(['index.djvu']);
+
+            // Reopen from Recent Files and verify both pages render with their fixture aspect ratios (640x480 and 512x512).
+            await page.locator('[data-recent-open-actionable="true"] .recent-open').filter({hasText: 'index.djvu'}).click();
+            const reopenedImage = page.locator('[data-testid="document-page-source-image"]').first();
+            await reopenedImage.waitFor({state: 'visible', timeout: 60_000});
+            await expect.poll(() => reopenedImage.evaluate((img: HTMLImageElement) => img.naturalWidth > img.naturalHeight)).toBe(true);
+
+            // Clear Recent in a second same-origin window while this window holds the open indirect DjVu.
+            const secondPage = await context.newPage();
+            await secondPage.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(secondPage);
+            await secondPage.getByRole('button', {name: 'Clear Recent Files', exact: true}).click();
+            await secondPage.getByRole('button', {name: 'Clear History', exact: true}).click();
+            await expect.poll(() => secondPage.getByRole('button', {name: 'Remove from Recent', exact: true}).count()).toBe(0);
+
+            // Navigate to unread page 2 in the first window after Clear History: component group stays readable.
+            const pageInput = page.locator('.page-controls input').first();
+            await pageInput.fill('2');
+            await pageInput.press('Enter');
+            await expect
+                .poll(() =>
+                    page
+                        .locator('[data-testid="document-page-source-image"]')
+                        .evaluateAll((images: HTMLImageElement[]) =>
+                            images.some((img) => img.naturalWidth > 0 && img.naturalWidth === img.naturalHeight),
+                        ),
+                )
+                .toBe(true);
+
+            // Closing the last reader removes the deferred component group from IndexedDB.
+            const readComponentGroupKeys = () =>
+                secondPage.evaluate(
+                    () =>
+                        new Promise<string[]>((resolveKeys, rejectKeys) => {
+                            const req = indexedDB.open('evb-viewer-djvu-components', 1);
+                            req.onupgradeneeded = () => {
+                                if (!req.result.objectStoreNames.contains('groups')) {
+                                    req.result.createObjectStore('groups');
+                                }
+                            };
+                            req.onerror = () => rejectKeys(req.error);
+                            req.onsuccess = () => {
+                                const db = req.result;
+                                const tx = db.transaction('groups', 'readonly');
+                                const keysReq = tx.objectStore('groups').getAllKeys();
+                                tx.oncomplete = () => {
+                                    db.close();
+                                    resolveKeys(keysReq.result.map(String));
+                                };
+                                tx.onerror = () => rejectKeys(tx.error);
+                            };
+                        }),
+                );
+            expect(await readComponentGroupKeys()).toHaveLength(1);
+            await page.getByRole('button', {name: 'Close Tab', exact: true}).click();
+            await expect.poll(readComponentGroupKeys, {timeout: 15_000}).toEqual([]);
+
+            expect(await page.locator('.app-toast-failure').count()).toBe(0);
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+            await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
+        }
+    });
 });

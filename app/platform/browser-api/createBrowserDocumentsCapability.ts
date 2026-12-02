@@ -280,20 +280,14 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         await Promise.all(paths.map((path) => browserDocumentStore.remove(path).catch(() => undefined)));
     }
 
-    async function openPickedDocument(picked: IPickedBrowserFile, djvuComponents?: readonly File[]) {
+    async function openPickedDocument(picked: IPickedBrowserFile) {
         const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
             kind: 'source',
             saveKind: 'pdf',
             saveHandle: picked.handle ?? null,
         });
         try {
-            const [{openDocumentPaths}, djvuModule] = await Promise.all([
-                import('@app/platform/browser-api/browserWorkingCopyService'),
-                djvuComponents ? import('@app/platform/browser-api/browserDjvuComponents') : Promise.resolve(null),
-            ]);
-            if (djvuComponents && djvuModule) {
-                djvuModule.setBrowserDjvuComponentFiles(registered.ref, djvuComponents);
-            }
+            const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
             prewarmFileCapability();
             return await openDocumentPaths([registered.ref]);
         } catch (error) {
@@ -356,13 +350,18 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             if (pickedFiles.length === 0) {
                 return null;
             }
-            const {findIndirectDjvuSelection} = await import('@app/platform/browser-api/browserDjvuComponents');
-            const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
-            if (pickedFiles.length > 1 && !indirectDjvu) {
+            if (pickedFiles.length > 1) {
+                const {findIndirectDjvuSelection, openPickedIndirectDjvu} = await import('@app/platform/browser-api/browserDjvuComponents');
+                const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
+                if (indirectDjvu) {
+                    prewarmFileCapability();
+                    const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
+                    return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
+                }
                 return openPickedBatch(pickedFiles);
             }
-            const picked = indirectDjvu?.index ?? pickedFiles[0];
-            return picked ? openPickedDocument(picked, indirectDjvu?.components) : null;
+            const picked = pickedFiles[0];
+            return picked ? openPickedDocument(picked) : null;
         },
         async openCombineDialog() {
             // Invoke the picker before any dynamic import so transient user activation reaches it.
