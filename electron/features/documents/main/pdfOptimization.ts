@@ -20,7 +20,12 @@ import {parseDocumentRef} from '@contracts/documentRef';
 import type {TRequestId} from '@contracts/shared';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {recompressImages, replacePageImages, type IReplacementPage} from '@electron/features/documents/main/pdfOptimizationPasses';
+import {
+    classifyPageImages,
+    recompressImages,
+    replacePageImages,
+    type IReplacementPage,
+} from '@electron/features/documents/main/pdfOptimizationPasses';
 import {analyzePdfConformanceFile, validatePdfFile} from '@electron/features/documents/main/pdfConformance';
 import {
     PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
@@ -40,6 +45,7 @@ import {
 } from '@pdf-core/popplerPageGeometry';
 
 const PDF_OPTIMIZE_RENDER_CHUNK_PAGES = 10;
+const PDF_OPTIMIZE_CLASSIFY_WINDOW_PAGES = 100;
 const NETPBM_HEADER_BYTES = 512;
 const OPTIMIZE_STAGED_CROP_MODIFIED_AT = 'D:20260101000000Z';
 
@@ -301,7 +307,6 @@ async function readNetpbmDimensions(path: string) {
 async function renderPdfRange(
     inputPath: string,
     renderDir: string,
-    range: IPdfOptimizePageRange,
     rangePageSizes: readonly IPdfPageSize[],
     pdfPageOpsBinary: string,
     preset: IPdfRasterOptimizePreset,
@@ -311,9 +316,9 @@ async function renderPdfRange(
     const paths = getPdfNativeToolPaths();
     const popplerEnv = buildPopplerEnv(paths);
     const grayscale = preset.encoding.kind === 'black-and-white' || preset.encoding.grayscale;
-    const expectedCount = range.lastPage - range.firstPage + 1;
-    if (rangePageSizes.length !== expectedCount) {
-        throw new Error(`PDF optimization received ${rangePageSizes.length} page sizes, expected ${expectedCount}`);
+    const expectedCount = rangePageSizes.length;
+    if (expectedCount === 0) {
+        return [];
     }
 
     const plannedPages = rangePageSizes.map((pageSize) => ({
@@ -431,7 +436,7 @@ async function assembleRenderedChunk(
     renderedPages: readonly IRenderedOptimizePage[],
     renderDir: string,
     chunkPath: string,
-    pageOffset: number,
+    rangeLastPage: number,
     pageCount: number,
     preset: IPdfRasterOptimizePreset,
     context: IOptimizeProgressContext,
@@ -443,7 +448,13 @@ async function assembleRenderedChunk(
     const ok = await writePdfWithNativeImageCombineManifest(manifestPath, chunkPath, {
         maxPages: renderedPages.length,
         outputMode: 'file-backed',
-        onProgress: (progress) => emitProgress(context, 'assembling', pageOffset + progress.processed, pageCount),
+        onProgress: (progress) =>
+            emitProgress(
+                context,
+                'assembling',
+                progress.processed > 0 ? (renderedPages[progress.processed - 1]?.pageNumber ?? rangeLastPage) : 0,
+                pageCount,
+            ),
         ...(context.signal ? {signal: context.signal} : {}),
     });
     if (!ok) {
@@ -513,16 +524,42 @@ async function optimizeRasterCopy(
             ...signalOptions(context),
         });
         try {
+            let classifiedUpTo = 0;
+            let eligibleInWindow = new Set<number>();
             for (const range of createPageRanges(pageCount)) {
+                context.signal?.throwIfAborted();
+                if (range.firstPage > classifiedUpTo) {
+                    const windowEnd = Math.min(
+                        pageCount,
+                        Math.max(range.lastPage, range.firstPage + PDF_OPTIMIZE_CLASSIFY_WINDOW_PAGES - 1),
+                    );
+                    eligibleInWindow = await classifyPageImages(inputPath, tempDir, range.firstPage, windowEnd, signalOptions(context));
+                    classifiedUpTo = windowEnd;
+                }
+                let eligibleInRangeCount = 0;
+                for (let pageNumber = range.firstPage; pageNumber <= range.lastPage; pageNumber += 1) {
+                    if (eligibleInWindow.has(pageNumber)) {
+                        eligibleInRangeCount += 1;
+                    }
+                }
+                if (eligibleInRangeCount === 0) {
+                    emitProgress(context, 'rendering', range.lastPage, pageCount);
+                    emitProgress(context, 'assembling', range.lastPage, pageCount);
+                    continue;
+                }
                 const chunkPath = join(tempDir, `chunk-${String(range.firstPage).padStart(6, '0')}.pdf`);
-                const rangePageSizes = await pageSizeStore.readRange(range.firstPage, range.lastPage + 1);
+                const rangePageSizes = (await pageSizeStore.readRange(range.firstPage, range.lastPage + 1)).filter((page) =>
+                    eligibleInWindow.has(page.pageNumber),
+                );
+                if (rangePageSizes.length !== eligibleInRangeCount) {
+                    throw new Error(`PDF optimization received ${rangePageSizes.length} page sizes, expected ${eligibleInRangeCount}`);
+                }
                 await usingManagedScratchScope('pdfExport-', tempDir, async (renderDir) => {
-                    // Ranges run in order from page 1 and each renders every page
-                    // it spans, so a finished page's number is the rendered count.
+                    // Ranges run in order from page 1 and emit each eligible
+                    // page's number as it finishes, advancing across skipped pages.
                     const renderedPages = await renderPdfRange(
                         inputPath,
                         renderDir,
-                        range,
                         rangePageSizes,
                         pdfPageOpsBinary,
                         preset,
@@ -530,7 +567,8 @@ async function optimizeRasterCopy(
                         (pageNumber) => emitProgress(context, 'rendering', pageNumber, pageCount),
                     );
                     emitProgress(context, 'rendering', range.lastPage, pageCount);
-                    await assembleRenderedChunk(renderedPages, renderDir, chunkPath, range.firstPage - 1, pageCount, preset, context);
+                    await assembleRenderedChunk(renderedPages, renderDir, chunkPath, range.lastPage, pageCount, preset, context);
+                    emitProgress(context, 'assembling', range.lastPage, pageCount);
                     for (const [index, renderedPage] of renderedPages.entries()) {
                         replacements.push({
                             pageNumber: renderedPage.pageNumber,
@@ -546,15 +584,18 @@ async function optimizeRasterCopy(
 
         emitProgress(context, 'compressingImages', pageCount, pageCount);
         const replacedPath = join(tempDir, 'replaced-pages.pdf');
-        const replacedPages = await replacePageImages(
-            {
-                input: inputPath,
-                output: replacedPath,
-                scratchDir: tempDir,
-            },
-            replacements,
-            signalOptions(context),
-        );
+        const replacedPages =
+            replacements.length > 0
+                ? await replacePageImages(
+                      {
+                          input: inputPath,
+                          output: replacedPath,
+                          scratchDir: tempDir,
+                      },
+                      replacements,
+                      signalOptions(context),
+                  )
+                : [];
         const imageSourcePath = replacedPages.length > 0 ? replacedPath : inputPath;
         const imagePages = await recompressImages(
             {
