@@ -2219,4 +2219,67 @@ describe('scan-cleanup-core conversion coverage', () => {
             expect(existsSync(runScratch!)).toBe(true);
         }
     });
+
+    it('passes the canonical CropBox ∩ MediaBox pixel slice in conversion on rotated-intersection.pdf geometry', async () => {
+        const log = vi.fn<TScanCleanupLog>();
+        const fixture = await conversionRegressionFixture(1, log);
+        const rotatedIntersectionPage = {
+            pageNumber: 1,
+            xPoints: -30,
+            yPoints: 0,
+            widthPoints: 165,
+            heightPoints: 80,
+            rotation: 270,
+            userUnit: 2,
+            mediaXPoints: -30,
+            mediaYPoints: -20,
+            mediaWidthPoints: 200,
+            mediaHeightPoints: 100,
+            cropXPoints: -30,
+            cropYPoints: 0,
+            cropWidthPoints: 165,
+            cropHeightPoints: 80,
+            renderBox: 'cropbox' as const,
+            dominantImageWidthPx: 330,
+            dominantImageHeightPx: 160,
+            dominantImageWidthPoints: 165,
+            dominantImageHeightPoints: 80,
+        };
+        const pageSizeStore = createArrayBackedPdfPageSizeStore([rotatedIntersectionPage]);
+        fixture.dependencies.getPageSizeStore = () => pageSizeStore;
+        fixture.dependencies.detectSourceDpi = vi.fn(async () => ({
+            detected: true,
+            documentDpi: 144,
+            getPageRaster: () => ({dpi: 144, width: 330, height: 160, hasBilevelLayer: false}),
+        }));
+
+        const observedRenders: Array<{dpi: number; crop: unknown; renderBox: unknown}> = [];
+        const baseRenderPpm = fixture.dependencies.renderPagePpm;
+        fixture.dependencies.renderPagePpm = vi.fn(async (...args: Parameters<typeof baseRenderPpm>) => {
+            observedRenders.push({
+                dpi: args[5],
+                crop: args[8],
+                renderBox: args[10],
+            });
+            return baseRenderPpm(...args);
+        });
+        const baseRenderPng = fixture.dependencies.renderPage;
+        fixture.dependencies.renderPage = vi.fn(async (...args: Parameters<typeof baseRenderPng>) => {
+            observedRenders.push({
+                dpi: args[5],
+                crop: args[8],
+                renderBox: args[10],
+            });
+            return baseRenderPng(...args);
+        });
+
+        await fixture.run();
+
+        expect(observedRenders.length).toBeGreaterThanOrEqual(1);
+        expect(observedRenders).toContainEqual({
+            dpi: 144,
+            crop: {x: 0, y: 70, width: 160, height: 330},
+            renderBox: 'mediabox',
+        });
+    });
 });

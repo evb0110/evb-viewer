@@ -3,6 +3,7 @@ import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
 const BOX_EQUALITY_EPSILON = 1e-4;
 const INTEGER_PIXEL_OFFSET_EPSILON = 1e-3;
 const DPI_INTEGER_SNAP_EPSILON = 1e-9;
+const PDFINFO_PAGE_ROTATION_RE = /^Page(?:\s+(\d+))?\s+rot:\s+(-?\d+)\s*$/u;
 
 export type TPdfPageQuarterRotation = 0 | 90 | 180 | 270;
 
@@ -79,6 +80,12 @@ export interface IPopplerBatchablePage<TPage = unknown> {
     pageNumber: number;
     batchKey: string;
     page: TPage;
+}
+
+export interface IPopplerRotationMismatch {
+    pageNumber: number;
+    expectedRotation: TPdfPageQuarterRotation;
+    popplerRotation: TPdfPageQuarterRotation;
 }
 
 export function normalizePdfPageRotation(rotation = 0): TPdfPageQuarterRotation {
@@ -420,4 +427,119 @@ export function groupConsecutivePopplerRenderPlans<TPage>(
         }
     }
     return groups;
+}
+
+export function normalizePopplerPdfInfoRotation(rawRotation: number): TPdfPageQuarterRotation {
+    if (!Number.isFinite(rawRotation)) {
+        return 0;
+    }
+    const mod = ((Math.trunc(rawRotation) % 360) + 360) % 360;
+    return mod === 90 || mod === 180 || mod === 270 ? mod : 0;
+}
+
+/**
+ * Parses per-page rotation lines from `pdfinfo -f <first> -l <last>` stdout.
+ * Poppler ignores non-integer `/Rotate` entries (for example PDF Real `90.0`)
+ * and reports `0` here, matching what `pdftoppm` actually renders.
+ */
+export function parsePopplerPdfInfoRotations(stdout: string): Map<number, TPdfPageQuarterRotation> {
+    const rotations = new Map<number, TPdfPageQuarterRotation>();
+    for (const rawLine of stdout.split(/\r?\n/u)) {
+        const match = PDFINFO_PAGE_ROTATION_RE.exec(rawLine.trim());
+        if (!match) {
+            continue;
+        }
+        const pageNumber = match[1] === undefined ? 1 : Number.parseInt(match[1], 10);
+        const rawRotation = Number.parseInt(match[2] ?? '', 10);
+        if (Number.isSafeInteger(pageNumber) && pageNumber >= 1 && Number.isFinite(rawRotation)) {
+            rotations.set(pageNumber, normalizePopplerPdfInfoRotation(rawRotation));
+        }
+    }
+    return rotations;
+}
+
+export function findPopplerRotationMismatches(
+    pages: ReadonlyArray<{pageNumber: number; rotation: TPdfPageQuarterRotation}>,
+    popplerRotations: ReadonlyMap<number, TPdfPageQuarterRotation>,
+): IPopplerRotationMismatch[] {
+    const mismatches: IPopplerRotationMismatch[] = [];
+    for (const page of pages) {
+        const popplerRotation = popplerRotations.get(page.pageNumber);
+        if (popplerRotation !== undefined && popplerRotation !== page.rotation) {
+            mismatches.push({
+                pageNumber: page.pageNumber,
+                expectedRotation: page.rotation,
+                popplerRotation,
+            });
+        }
+    }
+    return mismatches;
+}
+
+function formatQpdfPageRanges(pageNumbers: readonly number[]): string {
+    const sorted = [...new Set(pageNumbers)].sort((left, right) => left - right);
+    const ranges: string[] = [];
+    let start = sorted[0];
+    let end = start;
+    for (let index = 1; index < sorted.length; index += 1) {
+        const pageNumber = sorted[index]!;
+        if (end !== undefined && pageNumber === end + 1) {
+            end = pageNumber;
+        } else {
+            if (start !== undefined && end !== undefined) {
+                ranges.push(start === end ? String(start) : `${start}-${end}`);
+            }
+            start = pageNumber;
+            end = pageNumber;
+        }
+    }
+    if (start !== undefined && end !== undefined) {
+        ranges.push(start === end ? String(start) : `${start}-${end}`);
+    }
+    return ranges.join(',');
+}
+
+/**
+ * Formats absolute `qpdf --rotate=<deg>:<pages>` arguments that materialize
+ * canonical integer `/Rotate` values on leaf page dictionaries for Poppler.
+ */
+export function buildQpdfCanonicalRotationArgs(
+    mismatches: ReadonlyArray<Pick<IPopplerRotationMismatch, 'pageNumber' | 'expectedRotation'>>,
+): string[] {
+    const pagesByRotation = new Map<TPdfPageQuarterRotation, number[]>();
+    for (const {pageNumber, expectedRotation} of mismatches) {
+        const existing = pagesByRotation.get(expectedRotation);
+        if (existing !== undefined) {
+            existing.push(pageNumber);
+        } else {
+            pagesByRotation.set(expectedRotation, [pageNumber]);
+        }
+    }
+    const args: string[] = [];
+    for (const rotation of [0, 90, 180, 270] as const) {
+        const pages = pagesByRotation.get(rotation);
+        if (pages !== undefined && pages.length > 0) {
+            args.push(`--rotate=${String(rotation)}:${formatQpdfPageRanges(pages)}`);
+        }
+    }
+    return args;
+}
+
+/**
+ * Probes Poppler's reported `/Rotate` only when at least one page has a
+ * non-zero canonical rotation, and returns `qpdf --rotate` arguments only when
+ * Poppler disagrees with native geometry (for example Real `/Rotate 90.0`).
+ */
+export async function resolvePopplerCanonicalRotationArgs(
+    pages: ReadonlyArray<{pageNumber: number; rotation: TPdfPageQuarterRotation}>,
+    readPdfInfoStdout: (firstPage: number, lastPage: number) => Promise<string>,
+): Promise<string[]> {
+    const rotatedPages = pages.filter((page) => page.rotation !== 0);
+    if (rotatedPages.length === 0) {
+        return [];
+    }
+    const firstPage = Math.min(...rotatedPages.map((page) => page.pageNumber));
+    const lastPage = Math.max(...rotatedPages.map((page) => page.pageNumber));
+    const stdout = await readPdfInfoStdout(firstPage, lastPage);
+    return buildQpdfCanonicalRotationArgs(findPopplerRotationMismatches(rotatedPages, parsePopplerPdfInfoRotations(stdout)));
 }

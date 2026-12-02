@@ -9,6 +9,7 @@ import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 import {createPdftoppmPageProgress} from '@electron/native-tools/createPdftoppmPageProgress';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {assertNonEmptyPdfOutput, getPdfPageCount, resolveNativePageOpsPath} from '@electron/features/page-ops/public';
+import {QPDF_OUTPUT_SUCCESS_EXIT_CODES, runQpdfCommand} from '@electron/features/page-ops/publicNative';
 import {createPdfPageSizeStore, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
 import {isAbortError} from '@electron/utils/abort';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
@@ -33,6 +34,7 @@ import {
     buildCanonicalCropSaveMutationsPayload,
     buildPopplerPageRenderArgs,
     groupConsecutivePopplerRenderPlans,
+    resolvePopplerCanonicalRotationArgs,
     resolvePopplerPageRenderPlan,
     type IPopplerPageRenderPlan,
 } from '@pdf-core/popplerPageGeometry';
@@ -171,6 +173,51 @@ async function collectRenderedPages(renderDir: string, prefixBaseName: string) {
         }));
 }
 
+async function tryStageCanonicalRotationPdf(
+    inputPath: string,
+    renderDir: string,
+    plannedPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
+    pdfinfoBinary: string,
+    popplerEnv: NodeJS.ProcessEnv | undefined,
+    context: IOptimizeProgressContext,
+): Promise<string | null> {
+    const stagedPdfPath = join(renderDir, 'canonical-rotation-input.pdf');
+    try {
+        const rotationArgs = await resolvePopplerCanonicalRotationArgs(
+            plannedPages.map(({pageNumber, plan}) => ({
+                pageNumber,
+                rotation: plan.rotation,
+            })),
+            async (firstPage, lastPage) => {
+                const {stdout} = await runNativeToolCommand(pdfinfoBinary, ['-f', String(firstPage), '-l', String(lastPage), inputPath], {
+                    timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
+                    commandLabel: 'pdfinfo(optimize-rotation-probe)',
+                    ...(popplerEnv === undefined ? {} : {env: popplerEnv}),
+                    ...signalOptions(context),
+                });
+                return stdout;
+            },
+        );
+        if (rotationArgs.length === 0) {
+            return null;
+        }
+        await runQpdfCommand([inputPath, ...rotationArgs, stagedPdfPath], {
+            scratchDirectory: renderDir,
+            timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
+            allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
+            commandLabel: 'qpdf(optimize-canonical-rotation)',
+            ...signalOptions(context),
+        });
+        return stagedPdfPath;
+    } catch (error) {
+        if (context.signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
+        return null;
+    }
+}
+
 async function tryStageCanonicalCropPdf(
     inputPath: string,
     renderDir: string,
@@ -273,8 +320,17 @@ async function renderPdfRange(
         pageNumber: pageSize.pageNumber,
         plan: resolvePopplerPageRenderPlan(pageSize, preset.dpi),
     }));
-    const stagedCropPdfPath = await tryStageCanonicalCropPdf(
+    const stagedRotationPdfPath = await tryStageCanonicalRotationPdf(
         inputPath,
+        renderDir,
+        plannedPages,
+        paths.pdfinfo,
+        popplerEnv,
+        context,
+    );
+    const effectiveInputPath = stagedRotationPdfPath ?? inputPath;
+    const stagedCropPdfPath = await tryStageCanonicalCropPdf(
+        effectiveInputPath,
         renderDir,
         pdfPageOpsBinary,
         plannedPages.filter(({plan}) => plan.kind === 'fractional-crop'),
@@ -283,7 +339,7 @@ async function renderPdfRange(
     const batches = groupConsecutivePopplerRenderPlans(
         plannedPages.map(({pageNumber, plan}) => {
             const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
-            const sourcePath = useStagedCropBox ? stagedCropPdfPath : inputPath;
+            const sourcePath = useStagedCropBox ? stagedCropPdfPath : effectiveInputPath;
             const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
             return {
                 pageNumber,

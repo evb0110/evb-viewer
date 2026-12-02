@@ -52,6 +52,13 @@ interface IScanCleanupRasterBatchResult {
 
 export interface IScanCleanupRasterBatchInput extends Pick<IPdftoppmRenderOptions, 'renderBox'> {
     dpi: number;
+    /** Optional MediaBox pixel slice (`-x -y -W -H`), never combined with `-cropbox`. */
+    crop?: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
     /** Scan cleanup reads the page without annotation appearances (the default); OCR reads them. */
     annotations?: 'include' | 'exclude';
     /** The bundled Poppler's environment (fonts, data), as single-page renders pass it. */
@@ -113,11 +120,25 @@ function validateTargets(targets: readonly IScanCleanupRasterBatchTarget[]) {
     }
 }
 
+function validateBatchCrop(crop: IScanCleanupRasterBatchInput['crop']) {
+    if (crop === undefined) {
+        return;
+    }
+    for (const field of ['x', 'y', 'width', 'height'] as const) {
+        const value = crop[field];
+        const minimum = field === 'x' || field === 'y' ? 0 : 1;
+        if (!Number.isSafeInteger(value) || value < minimum) {
+            throw new TypeError(`Poppler pixel crop ${field} must be a ${minimum === 0 ? 'non-negative' : 'positive'} safe integer`);
+        }
+    }
+}
+
 export function createScanCleanupRasterBatchRenderer(
     runCommand: TScanCleanupRasterBatchRunCommand = runNativeCommand,
     fileSystem: IScanCleanupRasterBatchFileSystem,
 ) {
     return async (input: IScanCleanupRasterBatchInput): Promise<IScanCleanupRasterBatchResult[]> => {
+        validateBatchCrop(input.crop);
         validateTargets(input.targets);
         const firstPage = input.targets[0]!.pageNumber;
         const lastPage = input.targets.at(-1)!.pageNumber;
@@ -171,7 +192,7 @@ export function createScanCleanupRasterBatchRenderer(
                         '-progress',
                         ...buildPdftoppmRenderArgs({
                             dpi: input.dpi,
-                            renderBox: input.renderBox,
+                            renderBox: input.crop !== undefined ? 'mediabox' : input.renderBox,
                             annotations: input.annotations ?? 'exclude',
                             limits: input.targets[0]!.limits,
                         }),
@@ -179,6 +200,9 @@ export function createScanCleanupRasterBatchRenderer(
                         String(firstPage),
                         '-l',
                         String(lastPage),
+                        ...(input.crop === undefined
+                            ? []
+                            : ['-x', String(input.crop.x), '-y', String(input.crop.y), '-W', String(input.crop.width), '-H', String(input.crop.height)]),
                         input.sourcePdfPath,
                         prefix,
                     ],

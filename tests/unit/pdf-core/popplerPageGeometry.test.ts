@@ -4,11 +4,16 @@ import {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDens
 import {
     buildCanonicalCropSaveMutationsPayload,
     buildPopplerPageRenderArgs,
+    buildQpdfCanonicalRotationArgs,
+    findPopplerRotationMismatches,
     groupConsecutivePopplerRenderPlans,
     normalizePdfPageRotation,
     normalizePdfUserUnit,
+    normalizePopplerPdfInfoRotation,
+    parsePopplerPdfInfoRotations,
     resolvePdfPhysicalPageSize,
     resolvePdfRasterDimensions,
+    resolvePopplerCanonicalRotationArgs,
     resolvePopplerPageRenderPlan,
     scalePdfDpiForPoppler,
     scalePdfSourceDpiForUserUnit,
@@ -379,5 +384,92 @@ describe('popplerPageGeometry', () => {
         const patchedBe = rewriteTiffResolutionDpi(beTiff, 144);
         expect(patchedBe).not.toBeNull();
         expect(readTiffResolutionDpi(patchedBe!)).toEqual({xDpi: 144, yDpi: 144});
+    });
+
+    it('detects Poppler pdfinfo rotation mismatches and formats compact qpdf canonical rotation args', async () => {
+        expect(normalizePopplerPdfInfoRotation(0)).toBe(0);
+        expect(normalizePopplerPdfInfoRotation(90)).toBe(90);
+        expect(normalizePopplerPdfInfoRotation(-90)).toBe(270);
+        expect(normalizePopplerPdfInfoRotation(450)).toBe(90);
+        expect(normalizePopplerPdfInfoRotation(45)).toBe(0);
+
+        const pdfinfoStdout = [
+            'Pages:          5',
+            'Page    1 size: 200 x 100 pts',
+            'Page    1 rot:  0',
+            'Page    2 size: 300 x 120 pts',
+            'Page    2 rot:  90',
+            'Page    3 size: 200 x 100 pts',
+            'Page    3 rot:  0',
+            'Page    4 size: 200 x 100 pts',
+            'Page    4 rot:  0',
+            'Page    5 size: 200 x 100 pts',
+            'Page    5 rot:  0',
+        ].join('\n');
+        const parsed = parsePopplerPdfInfoRotations(pdfinfoStdout);
+        expect(parsed).toEqual(
+            new Map([
+                [1, 0],
+                [2, 90],
+                [3, 0],
+                [4, 0],
+                [5, 0],
+            ]),
+        );
+
+        const mismatches = findPopplerRotationMismatches(
+            [
+                {pageNumber: 1, rotation: 90},
+                {pageNumber: 2, rotation: 90},
+                {pageNumber: 3, rotation: 270},
+                {pageNumber: 4, rotation: 270},
+                {pageNumber: 5, rotation: 90},
+            ],
+            parsed,
+        );
+        expect(mismatches).toEqual([
+            {pageNumber: 1, expectedRotation: 90, popplerRotation: 0},
+            {pageNumber: 3, expectedRotation: 270, popplerRotation: 0},
+            {pageNumber: 4, expectedRotation: 270, popplerRotation: 0},
+            {pageNumber: 5, expectedRotation: 90, popplerRotation: 0},
+        ]);
+        expect(buildQpdfCanonicalRotationArgs(mismatches)).toEqual(['--rotate=90:1,5', '--rotate=270:3-4']);
+
+        // Unrotated batches never invoke pdfinfo at all.
+        let probeCalls = 0;
+        const unrotatedArgs = await resolvePopplerCanonicalRotationArgs(
+            [
+                {pageNumber: 1, rotation: 0},
+                {pageNumber: 2, rotation: 0},
+            ],
+            async () => {
+                probeCalls += 1;
+                return '';
+            },
+        );
+        expect(unrotatedArgs).toEqual([]);
+        expect(probeCalls).toBe(0);
+
+        // Matching integer rotations invoke pdfinfo once and return no rewrite args.
+        const matchingArgs = await resolvePopplerCanonicalRotationArgs([{pageNumber: 2, rotation: 90}], async (first, last) => {
+            probeCalls += 1;
+            expect([first, last]).toEqual([2, 2]);
+            return 'Page    2 rot:  90\n';
+        });
+        expect(matchingArgs).toEqual([]);
+        expect(probeCalls).toBe(1);
+
+        // Real /Rotate 90.0 (reported as 0 by pdfinfo) produces canonical qpdf --rotate args.
+        const realRotateArgs = await resolvePopplerCanonicalRotationArgs(
+            [
+                {pageNumber: 1, rotation: 90},
+                {pageNumber: 2, rotation: 0},
+            ],
+            async (first, last) => {
+                expect([first, last]).toEqual([1, 1]);
+                return 'Page    1 rot:  0\n';
+            },
+        );
+        expect(realRotateArgs).toEqual(['--rotate=90:1']);
     });
 });

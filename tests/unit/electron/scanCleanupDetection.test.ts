@@ -1748,9 +1748,12 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
     it.each([false, true])('retries suspicious single pages with MediaBox (source overrides: %s)', async (withOverrides) => {
         const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-mediabox-retry-test-'));
         dirs.push(tempDir);
-        const renderBoxes: unknown[] = [];
+        const renderBoxes: Array<{renderBox: unknown; hasCrop: boolean}> = [];
         const renderPage = vi.fn(async (...args: unknown[]) => {
-            renderBoxes.push(args[10]);
+            renderBoxes.push({
+                renderBox: args[10],
+                hasCrop: args[8] !== undefined,
+            });
             await writeFile(String(args[4]), PNG_1X1);
         });
         const pageSizes = [
@@ -1913,7 +1916,14 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             return;
         }
         expect(runSidecar).toHaveBeenCalledOnce();
-        expect(renderBoxes).toEqual(['cropbox', 'cropbox', 'cropbox', 'mediabox', 'mediabox', 'mediabox']);
+        expect(renderBoxes).toEqual([
+            {renderBox: 'mediabox', hasCrop: true},
+            {renderBox: 'mediabox', hasCrop: true},
+            {renderBox: 'mediabox', hasCrop: true},
+            {renderBox: 'mediabox', hasCrop: false},
+            {renderBox: 'mediabox', hasCrop: false},
+            {renderBox: 'mediabox', hasCrop: false},
+        ]);
         expect(detection.results.map((result) => result.classification)).toEqual(['two-page-spread', 'two-page-spread', 'two-page-spread']);
         expect(detection.results.map((result) => result.sourcePageMetadata?.renderBox)).toEqual(['mediabox', 'mediabox', 'mediabox']);
     });
@@ -2065,4 +2075,159 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         expect(batchRuns[2]?.dpi).toBeLessThan(150);
         expect(detection.results).toHaveLength(8);
     });
+
+    it.each(['batch', 'single'] as const)(
+        'rasterizes canonical CropBox ∩ MediaBox slice on rotated-intersection.pdf in %s detection mode',
+        async (mode) => {
+            const tempDir = await mkdtemp(join(tmpdir(), `scan-cleanup-rotated-intersection-${mode}-`));
+            dirs.push(tempDir);
+            // Exact geometry of rotated-intersection.pdf:
+            // MediaBox [-30, -20, 170, 80] (200x100), CropBox [-60, 0, 135, 140],
+            // canonical intersection [-30, 0, 135, 80] (165x80), Rotate -90 (270), UserUnit 2.
+            // Dominant image at 72 physical DPI (144 raw DPI) sets analysisDpi = 72, popplerDpi = 144.
+            const rotatedIntersectionPage = {
+                pageNumber: 1,
+                xPoints: -30,
+                yPoints: 0,
+                widthPoints: 165,
+                heightPoints: 80,
+                rotation: 270,
+                userUnit: 2,
+                mediaXPoints: -30,
+                mediaYPoints: -20,
+                mediaWidthPoints: 200,
+                mediaHeightPoints: 100,
+                cropXPoints: -30,
+                cropYPoints: 0,
+                cropWidthPoints: 165,
+                cropHeightPoints: 80,
+                dominantImageWidthPx: 330,
+                dominantImageHeightPx: 160,
+                dominantImageWidthPoints: 165,
+                dominantImageHeightPoints: 80,
+            };
+            const retention: IScanCleanupDetectionRetention<{id: string}> = {
+                openDocument: vi.fn(async () => ({id: 'rotated-intersection'})),
+                pageCount: vi.fn(async () => 1),
+                pageSizeStore: vi.fn(async () => createArrayBackedPdfPageSizeStore([rotatedIntersectionPage])),
+                rasterPages: vi.fn(async () => rasterSource(false)),
+                retainedPaths: vi.fn(async () => new Map()),
+                rasterScratchPath: vi.fn(async (_doc, pageNumber) => join(tempDir, `scratch-${pageNumber}.png`)),
+                stagedRasterPath: vi.fn(async (_doc, pageNumber) => join(tempDir, `staged-${pageNumber}.png`)),
+                retain: vi.fn(async (input) => {
+                    const stagedPath = join(tempDir, `staged-${input.pageNumber}.png`);
+                    await rename(input.scratchPath, stagedPath);
+                    return {
+                        dpi: input.dpi,
+                        height: input.height,
+                        pageNumber: input.pageNumber,
+                        path: stagedPath,
+                        sizeBytes: input.sizeBytes,
+                        width: input.width,
+                    };
+                }),
+                releaseRaster: vi.fn(async () => undefined),
+                release: vi.fn(async () => undefined),
+            };
+
+            const observedBatchCalls: Array<{dpi: number; renderBox?: string | undefined; crop?: unknown}> = [];
+            const observedSingleCalls: Array<{dpi: number; renderBox?: string | undefined; crop?: unknown}> = [];
+            const renderPage = vi.fn(async (...args: unknown[]) => {
+                observedSingleCalls.push({
+                    dpi: Number(args[5]),
+                    crop: args[8],
+                    renderBox: args[10] as string | undefined,
+                });
+                await writeFile(String(args[4]), PNG_1X1);
+            });
+            const renderPageBatch = vi.fn(
+                async (input: {
+                    dpi: number;
+                    renderBox?: string;
+                    crop?: unknown;
+                    targets: ReadonlyArray<{outputPath: string; pageNumber: number}>;
+                }) => {
+                    observedBatchCalls.push({dpi: input.dpi, renderBox: input.renderBox, crop: input.crop});
+                    for (const target of input.targets) {
+                        await writeFile(target.outputPath, PNG_1X1);
+                    }
+                    return input.targets.map((target) => ({pageNumber: target.pageNumber, width: 160, height: 330}));
+                },
+            );
+            const runSidecar = vi.fn(
+                async (
+                    _binary: string,
+                    manifestPath: string,
+                    _signal: AbortSignal,
+                    _log: unknown,
+                    onProgress: (progress: TNativeScanCleanupProgressV3) => void | Promise<void>,
+                ) => {
+                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+                        pages: Array<{pageMetadataPath: string}>;
+                    };
+                    await onProgress({
+                        stage: 'page-input-required',
+                        completedPages: 0,
+                        totalPages: 1,
+                        pageNumber: requirePageNumber(1),
+                    });
+                    await writeFile(
+                        manifest.pages[0]!.pageMetadataPath,
+                        JSON.stringify({
+                            layoutClassification: 'single-uncut-page',
+                            layoutConfidence: 0.9,
+                            cutterXPx: null,
+                            rotationDegrees: 0,
+                            canvasScope: 'page',
+                            excluded: false,
+                            blankOutputsSkipped: 0,
+                            outputCount: 0,
+                            splitDiagnostics: splitDiagnostics(),
+                        }),
+                    );
+                    await onProgress({
+                        stage: 'page-complete',
+                        completedPages: 1,
+                        totalPages: 1,
+                        pageNumber: requirePageNumber(1),
+                        classification: 'single-uncut-page',
+                        confidence: 0.9,
+                        tier1Verdict: 'single-uncut-page',
+                        reconciled: false,
+                    });
+                },
+            );
+
+            const detection = await runScanCleanupDetection(
+                createRequest(),
+                new AbortController().signal,
+                retention,
+                {
+                    fileSystem,
+                    getAvailableScratchBytes: vi.fn(async () => 4 * 1024 * 1024 * 1024),
+                    getTempDir: () => tempDir,
+                    getPdftoppmBinary: () => 'pdftoppm',
+                    resolveBinary: () => 'evb-scan-cleanup',
+                    renderPage,
+                    ...(mode === 'batch' ? {renderPageBatch} : {}),
+                    renderPagePpm: vi.fn(),
+                    runSidecar,
+                },
+                {rasterConcurrency: 1},
+                () => undefined,
+            );
+            resultStores.push(detection.resultStore);
+
+            const expectedCall = {
+                dpi: 144,
+                renderBox: 'mediabox',
+                crop: {x: 0, y: 70, width: 160, height: 330},
+            };
+            if (mode === 'batch') {
+                expect(observedBatchCalls).toEqual([expectedCall]);
+            } else {
+                expect(observedSingleCalls).toEqual([expectedCall]);
+            }
+        },
+    );
 });

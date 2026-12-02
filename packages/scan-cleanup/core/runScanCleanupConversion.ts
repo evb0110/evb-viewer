@@ -27,7 +27,6 @@ import {
     normalizeScanCleanupUserUnit,
     resolveSourceDpi,
     scaleDetectedPageRasterForUserUnit,
-    scaleScanCleanupDpiForPoppler,
     type IDetectedPageRaster,
     type IRunScanCleanupPipelineDependencies,
     type IRunScanCleanupPipelineRequest,
@@ -38,7 +37,6 @@ import {
     type IScanCleanupRepresentationReport,
     type IPdfMrcLayers,
     type IPdfPageSize,
-    type IScanCleanupRasterRenderLimits,
     type IScanCleanupPageRasterSource,
     type IPdfPageSizeChunk,
     type TScanCleanupLog,
@@ -58,6 +56,10 @@ import {
     type IScanCleanupPageArtifactInput,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import {
+    renderScanCleanupPageWithPoppler,
+    resolveScanCleanupStreamingRenderLimits,
+} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {withPhysicalPageRasterSource} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     ScanCleanupContractError,
@@ -91,7 +93,6 @@ import {
     resolveScanCleanupDocumentGuardrail,
     resolveScanCleanupPipelineMaxPixels,
     resolveScanCleanupPlannedDpi,
-    SCAN_CLEANUP_MAX_DIMENSION_PX,
     SCAN_CLEANUP_SIZE_PROBE_DPI,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {
@@ -126,7 +127,6 @@ import {
 import {preserveScanCleanupJsonEvidence} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
 import {DETECTION_DPI} from '@evb/scan-cleanup/core/detection';
-import {SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/rasterValidation';
 import {
     buildBoundedDetectionRequestFields,
     createEmptyPageRasterSource,
@@ -1994,21 +1994,17 @@ async function executeScanCleanupBatch({
             warnEvent,
             probeGuardrail: async (pageNumber, page) => {
                 const probePath = join(scratch, `size-probe-${pageNumber}.png`);
-                await dependencies.renderPage(
+                await renderScanCleanupPageWithPoppler(dependencies.renderPage, {
                     paths,
                     log,
                     pageNumber,
-                    preparedPdfPath,
-                    probePath,
-                    scaleScanCleanupDpiForPoppler(SCAN_CLEANUP_SIZE_PROBE_DPI, page.userUnit),
-                    undefined,
+                    sourcePdfPath: preparedPdfPath,
+                    outputPath: probePath,
+                    physicalDpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
+                    pageGeometry: page,
                     signal,
-                    undefined,
-                    undefined,
-                    page.renderBox ?? 'cropbox',
-                    'exclude',
                     onRecoveryPending,
-                );
+                });
                 const guardrail = {
                     dpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
                     ...(await readPngDimensions(probePath)),
@@ -2419,38 +2415,29 @@ async function executeScanCleanupBatch({
                 const {plan, pageInput} = item;
                 const guardrail = plan.guardrail;
                 const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
-                const limits: IScanCleanupRasterRenderLimits = {
-                    expectedWidthPx: Math.max(1, Math.ceil((guardrail.width * plan.dpi) / guardrail.dpi)),
-                    expectedHeightPx: Math.max(1, Math.ceil((guardrail.height * plan.dpi) / guardrail.dpi)),
-                    maxPixels: resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
-                    maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
-                };
-                const analysisLimits: IScanCleanupRasterRenderLimits = {
-                    expectedWidthPx: Math.max(1, Math.ceil((guardrail.width * analysisDpi) / guardrail.dpi)),
-                    expectedHeightPx: Math.max(1, Math.ceil((guardrail.height * analysisDpi) / guardrail.dpi)),
-                    maxPixels: Math.min(
-                        resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
-                        SCAN_CLEANUP_RASTER_MAX_PIXELS,
-                    ),
-                    maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
-                };
+                const {limits, analysisLimits} = resolveScanCleanupStreamingRenderLimits(
+                    guardrail,
+                    plan.dpi,
+                    analysisDpi,
+                    resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
+                );
                 try {
                     const pageGeometry = pageGeometryByNumber.get(plan.pageNumber);
-                    await renderer(
+                    const renderInput = {
                         paths,
                         log,
-                        plan.pageNumber,
-                        preparedPdfPath,
-                        pageInput.inputPath,
-                        scaleScanCleanupDpiForPoppler(plan.dpi, pageGeometry?.userUnit),
-                        undefined,
-                        operationSignal,
-                        undefined,
-                        limits,
-                        pageGeometry?.renderBox ?? 'cropbox',
-                        'exclude',
+                        pageNumber: plan.pageNumber,
+                        sourcePdfPath: preparedPdfPath,
+                        pageGeometry,
+                        signal: operationSignal,
                         onRecoveryPending,
-                    );
+                    };
+                    await renderScanCleanupPageWithPoppler(renderer, {
+                        ...renderInput,
+                        outputPath: pageInput.inputPath,
+                        physicalDpi: plan.dpi,
+                        limits,
+                    });
                     const dimensions =
                         rasterHandoff.format === 'ppm'
                             ? await readPpmDimensions(pageInput.inputPath)
@@ -2480,21 +2467,12 @@ async function executeScanCleanupBatch({
                             copyFile(pageInput.inputPath, pageInput.analysisInputPath),
                         );
                     } else {
-                        await renderer(
-                            paths,
-                            log,
-                            plan.pageNumber,
-                            preparedPdfPath,
-                            pageInput.analysisInputPath,
-                            scaleScanCleanupDpiForPoppler(analysisDpi, pageGeometry?.userUnit),
-                            undefined,
-                            operationSignal,
-                            undefined,
-                            analysisLimits,
-                            pageGeometry?.renderBox ?? 'cropbox',
-                            'exclude',
-                            onRecoveryPending,
-                        );
+                        await renderScanCleanupPageWithPoppler(renderer, {
+                            ...renderInput,
+                            outputPath: pageInput.analysisInputPath,
+                            physicalDpi: analysisDpi,
+                            limits: analysisLimits,
+                        });
                     }
                     const [inputStat, analysisStat] = await Promise.all([stat(pageInput.inputPath), stat(pageInput.analysisInputPath)]);
                     const sharedInode = inputStat.ino !== 0 && inputStat.ino === analysisStat.ino;

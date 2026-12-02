@@ -13,7 +13,7 @@ import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {fsyncFile, fsyncDirectory} from '@electron/utils/fsyncPath';
-import {runQpdfCommand} from '@electron/features/page-ops/publicNative';
+import {QPDF_OUTPUT_SUCCESS_EXIT_CODES, runQpdfCommand} from '@electron/features/page-ops/publicNative';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {buildPopplerEnv, type IPopplerRuntimePaths} from '@electron/native-tools/buildPopplerEnv';
 import {detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
@@ -65,6 +65,7 @@ import {
     buildPopplerPageRenderArgs,
     groupConsecutivePopplerRenderPlans,
     resolvePdfPhysicalPageSize,
+    resolvePopplerCanonicalRotationArgs,
     resolvePopplerPageRenderPlan,
     scalePdfSourceDpiForUserUnit,
     type IPopplerPageRenderPlan,
@@ -694,6 +695,55 @@ async function detectExportRenderDpi(
     };
 }
 
+async function tryStageExportCanonicalRotationPdf(
+    pdfPath: string,
+    tempDir: string,
+    plannedPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
+    pdfinfoBinary: string,
+    popplerEnv: NodeJS.ProcessEnv | undefined,
+    signal?: AbortSignal,
+    cancelGroup?: string,
+): Promise<string | null> {
+    const stagedPdfPath = join(tempDir, 'canonical-rotation-input.pdf');
+    try {
+        const rotationArgs = await resolvePopplerCanonicalRotationArgs(
+            plannedPages.map(({pageNumber, plan}) => ({
+                pageNumber,
+                rotation: plan.rotation,
+            })),
+            async (firstPage, lastPage) => {
+                const {stdout} = await runNativeToolCommand(pdfinfoBinary, ['-f', String(firstPage), '-l', String(lastPage), pdfPath], {
+                    timeoutMs: PDFTOPPM_TIMEOUT_MS,
+                    commandLabel: 'pdfinfo(export-rotation-probe)',
+                    ...(popplerEnv === undefined ? {} : {env: popplerEnv}),
+                    ...(signal ? {signal} : {}),
+                    ...(cancelGroup ? {cancelGroup} : {}),
+                });
+                return stdout;
+            },
+        );
+        if (rotationArgs.length === 0) {
+            return null;
+        }
+        await runQpdfCommand([pdfPath, ...rotationArgs, stagedPdfPath], {
+            scratchDirectory: tempDir,
+            timeoutMs: QPDF_TIMEOUT_MS,
+            allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
+            commandLabel: 'qpdf(export-canonical-rotation)',
+            ...(signal ? {signal} : {}),
+            ...(cancelGroup ? {cancelGroup} : {}),
+        });
+        return stagedPdfPath;
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        logger.debug(`Could not stage canonical rotation PDF for image export: ${getErrorMessage(error)}`);
+        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
+        return null;
+    }
+}
+
 async function tryStageExportCanonicalCropPdf(
     pdfPath: string,
     tempDir: string,
@@ -859,8 +909,18 @@ async function renderPdfToTempPages(
         pageNumber: pageSize.pageNumber,
         plan: resolvePopplerPageRenderPlan(pageSize, renderDpi),
     }));
-    const stagedCropPdfPath = await tryStageExportCanonicalCropPdf(
+    const stagedRotationPdfPath = await tryStageExportCanonicalRotationPdf(
         pdfPath,
+        tempDir,
+        plannedPages,
+        paths.pdfinfo,
+        popplerEnv,
+        signal,
+        cancelGroup,
+    );
+    const effectivePdfPath = stagedRotationPdfPath ?? pdfPath;
+    const stagedCropPdfPath = await tryStageExportCanonicalCropPdf(
+        effectivePdfPath,
         tempDir,
         plannedPages.filter(({plan}) => plan.kind === 'fractional-crop'),
         signal,
@@ -869,7 +929,7 @@ async function renderPdfToTempPages(
     const groups = groupConsecutivePopplerRenderPlans(
         plannedPages.map(({pageNumber, plan}) => {
             const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
-            const sourcePath = useStagedCropBox ? stagedCropPdfPath : pdfPath;
+            const sourcePath = useStagedCropBox ? stagedCropPdfPath : effectivePdfPath;
             const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
             return {
                 pageNumber,

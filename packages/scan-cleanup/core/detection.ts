@@ -51,6 +51,11 @@ import {
     describeScanCleanupAlternateView,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
+    formatScanCleanupPopplerBatchRunKey,
+    resolveScanCleanupPopplerPageRender,
+    type IScanCleanupPopplerPixelSlice,
+} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
+import {
     collectScanCleanupPageScopeBatch,
     iterateScanCleanupPageBatches,
     SCAN_CLEANUP_STREAMING_BATCH_PAGES,
@@ -214,6 +219,8 @@ export interface IScanCleanupDetectionDependencies {
     renderPagePpm: TScanCleanupRenderPage;
     renderPageBatch?: (input: {
         dpi: number;
+        renderBox?: 'auto' | 'cropbox' | 'mediabox';
+        crop?: IScanCleanupPopplerPixelSlice;
         log: TScanCleanupLog;
         pdftoppmBinary: string;
         signal: AbortSignal;
@@ -406,12 +413,16 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 ),
             ]),
         );
-        const effectiveAnalysisDpi = (pageNumber: number) =>
-            scaleScanCleanupDpiForPoppler(analysisDpi(pageNumber), batchPageByNumber.get(pageNumber)?.userUnit);
-        // One Poppler run renders at one effective DPI and one `-scale-to` bound,
-        // the one pages of unknown geometry carry.
+        const popplerRenderByPage = new Map(
+            batchPageNumbers.map((pageNumber) => [
+                pageNumber,
+                resolveScanCleanupPopplerPageRender(batchPageByNumber.get(pageNumber), analysisDpi(pageNumber)),
+            ]),
+        );
+        // One Poppler run renders at one effective DPI, box/slice, and `-scale-to`
+        // bound (the bound pages of unknown geometry carry).
         const batchRunKey = (pageNumber: number) =>
-            `${String(effectiveAnalysisDpi(pageNumber))}:${String(rasterLimitsByPage.get(pageNumber)?.scaleToFitPx ?? '')}`;
+            formatScanCleanupPopplerBatchRunKey(popplerRenderByPage.get(pageNumber)!, rasterLimitsByPage.get(pageNumber)?.scaleToFitPx);
         const stagingPlans = rasterScope.map((pageNumber) => {
             const limits = rasterLimitsByPage.get(pageNumber)!;
             return {
@@ -564,9 +575,12 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 const rendered = [];
                 for (const run of splitContiguousPageRuns(pageNumbers, batchRunKey)) {
                     operationSignal.throwIfAborted();
+                    const runRender = popplerRenderByPage.get(run[0]!)!;
                     rendered.push(
                         ...(await batchRenderer({
-                            dpi: effectiveAnalysisDpi(run[0]!),
+                            dpi: runRender.popplerDpi,
+                            ...(runRender.renderBox === 'mediabox' ? {renderBox: 'mediabox' as const} : {}),
+                            ...(runRender.crop === undefined ? {} : {crop: runRender.crop}),
                             log,
                             onPageRendered: (pageNumber) => {
                                 recordRasterizedPage(pageNumber);
@@ -637,6 +651,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                         return;
                     }
                     const scratchPath = await retention.rasterScratchPath(document, pageNumber, analysisDpi(pageNumber));
+                    const pageRender = popplerRenderByPage.get(pageNumber)!;
                     try {
                         const dimensions = await renderRasterToDisk(
                             request.sourcePdfPath,
@@ -648,14 +663,14 @@ async function runBatchedScanCleanupDetection<TDocument>(
                                 fileSystem,
                             },
                             log,
-                            effectiveAnalysisDpi(pageNumber),
+                            pageRender.popplerDpi,
                             undefined,
-                            undefined,
+                            pageRender.crop,
                             'png',
                             rasterLimitsByPage.get(pageNumber),
                             'detection raster',
                             'detection',
-                            'cropbox',
+                            pageRender.renderBox,
                         );
                         const raster = await retention.retain({
                             document,
@@ -823,6 +838,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                     for (const pageNumber of preStagePageNumbers) {
                         operationSignal.throwIfAborted();
                         const scratchPath = await retention.rasterScratchPath(document, pageNumber, analysisDpi(pageNumber));
+                        const pageRender = popplerRenderByPage.get(pageNumber)!;
                         try {
                             const dimensions = await renderRasterToDisk(
                                 request.sourcePdfPath,
@@ -834,14 +850,14 @@ async function runBatchedScanCleanupDetection<TDocument>(
                                     fileSystem,
                                 },
                                 log,
-                                effectiveAnalysisDpi(pageNumber),
+                                pageRender.popplerDpi,
                                 undefined,
-                                undefined,
+                                pageRender.crop,
                                 'png',
                                 rasterLimitsByPage.get(pageNumber),
                                 'detection raster',
                                 'detection',
-                                'cropbox',
+                                pageRender.renderBox,
                             );
                             const raster = await retention.retain({
                                 document,
