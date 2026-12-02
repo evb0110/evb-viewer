@@ -1672,10 +1672,13 @@ describe('createBrowserSearchCapability', () => {
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const initial = createBrowserSearchCapability();
         if (mode === 'cached') {
-            await capability.warmIndex('/tmp/test.pdf');
+            await initial.capability.warmIndex('/tmp/test.pdf');
         }
+        // In cached mode, hydrate from the persisted index so page geometry is uninspected
+        // and cancellation exercises attachGeometryToIndexedResults.
+        const capability = mode === 'cached' ? createBrowserSearchCapability().capability : initial.capability;
         holdPageRead = true;
         const runPromise = capability.run('/tmp/test.pdf', 'foo', {requestId: requireRequestId('cancel-me')});
 
@@ -2143,5 +2146,195 @@ describe('createBrowserSearchCapability', () => {
         // Next search must re-open PDF.js (proving memory cache was not repopulated either).
         await capability.run('/tmp/reset-during-cold.pdf', 'needle');
         expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(2);
+    });
+
+    it('remembers box-less RTL pages across warm queries without reopening the PDF', async () => {
+        const arabicLine = 'مرحبا بالعالم';
+        const pageCount = 30;
+        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
+        const createRtlDocument = () => ({
+            promise: Promise.resolve({
+                numPages: pageCount,
+                getPage: async (pageNumber: number) => ({
+                    view: searchPageView,
+                    getTextContent: async () => makeTextContent(`${arabicLine} ${pageNumber}`),
+                    cleanup: async () => {},
+                }),
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+        pdfjsModule.getDocument.mockImplementation(createRtlDocument);
+
+        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const {capability} = createBrowserSearchCapability();
+
+        const cold = await capability.run('/tmp/rtl-book.pdf', 'مرحبا');
+        expect(cold.results).toHaveLength(pageCount);
+        expect(cold.results[0]).toMatchObject({
+            pageNumber: 1,
+            startOffset: 0,
+            endOffset: 'مرحبا'.length,
+            excerpt: expect.objectContaining({match: 'مرحبا'}),
+        });
+        expect(cold.results[0]?.words).toBeUndefined();
+
+        // Warm repeat queries must return identical results without reopening the PDF,
+        // even beyond the 24-page word-geometry cache limit.
+        pdfjsModule.getDocument.mockImplementation(() => {
+            throw new Error('PDF source should not be reopened for known box-less pages');
+        });
+        await expect(capability.run('/tmp/rtl-book.pdf', 'مرحبا')).resolves.toEqual(cold);
+        await expect(capability.run('/tmp/rtl-book.pdf', 'بالعالم')).resolves.toMatchObject({
+            truncated: false,
+            results: expect.arrayContaining([
+                expect.objectContaining({
+                    pageNumber: 1,
+                    excerpt: expect.objectContaining({match: 'بالعالم'}),
+                }),
+                expect.objectContaining({
+                    pageNumber: pageCount,
+                    excerpt: expect.objectContaining({match: 'بالعالم'}),
+                }),
+            ]),
+        });
+
+        // After hydrating from IndexedDB in a fresh session, the first query inspects
+        // the matched box-less pages once and the next query skips reopening the PDF.
+        await vi.waitFor(() => {
+            expect(
+                requireFakeIndexedDbFactory()
+                    .getDatabase('evb-browser-search-cache-v2')
+                    ?.getStoreRecords('document-text')
+                    .has('/tmp/rtl-book.pdf'),
+            ).toBe(true);
+        });
+        pdfjsModule.getDocument.mockImplementation(createRtlDocument);
+        const hydrated = createBrowserSearchCapability().capability;
+        await expect(hydrated.run('/tmp/rtl-book.pdf', 'مرحبا')).resolves.toEqual(cold);
+
+        pdfjsModule.getDocument.mockImplementation(() => {
+            throw new Error('PDF source should not be reopened after hydrated inspection');
+        });
+        await expect(hydrated.run('/tmp/rtl-book.pdf', 'مرحبا')).resolves.toEqual(cold);
+    });
+
+    it('retries cached geometry extraction after cancellation or error and clears box-less state on revision change', async () => {
+        const glyphs = Array.from('needle').map((unicode) => ({
+            unicode,
+            width: 600,
+        }));
+        const makeBoxedPage = () => ({
+            view: [0, 0, 200, 200],
+            getOperatorList: async () => ({
+                fnArray: [
+                    pdfjsModule.OPS.beginText,
+                    pdfjsModule.OPS.setFont,
+                    pdfjsModule.OPS.setTextMatrix,
+                    pdfjsModule.OPS.showText,
+                    pdfjsModule.OPS.endText,
+                ],
+                argsArray: [[], ['f1', 10], [new Float32Array([1, 0, 0, 1, 10, 50])], [glyphs], []],
+            }),
+            getTextContent: async () => makeTextContent('needle'),
+            cleanup: async () => {},
+        });
+
+        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
+        browserDocumentStoreMock.getDocumentRevision.mockImplementation(async (documentRef: string) =>
+            makeBrowserRevision(documentRef, 'drt1:browser:rev-1', 1),
+        );
+        pdfjsModule.getDocument.mockReturnValue({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => ({
+                    view: searchPageView,
+                    getTextContent: async () => makeTextContent('needle'),
+                    cleanup: async () => {},
+                }),
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+
+        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const initial = createBrowserSearchCapability();
+        await initial.capability.warmIndex('/tmp/retry-and-rev.pdf');
+
+        // 1) Transient extraction error on a hydrated index must remain retryable.
+        const hydratedForError = createBrowserSearchCapability().capability;
+        pdfjsModule.getDocument.mockReturnValueOnce({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => {
+                    throw new Error('transient geometry read failure');
+                },
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+        await expect(hydratedForError.run('/tmp/retry-and-rev.pdf', 'needle')).rejects.toThrow('transient geometry read failure');
+
+        pdfjsModule.getDocument.mockReturnValueOnce({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => makeBoxedPage(),
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+        const recoveredAfterError = await hydratedForError.run('/tmp/retry-and-rev.pdf', 'needle');
+        expect(recoveredAfterError.results[0]?.words).toEqual([expect.objectContaining({text: 'needle'})]);
+
+        // 2) Canceled extraction right as extractPage resolves must not mark the page box-less.
+        const hydratedForCancel = createBrowserSearchCapability().capability;
+        const pageGate = Promise.withResolvers<void>();
+        const pageStarted = Promise.withResolvers<void>();
+        pdfjsModule.getDocument.mockReturnValueOnce({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => ({
+                    view: searchPageView,
+                    getTextContent: async () => {
+                        pageStarted.resolve();
+                        await pageGate.promise;
+                        return makeTextContent('needle');
+                    },
+                    cleanup: async () => {},
+                }),
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+        const cancelRequestId = requireRequestId('cancel-boxless-check');
+        const canceledRun = hydratedForCancel.run('/tmp/retry-and-rev.pdf', 'needle', {requestId: cancelRequestId});
+        await pageStarted.promise;
+        await hydratedForCancel.cancel(cancelRequestId);
+        pageGate.resolve();
+        await expect(canceledRun).resolves.toEqual({
+            results: [],
+            truncated: false,
+        });
+
+        pdfjsModule.getDocument.mockReturnValueOnce({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => makeBoxedPage(),
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+        const recoveredAfterCancel = await hydratedForCancel.run('/tmp/retry-and-rev.pdf', 'needle');
+        expect(recoveredAfterCancel.results[0]?.words).toEqual([expect.objectContaining({text: 'needle'})]);
+
+        // 3) Revision change clears the box-less cache so new OCR/edit geometry is picked up.
+        browserDocumentStoreMock.getDocumentRevision.mockImplementation(async (documentRef: string) =>
+            makeBrowserRevision(documentRef, 'drt1:browser:rev-2', 2),
+        );
+        pdfjsModule.getDocument.mockReturnValueOnce({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage: async () => makeBoxedPage(),
+                loadingTask: {destroy: async () => {}},
+            }),
+        });
+        const afterRevision = await initial.capability.run('/tmp/retry-and-rev.pdf', 'needle');
+        expect(afterRevision.results[0]?.words).toEqual([expect.objectContaining({text: 'needle'})]);
     });
 });
