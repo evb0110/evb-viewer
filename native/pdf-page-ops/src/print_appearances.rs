@@ -2,11 +2,41 @@
 //! annotation without a usable /AP, stored as its normal appearance.
 
 use super::*;
+use crate::annotations::{TextAlignment, TextSizePolicy};
+use crate::synthesized_appearance::{
+    annotation_colour, annotation_inner_rect, border_dash, colour_operands, ellipse_path,
+    rectangle_appearance,
+};
 
 #[path = "print_free_text.rs"]
 mod free_text;
-use free_text::missing_free_text_appearance;
 pub(crate) use free_text::PrintFonts;
+use free_text::{append_laid_out_text_body, missing_free_text_appearance, PrintTextBody};
+
+const FIELD_FLAG_MULTILINE: i64 = 1 << 12;
+const FIELD_FLAG_PASSWORD: i64 = 1 << 13;
+const FIELD_FLAG_RADIO: i64 = 1 << 15;
+const FIELD_FLAG_PUSHBUTTON: i64 = 1 << 16;
+const FIELD_FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
+const MAX_FIELD_PARENT_DEPTH: usize = 64;
+
+fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
+    if stream.content.is_empty() {
+        return true;
+    }
+    if read_appearance_bbox(document, stream).is_none() {
+        return false;
+    }
+    if let Ok(matrix) = stream.dict.get(b"Matrix") {
+        let Some(m) = numbers(document, matrix, 6) else {
+            return false;
+        };
+        if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
+            return false;
+        }
+    }
+    true
+}
 
 /// The stored normal appearance print draws. Structural sources keep stream
 /// dictionaries without reading their bytes.
@@ -34,25 +64,25 @@ pub(super) fn annotation_normal_appearance<'a>(
             .as_stream()
             .ok()?
     };
-    if !stream.content.is_empty() {
-        let bbox = numbers(document, stream.dict.get(b"BBox").ok()?, 4)?;
-        if !bbox.iter().all(|v| v.is_finite()) || bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
-            return None;
-        }
-        if let Ok(matrix) = stream.dict.get(b"Matrix") {
-            let m = numbers(document, matrix, 6)?;
-            if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
-                return None;
-            }
-        }
-    }
-    Some(stream)
+    is_valid_appearance_stream(document, stream).then_some(stream)
 }
 
 /// The subtypes EVB draws itself: FreeText and those `synthesized_appearance`
-/// draws. A printer draws any other one, such as a form field from its value.
+/// draws. Auto printing leaves other subtypes, such as form fields, to the
+/// printer; composed print additionally synthesizes text markups and basic
+/// widgets.
 const EVB_DRAWN_SUBTYPES: [&[u8]; 8] = [
     b"FreeText",
+    b"Text",
+    b"Square",
+    b"Circle",
+    b"Line",
+    b"PolyLine",
+    b"Polygon",
+    b"Ink",
+];
+
+const EVB_SHAPE_SUBTYPES: [&[u8]; 7] = [
     b"Text",
     b"Square",
     b"Circle",
@@ -130,18 +160,18 @@ fn font_program_id(document: &Document, font: &Object) -> Option<ObjectId> {
 /// draw with: the only source streams Auto reads from a structural load. A
 /// lookup that fails leaves its fonts out, so synthesis uses its fallbacks.
 fn free_text_font_programs(document: &Document, page_id: ObjectId) -> Vec<ObjectId> {
-    let annots = document
-        .get_dictionary(page_id)
-        .and_then(|page| page.get(b"Annots"));
-    let annots = annots.and_then(|annots| document.dereference(annots));
+    let Ok(page) = document.get_dictionary(page_id) else {
+        return Vec::new();
+    };
+    let Ok(Some((_, annots))) = read_optional_page_annots(document, page) else {
+        return Vec::new();
+    };
     let mut programs = Vec::new();
-    for item in annots.map_or(&[][..], |(_, a)| {
-        a.as_array().map_or(&[][..], Vec::as_slice)
-    }) {
+    for item in annots {
         let Ok(annotation) = document.dereference(item).and_then(|(_, v)| v.as_dict()) else {
             continue;
         };
-        if annotation.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"FreeText")
+        if resolved_subtype(document, annotation) == Some(b"FreeText")
             && is_printed(document, annotation)
             && annotation_normal_appearance(document, annotation).is_none()
         {
@@ -200,26 +230,867 @@ fn read_font_programs_within<S: ByteSource>(
     }
 }
 
-/// Gives each printed annotation on the page that lacks a usable normal
-/// appearance the one a stock reader would draw, with the annotation's opacity
-/// and blend mode inside it, as readers expect of a stored appearance. Without
-/// `every_subtype` only the subtypes EVB draws get one; composition flattens
-/// other subtypes where supported. Returns the objects it
-/// rewrote: indirect annotations, or the page or /Annots array holding a direct
-/// one. An annotation with no drawable geometry is unchanged. A FreeText draws
-/// with the print job's fonts, which the caller embeds after its last page.
+struct InheritedWidgetField {
+    ft: Option<Vec<u8>>,
+    ff: i64,
+    v: Option<Object>,
+    da: Option<Vec<u8>>,
+    q: Option<i64>,
+    opt: Option<Vec<String>>,
+    kid_index: Option<usize>,
+    sibling_ids: Vec<ObjectId>,
+    dr_dicts: Vec<Dictionary>,
+}
+
+fn read_opt_strings(document: &Document, object: &Object) -> Option<Vec<String>> {
+    let items = document.dereference(object).ok()?.1.as_array().ok()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let resolved = document.dereference(item).ok()?.1;
+        let text = match resolved {
+            Object::String(_, _) => pdf_string_to_text(resolved)?,
+            Object::Array(pair) => {
+                // Choice/button /Opt can store [export, display] pairs; export is index 0.
+                let first = pair.first()?;
+                let resolved_first = document.dereference(first).ok()?.1;
+                pdf_string_to_text(resolved_first)?
+            }
+            Object::Name(name) => String::from_utf8_lossy(name).into_owned(),
+            _ => return None,
+        };
+        out.push(text);
+    }
+    Some(out)
+}
+
+fn read_font_dict_from_resources(document: &Document, resources: &Object) -> Option<Dictionary> {
+    let dict = document.dereference(resources).ok()?.1.as_dict().ok()?;
+    document
+        .dereference(dict.get(b"Font").ok()?)
+        .ok()?
+        .1
+        .as_dict()
+        .ok()
+        .cloned()
+}
+
+fn collect_inherited_widget_field(
+    document: &Document,
+    widget: &Dictionary,
+    widget_id: Option<ObjectId>,
+    page_id: ObjectId,
+) -> InheritedWidgetField {
+    let mut ft = None;
+    let mut ff = None;
+    let mut v = None;
+    let mut da = None;
+    let mut q = None;
+    let mut opt = None;
+    let mut kid_index = None;
+    let mut sibling_ids = Vec::new();
+    let mut dr_dicts = Vec::new();
+
+    let mut visited = HashSet::new();
+    if let Some(id) = widget_id {
+        visited.insert(id);
+    }
+
+    // Collect fields starting at the widget dictionary, then walk `/Parent`.
+    let mut current: Option<&Dictionary> = Some(widget);
+    for _ in 0..=MAX_FIELD_PARENT_DEPTH {
+        let Some(dict) = current else {
+            break;
+        };
+        if ft.is_none() {
+            if let Ok(value) = dict.get(b"FT") {
+                if let Ok((_, Object::Name(name))) = document.dereference(value) {
+                    ft = Some(name.clone());
+                }
+            }
+        }
+        if ff.is_none() {
+            if let Ok(value) = dict.get(b"Ff") {
+                if let Ok((_, Object::Integer(flags))) = document.dereference(value) {
+                    ff = Some(*flags);
+                }
+            }
+        }
+        if v.is_none() {
+            if let Ok(value) = dict.get(b"V") {
+                if let Ok((_, resolved)) = document.dereference(value) {
+                    if !resolved.is_null() {
+                        v = Some(resolved.clone());
+                    }
+                }
+            }
+        }
+        if da.is_none() {
+            if let Ok(value) = dict.get(b"DA") {
+                if let Ok((_, Object::String(bytes, _))) = document.dereference(value) {
+                    da = Some(bytes.clone());
+                }
+            }
+        }
+        if q.is_none() {
+            if let Ok(value) = dict.get(b"Q") {
+                if let Ok((_, Object::Integer(quadding))) = document.dereference(value) {
+                    q = Some(*quadding);
+                }
+            }
+        }
+        if opt.is_none() {
+            if let Ok(value) = dict.get(b"Opt") {
+                opt = read_opt_strings(document, value);
+            }
+        }
+        if sibling_ids.is_empty() {
+            if let Some(target_id) = widget_id {
+                if let Ok(kids_obj) = dict.get(b"Kids") {
+                    if let Ok((_, Object::Array(kids))) = document.dereference(kids_obj) {
+                        let refs: Vec<ObjectId> = kids
+                            .iter()
+                            .filter_map(|kid| kid.as_reference().ok())
+                            .collect();
+                        if let Some(pos) = refs.iter().position(|&id| id == target_id) {
+                            kid_index = Some(pos);
+                            sibling_ids = refs;
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(dr) = dict.get(b"DR") {
+            if let Some(fonts) = read_font_dict_from_resources(document, dr) {
+                dr_dicts.push(fonts);
+            }
+        }
+        current = dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|parent| parent.as_reference().ok())
+            .filter(|id| visited.insert(*id))
+            .and_then(|id| document.get_dictionary(id).ok());
+    }
+
+    if let Ok(Some(page_res)) = resolve_inherited_object(document, page_id, b"Resources") {
+        if let Some(fonts) = read_font_dict_from_resources(document, page_res) {
+            dr_dicts.push(fonts);
+        }
+    }
+    if let Ok(catalog) = document.catalog() {
+        if let Some(acroform) = catalog
+            .get(b"AcroForm")
+            .ok()
+            .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
+        {
+            if da.is_none() {
+                if let Ok(value) = acroform.get(b"DA") {
+                    if let Ok((_, Object::String(bytes, _))) = document.dereference(value) {
+                        da = Some(bytes.clone());
+                    }
+                }
+            }
+            if q.is_none() {
+                if let Ok(value) = acroform.get(b"Q") {
+                    if let Ok((_, Object::Integer(quadding))) = document.dereference(value) {
+                        q = Some(*quadding);
+                    }
+                }
+            }
+            if let Ok(dr) = acroform.get(b"DR") {
+                if let Some(fonts) = read_font_dict_from_resources(document, dr) {
+                    dr_dicts.push(fonts);
+                }
+            }
+        }
+    }
+
+    InheritedWidgetField {
+        ft,
+        ff: ff.unwrap_or(0),
+        v,
+        da,
+        q,
+        opt,
+        kid_index,
+        sibling_ids,
+        dr_dicts,
+    }
+}
+
+fn value_as_state_name(value: &Object) -> Option<Vec<u8>> {
+    match value {
+        Object::Name(name) => Some(name.clone()),
+        Object::String(_, _) => pdf_string_to_text(value).map(|text| text.into_bytes()),
+        _ => None,
+    }
+}
+
+fn value_as_opt_text(value: &Object) -> Option<String> {
+    match value {
+        Object::String(_, _) => pdf_string_to_text(value),
+        Object::Name(name) => Some(String::from_utf8_lossy(name).into_owned()),
+        _ => None,
+    }
+}
+
+fn sibling_has_normal_state(document: &Document, sibling_id: ObjectId, state: &[u8]) -> bool {
+    let Ok(dict) = document.get_dictionary(sibling_id) else {
+        return false;
+    };
+    let Some(ap) = dict
+        .get(b"AP")
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
+    else {
+        return false;
+    };
+    let Some(normal) = ap
+        .get(b"N")
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
+    else {
+        return false;
+    };
+    normal.get(state).is_ok()
+}
+
+/// For a widget whose `AP/N` is a state dictionary and whose `/AS` is missing
+/// or unusable, attempts to select a local normal state stream from inherited
+/// `/V` (respecting `/Opt` + `/Kids` object identity and radio disambiguation),
+/// falling back to `/Off`.
+fn resolve_widget_state_from_ap_dict(
+    document: &Document,
+    annotation: &Dictionary,
+    field: &InheritedWidgetField,
+) -> std::result::Result<Option<Vec<u8>>, PrintAnnotationOmissionReason> {
+    let Some(ap) = annotation
+        .get(b"AP")
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
+    else {
+        return Ok(None);
+    };
+    let Some(normal) = ap
+        .get(b"N")
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok())
+    else {
+        return Ok(None);
+    };
+    if field.ft.as_deref() != Some(b"Btn") || (field.ff & FIELD_FLAG_PUSHBUTTON) != 0 {
+        return Ok(None);
+    }
+
+    let usable_state = |state: &[u8]| -> bool {
+        normal
+            .get(state)
+            .ok()
+            .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
+            .is_some_and(|stream| is_valid_appearance_stream(document, stream))
+    };
+
+    let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
+    let in_unison = (field.ff & FIELD_FLAG_RADIOS_IN_UNISON) != 0;
+    let has_multiple_kids = field.sibling_ids.len() > 1;
+
+    // 1. If `/Opt` + `/Kids` identity binds this widget to an explicit export value:
+    if let (Some(opt), Some(kid_index)) = (&field.opt, field.kid_index) {
+        if let Some(export_value) = opt.get(kid_index) {
+            let matches = field
+                .v
+                .as_ref()
+                .and_then(value_as_opt_text)
+                .is_some_and(|v_text| v_text == *export_value && v_text != "Off");
+            if matches {
+                if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
+                    if usable_state(&v_name) {
+                        return Ok(Some(v_name));
+                    }
+                }
+                let index_name = kid_index.to_string().into_bytes();
+                if usable_state(&index_name) {
+                    return Ok(Some(index_name));
+                }
+                let non_off: Vec<Vec<u8>> = normal
+                    .iter()
+                    .filter(|(k, _)| k.as_slice() != b"Off" && usable_state(k))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if non_off.len() == 1 {
+                    return Ok(Some(non_off[0].clone()));
+                }
+                return Ok(None);
+            }
+            return Ok(usable_state(b"Off").then(|| b"Off".to_vec()));
+        }
+    }
+
+    // 2. Try inherited `/V` directly as a local state name.
+    if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
+        if v_name != b"Off" && usable_state(&v_name) {
+            if is_radio && has_multiple_kids && !in_unison {
+                let matching_siblings = field
+                    .sibling_ids
+                    .iter()
+                    .filter(|&&sid| sibling_has_normal_state(document, sid, &v_name))
+                    .count();
+                if matching_siblings > 1 {
+                    return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+                }
+            }
+            return Ok(Some(v_name));
+        }
+    }
+
+    // 3. Fall back to `/Off` if present and valid.
+    if usable_state(b"Off") {
+        return Ok(Some(b"Off".to_vec()));
+    }
+    Ok(None)
+}
+
+fn resolve_button_checked_state(
+    document: &Document,
+    annotation: &Dictionary,
+    field: &InheritedWidgetField,
+) -> std::result::Result<bool, PrintAnnotationOmissionReason> {
+    if let Ok(as_obj) = annotation.get(b"AS") {
+        if let Ok((_, Object::Name(state))) = document.dereference(as_obj) {
+            return Ok(state != b"Off");
+        }
+    }
+    let Some(v) = &field.v else {
+        return Ok(false);
+    };
+    let Some(v_text) = value_as_opt_text(v) else {
+        return Ok(false);
+    };
+    if v_text.is_empty() || v_text == "Off" {
+        return Ok(false);
+    }
+    let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
+    let has_multiple_kids = field.sibling_ids.len() > 1;
+    if let (Some(opt), Some(kid_index)) = (&field.opt, field.kid_index) {
+        if let Some(export_value) = opt.get(kid_index) {
+            return Ok(v_text == *export_value);
+        }
+    }
+    if is_radio && has_multiple_kids {
+        return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+    }
+    Ok(true)
+}
+
+fn widget_mk_colors(
+    document: &Document,
+    annotation: &Dictionary,
+    default_border: bool,
+) -> (Option<Vec<f64>>, Option<Vec<f64>>) {
+    let mk = annotation
+        .get(b"MK")
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_dict().ok());
+    let bg = mk.and_then(|mk| annotation_colour(document, mk, b"BG").flatten());
+    let bc = match mk {
+        Some(mk) if mk.has(b"BC") => annotation_colour(document, mk, b"BC").flatten(),
+        _ if default_border => Some(vec![0.0]),
+        _ => None,
+    };
+    (bg, bc)
+}
+
+fn synthesize_widget_frame(
+    document: &Document,
+    annotation: &Dictionary,
+    rect: PdfRect,
+    is_circle: bool,
+    default_border: bool,
+) -> (String, f64) {
+    let (bg, bc) = widget_mk_colors(document, annotation, default_border);
+    let raw_width = shape_stroke_width(document, annotation)
+        .filter(|w| w.is_finite() && *w >= 0.0)
+        .unwrap_or(1.0);
+    let stroke = if raw_width == 0.0 { None } else { bc };
+    let border_width = if stroke.is_some() { raw_width } else { 0.0 };
+    if bg.is_none() && stroke.is_none() {
+        return (String::new(), 0.0);
+    }
+    let dash = border_dash(document, annotation);
+    let mut temp = annotation.clone();
+    temp.set("Rect", rect_object(rect));
+    let mut content = String::from("q\n");
+    if let Some(stroke_color) = &stroke {
+        content.push_str(&format!(
+            "{} {} w\n",
+            colour_operands(stroke_color, false),
+            format_operands(&[raw_width]),
+        ));
+        if let Some(dash) = &dash {
+            content.push_str(&format!("[{}] 0 d\n", format_operands(dash)));
+        }
+    }
+    if let Some(fill_color) = &bg {
+        content.push_str(&format!("{}\n", colour_operands(fill_color, true)));
+    }
+    let subtype = if is_circle {
+        b"Circle".as_slice()
+    } else {
+        b"Square".as_slice()
+    };
+    if let Some(shape) = rectangle_appearance(
+        document,
+        &temp,
+        subtype,
+        border_width,
+        stroke.is_some(),
+        bg.is_some(),
+    ) {
+        content.push_str(&shape);
+    }
+    content.push_str("Q\n");
+    (content, border_width)
+}
+
+fn synthesize_widget_appearance(
+    document: &mut Document,
+    annotation: &Dictionary,
+    widget_id: Option<ObjectId>,
+    page_id: ObjectId,
+    fonts: &mut PrintFonts,
+) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
+    let Some(rect) = read_annotation_rect(document, annotation) else {
+        return Err(PrintAnnotationOmissionReason::InvalidGeometry);
+    };
+    let field = collect_inherited_widget_field(document, annotation, widget_id, page_id);
+    let da = field
+        .da
+        .as_deref()
+        .and_then(crate::text_box_appearance::parse_default_appearance_bytes)
+        .map(|parsed| parsed.da)
+        .unwrap_or_default();
+    let fg_color = da.fill.clone().unwrap_or_else(|| vec![0.0]);
+
+    match field.ft.as_deref() {
+        Some(b"Btn") => {
+            if (field.ff & FIELD_FLAG_PUSHBUTTON) != 0 {
+                return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
+            }
+            let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
+            let checked = resolve_button_checked_state(document, annotation, &field)?;
+            let (mut content, border_width) =
+                synthesize_widget_frame(document, annotation, rect, is_radio, true);
+            if checked {
+                let mut temp = annotation.clone();
+                temp.set("Rect", rect_object(rect));
+                let inner = annotation_inner_rect(document, &temp).unwrap_or(rect);
+                let inset = border_width
+                    .min(inner.width() * 0.25)
+                    .min(inner.height() * 0.25);
+                let x1 = inner.x1 + inset;
+                let y1 = inner.y1 + inset;
+                let w = (inner.width() - 2.0 * inset).max(0.0);
+                let h = (inner.height() - 2.0 * inset).max(0.0);
+                if w > 0.0 && h > 0.0 {
+                    if is_radio {
+                        let center = (x1 + w / 2.0, y1 + h / 2.0);
+                        let radii = (w * 0.28, h * 0.28);
+                        content.push_str(&format!(
+                            "q\n{}\n{}f\nQ\n",
+                            colour_operands(&fg_color, true),
+                            ellipse_path(center, radii),
+                        ));
+                    } else {
+                        let stroke_w = (w.min(h) * 0.14).clamp(0.8, 3.0);
+                        content.push_str(&format!(
+                            "q\n{} {} w 1 J 1 j\n{} {} m\n{} {} l\n{} {} l\nS\nQ\n",
+                            colour_operands(&fg_color, false),
+                            format_operands(&[stroke_w]),
+                            format_operands(&[x1 + w * 0.20]),
+                            format_operands(&[y1 + h * 0.50]),
+                            format_operands(&[x1 + w * 0.42]),
+                            format_operands(&[y1 + h * 0.24]),
+                            format_operands(&[x1 + w * 0.80]),
+                            format_operands(&[y1 + h * 0.76]),
+                        ));
+                    }
+                }
+            }
+            let form = lopdf::dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => rect_object(rect),
+                "Resources" => Dictionary::new(),
+            };
+            Ok(document.add_object(Stream::new(form, content.into_bytes())))
+        }
+        Some(b"Tx") => {
+            let raw_text = match &field.v {
+                None => String::new(),
+                Some(Object::String(_, _)) => pdf_string_to_text(field.v.as_ref().unwrap())
+                    .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?,
+                Some(Object::Stream(stream)) => {
+                    let bytes = crate::decompressed_stream_with_limit(
+                        stream,
+                        MAX_STAMP_APPEARANCE_STREAM_BYTES,
+                    )
+                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?;
+                    let temp = Object::string_literal(bytes);
+                    pdf_string_to_text(&temp)
+                        .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
+                }
+                _ => return Err(PrintAnnotationOmissionReason::InvalidAppearance),
+            };
+            let multiline = (field.ff & FIELD_FLAG_MULTILINE) != 0;
+            let password = (field.ff & FIELD_FLAG_PASSWORD) != 0;
+            let mut text = if multiline {
+                raw_text
+            } else {
+                raw_text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+            };
+            if password {
+                text = text
+                    .chars()
+                    .map(|ch| if ch == '\n' || ch == '\r' { ch } else { '*' })
+                    .collect();
+            }
+            let (mut content, border_width) =
+                synthesize_widget_frame(document, annotation, rect, false, false);
+            let mut resources = Dictionary::new();
+            if !text.is_empty() {
+                let mut temp = annotation.clone();
+                temp.set("Rect", rect_object(rect));
+                let inner = annotation_inner_rect(document, &temp).unwrap_or(rect);
+                let pad = border_width
+                    .min(inner.width() * 0.2)
+                    .min(inner.height() * 0.2);
+                let text_rect = PdfRect {
+                    x1: inner.x1 + pad,
+                    y1: inner.y1 + pad,
+                    x2: inner.x2 - pad,
+                    y2: inner.y2 - pad,
+                };
+                if text_rect.width() > 0.0 && text_rect.height() > 0.0 {
+                    let geometry = crate::text_box_font::geometry(text_rect, 0, 0)
+                        .map_err(|_| PrintAnnotationOmissionReason::InvalidGeometry)?;
+                    let size_policy = if da.is_autosize() {
+                        TextSizePolicy::Auto
+                    } else {
+                        TextSizePolicy::Fixed(da.font_size().unwrap_or(12.0))
+                    };
+                    let alignment = TextAlignment::from_pdf_quadding(field.q);
+                    let font_name = da.font.unwrap_or_else(|| b"Helv".to_vec());
+                    append_laid_out_text_body(
+                        document,
+                        &PrintTextBody {
+                            text: &text,
+                            font_name: &font_name,
+                            color: &fg_color,
+                            size_policy,
+                            alignment,
+                            geometry: &geometry,
+                            font_resources: &field.dr_dicts,
+                            single_line: !multiline,
+                        },
+                        fonts,
+                        &mut resources,
+                        &mut content,
+                    );
+                }
+            }
+            let form = lopdf::dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => rect_object(rect),
+                "Resources" => resources,
+            };
+            Ok(document.add_object(Stream::new(form, content.into_bytes())))
+        }
+        _ => Err(PrintAnnotationOmissionReason::UnsupportedWidget),
+    }
+}
+
+fn synthesize_markup_appearance(
+    document: &mut Document,
+    annotation: &Dictionary,
+    subtype: &[u8],
+) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
+    let subtype_str = match subtype {
+        b"Highlight" => "Highlight",
+        b"Underline" => "Underline",
+        b"StrikeOut" => "StrikeOut",
+        b"Squiggly" => "Squiggly",
+        _ => return Err(PrintAnnotationOmissionReason::UnsupportedAnnotation),
+    };
+    let Some(rect) = read_annotation_rect(document, annotation) else {
+        return Err(PrintAnnotationOmissionReason::InvalidGeometry);
+    };
+    let Some(quads) = read_markup_quad_points(document, annotation) else {
+        return Err(PrintAnnotationOmissionReason::InvalidGeometry);
+    };
+    let color: Option<Vec<f64>> = if annotation.has(b"C") {
+        annotation_colour(document, annotation, b"C")
+            .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
+    } else if subtype == b"Highlight" {
+        Some(vec![1.0, 1.0, 0.0])
+    } else {
+        Some(vec![0.0])
+    };
+    let opacity = annotation
+        .get(b"CA")
+        .ok()
+        .and_then(|v| object_to_f64(document.dereference(v).ok()?.1).ok())
+        .filter(|v| (0.0..=1.0).contains(v))
+        .unwrap_or(1.0);
+    let blend_mode = annotation
+        .get(b"BM")
+        .ok()
+        .and_then(|bm| valid_blend_mode(document, bm));
+    let stream = build_text_markup_appearance_stream_with_color(
+        subtype_str,
+        &quads,
+        rect,
+        color.as_deref(),
+        opacity,
+        blend_mode.as_ref(),
+    )
+    .ok_or(PrintAnnotationOmissionReason::InvalidGeometry)?;
+    Ok(document.add_object(stream))
+}
+
+fn is_borderless_link(
+    document: &Document,
+    annotation: &Dictionary,
+    subtype: Option<&[u8]>,
+) -> bool {
+    if subtype != Some(b"Link") {
+        return false;
+    }
+    shape_stroke_width(document, annotation).is_some_and(|w| w == 0.0)
+}
+
+fn wrap_synthesized_graphics_state(
+    document: &mut Document,
+    annotation: &Dictionary,
+    appearance: ObjectId,
+) -> Result<()> {
+    if let Some(state) = annotation_graphics_state(document, annotation) {
+        let stream = document.get_object_mut(appearance)?.as_stream_mut()?;
+        if let Ok(Object::Dictionary(resources)) = stream.dict.get_mut(b"Resources") {
+            resources.set(
+                "ExtGState",
+                Dictionary::from_iter([("PrintAnnot", Object::Dictionary(state))]),
+            );
+        } else {
+            stream.dict.set(
+                "Resources",
+                Dictionary::from_iter([(
+                    "ExtGState",
+                    Object::Dictionary(Dictionary::from_iter([(
+                        "PrintAnnot",
+                        Object::Dictionary(state),
+                    )])),
+                )]),
+            );
+        }
+        let content = [b"/PrintAnnot gs\n".as_slice(), &stream.content].concat();
+        stream.set_content(content);
+    }
+    Ok(())
+}
+
+/// Composed-print pass: resolves missing widget states, synthesizes missing
+/// normal appearances (FreeText, text markups, basic Tx/Btn widgets, and EVB
+/// shapes), skips OC-gated/non-printed annotations, and records typed omission
+/// warnings for printable annotations that still cannot be synthesized.
+pub(crate) fn materialize_print_appearances_for_layout(
+    document: &mut Document,
+    page_id: ObjectId,
+    page_number: u32,
+    oc_context: &PrintOcContext,
+    fonts: &mut PrintFonts,
+    report: &mut PrintLayoutReport,
+    omitted_in_pass1: &mut HashSet<(u32, u32)>,
+) -> Result<Vec<ObjectId>> {
+    let (array_id, mut items) = {
+        let page = document.get_dictionary(page_id)?;
+        match read_optional_page_annots(document, page)? {
+            Some((array_id, items)) => (array_id, items.to_vec()),
+            None => return Ok(Vec::new()),
+        }
+    };
+    let mut changed = Vec::new();
+    let mut direct_changed = false;
+    for (idx, item) in items.iter_mut().enumerate() {
+        let annotation_index = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        let (widget_id, mut annotation) = match &*item {
+            Object::Reference(id) => match document.get_dictionary(*id) {
+                Ok(dict) => (Some(*id), dict.clone()),
+                Err(_) => continue,
+            },
+            Object::Dictionary(annotation) => (None, annotation.clone()),
+            _ => continue,
+        };
+        if !is_printed(document, &annotation)
+            || !oc_context.is_annotation_visible(document, &annotation)?
+        {
+            continue;
+        }
+        let subtype = resolved_subtype(document, &annotation).map(<[u8]>::to_vec);
+        let needs_flag =
+            !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
+        let has_usable_ap = annotation_normal_appearance(document, &annotation).is_some();
+        if !needs_flag && has_usable_ap {
+            continue;
+        }
+        if needs_flag {
+            set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
+        }
+        let mut modified = needs_flag;
+        if !has_usable_ap {
+            let subtype_slice = subtype.as_deref();
+            if subtype_slice == Some(b"Widget") {
+                let field =
+                    collect_inherited_widget_field(document, &annotation, widget_id, page_id);
+                match resolve_widget_state_from_ap_dict(document, &annotation, &field) {
+                    Ok(Some(state_name)) => {
+                        annotation.set("AS", Object::Name(state_name));
+                        modified = true;
+                    }
+                    Err(reason) => {
+                        omitted_in_pass1.insert((page_number, annotation_index));
+                        report.record_omission(page_number, annotation_index, reason);
+                    }
+                    Ok(None) => {
+                        match synthesize_widget_appearance(
+                            document,
+                            &annotation,
+                            widget_id,
+                            page_id,
+                            fonts,
+                        ) {
+                            Ok(appearance) => {
+                                wrap_synthesized_graphics_state(document, &annotation, appearance)?;
+                                annotation.remove(b"CA");
+                                annotation.remove(b"BM");
+                                annotation.set(
+                                    "AP",
+                                    Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                                );
+                                modified = true;
+                            }
+                            Err(reason) => {
+                                omitted_in_pass1.insert((page_number, annotation_index));
+                                report.record_omission(page_number, annotation_index, reason);
+                            }
+                        }
+                    }
+                }
+            } else if subtype_slice.is_some_and(|s| {
+                matches!(s, b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly")
+            }) {
+                match synthesize_markup_appearance(document, &annotation, subtype_slice.unwrap()) {
+                    Ok(appearance) => {
+                        // Markup Form already encodes /CA and /BM once inside /GS0.
+                        annotation.remove(b"CA");
+                        annotation.remove(b"BM");
+                        annotation.set(
+                            "AP",
+                            Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                        );
+                        modified = true;
+                    }
+                    Err(reason) => {
+                        omitted_in_pass1.insert((page_number, annotation_index));
+                        report.record_omission(page_number, annotation_index, reason);
+                    }
+                }
+            } else if subtype_slice == Some(b"FreeText") {
+                match missing_free_text_appearance(document, &annotation, page_id, fonts) {
+                    Ok(appearance) => {
+                        wrap_synthesized_graphics_state(document, &annotation, appearance)?;
+                        annotation.remove(b"CA");
+                        annotation.remove(b"BM");
+                        annotation.set(
+                            "AP",
+                            Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                        );
+                        modified = true;
+                    }
+                    Err(_) => {
+                        let reason = if read_annotation_rect(document, &annotation).is_none() {
+                            PrintAnnotationOmissionReason::InvalidGeometry
+                        } else {
+                            PrintAnnotationOmissionReason::InvalidAppearance
+                        };
+                        omitted_in_pass1.insert((page_number, annotation_index));
+                        report.record_omission(page_number, annotation_index, reason);
+                    }
+                }
+            } else if subtype_slice.is_some_and(|s| EVB_SHAPE_SUBTYPES.contains(&s)) {
+                if let Some(appearance) = synthesized_appearance(document, &mut annotation) {
+                    wrap_synthesized_graphics_state(document, &annotation, appearance)?;
+                    annotation.remove(b"CA");
+                    annotation.remove(b"BM");
+                    annotation.set(
+                        "AP",
+                        Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                    );
+                    modified = true;
+                } else {
+                    omitted_in_pass1.insert((page_number, annotation_index));
+                    report.record_omission(
+                        page_number,
+                        annotation_index,
+                        PrintAnnotationOmissionReason::InvalidGeometry,
+                    );
+                }
+            } else if !is_borderless_link(document, &annotation, subtype_slice) {
+                omitted_in_pass1.insert((page_number, annotation_index));
+                report.record_omission(
+                    page_number,
+                    annotation_index,
+                    PrintAnnotationOmissionReason::UnsupportedAnnotation,
+                );
+            }
+        }
+        if !modified {
+            continue;
+        }
+        if let Object::Reference(id) = item {
+            changed.push(*id);
+            document.objects.insert(*id, Object::Dictionary(annotation));
+        } else {
+            *item = Object::Dictionary(annotation);
+            direct_changed = true;
+        }
+    }
+    if direct_changed {
+        changed.push(array_id.unwrap_or(page_id));
+        if let Some(array_id) = array_id {
+            document.objects.insert(array_id, Object::Array(items));
+        } else {
+            document.get_dictionary_mut(page_id)?.set("Annots", items);
+        }
+    }
+    Ok(changed)
+}
+
+/// Auto-print pass: gives each printed EVB-drawn annotation on the page that
+/// lacks a usable normal appearance the one a stock reader would draw, with
+/// opacity and blend mode inside it. Other subtypes stay untouched for the
+/// system printer.
 pub(crate) fn materialize_print_appearances(
     document: &mut Document,
     page_id: ObjectId,
-    every_subtype: bool,
     fonts: &mut PrintFonts,
 ) -> Result<Vec<ObjectId>> {
-    let Ok(annots) = document.get_dictionary(page_id)?.get(b"Annots").cloned() else {
-        return Ok(Vec::new());
-    };
-    let (array_id, mut items) = match document.dereference(&annots)? {
-        (array_id, Object::Array(items)) => (array_id, items.clone()),
-        _ => return Ok(Vec::new()),
+    let (array_id, mut items) = {
+        let page = document.get_dictionary(page_id)?;
+        match read_optional_page_annots(document, page)? {
+            Some((array_id, items)) => (array_id, items.to_vec()),
+            None => return Ok(Vec::new()),
+        }
     };
     let mut changed = Vec::new();
     let mut direct_changed = false;
@@ -234,17 +1105,12 @@ pub(crate) fn materialize_print_appearances(
         if !is_printed(document, &annotation) {
             continue;
         }
-        let subtype = annotation
-            .get(b"Subtype")
-            .and_then(Object::as_name)
-            .ok()
-            .map(<[u8]>::to_vec);
+        let subtype = resolved_subtype(document, &annotation).map(<[u8]>::to_vec);
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
-        let needs_appearance = (every_subtype
-            || subtype
-                .as_deref()
-                .is_some_and(|s| EVB_DRAWN_SUBTYPES.contains(&s)))
+        let needs_appearance = subtype
+            .as_deref()
+            .is_some_and(|s| EVB_DRAWN_SUBTYPES.contains(&s))
             && annotation_normal_appearance(document, &annotation).is_none();
         if !needs_flag && !needs_appearance {
             continue;
@@ -253,37 +1119,13 @@ pub(crate) fn materialize_print_appearances(
             set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
         }
         if needs_appearance {
-            if every_subtype
-                && subtype.as_deref().is_some_and(|s| {
-                    matches!(
-                        s,
-                        b"Widget" | b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly"
-                    )
-                })
-            {
-                return Err(format!(
-                    "Cannot compose printable {} annotation without its appearance",
-                    String::from_utf8_lossy(subtype.as_deref().unwrap_or_default())
-                )
-                .into());
-            }
             let free_text = subtype.as_deref() == Some(b"FreeText");
             if let Some(appearance) = free_text
                 .then(|| missing_free_text_appearance(document, &annotation, page_id, fonts).ok())
                 .flatten()
                 .or_else(|| synthesized_appearance(document, &mut annotation))
             {
-                if let Some(state) = annotation_graphics_state(document, &annotation) {
-                    let stream = document.get_object_mut(appearance)?.as_stream_mut()?;
-                    if let Ok(Object::Dictionary(resources)) = stream.dict.get_mut(b"Resources") {
-                        resources.set(
-                            "ExtGState",
-                            Dictionary::from_iter([("PrintAnnot", Object::Dictionary(state))]),
-                        );
-                    }
-                    let content = [b"/PrintAnnot gs\n".as_slice(), &stream.content].concat();
-                    stream.set_content(content);
-                }
+                wrap_synthesized_graphics_state(document, &annotation, appearance)?;
                 annotation.remove(b"CA");
                 annotation.remove(b"BM");
                 annotation.set(
@@ -329,7 +1171,6 @@ pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path
         changed.extend(materialize_print_appearances(
             &mut incremental.previous_document,
             page_id,
-            false,
             &mut fonts,
         )?);
     }
@@ -386,7 +1227,6 @@ pub(crate) fn write_print_appearances_to_source<S: ByteSource>(
         changed.extend(materialize_print_appearances(
             &mut incremental.previous_document,
             page_id,
-            false,
             &mut fonts,
         )?);
     }

@@ -398,9 +398,10 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         });
         expect((await PDFDocument.load(await readFile(decryptedOut))).getPageCount()).toBe(4);
 
-        // print-layout: single+auto on clean PDF writes no output; facing writes 2 spread sheets
+        // print-layout: single+auto on clean PDF writes no output and emits an empty JSON report;
+        // facing writes 2 spread sheets and emits a valid JSON report
         const autoOut = join(tempRoot, 'print-auto.pdf');
-        await runNativeToolCommand(wasmPath!, [
+        const autoRes = await runNativeToolCommand(wasmPath!, [
             'print-layout',
             '--input',
             merged,
@@ -412,9 +413,13 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             'auto',
         ]);
         await expect(access(autoOut)).rejects.toMatchObject({code: 'ENOENT'});
+        expect(JSON.parse(autoRes.stdout)).toEqual({
+            omittedAnnotationCount: 0,
+            warnings: [],
+        });
 
         const facingOut = join(tempRoot, 'print-facing.pdf');
-        await runNativeToolCommand(wasmPath!, [
+        const facingRes = await runNativeToolCommand(wasmPath!, [
             'print-layout',
             '--input',
             merged,
@@ -426,6 +431,10 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             'landscape',
         ]);
         expect((await PDFDocument.load(await readFile(facingOut))).getPageCount()).toBe(2);
+        expect(JSON.parse(facingRes.stdout)).toEqual({
+            omittedAnnotationCount: 0,
+            warnings: [],
+        });
 
         // text-box-appearance
         const tbaReq = join(tempRoot, 'tba-req.json');

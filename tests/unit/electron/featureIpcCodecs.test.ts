@@ -72,6 +72,35 @@ describe('feature IPC codec maps', () => {
         const codec = DOCUMENT_PDF_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_PDF_PLATFORM_FEATURE.invokeChannels.printPdfPath];
 
         expect(codec.decodeArgs(['/tmp/document.pdf', undefined, options])).toEqual(['/tmp/document.pdf', undefined, options]);
+        expect(
+            codec.decodeResult({
+                success: true,
+                layoutReport: {
+                    omittedAnnotationCount: 2,
+                    warnings: [
+                        {
+                            code: 'annotation-appearance-omitted',
+                            pageNumber: 5,
+                            annotationIndex: 1,
+                            reason: 'unsupported-widget',
+                        },
+                    ],
+                },
+            }),
+        ).toEqual({
+            success: true,
+            layoutReport: {
+                omittedAnnotationCount: 2,
+                warnings: [
+                    {
+                        code: 'annotation-appearance-omitted',
+                        pageNumber: 5,
+                        annotationIndex: 1,
+                        reason: 'unsupported-widget',
+                    },
+                ],
+            },
+        });
         expect(() =>
             codec.decodeArgs([
                 '/tmp/document.pdf',

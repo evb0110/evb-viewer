@@ -1222,6 +1222,11 @@ export default {
         reducedResolutionTitle: 'Resolución de impresión reducida por seguridad de memoria',
         reducedResolutionDescription:
             'Imprimiendo {pages} páginas con resolución reducida para mantener el navegador dentro de los límites de memoria. Para resolución completa, imprime rangos de páginas más pequeños.',
+        omittedAnnotationsTitle: 'No se pudieron imprimir algunas anotaciones',
+        omittedAnnotationsDescription: plural({
+            one: 'Se omitió {count} anotación sin apariencia imprimible de esta impresión compuesta.',
+            other: 'Se omitieron {count} anotaciones sin apariencia imprimible de esta impresión compuesta.',
+        }),
     },
     menu: {
         noRecentFiles: 'No hay archivos recientes',

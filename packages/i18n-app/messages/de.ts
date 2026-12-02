@@ -1235,6 +1235,11 @@ export default {
         reducedResolutionTitle: 'Druckauflösung zum Speicherschutz reduziert',
         reducedResolutionDescription:
             '{pages} Seiten werden mit reduzierter Auflösung gedruckt, damit der Browser im Speicherlimit bleibt. Für volle Auflösung kleinere Seitenbereiche drucken.',
+        omittedAnnotationsTitle: 'Einige Anmerkungen konnten nicht gedruckt werden',
+        omittedAnnotationsDescription: plural({
+            one: '{count} Anmerkung ohne druckbare Darstellung wurde in diesem Drucklayout ausgelassen.',
+            other: '{count} Anmerkungen ohne druckbare Darstellung wurden in diesem Drucklayout ausgelassen.',
+        }),
     },
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',

@@ -1,4 +1,10 @@
 use super::*;
+use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalContentSource};
+use crate::split_pages::PdfMatrix;
+use serde::Serialize;
+
+const MAX_OC_GRAPH_DEPTH: usize = 64;
+const MAX_OC_GRAPH_NODES: usize = 100_000;
 
 #[path = "print_annotations.rs"]
 mod print_annotations;
@@ -8,8 +14,9 @@ pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
 
 /// Print layout places each selected page, with its printable annotations
-/// flattened, on an A4 sheet: one page per sheet in single view, or a spread of
-/// two in the facing modes. Auto single pages from a path keep their own sheets.
+/// flattened at sheet level above the page Form, on an A4 sheet: one page per
+/// sheet in single view, or a spread of two in the facing modes. Auto single
+/// pages from a path keep their own sheets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrintViewMode {
     Single,
@@ -46,17 +53,71 @@ impl PrintOrientation {
     }
 }
 
+pub(crate) const MAX_PRINT_LAYOUT_WARNING_SAMPLES: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum PrintAnnotationOmissionReason {
+    UnsupportedWidget,
+    AmbiguousWidgetState,
+    UnsupportedAnnotation,
+    InvalidGeometry,
+    InvalidAppearance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "kebab-case")]
+pub(crate) enum PrintLayoutWarning {
+    #[serde(rename_all = "camelCase")]
+    AnnotationAppearanceOmitted {
+        page_number: u32,
+        annotation_index: u32,
+        reason: PrintAnnotationOmissionReason,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrintLayoutReport {
+    pub(crate) omitted_annotation_count: u32,
+    pub(crate) warnings: Vec<PrintLayoutWarning>,
+}
+
+impl PrintLayoutReport {
+    pub(super) fn record_omission(
+        &mut self,
+        page_number: u32,
+        annotation_index: u32,
+        reason: PrintAnnotationOmissionReason,
+    ) {
+        self.omitted_annotation_count = self.omitted_annotation_count.saturating_add(1);
+        if self.warnings.len() < MAX_PRINT_LAYOUT_WARNING_SAMPLES {
+            self.warnings
+                .push(PrintLayoutWarning::AnnotationAppearanceOmitted {
+                    page_number,
+                    annotation_index,
+                    reason,
+                });
+        }
+    }
+}
+
 const A4_WIDTH: f64 = 595.28;
 const A4_HEIGHT: f64 = 841.89;
 const ANNOTATION_FLAG_INVISIBLE: i64 = 1;
 const ANNOTATION_FLAG_HIDDEN: i64 = 2;
 pub(crate) const ANNOTATION_FLAG_PRINT: i64 = 4;
+const ANNOTATION_FLAG_NO_ROTATE: i64 = 16;
 
-struct PlacedPage {
-    form_id: ObjectId,
-    width: f64,
-    height: f64,
-    rotation: i64,
+pub(super) struct PlacedPage {
+    pub(super) page_id: ObjectId,
+    pub(super) page_number: u32,
+    pub(super) form_id: ObjectId,
+    pub(super) visible_box: PdfRect,
+    pub(super) user_unit: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) rotation: i64,
 }
 
 impl PlacedPage {
@@ -80,6 +141,615 @@ impl PlacedPage {
             _ => [scale, 0.0, 0.0, scale, x, y],
         }
     }
+
+    /// The page Form's own `/Matrix` `N` mapping raw default page coordinates
+    /// into physical Form coordinates.
+    pub(super) fn form_matrix(&self) -> [f64; 6] {
+        [
+            self.user_unit,
+            0.0,
+            0.0,
+            self.user_unit,
+            -self.visible_box.x1 * self.user_unit,
+            -self.visible_box.y1 * self.user_unit,
+        ]
+    }
+}
+
+/// Optional-content state frozen for one composed print job.
+pub(super) struct PrintOcContext {
+    oc_properties: Option<Dictionary>,
+    off_ocgs: HashSet<ObjectId>,
+    gate_ocg: Option<ObjectId>,
+}
+
+impl PrintOcContext {
+    fn from_source_catalog(document: &Document) -> Result<Self> {
+        let source_catalog_id = document
+            .trailer
+            .get(b"Root")
+            .ok()
+            .and_then(|value| value.as_reference().ok());
+        let oc_properties = match source_catalog_id {
+            Some(catalog_id) => merge_optional_content(
+                &[OptionalContentSource {
+                    index: 0,
+                    document,
+                    catalog_id,
+                }],
+                OptionalContentMode::Print,
+                |_, id| Ok(id),
+            )?,
+            None => None,
+        };
+        let mut off_ocgs = HashSet::new();
+        if let Some(props) = &oc_properties {
+            if let Ok(Object::Dictionary(d)) = props.get(b"D") {
+                if let Ok(Object::Array(items)) = d.get(b"OFF") {
+                    for item in items {
+                        if let Ok(id) = item.as_reference() {
+                            off_ocgs.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            oc_properties,
+            off_ocgs,
+            gate_ocg: None,
+        })
+    }
+
+    /// Evaluates an annotation's optional `/OC` entry (OCG or OCMD with `/VE`
+    /// or `/P`) against the frozen print OFF set.
+    pub(super) fn is_annotation_visible(
+        &self,
+        document: &Document,
+        annotation: &Dictionary,
+    ) -> Result<bool> {
+        let Ok(oc) = annotation.get(b"OC") else {
+            return Ok(true);
+        };
+        let mut budget = MAX_OC_GRAPH_NODES;
+        self.eval_oc_object(document, oc, 0, &mut budget)
+    }
+
+    fn eval_oc_object(
+        &self,
+        document: &Document,
+        object: &Object,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<bool> {
+        let Some((target_id, resolved)) = resolve_oc_target(document, object, depth, budget)?
+        else {
+            return Ok(true);
+        };
+        let Object::Dictionary(dict) = resolved else {
+            return Ok(true);
+        };
+        if is_ocmd_dict(document, dict) {
+            return self.eval_ocmd_dict(document, dict, depth + 1, budget);
+        }
+        if let Some(id) = target_id {
+            return Ok(!self.off_ocgs.contains(&id));
+        }
+        Ok(true)
+    }
+
+    fn eval_ocmd_dict(
+        &self,
+        document: &Document,
+        dict: &Dictionary,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<bool> {
+        if let Ok(ve) = dict.get(b"VE") {
+            if let Some(result) = self.eval_ve(document, ve, depth + 1, budget)? {
+                return Ok(result);
+            }
+        }
+        let Ok(ocgs_obj) = dict.get(b"OCGs") else {
+            return Ok(true);
+        };
+        let Some((single_id, resolved_ocgs)) =
+            resolve_oc_target(document, ocgs_obj, depth + 1, budget)?
+        else {
+            return Ok(true);
+        };
+        let mut states = Vec::new();
+        match resolved_ocgs {
+            Object::Dictionary(ocg_dict) if is_ocg_dict(document, ocg_dict) => {
+                if let Some(id) = single_id {
+                    states.push(!self.off_ocgs.contains(&id));
+                }
+            }
+            Object::Array(items) => {
+                for item in items {
+                    if let Some((Some(id), Object::Dictionary(ocg_dict))) =
+                        resolve_oc_target(document, item, depth + 1, budget)?
+                    {
+                        if is_ocg_dict(document, ocg_dict) {
+                            states.push(!self.off_ocgs.contains(&id));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if states.is_empty() {
+            return Ok(true);
+        }
+        let policy = dict
+            .get(b"P")
+            .ok()
+            .and_then(|value| {
+                resolve_oc_target(document, value, depth + 1, budget)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|(_, obj)| obj.as_name().ok())
+            .unwrap_or(b"AnyOn");
+        Ok(match policy {
+            b"AllOn" => states.iter().all(|&on| on),
+            b"AnyOff" => states.iter().any(|&on| !on),
+            b"AllOff" => states.iter().all(|&on| !on),
+            _ => states.iter().any(|&on| on),
+        })
+    }
+
+    fn eval_ve(
+        &self,
+        document: &Document,
+        object: &Object,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<Option<bool>> {
+        if depth > MAX_OC_GRAPH_DEPTH {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "PDF optional-content graph exceeds the {MAX_OC_GRAPH_DEPTH}-level traversal ceiling"
+                ),
+            ));
+        }
+        let Some((_, Object::Array(items))) = resolve_oc_target(document, object, depth, budget)?
+        else {
+            return Ok(None);
+        };
+        let Some(op_obj) = items.first() else {
+            return Ok(None);
+        };
+        let Some((_, Object::Name(op))) = resolve_oc_target(document, op_obj, depth + 1, budget)?
+        else {
+            return Ok(None);
+        };
+        let operands = &items[1..];
+        if operands.is_empty() {
+            return Ok(None);
+        }
+        match op.as_slice() {
+            b"Not" => {
+                if operands.len() != 1 {
+                    return Ok(None);
+                }
+                Ok(self
+                    .eval_ve_operand(document, &operands[0], depth + 1, budget)?
+                    .map(|value| !value))
+            }
+            b"And" => {
+                let mut result = true;
+                for operand in operands {
+                    let Some(value) = self.eval_ve_operand(document, operand, depth + 1, budget)?
+                    else {
+                        return Ok(None);
+                    };
+                    result &= value;
+                }
+                Ok(Some(result))
+            }
+            b"Or" => {
+                let mut result = false;
+                for operand in operands {
+                    let Some(value) = self.eval_ve_operand(document, operand, depth + 1, budget)?
+                    else {
+                        return Ok(None);
+                    };
+                    result |= value;
+                }
+                Ok(Some(result))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn eval_ve_operand(
+        &self,
+        document: &Document,
+        operand: &Object,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<Option<bool>> {
+        let Some((id, resolved)) = resolve_oc_target(document, operand, depth, budget)? else {
+            return Ok(None);
+        };
+        match resolved {
+            Object::Array(_) => self.eval_ve(document, resolved, depth + 1, budget),
+            Object::Dictionary(dict) if is_ocg_dict(document, dict) => {
+                Ok(id.map(|ocg_id| !self.off_ocgs.contains(&ocg_id)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn ensure_gate_ocg(&mut self, document: &mut Document) -> ObjectId {
+        if let Some(gate) = self.gate_ocg {
+            return gate;
+        }
+        let gate = document.add_object(lopdf::dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("EVB Print Visibility Gate"),
+        });
+        self.gate_ocg = Some(gate);
+        self.off_ocgs.insert(gate);
+        let props = self.oc_properties.get_or_insert_with(|| {
+            lopdf::dictionary! {
+                "OCGs" => Object::Array(Vec::new()),
+                "D" => lopdf::dictionary! {
+                    "BaseState" => "ON",
+                    "OFF" => Object::Array(Vec::new()),
+                },
+            }
+        });
+        if let Ok(Object::Array(ocgs)) = props.get_mut(b"OCGs") {
+            ocgs.push(Object::Reference(gate));
+        } else {
+            props.set("OCGs", Object::Array(vec![Object::Reference(gate)]));
+        }
+        if let Ok(Object::Dictionary(d)) = props.get_mut(b"D") {
+            if let Ok(Object::Array(off)) = d.get_mut(b"OFF") {
+                off.push(Object::Reference(gate));
+            } else {
+                d.set("OFF", Object::Array(vec![Object::Reference(gate)]));
+            }
+        }
+        gate
+    }
+
+    /// Strips event-specific `/Usage` from registered OCG copies and freezes
+    /// any reachable `/VE` OCMDs into portable `/AllOff` or `/AnyOn` policies
+    /// over a single OFF gate OCG so Poppler and Ghostscript agree.
+    fn finalize_composed_document(
+        &mut self,
+        document: &mut Document,
+        sheet_ids: &[ObjectId],
+    ) -> Result<()> {
+        let registered_ocgs: Vec<ObjectId> = self
+            .oc_properties
+            .as_ref()
+            .and_then(|props| props.get(b"OCGs").ok())
+            .and_then(|value| value.as_array().ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_reference().ok())
+            .collect();
+        for ocg_id in registered_ocgs {
+            if let Ok(dict) = document.get_dictionary_mut(ocg_id) {
+                dict.remove(b"Usage");
+            }
+        }
+
+        // Walk reachable Resources/Properties and nested XObject/AP /OC graphs
+        // from the composed sheets, collecting indirect OCMDs with /VE and any
+        // extra reachable OCGs (plus freezing inline /VE OCMDs on containers).
+        let mut visited_ids = HashSet::new();
+        let mut stack: Vec<(ObjectId, usize)> = sheet_ids.iter().map(|&id| (id, 0)).collect();
+        let mut indirect_ve_ocmds: Vec<(ObjectId, Option<bool>)> = Vec::new();
+        let mut extra_ocg_ids: Vec<ObjectId> = Vec::new();
+        let mut container_ids: Vec<ObjectId> = Vec::new();
+        let mut visited_nodes = 0usize;
+
+        while let Some((object_id, depth)) = stack.pop() {
+            if !visited_ids.insert(object_id) {
+                continue;
+            }
+            visited_nodes += 1;
+            if visited_nodes > MAX_OC_GRAPH_NODES {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    format!(
+                        "PDF optional-content graph exceeds the {MAX_OC_GRAPH_NODES}-node traversal ceiling"
+                    ),
+                ));
+            }
+            if depth > MAX_OC_GRAPH_DEPTH {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    format!(
+                        "PDF optional-content graph exceeds the {MAX_OC_GRAPH_DEPTH}-level traversal ceiling"
+                    ),
+                ));
+            }
+            let Some(object) = document.objects.get(&object_id) else {
+                continue;
+            };
+            match object {
+                Object::Dictionary(dict) => {
+                    if is_ocg_dict(document, dict) {
+                        extra_ocg_ids.push(object_id);
+                        continue;
+                    }
+                    if dict.has(b"VE") && is_ocmd_dict(document, dict) {
+                        let mut budget = MAX_OC_GRAPH_NODES;
+                        let evaluated =
+                            self.eval_ve(document, dict.get(b"VE").unwrap(), 0, &mut budget)?;
+                        indirect_ve_ocmds.push((object_id, evaluated));
+                        continue;
+                    }
+                    if dict_has_inline_ve_ocmd(dict) {
+                        container_ids.push(object_id);
+                    }
+                    collect_oc_graph_refs(dict, depth + 1, &mut stack, true);
+                }
+                Object::Stream(stream) => {
+                    if dict_has_inline_ve_ocmd(&stream.dict) {
+                        container_ids.push(object_id);
+                    }
+                    collect_oc_graph_refs(&stream.dict, depth + 1, &mut stack, true);
+                }
+                _ => {}
+            }
+        }
+
+        for ocg_id in extra_ocg_ids {
+            if let Ok(dict) = document.get_dictionary_mut(ocg_id) {
+                dict.remove(b"Usage");
+            }
+        }
+        for (ocmd_id, evaluated) in indirect_ve_ocmds {
+            let gate = evaluated.map(|_| self.ensure_gate_ocg(document));
+            if let Ok(dict) = document.get_dictionary_mut(ocmd_id) {
+                rewrite_ve_ocmd_dict(dict, evaluated, gate);
+            }
+        }
+        // Rewrite inline /VE OCMD dictionaries in-place inside visited containers.
+        for container_id in container_ids {
+            let mut inline_evals = Vec::new();
+            if let Some(obj) = document.objects.get(&container_id) {
+                let dict = match obj {
+                    Object::Dictionary(d) => Some(d),
+                    Object::Stream(s) => Some(&s.dict),
+                    _ => None,
+                };
+                if let Some(dict) = dict {
+                    collect_inline_ve_evals(document, self, dict, &mut inline_evals, 0)?;
+                }
+            }
+            let gate = inline_evals
+                .iter()
+                .any(|v| v.is_some())
+                .then(|| self.ensure_gate_ocg(document));
+            if let Some(obj) = document.objects.get_mut(&container_id) {
+                let dict = match obj {
+                    Object::Dictionary(d) => Some(d),
+                    Object::Stream(s) => Some(&mut s.dict),
+                    _ => None,
+                };
+                if let Some(dict) = dict {
+                    let mut idx = 0;
+                    apply_inline_ve_rewrites(dict, &inline_evals, &mut idx, gate, 0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn into_oc_properties(self) -> Option<Dictionary> {
+        self.oc_properties
+    }
+}
+
+fn resolve_oc_target<'a>(
+    document: &'a Document,
+    mut object: &'a Object,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<Option<(Option<ObjectId>, &'a Object)>> {
+    if depth > MAX_OC_GRAPH_DEPTH {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            format!(
+                "PDF optional-content graph exceeds the {MAX_OC_GRAPH_DEPTH}-level traversal ceiling"
+            ),
+        ));
+    }
+    let mut last_id = None;
+    let mut seen = HashSet::new();
+    for _ in 0..=MAX_OC_GRAPH_DEPTH {
+        if *budget == 0 {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "PDF optional-content graph exceeds the {MAX_OC_GRAPH_NODES}-node traversal ceiling"
+                ),
+            ));
+        }
+        *budget -= 1;
+        match object {
+            Object::Reference(id) => {
+                if !seen.insert(*id) {
+                    return Err(domain_error(
+                        NativeErrorCode::InvalidRequest,
+                        "PDF optional-content reference contains a cycle",
+                    ));
+                }
+                let Some(next) = document.objects.get(id) else {
+                    return Ok(None);
+                };
+                last_id = Some(*id);
+                object = next;
+            }
+            Object::Null => return Ok(None),
+            _ => return Ok(Some((last_id, object))),
+        }
+    }
+    Err(domain_error(
+        NativeErrorCode::TooLarge,
+        format!(
+            "PDF optional-content graph exceeds the {MAX_OC_GRAPH_DEPTH}-level traversal ceiling"
+        ),
+    ))
+}
+
+fn is_ocg_dict(document: &Document, dict: &Dictionary) -> bool {
+    dict.get(b"Type")
+        .ok()
+        .and_then(|value| document.dereference(value).ok())
+        .and_then(|(_, obj)| obj.as_name().ok())
+        == Some(b"OCG")
+}
+
+fn is_ocmd_dict(document: &Document, dict: &Dictionary) -> bool {
+    dict.get(b"Type")
+        .ok()
+        .and_then(|value| document.dereference(value).ok())
+        .and_then(|(_, obj)| obj.as_name().ok())
+        == Some(b"OCMD")
+        || dict.has(b"VE")
+        || dict.has(b"OCGs")
+        || dict.has(b"P")
+}
+
+fn rewrite_ve_ocmd_dict(dict: &mut Dictionary, evaluated: Option<bool>, gate: Option<ObjectId>) {
+    dict.remove(b"VE");
+    if let (Some(visible), Some(gate_id)) = (evaluated, gate) {
+        dict.set("Type", Object::Name(b"OCMD".to_vec()));
+        dict.set("OCGs", Object::Array(vec![Object::Reference(gate_id)]));
+        dict.set(
+            "P",
+            Object::Name(if visible {
+                b"AllOff".to_vec()
+            } else {
+                b"AnyOn".to_vec()
+            }),
+        );
+    }
+}
+
+fn collect_oc_graph_refs(
+    dict: &Dictionary,
+    next_depth: usize,
+    stack: &mut Vec<(ObjectId, usize)>,
+    top_level: bool,
+) {
+    for (key, value) in dict.iter() {
+        let relevant = !top_level
+            || matches!(
+                key.as_slice(),
+                b"Resources" | b"Properties" | b"XObject" | b"Pattern" | b"OC" | b"OCGs" | b"VE"
+            );
+        if !relevant {
+            continue;
+        }
+        collect_object_refs(value, next_depth, stack, 0);
+    }
+}
+
+fn collect_object_refs(
+    object: &Object,
+    next_depth: usize,
+    stack: &mut Vec<(ObjectId, usize)>,
+    inline_depth: usize,
+) {
+    if inline_depth > MAX_OC_GRAPH_DEPTH {
+        return;
+    }
+    match object {
+        Object::Reference(id) => stack.push((*id, next_depth)),
+        Object::Dictionary(dict) => {
+            for (_, value) in dict.iter() {
+                collect_object_refs(value, next_depth, stack, inline_depth + 1);
+            }
+        }
+        Object::Array(items) => {
+            for item in items {
+                collect_object_refs(item, next_depth, stack, inline_depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn dict_has_inline_ve_ocmd(dict: &Dictionary) -> bool {
+    dict.iter().any(|(key, value)| {
+        matches!(
+            key.as_slice(),
+            b"Resources" | b"Properties" | b"XObject" | b"Pattern" | b"OC"
+        ) && object_has_inline_ve(value, 0)
+    })
+}
+
+fn object_has_inline_ve(object: &Object, depth: usize) -> bool {
+    if depth > MAX_OC_GRAPH_DEPTH {
+        return false;
+    }
+    match object {
+        Object::Dictionary(dict) => {
+            dict.has(b"VE") || dict.iter().any(|(_, v)| object_has_inline_ve(v, depth + 1))
+        }
+        Object::Array(items) => items
+            .iter()
+            .any(|item| object_has_inline_ve(item, depth + 1)),
+        _ => false,
+    }
+}
+
+fn collect_inline_ve_evals(
+    document: &Document,
+    oc: &PrintOcContext,
+    dict: &Dictionary,
+    out: &mut Vec<Option<bool>>,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_OC_GRAPH_DEPTH {
+        return Ok(());
+    }
+    for (_, value) in dict.iter() {
+        if let Object::Dictionary(sub) = value {
+            if sub.has(b"VE") && is_ocmd_dict(document, sub) {
+                let mut budget = MAX_OC_GRAPH_NODES;
+                out.push(oc.eval_ve(document, sub.get(b"VE").unwrap(), 0, &mut budget)?);
+            } else {
+                collect_inline_ve_evals(document, oc, sub, out, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_inline_ve_rewrites(
+    dict: &mut Dictionary,
+    evals: &[Option<bool>],
+    index: &mut usize,
+    gate: Option<ObjectId>,
+    depth: usize,
+) {
+    if depth > MAX_OC_GRAPH_DEPTH {
+        return;
+    }
+    let keys: Vec<Vec<u8>> = dict.iter().map(|(k, _)| k.clone()).collect();
+    for key in keys {
+        if let Ok(Object::Dictionary(sub)) = dict.get_mut(&key) {
+            if sub.has(b"VE") && *index < evals.len() {
+                let evaluated = evals[*index];
+                *index += 1;
+                rewrite_ve_ocmd_dict(sub, evaluated, gate);
+            } else {
+                apply_inline_ve_rewrites(sub, evals, index, gate, depth + 1);
+            }
+        }
+    }
 }
 
 pub(crate) fn write_print_layout_path(
@@ -87,17 +757,69 @@ pub(crate) fn write_print_layout_path(
     output_path: &Path,
     view_mode: PrintViewMode,
     orientation: PrintOrientation,
-) -> Result<()> {
+) -> Result<PrintLayoutReport> {
     if (view_mode, orientation) == (PrintViewMode::Single, PrintOrientation::Auto) {
-        return write_print_appearances_path(input_path, output_path);
+        write_print_appearances_path(input_path, output_path)?;
+        return Ok(PrintLayoutReport::default());
     }
     let mut document = load_print_layout_pdf_path(input_path)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    build_print_layout(&mut document, None, view_mode, orientation)?;
+    let report = build_print_layout(&mut document, None, view_mode, orientation)?;
     let mut output = AtomicOutput::create(output_path)?;
     document.save_to(output.file_mut()?)?;
     output.publish_if_unchanged()?;
-    Ok(())
+    Ok(report)
+}
+
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+pub(crate) fn print_layout_to_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    pages: &[u32],
+    tail: &[u8],
+    append_revision: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+    write_composed: impl FnOnce(&mut Document) -> Result<()>,
+) -> Result<(u32, bool, Vec<u8>)> {
+    let options =
+        std::str::from_utf8(tail).map_err(|_| "Print layout options must be UTF-8 text")?;
+    let (view_mode, orientation) = options
+        .split_once(' ')
+        .ok_or("Print layout options need a view mode and an orientation")?;
+    let parsed_view = PrintViewMode::parse(view_mode)?;
+    let parsed_orientation = PrintOrientation::parse(orientation)?;
+    if pages.is_empty()
+        && (parsed_view, parsed_orientation) == (PrintViewMode::Single, PrintOrientation::Auto)
+    {
+        let (pages_out, changed) = write_print_appearances_to_source(source, len, append_revision)?;
+        return Ok((
+            pages_out,
+            changed,
+            serde_json::to_vec(&PrintLayoutReport::default())?,
+        ));
+    }
+    if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "PDF input exceeds the print-layout byte ceiling",
+        ));
+    }
+    let len_usize = usize::try_from(len)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len_usize).map_err(|_| {
+        domain_error(
+            NativeErrorCode::TooLarge,
+            "PDF input exceeds available memory",
+        )
+    })?;
+    data.resize(len_usize, 0);
+    source.read_at(0, &mut data).map_err(io_domain_error)?;
+    let mut document = load_pdf_bytes_with_policy(&data, PRINT_LAYOUT_LOAD_POLICY)
+        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let selected = if pages.is_empty() { None } else { Some(pages) };
+    let report = build_print_layout(&mut document, selected, parsed_view, parsed_orientation)?;
+    let pages_out = page_count(&document);
+    write_composed(&mut document)?;
+    Ok((pages_out, true, serde_json::to_vec(&report)?))
 }
 
 pub(crate) fn build_print_layout(
@@ -105,8 +827,9 @@ pub(crate) fn build_print_layout(
     pages: Option<&[u32]>,
     view_mode: PrintViewMode,
     orientation: PrintOrientation,
-) -> Result<()> {
+) -> Result<PrintLayoutReport> {
     assert_plaintext_base(document, "Encrypted PDFs cannot be laid out for printing")?;
+    let mut oc_context = PrintOcContext::from_source_catalog(document)?;
     let page_ids = document.get_pages();
     let page_numbers = normalize_print_page_numbers(pages, page_ids.len());
     if page_numbers.is_empty() {
@@ -114,9 +837,19 @@ pub(crate) fn build_print_layout(
     }
     let mut placed = Vec::with_capacity(page_numbers.len());
     let mut fonts = PrintFonts::default();
+    let mut report = PrintLayoutReport::default();
+    let mut omitted_in_pass1 = HashSet::new();
     for &page_number in &page_numbers {
         let page_id = resolve_page_id(&page_ids, page_number)?;
-        materialize_print_appearances(document, page_id, true, &mut fonts)?;
+        materialize_print_appearances_for_layout(
+            document,
+            page_id,
+            page_number,
+            &oc_context,
+            &mut fonts,
+            &mut report,
+            &mut omitted_in_pass1,
+        )?;
         placed.push(embed_page_as_form(document, page_id, page_number)?);
     }
     fonts.embed(document)?;
@@ -125,12 +858,21 @@ pub(crate) fn build_print_layout(
     let mut sheet_ids = Vec::new();
     for spread in print_spreads(placed.len(), view_mode) {
         let sheet = if view_mode == PrintViewMode::Single {
-            single_page_sheet(&placed[spread[0].unwrap()], orientation)
+            single_page_sheet(&placed, spread[0].unwrap(), orientation)
         } else {
             spread_sheet(&placed, spread, orientation)
         };
-        sheet_ids.push(add_sheet(document, pages_id, sheet)?);
+        sheet_ids.push(add_sheet(
+            document,
+            pages_id,
+            sheet,
+            &placed,
+            &oc_context,
+            &mut report,
+            &omitted_in_pass1,
+        )?);
     }
+    oc_context.finalize_composed_document(document, &sheet_ids)?;
     document.objects.insert(
         pages_id,
         Object::Dictionary(Dictionary::from_iter([
@@ -142,13 +884,17 @@ pub(crate) fn build_print_layout(
             ("Count", Object::Integer(sheet_ids.len() as i64)),
         ])),
     );
-    let catalog_id = document.add_object(Dictionary::from_iter([
+    let mut catalog = Dictionary::from_iter([
         ("Type", Object::Name(b"Catalog".to_vec())),
         ("Pages", Object::Reference(pages_id)),
-    ]));
+    ]);
+    if let Some(oc_properties) = oc_context.into_oc_properties() {
+        catalog.set("OCProperties", Object::Dictionary(oc_properties));
+    }
+    let catalog_id = document.add_object(catalog);
     document.trailer = Dictionary::from_iter([("Root", Object::Reference(catalog_id))]);
     document.prune_objects();
-    Ok(())
+    Ok(report)
 }
 
 fn normalize_print_page_numbers(pages: Option<&[u32]>, total_pages: usize) -> Vec<u32> {
@@ -189,7 +935,7 @@ fn print_spreads(count: usize, view_mode: PrintViewMode) -> Vec<[Option<usize>; 
 struct Sheet {
     width: f64,
     height: f64,
-    draws: Vec<(ObjectId, [f64; 6])>,
+    draws: Vec<(usize, [f64; 6])>,
 }
 
 fn a4_sheet(landscape: bool) -> (f64, f64) {
@@ -208,7 +954,12 @@ fn is_landscape(orientation: PrintOrientation, width: f64, height: f64) -> bool 
     }
 }
 
-fn single_page_sheet(page: &PlacedPage, orientation: PrintOrientation) -> Sheet {
+fn single_page_sheet(
+    placed: &[PlacedPage],
+    page_index: usize,
+    orientation: PrintOrientation,
+) -> Sheet {
+    let page = &placed[page_index];
     let (display_width, display_height) = page.display_size();
     let (width, height) = a4_sheet(is_landscape(orientation, display_width, display_height));
     let scale = (width / display_width.max(1.0)).min(height / display_height.max(1.0));
@@ -217,7 +968,7 @@ fn single_page_sheet(page: &PlacedPage, orientation: PrintOrientation) -> Sheet 
     Sheet {
         width,
         height,
-        draws: vec![(page.form_id, page.placement(x, y, scale))],
+        draws: vec![(page_index, page.placement(x, y, scale))],
     }
 }
 
@@ -226,14 +977,14 @@ fn spread_sheet(
     spread: [Option<usize>; 2],
     orientation: PrintOrientation,
 ) -> Sheet {
-    let pages = spread.map(|slot| slot.map(|index| &placed[index]));
+    let pages = spread.map(|slot| slot.map(|index| (index, &placed[index])));
     let visible = pages.iter().flatten().collect::<Vec<_>>();
-    let blank_width = visible[0].display_size().0;
-    let slot_widths = pages.map(|page| page.map_or(blank_width, |page| page.display_size().0));
+    let blank_width = visible[0].1.display_size().0;
+    let slot_widths = pages.map(|slot| slot.map_or(blank_width, |(_, page)| page.display_size().0));
     let natural_width = slot_widths[0] + slot_widths[1];
     let natural_height = visible
         .iter()
-        .map(|page| page.display_size().1)
+        .map(|(_, page)| page.display_size().1)
         .fold(f64::MIN, f64::max);
     // A spread prints landscape unless portrait is asked for.
     let (width, height) = a4_sheet(orientation != PrintOrientation::Portrait);
@@ -241,11 +992,11 @@ fn spread_sheet(
     let top_inset = (height - natural_height * scale) / 2.0;
     let mut cursor_x = (width - natural_width * scale) / 2.0;
     let mut draws = Vec::new();
-    for (page, slot_width) in pages.into_iter().zip(slot_widths) {
-        if let Some(page) = page {
+    for (slot, slot_width) in pages.into_iter().zip(slot_widths) {
+        if let Some((page_index, page)) = slot {
             let draw_height = page.display_size().1 * scale;
             draws.push((
-                page.form_id,
+                page_index,
                 page.placement(cursor_x, height - top_inset - draw_height, scale),
             ));
         }
@@ -258,15 +1009,42 @@ fn spread_sheet(
     }
 }
 
-fn add_sheet(document: &mut Document, pages_id: ObjectId, sheet: Sheet) -> Result<ObjectId> {
-    let mut content = String::new();
+fn add_sheet(
+    document: &mut Document,
+    pages_id: ObjectId,
+    sheet: Sheet,
+    placed: &[PlacedPage],
+    oc_context: &PrintOcContext,
+    report: &mut PrintLayoutReport,
+    omitted_in_pass1: &HashSet<(u32, u32)>,
+) -> Result<ObjectId> {
+    let mut content = Vec::new();
     let mut xobjects = Dictionary::new();
-    for (index, (form_id, matrix)) in sheet.draws.into_iter().enumerate() {
+    let mut graphics_states = Dictionary::new();
+    for (index, (page_index, placement)) in sheet.draws.into_iter().enumerate() {
+        let placed_page = &placed[page_index];
         let name = format!("P{index}");
-        content.push_str(&format!("q {} cm /{name} Do Q\n", format_operands(&matrix)));
-        xobjects.set(name, Object::Reference(form_id));
+        content.extend(format!("q {} cm /{name} Do Q\n", format_operands(&placement)).into_bytes());
+        xobjects.set(name, Object::Reference(placed_page.form_id));
+        let page_to_sheet = PdfMatrix::from_values(placement)
+            .concat(PdfMatrix::from_values(placed_page.form_matrix()));
+        flatten_printable_annotations_on_sheet(
+            document,
+            placed_page,
+            page_to_sheet,
+            oc_context,
+            &mut xobjects,
+            &mut graphics_states,
+            &mut content,
+            report,
+            omitted_in_pass1,
+        )?;
     }
-    let mut contents = Stream::new(Dictionary::new(), content.into_bytes());
+    let mut resources = Dictionary::from_iter([("XObject", Object::Dictionary(xobjects))]);
+    if !graphics_states.is_empty() {
+        resources.set("ExtGState", Object::Dictionary(graphics_states));
+    }
+    let mut contents = Stream::new(Dictionary::new(), content);
     let _ = contents.compress();
     let contents_id = document.add_object(contents);
     Ok(document.add_object(Dictionary::from_iter([
@@ -281,13 +1059,7 @@ fn add_sheet(document: &mut Document, pages_id: ObjectId, sheet: Sheet) -> Resul
                 number_object(sheet.height),
             ]),
         ),
-        (
-            "Resources",
-            Object::Dictionary(Dictionary::from_iter([(
-                "XObject",
-                Object::Dictionary(xobjects),
-            )])),
-        ),
+        ("Resources", Object::Dictionary(resources)),
         ("Contents", Object::Reference(contents_id)),
     ])))
 }
@@ -342,6 +1114,20 @@ fn resolved_dictionary(document: &Document, object: Option<&Object>) -> Result<D
     }
 }
 
+fn resolved_optional_group(document: &Document, page: &Dictionary) -> Result<Option<Dictionary>> {
+    let Ok(group) = page.get(b"Group") else {
+        return Ok(None);
+    };
+    if group.is_null() {
+        return Ok(None);
+    }
+    let (_, resolved) = document.dereference(group)?;
+    if resolved.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(resolved.as_dict()?.clone()))
+}
+
 fn embed_page_as_form(
     document: &mut Document,
     page_id: ObjectId,
@@ -351,40 +1137,45 @@ fn embed_page_as_form(
     let bounds = visible_box(document, &page)?;
     let unit = resolve_page_user_unit(document, page_id)?;
     let rotation = resolve_page_rotation(document, page_id)?;
-    let mut resources = resolved_dictionary(document, page.get(b"Resources").ok())?;
+    let resources = resolved_dictionary(document, page.get(b"Resources").ok())?;
+    let group = resolved_optional_group(document, &page)?;
     let mut content = b"q\n".to_vec();
     append_isolated_page_content_for_print(document, &page, page_number, &mut content)?;
     content.extend_from_slice(b"Q\n");
-    flatten_printable_annotations(document, &page, &mut resources, &mut content)?;
-    let mut form = Stream::new(
-        Dictionary::from_iter([
-            ("Type", Object::Name(b"XObject".to_vec())),
-            ("Subtype", Object::Name(b"Form".to_vec())),
-            ("FormType", Object::Integer(1)),
-            // The form maps raw page space to points, so the placed size is physical.
-            (
-                "BBox",
-                Object::Array(
-                    [bounds.x1, bounds.y1, bounds.x2, bounds.y2]
-                        .map(number_object)
-                        .to_vec(),
-                ),
+    let mut form_dict = Dictionary::from_iter([
+        ("Type", Object::Name(b"XObject".to_vec())),
+        ("Subtype", Object::Name(b"Form".to_vec())),
+        ("FormType", Object::Integer(1)),
+        // The form maps raw page space to points, so the placed size is physical.
+        (
+            "BBox",
+            Object::Array(
+                [bounds.x1, bounds.y1, bounds.x2, bounds.y2]
+                    .map(number_object)
+                    .to_vec(),
             ),
-            (
-                "Matrix",
-                Object::Array(
-                    [unit, 0.0, 0.0, unit, -bounds.x1 * unit, -bounds.y1 * unit]
-                        .map(number_object)
-                        .to_vec(),
-                ),
+        ),
+        (
+            "Matrix",
+            Object::Array(
+                [unit, 0.0, 0.0, unit, -bounds.x1 * unit, -bounds.y1 * unit]
+                    .map(number_object)
+                    .to_vec(),
             ),
-            ("Resources", Object::Dictionary(resources)),
-        ]),
-        content,
-    );
+        ),
+        ("Resources", Object::Dictionary(resources)),
+    ]);
+    if let Some(group) = group {
+        form_dict.set("Group", Object::Dictionary(group));
+    }
+    let mut form = Stream::new(form_dict, content);
     let _ = form.compress();
     Ok(PlacedPage {
+        page_id,
+        page_number,
         form_id: document.add_object(form),
+        visible_box: bounds,
+        user_unit: unit,
         width: bounds.width() * unit,
         height: bounds.height() * unit,
         rotation,
@@ -583,13 +1374,14 @@ mod tests {
             Object::Array([50, 60, 500, 700].map(Object::Integer).to_vec()),
         );
 
-        build_print_layout(
+        let report = build_print_layout(
             &mut document,
             None,
             PrintViewMode::Single,
             PrintOrientation::Auto,
         )
         .unwrap();
+        assert_eq!(report, PrintLayoutReport::default());
 
         let sheet_id = *document.get_pages().get(&1).unwrap();
         let sheet = document.get_dictionary(sheet_id).unwrap();
@@ -602,16 +1394,27 @@ mod tests {
             .and_then(Object::as_reference)
             .unwrap();
         let form = document.get_object(form_id).unwrap().as_stream().unwrap();
-        let content = String::from_utf8(form.decompressed_content().unwrap()).unwrap();
-        // The form's Matrix moves the CropBox origin, so the annotation keeps
-        // its /Rect in page space; the hidden one is not drawn.
-        assert!(content.contains(
-            "q /PrintAnnot0 gs 100 400 200 100 re W n 2 0 0 2 100 400 cm /PrintAnnot0 Do Q"
-        ));
+        let form_content = String::from_utf8(form.decompressed_content().unwrap()).unwrap();
+        // Annotations stay outside the page Form so they do not inherit page /Group.
+        assert!(!form_content.contains("PrintAnnot"));
+        let sheet_contents_id = sheet.get(b"Contents").unwrap().as_reference().unwrap();
+        let sheet_stream = document
+            .get_object(sheet_contents_id)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let content = String::from_utf8(sheet_stream.decompressed_content().unwrap()).unwrap();
+        // Annotations paint at sheet level above /P0 Do, clipped to the page CropBox.
+        let page_do_pos = content.find("/P0 Do Q").unwrap();
+        let annot0_pos = content
+            .find("q /PrintAnnot0 gs 100 400 200 100 re W n 2 0 0 2 100 400 cm /PrintAnnot0 Do Q")
+            .unwrap();
+        assert!(annot0_pos > page_do_pos);
+        assert!(content.contains("50 60 450 640 re W n"));
         assert!(content.contains("400 500 20 20 re W n 1 0 0 1 400 500 cm /PrintAnnot1 Do Q"));
         assert!(content.contains("100 200 200 80 re W n 1 0 0 1 0 0 cm /PrintAnnot2 Do Q"));
-        assert_eq!(content.matches(" Do Q").count(), 3);
-        let resources = resolved_dictionary(&document, form.dict.get(b"Resources").ok()).unwrap();
+        assert_eq!(content.matches(" Do Q").count(), 4);
+        let resources = resolved_dictionary(&document, sheet.get(b"Resources").ok()).unwrap();
         let xobjects = resolved_dictionary(&document, resources.get(b"XObject").ok()).unwrap();
         let appearance = |name| {
             let id = xobjects.get(name).unwrap().as_reference().unwrap();
@@ -691,7 +1494,16 @@ mod tests {
     #[test]
     fn placement_turns_the_form_clockwise_into_the_displayed_box() {
         let page = PlacedPage {
+            page_id: (2, 0),
+            page_number: 1,
             form_id: (1, 0),
+            visible_box: PdfRect {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 100.0,
+                y2: 50.0,
+            },
+            user_unit: 1.0,
             width: 100.0,
             height: 50.0,
             rotation: 90,
@@ -701,5 +1513,46 @@ mod tests {
         // The form's top-left corner lands on the displayed top-right corner.
         assert_eq!(map(0.0, 50.0), (60.0, 120.0));
         assert_eq!(map(100.0, 0.0), (10.0, 20.0));
+    }
+
+    #[test]
+    fn optional_page_annots_reader_handles_missing_null_dangling_and_propagates_errors() {
+        let missing = Dictionary::new();
+        assert!(read_optional_page_annots_with(&missing, |_| unreachable!())
+            .unwrap()
+            .is_none());
+
+        let direct_null = dictionary! { "Annots" => Object::Null };
+        assert!(
+            read_optional_page_annots_with(&direct_null, |_| unreachable!())
+                .unwrap()
+                .is_none()
+        );
+
+        let dangling = dictionary! { "Annots" => Object::Reference((99, 0)) };
+        assert!(
+            read_optional_page_annots_with(&dangling, |id| Err(lopdf::Error::ObjectNotFound(id)))
+                .unwrap()
+                .is_none()
+        );
+
+        let wrong_type = dictionary! { "Annots" => Object::Integer(42) };
+        assert!(read_optional_page_annots_with(&wrong_type, |_| unreachable!()).is_err());
+
+        let cyclic_ref = Object::Reference((7, 0));
+        let cyclic_page = dictionary! { "Annots" => cyclic_ref.clone() };
+        assert!(read_optional_page_annots_with(&cyclic_page, |_| Ok(&cyclic_ref)).is_err());
+
+        let io_page = dictionary! { "Annots" => Object::Reference((8, 0)) };
+        let err = read_optional_page_annots_with(&io_page, |_| {
+            Err(lopdf::Error::IO(std::io::Error::other(
+                "injected read failure",
+            )))
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<lopdf::Error>(),
+            Some(lopdf::Error::IO(_))
+        ));
     }
 }

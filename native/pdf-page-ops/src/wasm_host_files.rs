@@ -584,59 +584,28 @@ fn print_layout_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Ve
     if source_count != 1 {
         return Err("print-layout takes one source".into());
     }
-    let options =
-        std::str::from_utf8(tail).map_err(|_| "Print layout options must be UTF-8 text")?;
-    let (view_mode, orientation) = options
-        .split_once(' ')
-        .ok_or("Print layout options need a view mode and an orientation")?;
-    let parsed_view = PrintViewMode::parse(view_mode)?;
-    let parsed_orientation = PrintOrientation::parse(orientation)?;
     let len = host_source_len(0)?;
-    if pages.is_empty()
-        && (parsed_view, parsed_orientation) == (PrintViewMode::Single, PrintOrientation::Auto)
-    {
-        SINK_LEN.set(0);
-        let (pages_out, changed) =
-            print_layout::write_print_appearances_to_source(HostSource(0), len, |revision| {
-                append_to_source_file(len, revision)
-            })?;
-        return Ok(written_response(
-            pages_out,
-            if changed { SINK_LEN.get() } else { 0 },
-        ));
-    }
-    if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF input exceeds the print-layout byte ceiling",
-        ));
-    }
-    let len_usize = usize::try_from(len)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(len_usize).map_err(|_| {
-        domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF input exceeds available memory",
-        )
-    })?;
-    data.resize(len_usize, 0);
-    HostSource(0)
-        .read_at(0, &mut data)
-        .map_err(io_domain_error)?;
-    let mut document = load_pdf_bytes_with_policy(&data, PRINT_LAYOUT_LOAD_POLICY)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let selected = if pages.is_empty() { None } else { Some(pages) };
-    build_print_layout(&mut document, selected, parsed_view, parsed_orientation)?;
-    let pages_out = page_count(&document);
     SINK_LEN.set(0);
-    let mut writer = io::BufWriter::with_capacity(1 << 20, HostSink);
-    document
-        .save_to(&mut writer)
-        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
-    writer
-        .into_inner()
-        .map_err(|error| io_domain_error(error.into_error()))?;
-    Ok(written_response(pages_out, SINK_LEN.get()))
+    let (pages_out, wrote, report) = print_layout::print_layout_to_source(
+        HostSource(0),
+        len,
+        pages,
+        tail,
+        |revision| append_to_source_file(len, revision),
+        |document| {
+            let mut writer = io::BufWriter::with_capacity(1 << 20, HostSink);
+            document
+                .save_to(&mut writer)
+                .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
+            writer
+                .into_inner()
+                .map_err(|error| io_domain_error(error.into_error()))?;
+            Ok(())
+        },
+    )?;
+    let mut response = written_response(pages_out, if wrote { SINK_LEN.get() } else { 0 });
+    response.extend(report);
+    Ok(response)
 }
 
 /// Appends the searchable text layer the JSON instructions in `payload`

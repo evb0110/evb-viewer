@@ -10,6 +10,7 @@ import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
 import type {ICropMargins} from '@contracts/shared';
 import {PAGE_GEOMETRY_SCHEMA} from '@contracts/decodePageGeometry';
 import {PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA} from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange} from '@contracts/browserPdfCatalog';
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
@@ -297,6 +298,10 @@ const reportedPdfResultSchema = v.object({
     ...pageMutationResultSchema.entries,
     report: SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA,
 });
+const printLayoutResultSchema = v.object({
+    ...pageMutationResultSchema.entries,
+    report: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
+});
 // `data` is the revision the writer appends to the request's document, empty
 // when the pass changed nothing; `report` is what its CLI command prints.
 const reportedIncrementResultSchema = <TReport extends v.GenericSchema>(report: TReport) =>
@@ -377,7 +382,7 @@ const workerResultSchemas = {
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     decrypt: v.union([decryptFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    printLayout: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    printLayout: v.union([printLayoutResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     // `written`: the output's page count and length, and its bytes when the request named no file.
     pageStructure: v.union([
         v.object({

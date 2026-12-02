@@ -31,6 +31,7 @@ import type {
     IPdfNativeNoteTextSaveResult as TPlatformPdfNativeNoteTextSaveResult,
     IPdfOptimizeOptions as TPlatformPdfOptimizeOptions,
     IPdfOptimizeResult as TPlatformPdfOptimizeResult,
+    IPdfPrintLayoutReport as TPlatformPdfPrintLayoutReport,
     TDocumentSaveResult as TPlatformDocumentSaveResult,
 } from '@contracts/documentsPlatformFeatureSchemas';
 import type {
@@ -56,8 +57,11 @@ export type {
     IDocumentSaveSuccessResult,
     IPdfOptimizeOptions,
     IPdfOptimizeResult,
+    IPdfPrintLayoutReport,
     TDocumentSaveFailureReason,
     TDocumentSaveResult,
+    TPdfPrintAnnotationOmissionReason,
+    TPdfPrintLayoutWarning,
 } from '@contracts/documentsPlatformFeatureSchemas';
 export type {
     IPdfNativePageGeometry,
@@ -572,6 +576,7 @@ export interface IDocumentsFileCapability {
         canceled?: boolean;
         error?: string;
         unsupportedReason?: TPlatformUnsupportedReason;
+        layoutReport?: TPlatformPdfPrintLayoutReport;
     }>;
     onNativePrintDialogOpened?: (callback: (event: IPdfNativePrintDialogOpenedEvent) => void) => TMenuEventUnsubscribe;
     writeFile: (path: TDocumentRef, data: Uint8Array, options?: IDocumentMutationRevisionOptions) => Promise<boolean>;

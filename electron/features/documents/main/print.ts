@@ -6,7 +6,7 @@ import {randomUUID} from 'crypto';
 import {cancelNativeCommandGroup} from '@electron/native-tools/runNativeCommand';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {extractPages} from '@electron/features/page-ops/public';
-import type {IPdfDataPrintOptions, IPdfPathPrintOptions} from '@contracts/electronApiDocuments';
+import type {IPdfDataPrintOptions, IPdfPathPrintOptions, IPdfPrintLayoutReport} from '@contracts/electronApiDocuments';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import type {IDocumentsSenderIdContext, IDocumentsWindowContext} from '@electron/features/documents/documentsContexts';
@@ -242,12 +242,32 @@ export async function handlePrintPdfData(
     }
 }
 
+export interface IPrintPdfPathResult extends IPrintPdfResult {
+    layoutReport?: IPdfPrintLayoutReport;
+}
+
+function remapPrintLayoutReportPages(
+    report: IPdfPrintLayoutReport,
+    selectedPageNumbers: readonly number[] | undefined,
+): IPdfPrintLayoutReport {
+    if (!selectedPageNumbers || report.warnings.length === 0) {
+        return report;
+    }
+    return {
+        omittedAnnotationCount: report.omittedAnnotationCount,
+        warnings: report.warnings.map((warning) => ({
+            ...warning,
+            pageNumber: selectedPageNumbers[warning.pageNumber - 1] ?? warning.pageNumber,
+        })),
+    };
+}
+
 export async function handlePrintPdfPath(
     context: IDocumentsWindowContext,
     filePath: string,
     _fileName?: string,
     options?: IPdfPathPrintOptions,
-): Promise<IPrintPdfResult> {
+): Promise<IPrintPdfPathResult> {
     const ownerWindow = context.window ?? undefined;
     const normalizedOptions = normalizePdfPathPrintOptions(options);
     const requestId = normalizedOptions.requestId;
@@ -268,12 +288,13 @@ export async function handlePrintPdfPath(
                 signal: operation.signal,
             });
         }
-        await buildPrintablePdfPath({
+        const rawLayoutReport = await buildPrintablePdfPath({
             inputPath: normalizedPageNumbers ? tempPath : resolvedPath,
             outputPath: tempPath,
             printOptions: normalizedOptions,
             signal: operation.signal,
         });
+        const layoutReport = remapPrintLayoutReportPages(rawLayoutReport, normalizedPageNumbers);
         operation.signal.throwIfAborted();
         // Single pages in Auto that need no appearance leave the source to print as it is.
         const printPath = await stat(tempPath).then(
@@ -296,7 +317,7 @@ export async function handlePrintPdfPath(
             shouldRetainTempPdf = true;
             schedulePrintTempCleanup(tempPath);
         }
-        return result;
+        return layoutReport.omittedAnnotationCount > 0 ? {...result, layoutReport} : result;
     } finally {
         operation.complete();
         if (!shouldRetainTempPdf) {

@@ -7,8 +7,7 @@ use super::*;
 
 #[path = "synthesized_border.rs"]
 mod border;
-pub(crate) use border::annotation_inner_rect;
-use border::{border_dash, ellipse_path, rectangle_appearance};
+pub(crate) use border::{annotation_inner_rect, border_dash, ellipse_path, rectangle_appearance};
 #[path = "synthesized_line_endings.rs"]
 mod line_endings;
 use line_endings::{annotation_points, line_body_path, line_ending_appearance, line_print_rect};
@@ -182,7 +181,7 @@ pub(crate) fn synthesized_shape_content(
 
 /// `/C` or `/IC`: `Some(None)` when absent or transparent (an empty array),
 /// `None` when the colour is not one or three or four components in range.
-fn annotation_colour(
+pub(crate) fn annotation_colour(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
     key: &[u8],
@@ -200,7 +199,7 @@ fn annotation_colour(
 }
 
 /// The colour operator for gray, RGB or CMYK components, stroking or filling.
-fn colour_operands(components: &[f64], fill: bool) -> String {
+pub(crate) fn colour_operands(components: &[f64], fill: bool) -> String {
     let operator = match (components.len(), fill) {
         (1, false) => "G",
         (1, true) => "g",

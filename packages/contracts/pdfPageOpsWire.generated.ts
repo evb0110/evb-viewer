@@ -6,6 +6,7 @@ export const PDF_DECRYPT_OUTCOME_SCHEMA_VERSION = 1 as const;
 export const PDF_PAGE_SIZES_SIDECAR_FORMAT = 'evb-pdf-page-sizes' as const;
 export const PDF_PAGE_SIZES_SIDECAR_SCHEMA_VERSION = 1 as const;
 export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = 4194304 as const;
+export const PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES = 32 as const;
 
 export type TPdfaMetadataReasonWire = 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';
 
@@ -70,3 +71,24 @@ export type TPdfDesktopAppendAdmissionWire =
         verdict: 'limited' | 'unverified';
         reason: string;
     };
+
+export type TPdfPrintAnnotationOmissionReasonWire =
+    | 'unsupported-widget'
+    | 'ambiguous-widget-state'
+    | 'unsupported-annotation'
+    | 'invalid-geometry'
+    | 'invalid-appearance';
+
+export interface IPdfPrintAnnotationAppearanceOmittedWarningWire {
+    code: 'annotation-appearance-omitted';
+    pageNumber: number;
+    annotationIndex: number;
+    reason: TPdfPrintAnnotationOmissionReasonWire;
+}
+
+export type TPdfPrintLayoutWarningWire = IPdfPrintAnnotationAppearanceOmittedWarningWire;
+
+export interface IPdfPrintLayoutReportWire {
+    omittedAnnotationCount: number;
+    warnings: TPdfPrintLayoutWarningWire[];
+}

@@ -299,6 +299,10 @@ fn generated_wire_schema() -> String {
         PAGE_SIZES_SIDECAR_CHUNK_BYTES, PAGE_SIZES_SIDECAR_FORMAT,
         PAGE_SIZES_SIDECAR_SCHEMA_VERSION,
     };
+    use crate::print_layout::{
+        PrintAnnotationOmissionReason, PrintLayoutReport, PrintLayoutWarning,
+        MAX_PRINT_LAYOUT_WARNING_SAMPLES,
+    };
     use crate::AnnotationIdentityBinding;
 
     // Assert every generated field set and nullability against live serde
@@ -469,6 +473,54 @@ fn generated_wire_schema() -> String {
         "AnnotationDeleteEffects",
     );
 
+    let print_layout_report = serde_json::to_value(PrintLayoutReport {
+        omitted_annotation_count: 1,
+        warnings: vec![PrintLayoutWarning::AnnotationAppearanceOmitted {
+            page_number: 1,
+            annotation_index: 2,
+            reason: PrintAnnotationOmissionReason::UnsupportedWidget,
+        }],
+    })
+    .unwrap();
+    assert_exact_keys(
+        &print_layout_report,
+        &["omittedAnnotationCount", "warnings"],
+        "PrintLayoutReport",
+    );
+    assert_exact_keys(
+        &print_layout_report["warnings"][0],
+        &["code", "pageNumber", "annotationIndex", "reason"],
+        "PrintLayoutWarning",
+    );
+    assert_eq!(
+        print_layout_report["warnings"][0]["code"],
+        "annotation-appearance-omitted"
+    );
+    for (reason, wire) in [
+        (
+            PrintAnnotationOmissionReason::UnsupportedWidget,
+            "unsupported-widget",
+        ),
+        (
+            PrintAnnotationOmissionReason::AmbiguousWidgetState,
+            "ambiguous-widget-state",
+        ),
+        (
+            PrintAnnotationOmissionReason::UnsupportedAnnotation,
+            "unsupported-annotation",
+        ),
+        (
+            PrintAnnotationOmissionReason::InvalidGeometry,
+            "invalid-geometry",
+        ),
+        (
+            PrintAnnotationOmissionReason::InvalidAppearance,
+            "invalid-appearance",
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), wire);
+    }
+
     format!(
         "// Generated from evb-pdf-page-ops Rust wire structs; do not edit.\n\
          // Regenerate with `EVB_UPDATE_GENERATED=1 cargo test --manifest-path native/Cargo.toml -p evb-pdf-page-ops generated_wire_schema`.\n\n\
@@ -476,7 +528,8 @@ fn generated_wire_schema() -> String {
          export const PDF_DECRYPT_OUTCOME_SCHEMA_VERSION = {DECRYPT_OUTCOME_SCHEMA_VERSION} as const;\n\
          export const PDF_PAGE_SIZES_SIDECAR_FORMAT = '{PAGE_SIZES_SIDECAR_FORMAT}' as const;\n\
          export const PDF_PAGE_SIZES_SIDECAR_SCHEMA_VERSION = {PAGE_SIZES_SIDECAR_SCHEMA_VERSION} as const;\n\
-         export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = {PAGE_SIZES_SIDECAR_CHUNK_BYTES} as const;\n\n\
+         export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = {PAGE_SIZES_SIDECAR_CHUNK_BYTES} as const;\n\
+         export const PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES = {MAX_PRINT_LAYOUT_WARNING_SAMPLES} as const;\n\n\
          export type TPdfaMetadataReasonWire = 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';\n\n\
          export interface IPdfConformanceFactsWire {{\n\
          \x20   isSigned: boolean;\n\
@@ -531,7 +584,24 @@ fn generated_wire_schema() -> String {
          \x20   | {{\n\
          \x20       verdict: 'limited' | 'unverified';\n\
          \x20       reason: string;\n\
-         \x20   }};\n"
+         \x20   }};\n\n\
+         export type TPdfPrintAnnotationOmissionReasonWire =\n\
+         \x20   | 'unsupported-widget'\n\
+         \x20   | 'ambiguous-widget-state'\n\
+         \x20   | 'unsupported-annotation'\n\
+         \x20   | 'invalid-geometry'\n\
+         \x20   | 'invalid-appearance';\n\n\
+         export interface IPdfPrintAnnotationAppearanceOmittedWarningWire {{\n\
+         \x20   code: 'annotation-appearance-omitted';\n\
+         \x20   pageNumber: number;\n\
+         \x20   annotationIndex: number;\n\
+         \x20   reason: TPdfPrintAnnotationOmissionReasonWire;\n\
+         }}\n\n\
+         export type TPdfPrintLayoutWarningWire = IPdfPrintAnnotationAppearanceOmittedWarningWire;\n\n\
+         export interface IPdfPrintLayoutReportWire {{\n\
+         \x20   omittedAnnotationCount: number;\n\
+         \x20   warnings: TPdfPrintLayoutWarningWire[];\n\
+         }}\n"
     )
 }
 

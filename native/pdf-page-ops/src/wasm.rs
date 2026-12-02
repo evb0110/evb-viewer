@@ -258,16 +258,20 @@ fn run_request(request: &[u8]) -> Result<Vec<u8>> {
                 .split_once(' ')
                 .ok_or("Print layout options need a view mode and an orientation")?;
             let mut document = load_browser_pdf(parsed.data)?;
-            build_print_layout(
+            let report = build_print_layout(
                 &mut document,
                 Some(&parsed.pages),
                 PrintViewMode::parse(view_mode)?,
                 PrintOrientation::parse(orientation)?,
             )?;
-            encode_mutation(PageMutationBytes {
-                page_count: crate::page_count(&document),
-                data: save_document_to_bytes(&mut document)?,
-            })
+            encode_reported(
+                RESPONSE_REPORTED_PDF,
+                crate::ReportedBytes {
+                    page_count: crate::page_count(&document),
+                    data: save_document_to_bytes(&mut document)?,
+                    report: serde_json::to_vec(&report)?,
+                },
+            )
         }
         OP_INSPECT_SCAN_CLEANUP_PDF => encode_bytes(
             RESPONSE_JSON,

@@ -511,12 +511,10 @@ pub(crate) fn mutate_pdf(config: Config) -> Result<()> {
             view_mode,
             orientation,
         } => {
-            return write_print_layout_path(
-                &config.input_path,
-                output_path,
-                *view_mode,
-                *orientation,
-            )
+            let report =
+                write_print_layout_path(&config.input_path, output_path, *view_mode, *orientation)?;
+            println!("{}", serde_json::to_string(&report)?);
+            return Ok(());
         }
         Operation::RemoveCrop { pages_file } => {
             let pages = read_pages_file(pages_file)

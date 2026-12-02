@@ -1,7 +1,6 @@
 import {getErrorMessage} from '@app/utils/error';
 import {
     BYTES_HEADER,
-    MUTATION_HEADER,
     INSTRUCTED_REQUEST_HEADER,
     REPORTED_HEADER,
     TEXT_BOX_APPEARANCE_HEADER,
@@ -12,7 +11,6 @@ import {
     REQUEST_VERSION_INSTRUCTED,
     RESPONSE_ANNOTATION_PARSE,
     RESPONSE_JSON,
-    RESPONSE_MUTATION,
     RESPONSE_REPORTED_INCREMENT,
     RESPONSE_REPORTED_PDF,
     RESPONSE_REPORTED_RASTER,
@@ -51,11 +49,6 @@ export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@con
 // Page-structure edits read and write files through the engine's host imports, not a request buffer.
 type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, 'pageStructure'>;
 
-const wasmBytesSchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array);
-const wasmMutationResultSchema = v.object({
-    data: wasmBytesSchema,
-    pageCount: v.number(),
-});
 const wasmCatalogResultSchema = v.pipe(
     v.unknown(),
     // The shared decoder enforces recursive bookmark depth and aggregate item budgets.
@@ -306,21 +299,6 @@ function buildWasmRequest(request: TBrowserPageOpsWasmRequest) {
     });
 }
 
-function readMutationResult(output: Uint8Array) {
-    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
-    const pageCount = view.getUint32(MUTATION_HEADER.pageCount, true);
-    const dataLength = view.getUint32(MUTATION_HEADER.dataLength, true);
-    const offset = MUTATION_HEADER.bytes;
-    if (offset + dataLength !== output.byteLength) {
-        return null;
-    }
-
-    return {
-        data: toTransferableUint8Array(output.slice(offset, offset + dataLength)),
-        pageCount,
-    };
-}
-
 function readJsonResult(output: Uint8Array) {
     if (output.byteLength < BYTES_HEADER.bytes) {
         return null;
@@ -361,6 +339,7 @@ function readReportedResult(output: Uint8Array, expectedKind: number) {
 }
 
 const REPORTED_RESPONSE_KINDS = {
+    printLayout: RESPONSE_REPORTED_PDF,
     splitPages: RESPONSE_REPORTED_PDF,
     overlayText: RESPONSE_REPORTED_PDF,
     recompressImages: RESPONSE_REPORTED_INCREMENT,
@@ -386,7 +365,7 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
     }
 
     const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
-    const kind = view.getUint32(MUTATION_HEADER.kind, true);
+    const kind = view.getUint32(BYTES_HEADER.kind, true);
     if (type === 'textBoxAppearance') {
         if (kind !== RESPONSE_TEXT_BOX_APPEARANCE || output.byteLength < TEXT_BOX_APPEARANCE_HEADER.bytes) {
             return null;
@@ -458,9 +437,7 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         return parsed.success ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
     }
 
-    const parsed =
-        kind === RESPONSE_MUTATION ? v.safeParse(wasmMutationResultSchema, readMutationResult(output), {abortEarly: true}) : null;
-    return parsed?.success ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
+    return null;
 }
 
 function runWasmRequest<K extends TByteRequestType>(

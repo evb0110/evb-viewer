@@ -1120,6 +1120,10 @@ describe('browserPageOpsWorkerClient', () => {
                     data: {
                         data: new Uint8Array([4]),
                         pageCount: 1,
+                        report: {
+                            omittedAnnotationCount: 0,
+                            warnings: [],
+                        },
                     },
                 });
             }

@@ -1722,6 +1722,42 @@ describe('browser page-ops WASM fast path', () => {
             orientation: 'auto',
         });
         expect(facing.pageCount).toBe(2);
+        expect(facing.report).toEqual({
+            omittedAnnotationCount: 0,
+            warnings: [],
+        });
+
+        // An unsupported printable Choice widget without /AP emits a typed omission warning
+        // across the browser WASM RESPONSE_REPORTED_PDF contract without aborting layout.
+        const widgetDoc = await PDFDocument.create();
+        const widgetPage = widgetDoc.addPage([240, 180]);
+        const choiceWidgetRef = widgetDoc.context.register(
+            widgetDoc.context.obj({
+                Type: 'Annot',
+                Subtype: 'Widget',
+                FT: 'Ch',
+                T: PDFString.of('combo'),
+                Rect: [20, 20, 120, 40],
+                F: 4,
+            }),
+        );
+        widgetPage.node.set(PDFName.of('Annots'), widgetDoc.context.obj([choiceWidgetRef]));
+        const warned = await core.layoutPdfForPrint(await widgetDoc.save(), {
+            viewMode: 'single',
+            orientation: 'landscape',
+        });
+        expect(warned.pageCount).toBe(1);
+        expect(warned.report).toEqual({
+            omittedAnnotationCount: 1,
+            warnings: [
+                {
+                    code: 'annotation-appearance-omitted',
+                    pageNumber: 1,
+                    annotationIndex: 1,
+                    reason: 'unsupported-widget',
+                },
+            ],
+        });
     });
 
     it('rejects unknown writer instruction fields instead of silently stripping them', () => {

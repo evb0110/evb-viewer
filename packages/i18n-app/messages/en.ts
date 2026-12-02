@@ -1211,6 +1211,11 @@ export default {
         reducedResolutionTitle: 'Print resolution reduced for memory safety',
         reducedResolutionDescription:
             'Printing {pages} pages at reduced resolution so the browser stays within memory limits. For full resolution, print smaller page ranges.',
+        omittedAnnotationsTitle: 'Some annotations could not be printed',
+        omittedAnnotationsDescription: plural({
+            one: '{count} annotation without a printable appearance was omitted from this composed print.',
+            other: '{count} annotations without a printable appearance were omitted from this composed print.',
+        }),
     },
     menu: {
         noRecentFiles: 'No Recent Files',

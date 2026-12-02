@@ -2821,7 +2821,7 @@ function dispatchDesktopPageOpsCommand(
                     });
                     const written = decodeWrittenResponse(runner.runFileRequest(request, io));
                     return {
-                        result: okResult(),
+                        result: okResult(textDecoder.decode(written.trailing)),
                         commitOutput: written.length > 0 && io.sink?.writtenAny === true,
                     };
                 },

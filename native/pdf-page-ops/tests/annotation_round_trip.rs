@@ -2660,7 +2660,13 @@ fn print_legacy_shape_flag_and_refuse_missing_composed_appearances() {
             .unwrap(),
         4
     );
-    for subtype in ["Widget", "Highlight", "Underline", "StrikeOut", "Squiggly"] {
+    for (subtype, expected_reason) in [
+        ("Widget", "unsupported-widget"),
+        ("Highlight", "invalid-geometry"),
+        ("Underline", "invalid-geometry"),
+        ("StrikeOut", "invalid-geometry"),
+        ("Squiggly", "invalid-geometry"),
+    ] {
         write(&format!(
             "<< /Type /Annot /Subtype /{subtype} /Rect [30 120 150 180] /F 4 >>"
         ));
@@ -2673,7 +2679,32 @@ fn print_legacy_shape_flag_and_refuse_missing_composed_appearances() {
             .output()
             .unwrap();
         assert!(
-            !output.status.success(),
+            output.status.success(),
+            "{subtype} without synthesizable data should degrade with a warning, not abort: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["omittedAnnotationCount"], 1);
+        assert_eq!(
+            report["warnings"][0]["code"],
+            "annotation-appearance-omitted"
+        );
+        assert_eq!(report["warnings"][0]["reason"], expected_reason);
+        let composed = Document::load(&printed).unwrap();
+        let sheet_id = *composed.get_pages().values().next().unwrap();
+        let xobjects = composed
+            .get_dictionary(sheet_id)
+            .unwrap()
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert!(
+            xobjects.get(b"PrintAnnot0").is_err(),
             "{subtype} must not print as a rectangle"
         );
     }

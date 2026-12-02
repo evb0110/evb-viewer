@@ -1227,6 +1227,11 @@ export default {
         reducedResolutionTitle: 'Afdrukresolutie verlaagd voor geheugenveiligheid',
         reducedResolutionDescription:
             '{pages} pagina’s worden afgedrukt met verlaagde resolutie zodat de browser binnen de geheugenlimieten blijft. Druk voor volledige resolutie kleinere paginabereiken af.',
+        omittedAnnotationsTitle: 'Sommige annotaties konden niet worden afgedrukt',
+        omittedAnnotationsDescription: plural({
+            one: '{count} annotatie zonder afdrukbare weergave is weggelaten uit deze samengestelde afdruk.',
+            other: '{count} annotaties zonder afdrukbare weergave zijn weggelaten uit deze samengestelde afdruk.',
+        }),
     },
     menu: {
         noRecentFiles: 'Geen recente bestanden',

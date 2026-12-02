@@ -142,7 +142,7 @@ pub(crate) fn read_markup_quad_points(
     }
     let mut result = Vec::with_capacity(values.len());
     for value in values {
-        let parsed = object_to_f64(value).ok()?;
+        let parsed = object_to_f64(document.resolved(value).ok()?).ok()?;
         if !parsed.is_finite() {
             return None;
         }

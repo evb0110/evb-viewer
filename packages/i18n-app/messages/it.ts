@@ -1225,6 +1225,11 @@ export default {
         reducedResolutionTitle: 'Risoluzione di stampa ridotta per la sicurezza della memoria',
         reducedResolutionDescription:
             'Stampa di {pages} pagine a risoluzione ridotta per mantenere il browser entro i limiti di memoria. Per la massima risoluzione, stampa intervalli di pagine più piccoli.',
+        omittedAnnotationsTitle: 'Alcune annotazioni non possono essere stampate',
+        omittedAnnotationsDescription: plural({
+            one: '{count} annotazione senza aspetto stampabile è stata omessa da questa stampa composta.',
+            other: '{count} annotazioni senza aspetto stampabile sono state omesse da questa stampa composta.',
+        }),
     },
     menu: {
         noRecentFiles: 'Nessun file recente',

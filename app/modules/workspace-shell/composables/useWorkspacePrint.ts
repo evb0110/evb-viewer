@@ -869,7 +869,19 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             } else {
                 throwIfPrintAborted(signal);
             }
-            if (result.success || result.canceled) {
+            if (result.success) {
+                if (result.layoutReport && result.layoutReport.omittedAnnotationCount > 0) {
+                    toast.add({
+                        color: 'warning',
+                        title: t('print.omittedAnnotationsTitle'),
+                        description: t('print.omittedAnnotationsDescription', {
+                            count: result.layoutReport.omittedAnnotationCount,
+                        }),
+                    });
+                }
+                return true;
+            }
+            if (result.canceled) {
                 return true;
             }
 
@@ -1023,6 +1035,15 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 signal,
             });
             assertPrintRunCurrent(printOwner);
+            if (printablePdf.report && printablePdf.report.omittedAnnotationCount > 0) {
+                toast.add({
+                    color: 'warning',
+                    title: t('print.omittedAnnotationsTitle'),
+                    description: t('print.omittedAnnotationsDescription', {
+                        count: printablePdf.report.omittedAnnotationCount,
+                    }),
+                });
+            }
 
             await printPdfDataWithNativeHandoff(printablePdf.data, browserPrintTitle, signal, printRunId, printOwner);
         } catch (error) {

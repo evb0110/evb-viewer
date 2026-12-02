@@ -56,6 +56,57 @@ pub(crate) fn number_to_content(value: f64) -> String {
         .to_string()
 }
 
+const MAX_SQUIGGLY_SEGMENTS: usize = 4_096;
+
+/// Normalizes one finite convex 8-coordinate quad to `[TL, TR, BL, BR]` in its
+/// text-relative axes. Adobe Z order stays `[0, 1, 2, 3]`; ISO perimeter order
+/// `[BL, BR, TR, TL]` (baseline along edge `0 -> 1`) maps to `[3, 2, 0, 1]`.
+pub(crate) fn normalize_markup_quad(quad: &[f64]) -> Option<[(f64, f64); 4]> {
+    if quad.len() != 8 || quad.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let pts = [
+        (quad[0], quad[1]),
+        (quad[2], quad[3]),
+        (quad[4], quad[5]),
+        (quad[6], quad[7]),
+    ];
+    let convex_area = |order: [usize; 4]| -> Option<f64> {
+        let mut area2 = 0.0;
+        for i in 0..4 {
+            let a = pts[order[i]];
+            let b = pts[order[(i + 1) % 4]];
+            area2 += a.0 * b.1 - b.0 * a.1;
+        }
+        if !area2.is_finite() || area2.abs() <= 1e-6 {
+            return None;
+        }
+        let eps = 1e-9 * area2.abs();
+        let mut all_pos = true;
+        let mut all_neg = true;
+        for i in 0..4 {
+            let a = pts[order[i]];
+            let b = pts[order[(i + 1) % 4]];
+            let c = pts[order[(i + 2) % 4]];
+            let cross = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
+            if !cross.is_finite() {
+                return None;
+            }
+            all_pos &= cross > eps;
+            all_neg &= cross < -eps;
+        }
+        (all_pos || all_neg).then_some(area2.abs())
+    };
+    let iso_area = convex_area([0, 1, 2, 3]);
+    let adobe_area = convex_area([0, 1, 3, 2]);
+    match (adobe_area, iso_area) {
+        (Some(adobe), Some(iso)) if adobe >= iso => Some([pts[0], pts[1], pts[2], pts[3]]),
+        (Some(_), None) => Some([pts[0], pts[1], pts[2], pts[3]]),
+        (_, Some(_)) => Some([pts[3], pts[2], pts[0], pts[1]]),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn build_text_markup_appearance_stream(
     subtype: &str,
     values: &[f64],
@@ -63,42 +114,90 @@ pub(crate) fn build_text_markup_appearance_stream(
     color: RgbColor,
     opacity: f64,
 ) -> Option<Stream> {
-    if !opacity.is_finite() || values.len() < 8 || values.len() % 8 != 0 {
+    let rgb = [
+        f64::from(color.r) / 255.0,
+        f64::from(color.g) / 255.0,
+        f64::from(color.b) / 255.0,
+    ];
+    build_text_markup_appearance_stream_with_color(subtype, values, rect, Some(&rgb), opacity, None)
+}
+
+/// Builds a text-markup Form XObject appearance stream in PDF space for any
+/// DeviceGray, DeviceRGB or DeviceCMYK color (or `None` for transparent `/C []`),
+/// carrying `/CA` once in `/GS0` and retaining `Multiply` for highlights unless
+/// an explicit valid `blend_mode` overrides it.
+pub(crate) fn build_text_markup_appearance_stream_with_color(
+    subtype: &str,
+    values: &[f64],
+    rect: PdfRect,
+    color: Option<&[f64]>,
+    opacity: f64,
+    blend_mode: Option<&Object>,
+) -> Option<Stream> {
+    if !opacity.is_finite()
+        || !rect.x1.is_finite()
+        || !rect.y1.is_finite()
+        || !rect.x2.is_finite()
+        || !rect.y2.is_finite()
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+        || values.len() < 8
+        || values.len() % 8 != 0
+    {
         return None;
     }
-    let red = number_to_content(f64::from(color.r) / 255.0);
-    let green = number_to_content(f64::from(color.g) / 255.0);
-    let blue = number_to_content(f64::from(color.b) / 255.0);
-    let mut content = format!("q\n/GS0 gs\n{red} {green} {blue} RG\n");
+    if !matches!(
+        subtype,
+        "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
+    ) {
+        return None;
+    }
+    let normalized_quads: Vec<[(f64, f64); 4]> = values
+        .chunks_exact(8)
+        .filter_map(normalize_markup_quad)
+        .collect();
+    if normalized_quads.is_empty() {
+        return None;
+    }
+
+    let make_form = |resources: Dictionary, content: Vec<u8>| {
+        let mut dict = Dictionary::new();
+        dict.set("Type", Object::Name(b"XObject".to_vec()));
+        dict.set("Subtype", Object::Name(b"Form".to_vec()));
+        dict.set("BBox", rect_object(rect));
+        dict.set(
+            "Matrix",
+            Object::Array(vec![
+                Object::Integer(1),
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(1),
+                Object::Integer(0),
+                Object::Integer(0),
+            ]),
+        );
+        dict.set("Resources", Object::Dictionary(resources));
+        Stream::new(dict, content)
+    };
+
+    // An empty `/C []` denotes a transparent annotation: valid empty Form.
+    let Some(color) = color else {
+        return Some(make_form(Dictionary::new(), Vec::new()));
+    };
+    if !matches!(color.len(), 1 | 3 | 4) || color.iter().any(|value| !(0.0..=1.0).contains(value)) {
+        return None;
+    }
+
+    let stroke_color = synthesized_appearance::colour_operands(color, false);
+    let mut content = format!("q\n/GS0 gs\n{stroke_color}\n");
     let mut has_path = false;
     match subtype {
         "Highlight" => {
-            content.push_str(&format!("{red} {green} {blue} rg\n"));
-            for quad in values.chunks_exact(8) {
-                // Adobe Z order paints corners 0, 1, 3, 2. A quad whose
-                // corners run around its perimeter would cross itself that
-                // way, so paint whichever order encloses more area.
-                let area = |order: [usize; 4]| {
-                    (0..4)
-                        .map(|i| {
-                            let (a, b) = (order[i], order[(i + 1) % 4]);
-                            quad[2 * a] * quad[2 * b + 1] - quad[2 * b] * quad[2 * a + 1]
-                        })
-                        .sum::<f64>()
-                        .abs()
-                };
-                let order = if area([0, 1, 2, 3]) > area([0, 1, 3, 2]) {
-                    [0, 1, 2, 3]
-                } else {
-                    [0, 1, 3, 2]
-                };
-                let [p0, p1, p2, p3] = order.map(|i| {
-                    format!(
-                        "{} {}",
-                        number_to_content(quad[2 * i]),
-                        number_to_content(quad[2 * i + 1])
-                    )
-                });
+            let fill_color = synthesized_appearance::colour_operands(color, true);
+            content.push_str(&format!("{fill_color}\n"));
+            for [tl, tr, bl, br] in normalized_quads {
+                let [p0, p1, p2, p3] = [tl, tr, br, bl]
+                    .map(|(x, y)| format!("{} {}", number_to_content(x), number_to_content(y)));
                 content.push_str(&format!("{p0} m\n{p1} l\n{p2} l\n{p3} l\nh\n"));
                 has_path = true;
             }
@@ -106,13 +205,13 @@ pub(crate) fn build_text_markup_appearance_stream(
         }
         "Underline" | "StrikeOut" => {
             content.push_str(&format!("{} w\n1 J\n", number_to_content(1.0)));
-            for quad in values.chunks_exact(8) {
+            for [tl, tr, bl, br] in normalized_quads {
                 let (start, end) = if subtype == "Underline" {
-                    ((quad[4], quad[5]), (quad[6], quad[7]))
+                    (bl, br)
                 } else {
                     (
-                        ((quad[0] + quad[4]) / 2.0, (quad[1] + quad[5]) / 2.0),
-                        ((quad[2] + quad[6]) / 2.0, (quad[3] + quad[7]) / 2.0),
+                        ((tl.0 + bl.0) / 2.0, (tl.1 + bl.1) / 2.0),
+                        ((tr.0 + br.0) / 2.0, (tr.1 + br.1) / 2.0),
                     )
                 };
                 content.push_str(&format!(
@@ -127,46 +226,64 @@ pub(crate) fn build_text_markup_appearance_stream(
             content.push_str("S\n");
         }
         // Quartz/Preview does not synthesize Squiggly appearances from
-        // QuadPoints, so keep its existing path in this shared form builder.
+        // QuadPoints, so keep its existing path in this shared form builder,
+        // mapped along each quad's writing baseline and normal for slanted text.
         "Squiggly" => {
             content.push_str(&format!(
                 "{} w\n1 J\n",
                 number_to_content(SQUIGGLY_APPEARANCE_STROKE_WIDTH)
             ));
-            for quad in values.chunks_exact(8) {
-                let xs = [quad[0], quad[2], quad[4], quad[6]];
-                let ys = [quad[1], quad[3], quad[5], quad[7]];
-                let left = xs.iter().copied().fold(f64::INFINITY, f64::min);
-                let right = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let bottom = ys.iter().copied().fold(f64::INFINITY, f64::min);
-                let top = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let height = top - bottom;
-                if right <= left || top <= bottom {
+            for [tl, tr, bl, br] in normalized_quads {
+                let dx = br.0 - bl.0;
+                let dy = br.1 - bl.1;
+                let base_len = dx.hypot(dy);
+                if !base_len.is_finite() || base_len <= 1e-6 {
+                    continue;
+                }
+                let ux = dx / base_len;
+                let uy = dy / base_len;
+                let hx = (tl.0 + tr.0 - bl.0 - br.0) / 2.0;
+                let hy = (tl.1 + tr.1 - bl.1 - br.1) / 2.0;
+                let (nx, ny) = if -uy * hx + ux * hy >= 0.0 {
+                    (-uy, ux)
+                } else {
+                    (uy, -ux)
+                };
+                let height = (hx * nx + hy * ny).abs();
+                if !height.is_finite() || height <= 1e-6 {
                     continue;
                 }
                 let amplitude = SQUIGGLY_APPEARANCE_MAX_AMPLITUDE.min(
                     SQUIGGLY_APPEARANCE_MIN_AMPLITUDE
                         .max(height * SQUIGGLY_APPEARANCE_AMPLITUDE_RATIO),
                 );
-                let center = bottom + amplitude;
-                let half_step = 1.5_f64.max(amplitude * 1.5);
+                let raw_half_step = 1.5_f64.max(amplitude * 1.5);
+                let half_step = raw_half_step.max(base_len / MAX_SQUIGGLY_SEGMENTS as f64);
+                if !half_step.is_finite() || half_step <= 0.0 {
+                    return None;
+                }
                 content.push_str(&format!(
                     "{} {} m\n",
-                    number_to_content(left),
-                    number_to_content(center - amplitude)
+                    number_to_content(bl.0),
+                    number_to_content(bl.1),
                 ));
-                let mut x = left;
+                let mut t = 0.0;
                 let mut up = true;
-                while x < right {
-                    x = right.min(x + half_step);
+                let mut segments = 0usize;
+                while t < base_len {
+                    let next_t = base_len.min(t + half_step);
+                    if next_t <= t || segments >= MAX_SQUIGGLY_SEGMENTS {
+                        return None;
+                    }
+                    t = next_t;
+                    segments += 1;
+                    let offset = if up { 2.0 * amplitude } else { 0.0 };
+                    let px = bl.0 + t * ux + offset * nx;
+                    let py = bl.1 + t * uy + offset * ny;
                     content.push_str(&format!(
                         "{} {} l\n",
-                        number_to_content(x),
-                        number_to_content(if up {
-                            center + amplitude
-                        } else {
-                            center - amplitude
-                        })
+                        number_to_content(px),
+                        number_to_content(py),
                     ));
                     up = !up;
                 }
@@ -185,7 +302,9 @@ pub(crate) fn build_text_markup_appearance_stream(
     graphics_state.set("Type", Object::Name(b"ExtGState".to_vec()));
     graphics_state.set("CA", number_object(opacity.clamp(0.0, 1.0)));
     graphics_state.set("ca", number_object(opacity.clamp(0.0, 1.0)));
-    if subtype == "Highlight" {
+    if let Some(bm) = blend_mode {
+        graphics_state.set("BM", bm.clone());
+    } else if subtype == "Highlight" {
         graphics_state.set("BM", Object::Name(b"Multiply".to_vec()));
     }
     let mut graphics_states = Dictionary::new();
@@ -193,23 +312,7 @@ pub(crate) fn build_text_markup_appearance_stream(
     let mut resources = Dictionary::new();
     resources.set("ExtGState", Object::Dictionary(graphics_states));
 
-    let mut dict = Dictionary::new();
-    dict.set("Type", Object::Name(b"XObject".to_vec()));
-    dict.set("Subtype", Object::Name(b"Form".to_vec()));
-    dict.set("BBox", rect_object(rect));
-    dict.set(
-        "Matrix",
-        Object::Array(vec![
-            Object::Integer(1),
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Integer(1),
-            Object::Integer(0),
-            Object::Integer(0),
-        ]),
-    );
-    dict.set("Resources", Object::Dictionary(resources));
-    Some(Stream::new(dict, content.into_bytes()))
+    Some(make_form(resources, content.into_bytes()))
 }
 
 pub(crate) fn quad_points_object(values: &[f64]) -> Object {
