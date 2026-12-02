@@ -1280,18 +1280,10 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             }
             return;
         }
-        singlePageScroll.relayout(
-            fitToViewport,
-            options.isResizing.value || previous.width === 0 || previous.height === 0
-                ? toRaw(viewportAuthority.committedAnchor.value)
-                : singlePageScroll.captureRelayoutAnchor(
-                      {
-                          x: previous.width / 2,
-                          y: previous.height / 2,
-                      },
-                      previous,
-                  ),
-        );
+        // The observer runs after layout, so the old centre can no longer be
+        // read: rows have re-centred in the new width and a wider view may
+        // have clamped the offset. The committed point is that centre (R3).
+        singlePageScroll.relayout(fitToViewport, toRaw(viewportAuthority.committedAnchor.value));
     }
     useResizeObserver(options.viewerContainer, observeViewportSize);
     /**

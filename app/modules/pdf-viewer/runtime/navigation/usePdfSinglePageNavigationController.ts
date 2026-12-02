@@ -692,28 +692,17 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
      * Captures the document point under a viewport point before a layout
      * change, to be placed at the same fraction of the viewport afterwards.
      * The anchor the last relayout placed is reused while the viewport has not
-     * moved since, so a burst of resize packets or zoom steps cannot drift.
+     * moved since, so a burst of zoom steps cannot drift.
      */
-    function captureRelayoutAnchor(
-        point?: {
-            x: number;
-            y: number;
-        },
-        viewportSize?: {
-            width: number;
-            height: number;
-        },
-    ): IPdfSemanticAnchor | null {
+    function captureRelayoutAnchor(point?: {x: number; y: number}): IPdfSemanticAnchor | null {
         const container = options.viewerContainer.value;
         if (!container) {
             return null;
         }
-        const width = viewportSize?.width ?? container.clientWidth;
-        const height = viewportSize?.height ?? container.clientHeight;
-        const x = point?.x ?? width / 2;
-        const y = point?.y ?? height / 2;
-        const viewportXFraction = clamp(x / Math.max(1, width), 0, 1);
-        const viewportYFraction = clamp(y / Math.max(1, height), 0, 1);
+        const x = point?.x ?? container.clientWidth / 2;
+        const y = point?.y ?? container.clientHeight / 2;
+        const viewportXFraction = clamp(x / Math.max(1, container.clientWidth), 0, 1);
+        const viewportYFraction = clamp(y / Math.max(1, container.clientHeight), 0, 1);
         const held = heldRelayoutAnchor;
         if (
             held &&
