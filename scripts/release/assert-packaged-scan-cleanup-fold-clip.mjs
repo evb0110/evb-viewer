@@ -51,8 +51,10 @@ function writeSyntheticSpread(path) {
 
 // Every layout decision is dictated rather than detected: the cut, both content
 // boxes, and the margins are given, so the smoke measures serialization and not
-// the tuning of the spread heuristics. The margins are what shrink the canvas
-// below the placed leaf, which is the condition the fold-tail clip answers to.
+// the tuning of the spread heuristics. Cropped matched canvases place leaves at
+// native physical scale (1.0), so the 320x400 px canvas at 100 DPI minus 20 mm
+// (~79 px) side margins leaves a 162 px inner width below each 200 px leaf,
+// which is the condition the fold-tail clip answers to.
 /** @param {string} workDir @param {string} inputPath */
 function buildManifest(workDir, inputPath) {
     const fullBox = {
@@ -68,10 +70,10 @@ function buildManifest(workDir, inputPath) {
         renderMode: 'final',
         canvasScope: 'document',
         documentCanvas: {
-            widthPoints: 306,
-            heightPoints: 396,
-            widthPx: 425,
-            heightPx: 550,
+            widthPoints: 230.4,
+            heightPoints: 288,
+            widthPx: 320,
+            heightPx: 400,
         },
         pages: [
             {
