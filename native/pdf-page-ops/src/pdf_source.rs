@@ -2240,13 +2240,18 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
 
     /// The offset the last `startxref` in the file's tail names.
     fn terminal_start(&self) -> Result<u64> {
-        let tail_start = self.len.saturating_sub(TAIL_BYTES as u64);
-        let tail = Self::read(self.bytes, self.len, tail_start, TAIL_BYTES)?;
-        let marker = find_last_bytes(&tail, b"startxref")
-            .ok_or_else(|| corrupt("PDF startxref marker is missing"))?;
-        parse_u64_token(&tail, marker + b"startxref".len())
-            .map(|(offset, _)| offset)
-            .ok_or_else(|| corrupt("PDF startxref value is invalid"))
+        const MAX_TAIL_BYTES: usize = 1024 * 1024;
+        for window in [TAIL_BYTES, MAX_TAIL_BYTES] {
+            let tail_start = self.len.saturating_sub(window as u64);
+            let tail = Self::read(self.bytes, self.len, tail_start, window)?;
+            if let Some(offset) = qpdf_terminal_xref(&tail, 0, 0) {
+                return Ok(offset);
+            }
+            if tail_start == 0 {
+                break;
+            }
+        }
+        Err(corrupt("PDF startxref marker is missing or invalid"))
     }
 
     /// The terminal startxref qpdf's locator finds, which an append extends:
@@ -3100,27 +3105,67 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         if let Some(data) = self.object_streams.get(extent) {
             return Ok(data);
         }
+        let first = match dict.get(b"First") {
+            Ok(Object::Reference(id)) => self.length(*id)?,
+            Ok(first) => first.as_i64().ok(),
+            Err(_) => None,
+        }
+        .and_then(|first| usize::try_from(first).ok())
+        .ok_or_else(|| corrupt(format!("PDF object stream {container} has no valid /First")))?;
         let mut content = self.reader.stream_content(&dict, extent.0, extent.1)?;
-        let first = dict
-            .get(b"First")
-            .and_then(Object::as_i64)
-            .ok()
-            .and_then(|first| usize::try_from(first).ok())
-            .filter(|first| *first <= content.len())
-            .ok_or_else(|| corrupt(format!("PDF object stream {container} has no valid /First")))?;
-        let mut tokens = std::str::from_utf8(&content[..first])
-            .map_err(|_| corrupt(format!("PDF object stream {container} has no valid header")))?
-            .split_whitespace();
+        if first > content.len() {
+            return Err(corrupt(format!(
+                "PDF object stream {container} has no valid /First"
+            )));
+        }
+        let header = &content[..first];
+        let mut pos = 0_usize;
+        let mut next_token = || -> Option<&[u8]> {
+            loop {
+                while header.get(pos).is_some_and(|byte| is_pdf_whitespace(*byte)) {
+                    pos += 1;
+                }
+                if header.get(pos) != Some(&b'%') {
+                    break;
+                }
+                while header
+                    .get(pos)
+                    .is_some_and(|byte| !matches!(byte, b'\r' | b'\n'))
+                {
+                    pos += 1;
+                }
+            }
+            let start = pos;
+            let byte = *header.get(start)?;
+            if is_pdf_delimiter(byte) {
+                pos += 1;
+            } else {
+                while header
+                    .get(pos)
+                    .is_some_and(|byte| !is_pdf_whitespace(*byte) && !is_pdf_delimiter(*byte))
+                {
+                    pos += 1;
+                }
+            }
+            Some(&header[start..pos])
+        };
+        let parse_u32 = |token: &[u8]| -> Option<u32> {
+            let digits = token.strip_prefix(b"+").unwrap_or(token);
+            (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+                .then(|| std::str::from_utf8(digits).ok()?.parse::<u32>().ok())
+                .flatten()
+        };
         let mut slots = Vec::new();
         let mut usable = HashMap::new();
-        while let (Some(number), Some(offset)) = (tokens.next(), tokens.next()) {
+        while let Some(number) = next_token() {
+            let Some(offset) = next_token() else {
+                break;
+            };
             if slots.len() >= MAX_OBJECT_ELEMENTS {
                 return Err(too_many_elements(format!("stream {container}")));
             }
-            let number = number.parse::<u32>().ok();
-            let start = offset
-                .parse::<u32>()
-                .ok()
+            let number = parse_u32(number);
+            let start = parse_u32(offset)
                 .and_then(|offset| first.checked_add(offset as usize))
                 .filter(|start| *start < content.len());
             match (number, start) {

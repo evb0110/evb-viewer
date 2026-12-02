@@ -295,7 +295,7 @@ fn parse_xref_stream_section(
     }
     if dictionary.width_count != Some(3) || dictionary.largest_width.is_some_and(|width| width > 8)
     {
-        return Err(limit_error(
+        return Err(xref_error(
             "PDF cross-reference stream has an unsafe field-width declaration",
         ));
     }

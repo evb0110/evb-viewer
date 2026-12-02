@@ -1644,7 +1644,8 @@ fn validate_admission_dictionary(
             if dictionary.width_count.is_some_and(|count| count != 3)
                 || dictionary.largest_width.is_some_and(|width| width > 8)
             {
-                return Err(limit_error(
+                return Err(domain_error(
+                    NativeErrorCode::CorruptXref,
                     "PDF cross-reference stream has an unsafe field-width declaration",
                 ));
             }
@@ -2176,7 +2177,7 @@ mod tests {
             unsafe_width..unsafe_width + b"/W [1 1 1]".len(),
             b"/W [1 9 1]".iter().copied(),
         );
-        assert_too_large(
+        assert_corrupt_xref(
             preflight_pdf_structure(&unsafe_bytes, policy(unsafe_bytes.len(), 1_024, 10, 10))
                 .unwrap_err(),
         );
