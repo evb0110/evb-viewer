@@ -4449,10 +4449,10 @@ fn matched_canvas_preview_places_a_page_exactly_where_the_final_run_does() {
     // payload while reporting the same placement metadata.
     assert_eq!(final_dimensions, (140, 100));
     assert_eq!(preview_dimensions, (60, 28));
-    assert_eq!(final_metadata["outputWidthPx"], 100);
+    assert_eq!(final_metadata["outputWidthPx"], 60);
     assert_eq!(preview_metadata["outputWidthPx"], 60);
-    assert_eq!(final_metadata["placementOffsetXPx"], 20);
-    assert_eq!(final_metadata["placementOffsetYPx"], 26);
+    assert_eq!(final_metadata["placementOffsetXPx"], 40);
+    assert_eq!(final_metadata["placementOffsetYPx"], 36);
     assert_native_canvas_owns_image(&final_metadata);
     assert!(preview_metadata["pdfImagePlacement"].is_null());
 }

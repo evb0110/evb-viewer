@@ -83,6 +83,11 @@ export function previewIdentityKey(request: Omit<IScanCleanupPreviewRequest, 'de
         sourcePageMetadata: request.sourcePageMetadata ?? null,
         placementAnchors: request.placementAnchors ?? null,
         layoutDetectionComplete: request.options.matchPageSize ? request.layoutDetectionComplete === true : false,
+        detectionResultStoreId: request.options.matchPageSize && request.options.crop ? (request.detectionResultStoreId ?? null) : null,
+        pagePlanEvidenceByPage:
+            request.options.matchPageSize && request.options.crop && request.detectionResultStoreId === undefined
+                ? (request.pagePlanEvidenceByPage ?? null)
+                : null,
         layouts: request.options.matchPageSize ? scanCleanupLayoutSignature(request.layoutByPage ?? {}) : '',
     });
 }

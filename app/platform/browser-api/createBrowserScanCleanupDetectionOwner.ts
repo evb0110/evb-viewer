@@ -407,6 +407,17 @@ export function createBrowserScanCleanupDetectionOwner() {
                 options: request.options,
             });
         },
+        leasePreviewResultStore(request: IScanCleanupPreviewRequest) {
+            if (!request.options.matchPageSize || !request.options.crop || request.detectionResultStoreId === undefined) {
+                return null;
+            }
+            return leaseStore(request.detectionResultStoreId, {
+                ownerId: request.ownerId,
+                sourceRef: request.sourcePdfPath,
+                documentRevision: request.documentRevision,
+                options: request.options,
+            });
+        },
         closeSource(ref: TDocumentRef) {
             for (const [ownerId, detection] of active) {
                 if (detection.request.sourcePdfPath !== ref) {

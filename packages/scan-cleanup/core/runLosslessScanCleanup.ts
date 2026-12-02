@@ -182,6 +182,7 @@ export async function runLosslessScanCleanup(
                     toCropBoxPageSize(page),
                     request.options,
                     request.layoutByPage?.[String(page.pageNumber)],
+                    request.pagePlanEvidenceByPage?.[String(page.pageNumber)],
                 );
             }
         });

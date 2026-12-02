@@ -143,6 +143,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         lifecycleDocumentKey,
         ownerId,
         detectionResultStoreId: detection.detectionResultStoreId,
+        pagePlanEvidenceByPage: detection.pagePlanEvidenceByPage,
         placementAnchorSummary: detection.placementAnchorSummary,
         placementAnchorCalibrationPending: detection.placementAnchorCalibrationPending,
         placementAnchorsByPage,

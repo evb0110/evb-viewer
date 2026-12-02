@@ -235,14 +235,11 @@ describe('scan cleanup toolbar contract', () => {
             context.fillStyle = '#f5f5f5';
             context.fillRect(0, 0, 1650, 1275);
             context.fillStyle = '#1f1f1f';
-            context.font = 'bold 28px Georgia, serif';
             for (let leaf = 0; leaf < 2; leaf += 1) {
                 for (let line = 0; line < 22; line += 1) {
-                    context.fillText(
-                        `Leaf ${leaf + 1} line ${line + 1}: Pseudo-Dionysius von Tel-Mahre`,
-                        leaf * 825 + 110,
-                        130 + line * 46,
-                    );
+                    for (let column = 0; column < 26; column += 1) {
+                        context.fillRect(leaf * 825 + 110 + column * 22, 112 + line * 46, 13, 18);
+                    }
                 }
             }
             const pdf = await PDFDocument.create();

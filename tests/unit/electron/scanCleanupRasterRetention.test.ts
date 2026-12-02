@@ -702,6 +702,7 @@ export async function scenarioPlansABoundedMatchedPreviewFromChunkedGeometryAndP
     });
     const options: IScanCleanupPreviewRequest['options'] = {
         ...request.options,
+        crop: false,
         preserveOriginalQuality: true,
         pageOverrides: {
             '1': {

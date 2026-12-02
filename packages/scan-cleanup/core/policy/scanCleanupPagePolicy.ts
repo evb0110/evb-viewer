@@ -365,10 +365,10 @@ export interface IScanCleanupInkSheet {
  * detected offcut drops under 30% of the sheet, so never a near tie). A manual
  * box on a half the layout no longer produces is not an output to place.
  */
-function resolveScanCleanupProducedHalves(
+export function resolveScanCleanupProducedHalves(
     options: Pick<IScanCleanupOptions, 'layoutMode'>,
     pageOverride: IScanCleanupPageOverride,
-    sheet: IScanCleanupInkSheet,
+    sheet: Pick<IScanCleanupInkSheet, 'layoutClassification' | 'evidence'>,
 ): readonly TScanCleanupOutputHalf[] {
     const layout = resolveScanCleanupPageLayout(options.layoutMode, pageOverride.layoutOverride);
     if (layout === 'keep-left' || layout === 'keep-right') {
@@ -616,20 +616,39 @@ export function scanCleanupMatchedCanvasOverridesSignature(
     pageOverrideDefaults?: IScanCleanupPageOverride,
     documentMargins?: IScanCleanupMarginsMm,
 ) {
-    const serialize = (override: IScanCleanupPageOverride) =>
-        [
+    const serialize = (override: IScanCleanupPageOverride) => {
+        const manualBoxes = override.manualContentBoxes ?? {};
+        const boxEntries = Object.keys(manualBoxes)
+            .sort()
+            .map((half) => {
+                const box = manualBoxes[half as TScanCleanupOutputHalf];
+                return box === undefined
+                    ? ''
+                    : `${half}:${String(box.xNormalized)},${String(box.yNormalized)},${String(box.widthNormalized)},${String(box.heightNormalized)},${String(box.rotationDegrees)}`;
+            })
+            .filter((entry) => entry !== '')
+            .join(';');
+        const margins = override.marginsMm
+            ? `${String(override.marginsMm.leftMm)},${String(override.marginsMm.topMm)},${String(override.marginsMm.rightMm)},${String(override.marginsMm.bottomMm)}`
+            : '';
+        return [
             override.excluded ? 'excluded' : '',
             override.layoutOverride,
             override.manualSplit ? 'split' : '',
             // Only whether the page can leave the bilevel pixel budget.
             override.outputModeOverride === undefined ? '' : override.outputModeOverride === 'bw' ? 'bw' : 'tonal',
+            override.rotationDegrees === 0 ? '' : String(override.rotationDegrees),
+            boxEntries,
+            margins,
         ].join(':');
+    };
+    const defaultToken = ':auto:::::';
     const defaults = serialize(
         pageOverrideDefaults === undefined
             ? getScanCleanupPageOverrideDefaults(overrides)
             : createScanCleanupPageOverride(pageOverrideDefaults, documentMargins),
     );
-    const defaultEntry = defaults === ':auto::' ? '' : `@default=${defaults}`;
+    const defaultEntry = defaults === defaultToken ? '' : `@default=${defaults}`;
     const pageEntries = Object.keys(overrides)
         .map((pageKey) => {
             const pageNumber = parsePageNumber(Number(pageKey));
@@ -641,7 +660,7 @@ export function scanCleanupMatchedCanvasOverridesSignature(
                     ? getScanCleanupPageOverride(overrides, pageNumber)
                     : getScanCleanupPageOverride(overrides, pageNumber, pageOverrideDefaults, documentMargins),
             );
-            return canvasInputs === ':auto::' ? '' : `${pageKey}=${canvasInputs}`;
+            return canvasInputs === defaultToken ? '' : `${pageKey}=${canvasInputs}`;
         })
         .filter((entry) => entry !== '')
         .sort()

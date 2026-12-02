@@ -5186,15 +5186,7 @@ describe('scan cleanup workspace session detection guidance', () => {
                 layoutOverride: 'auto',
                 excluded: false,
                 manualSplit: null,
-                manualContentBoxes: {
-                    full: {
-                        xNormalized: 0.1,
-                        yNormalized: 0.1,
-                        widthNormalized: 0.8,
-                        heightNormalized: 0.8,
-                        rotationDegrees: 0,
-                    },
-                },
+                manualSkewDegrees: 1.5,
             });
             await vi.advanceTimersByTimeAsync(300);
 

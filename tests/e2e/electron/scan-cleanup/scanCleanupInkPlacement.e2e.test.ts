@@ -194,6 +194,21 @@ describe('scan cleanup ink placement', () => {
         const rectoTopMm = readInkTopMm(outputPath, 2, join(opened.sourceDirectory, 'recto'));
         const scannedApartMm = (LEAF_INK_TOPS_PX[1]! - LEAF_INK_TOPS_PX[0]!) / PX_PER_MM;
         expect(Math.abs(rectoTopMm - versoTopMm)).toBeLessThanOrEqual(scannedApartMm);
+
+        // Resulting matched page size matches the largest cropped content plus margins,
+        // not the uncropped 396 x 612 pt source sheet.
+        const cleanedDoc = await PDFDocument.load(readFileSync(outputPath));
+        const outputSizes = cleanedDoc.getPages().map((pdfPage) => pdfPage.getSize());
+        expect(outputSizes.length).toBe(LEAF_INK_TOPS_PX.length);
+        const firstSize = outputSizes[0]!;
+        const sourceWidthPt = (FIXTURE_WIDTH_PX / FIXTURE_DPI) * 72;
+        const sourceHeightPt = (FIXTURE_HEIGHT_PX / FIXTURE_DPI) * 72;
+        expect(firstSize.width).toBeLessThan(sourceWidthPt - 60);
+        expect(firstSize.height).toBeLessThan(sourceHeightPt - 200);
+        for (const size of outputSizes) {
+            expect(Math.abs(size.width - firstSize.width)).toBeLessThanOrEqual(1);
+            expect(Math.abs(size.height - firstSize.height)).toBeLessThanOrEqual(1);
+        }
     }, 300_000);
 
     it("previews a spread's halves where the cleaned PDF prints them", async () => {

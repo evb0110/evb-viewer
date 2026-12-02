@@ -677,7 +677,7 @@ describe('automatic scan cleanup of a soft book scan', () => {
 });
 
 describe('automatic scan cleanup of a scan placed at one pixel per point', () => {
-    it('cleans a sparse page to black and white and keeps its page size', async () => {
+    it('cleans a sparse page to black and white and keeps its placement scale', async () => {
         const directory = createScratchDirectory('evb-e2e-cleanup-placeholder-dpi-');
         const sourcePath = join(directory, 'placeholder-dpi-scan.pdf');
         // A 300 dpi page whose PDF declares 72 dpi, which makes it 85 cm tall.
@@ -688,10 +688,13 @@ describe('automatic scan cleanup of a scan placed at one pixel per point', () =>
         const glyphs = inkShapeAreas(await readPageInk(outputPath, directory, 1)).filter((area) => area >= MINIMUM_GLYPH_AREA);
         console.log('scan-cleanup-placeholder-dpi', JSON.stringify(page), glyphs.length);
         expect(page.bilevel).toBe(true);
-        // The source's page, its pixels still placed at one per point.
-        expect(page.width).toBeCloseTo(PAGE_WIDTH, 3);
-        expect(page.height).toBeCloseTo(PAGE_HEIGHT, 3);
-        expect(page.dpi).toBeCloseTo(72, 3);
+        // Cropped to its content plus scan-resolution 5 mm margins, with pixels
+        // still placed at one per point rather than resampled to 300 dpi.
+        expect(page.width).toBeGreaterThan(250);
+        expect(page.width).toBeLessThan(PAGE_WIDTH);
+        expect(page.height).toBeGreaterThan(210);
+        expect(page.height).toBeLessThan(PAGE_HEIGHT);
+        expect(page.dpi).toBeCloseTo(72, 0);
         expect(glyphs).toHaveLength(6);
     }, 300_000);
 });

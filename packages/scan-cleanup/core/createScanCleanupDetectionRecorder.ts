@@ -18,6 +18,7 @@ import type {IPdfPageSize, IScanCleanupDetectionResultStore} from '@evb/scan-cle
 import {
     addScanCleanupDocumentCanvasObservedPage,
     addScanCleanupDocumentCanvasPage,
+    cloneScanCleanupCanvasSummaryBucket,
     createScanCleanupDocumentCanvasAccumulator,
     resolveScanCleanupDocumentCanvasFromAccumulator,
     scanCleanupDocumentCanvasSignature,
@@ -120,7 +121,13 @@ export function createScanCleanupDetectionRecorder({
     const resolvedCanvasAccumulator = createScanCleanupDocumentCanvasAccumulator();
     let layoutEvidenceComplete = false;
     const addResolvedPage = (sourcePage: IPdfPageSize, result: IScanCleanupDetectionResult) => {
-        addScanCleanupDocumentCanvasObservedPage(resolvedCanvasAccumulator, sourcePage, request.options, result.classification);
+        addScanCleanupDocumentCanvasObservedPage(
+            resolvedCanvasAccumulator,
+            sourcePage,
+            request.options,
+            result.classification,
+            result.pagePlanEvidence,
+        );
     };
     let matchedPreviewDpi = Number.POSITIVE_INFINITY;
     let baselineCanvasSignature: string | null = null;
@@ -273,7 +280,7 @@ export function createScanCleanupDetectionRecorder({
                     : null,
             );
             resolvedCanvasAccumulator.producedPageCount = canvasAccumulator.producedPageCount;
-            resolvedCanvasAccumulator.forced = canvasAccumulator.forced;
+            resolvedCanvasAccumulator.forced = cloneScanCleanupCanvasSummaryBucket(canvasAccumulator.forced);
             readOnlyProgressDirty = false;
             publish(
                 [],
@@ -317,7 +324,13 @@ export function createScanCleanupDetectionRecorder({
                     recentResults.push(result);
                 }
                 if (isFirstClassification) {
-                    addScanCleanupDocumentCanvasObservedPage(canvasAccumulator, sourcePage, request.options, result.classification);
+                    addScanCleanupDocumentCanvasObservedPage(
+                        canvasAccumulator,
+                        sourcePage,
+                        request.options,
+                        result.classification,
+                        result.pagePlanEvidence,
+                    );
                 }
                 return result;
             };

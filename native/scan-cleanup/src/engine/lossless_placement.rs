@@ -441,7 +441,11 @@ pub(crate) fn plan_lossless_page(
         .map(|(output, crop)| {
             let fitted = frame_for(output);
             let (paper_width, paper_height) = paper(output.half);
-            let paper_scale = fit_scale(box_width, box_height, paper_width, paper_height);
+            let paper_scale = if options.crop_content && output.content_box.is_some() {
+                1.0
+            } else {
+                fit_scale(box_width, box_height, paper_width, paper_height)
+            };
             let leaf_fit = fit_scale(
                 fitted.inner_width,
                 fitted.inner_height,
@@ -452,13 +456,13 @@ pub(crate) fn plan_lossless_page(
             (paper_scale, leaf_fit)
         })
         .collect::<Vec<_>>();
-    let shared_spread_scale = (outputs.len() == 2
+    let shared_spread_fit = (outputs.len() == 2
         && outputs.iter().any(|output| output.half == PageHalf::Left)
         && outputs.iter().any(|output| output.half == PageHalf::Right))
     .then(|| {
         scales
             .iter()
-            .map(|(paper_scale, leaf_fit)| paper_scale * leaf_fit)
+            .map(|(_, leaf_fit)| *leaf_fit)
             .fold(f64::INFINITY, f64::min)
     });
     let preview_grid = preview.then(|| canvas.at_dpi(canvas.dpi().floor().max(1.0)));
@@ -472,10 +476,12 @@ pub(crate) fn plan_lossless_page(
         if fitted.reduced {
             warning_events.push(CleanupWarningEvent::MatchedCanvasMarginsReduced);
         }
-        let scale = shared_spread_scale.unwrap_or(paper_scale * leaf_fit);
-        let fit = scale / paper_scale;
-        if paper_width / box_width * page_grid_width > page_grid_width + GRID_TOLERANCE_PX
-            || paper_height / box_height * page_grid_height > page_grid_height + GRID_TOLERANCE_PX
+        let fit = shared_spread_fit.unwrap_or(leaf_fit);
+        let scale = paper_scale * fit;
+        if !options.crop_content
+            && (paper_width / box_width * page_grid_width > page_grid_width + GRID_TOLERANCE_PX
+                || paper_height / box_height * page_grid_height
+                    > page_grid_height + GRID_TOLERANCE_PX)
         {
             warning_events.push(CleanupWarningEvent::MatchedCanvasPaperDownscaled {
                 unit: WarningExtentUnit::Pt,
@@ -957,11 +963,15 @@ mod tests {
             Rect::new(0.0, 0.0, 250.0, 330.0),
             (250, 330),
         )];
+        let uncropped = CleanupOptions {
+            crop_content: false,
+            ..options([0.0; 4], PageAlignment::Center)
+        };
         plan_lossless_page(
             &mut outputs,
             &page(306.0, 396.0, 0),
             OrthogonalRotation::None,
-            &options([0.0; 4], PageAlignment::Center),
+            &uncropped,
             Some(letter()),
             false,
         );
@@ -1034,11 +1044,15 @@ mod tests {
             Rect::new(53.0, 48.0, 200.0, 300.0),
             (306, 396),
         )];
+        let uncropped = CleanupOptions {
+            crop_content: false,
+            ..options([0.0; 4], PageAlignment::Center)
+        };
         plan_lossless_page(
             &mut outputs,
             &page(306.0, 396.0, 0),
             OrthogonalRotation::None,
-            &options([0.0; 4], PageAlignment::Center),
+            &uncropped,
             Some(letter()),
             false,
         );
@@ -1053,6 +1067,29 @@ mod tests {
         // The transform puts it in the middle of the canvas, 400 x 600 pt.
         assert!((clip.x * transform.scale + transform.translate_x - 106.0).abs() < 1e-9);
         assert!((clip.y * transform.scale + transform.translate_y - 96.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cropped_matched_canvas_places_lossless_content_unscaled_without_paper_downscale_warning() {
+        let mut outputs = [output(
+            PageHalf::Full,
+            Rect::new(150.0, 80.0, 210.0, 520.0),
+            (513, 683),
+        )];
+        plan_lossless_page(
+            &mut outputs,
+            &page(513.0, 683.0, 0),
+            OrthogonalRotation::None,
+            &options([2.0; 4], PageAlignment::TopCenter),
+            Some(points(360.0, 590.0)),
+            false,
+        );
+        let placement = outputs[0].pdf_placement.clone().unwrap();
+        assert!(!placement.content_scaled);
+        assert_eq!(placement.content_transform, None);
+        assert_eq!(placement.crop_rect.width, 360.0);
+        assert_eq!(placement.crop_rect.height, 590.0);
+        assert!(placement.warning_events.is_empty());
     }
 
     #[test]

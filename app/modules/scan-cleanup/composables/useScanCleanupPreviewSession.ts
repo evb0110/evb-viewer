@@ -5,7 +5,6 @@ import {
     SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA,
     resolveScanCleanupEffectiveOutputMode,
     type IScanCleanupOptions,
-    type IScanCleanupDocumentPrior,
     type IScanCleanupPagePlanEvidence,
     type IScanCleanupPlacementAnchorCalibration,
     type IScanCleanupPlacementAnchorSummary,
@@ -14,7 +13,6 @@ import {
     type IScanCleanupPreviewRequest,
     type IScanCleanupPreviewResult,
     type TScanCleanupErrorCode,
-    type TScanCleanupOutputMode,
     type TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {findSerializableErrorEnvelope, SERIALIZABLE_ERROR_PREFIX} from '@contracts/serializableError';
@@ -33,7 +31,9 @@ import type {ComputedRef, Ref} from 'vue';
 import {isScanCleanupLifecycleIdentityPromotion} from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
 import type {IScanCleanupPreviewPageEvidence} from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
 import {
+    createScanCleanupDetailTileCacheKey,
     createScanCleanupPreviewCache,
+    createScanCleanupPreviewCacheKey,
     SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR,
 } from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
 import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
@@ -171,6 +171,8 @@ interface IUseScanCleanupPreviewSessionOptions {
     ownerId: string;
     /** A retained result store makes the main-process calibration the authority. */
     detectionResultStoreId?: Readonly<Ref<string | null>>;
+    /** Per-page crop/plan evidence for small documents without a retained store. */
+    pagePlanEvidenceByPage?: Readonly<Ref<Record<string, IScanCleanupPagePlanEvidence> | undefined>>;
     placementAnchorSummary?: Readonly<Ref<IScanCleanupPlacementAnchorSummary | null>>;
     placementAnchorCalibrationPending?: Readonly<Ref<boolean>>;
     placementAnchorsByPage: ComputedRef<TScanCleanupPlacementAnchorsByPage>;
@@ -184,102 +186,7 @@ interface IUseScanCleanupPreviewSessionOptions {
     totalPages: ComputedRef<number>;
 }
 
-export function createScanCleanupPreviewCacheKey(
-    pageNumber: number,
-    previewOptions: IScanCleanupOptions,
-    previewSourcePath: TDocumentRef | null,
-    documentRevision: string | null = null,
-    documentPrior: IScanCleanupDocumentPrior | null = null,
-    // Already reduced from the shared document-canvas plan in the main
-    // process. A cache key is asked for once per schedule and prefetch, so it
-    // consumes the plan identity rather than re-planning the document here.
-    documentCanvasSignature = '',
-    // Likewise already reduced, by scanCleanupMatchedCanvasOverridesSignature.
-    // This one cannot be derived here at all: `previewOptions` carries only the
-    // keyed page's override, and the canvas is measured from every page's.
-    matchedCanvasOverridesSignature = '',
-    // Detection can settle after the first visible preview has already
-    // started. It revalidates the one cached entry owned by this page.
-    outputModeRecommendation: TScanCleanupOutputMode | null = null,
-    softAlphaForegroundRecommendation: boolean | null = null,
-    pageLayoutClassification: TScanCleanupLayoutClassification | null = null,
-    pagePlanEvidence: IScanCleanupPagePlanEvidence | null = null,
-    layoutDetectionComplete = false,
-    // Resolved across the whole document, so this page's `ink` position can
-    // move when another page's content box does.
-    placementAnchors: IScanCleanupPreviewRequest['placementAnchors'] | null = null,
-) {
-    attachScanCleanupPageOverrideDefaults(previewOptions.pageOverrides, previewOptions.pageOverrideDefaults, previewOptions.marginsMm);
-    const pageOverride = getScanCleanupPageOverride(previewOptions.pageOverrides, requirePageNumber(pageNumber));
-    // The visible page's classification decides its own output count, while
-    // the main process's canvas signature changes only when the shared
-    // rectangle actually moves. Document-wide overrides remain separate
-    // because they can move that rectangle before another preview is run.
-    const validity = JSON.stringify({
-        documentPrior,
-        outputModeRecommendation,
-        softAlphaForegroundRecommendation,
-        canvas: previewOptions.matchPageSize ? documentCanvasSignature : '',
-        canvasOverrides: previewOptions.matchPageSize ? matchedCanvasOverridesSignature : '',
-        pageLayoutClassification,
-        pagePlanEvidence,
-        layoutDetectionComplete,
-        placementAnchors: previewOptions.matchPageSize ? placementAnchors : null,
-    });
-    const identity = JSON.stringify({
-        sourcePath: previewSourcePath,
-        documentRevision,
-        page: pageNumber,
-        documentOptions: {
-            preserveOriginalQuality: previewOptions.preserveOriginalQuality === true,
-            layoutMode: previewOptions.layoutMode,
-            outputMode: previewOptions.outputMode,
-            binarization: previewOptions.binarization ?? 'auto',
-            normalizeIllumination: previewOptions.normalizeIllumination ?? true,
-            thickness: previewOptions.thickness,
-            crop: previewOptions.crop,
-            matchPageSize: previewOptions.matchPageSize,
-            pageAlignment: previewOptions.pageAlignment,
-            marginsMm: previewOptions.marginsMm,
-            despeckleLevel: previewOptions.despeckleLevel ?? ((previewOptions.despeckle ?? true) ? 'normal' : 'off'),
-            autoDewarp: previewOptions.autoDewarp ?? false,
-            autoDewarpDepth: previewOptions.autoDewarpDepth,
-            readingOrder: previewOptions.readingOrder,
-            skipBlankPages: previewOptions.skipBlankPages,
-            pageOverrideDefaults: previewOptions.pageOverrideDefaults,
-        },
-        pageOverride: {
-            rotationDegrees: pageOverride.rotationDegrees,
-            layoutOverride: pageOverride.layoutOverride,
-            excluded: pageOverride.excluded,
-            manualSplit: pageOverride.manualSplit,
-            manualSkewDegrees: pageOverride.manualSkewDegrees,
-            manualContentBoxes: pageOverride.manualContentBoxes ?? {},
-            manualZones: pageOverride.manualZones ?? {
-                picture: [],
-                fill: [],
-            },
-            placementOverrides: pageOverride.placementOverrides ?? {},
-            outputModeOverride: pageOverride.outputModeOverride,
-            marginsMm: pageOverride.marginsMm,
-        },
-    });
-    return `${identity}${SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR}${validity}`;
-}
-
-export function createScanCleanupDetailTileCacheKey(
-    sourceKey: string,
-    viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports'],
-) {
-    return JSON.stringify({
-        sourceKey,
-        viewports: {
-            ...(viewports.full === undefined ? {} : {full: viewports.full}),
-            ...(viewports.left === undefined ? {} : {left: viewports.left}),
-            ...(viewports.right === undefined ? {} : {right: viewports.right}),
-        },
-    });
-}
+export {createScanCleanupDetailTileCacheKey, createScanCleanupPreviewCacheKey};
 
 /**
  * The cleaned preview the session publishes: a result together with the key it
@@ -522,6 +429,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 detected(pageNumber)?.pagePlanEvidence ?? null,
                 options.layoutDetectionComplete.value,
                 resolvedPlacementAnchors ?? placementAnchorsFor(pageNumber) ?? null,
+                options.detectionResultStoreId?.value ?? null,
             ) + `${SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR}lifecycle:${String(lifecycleGeneration.value)}`
         );
     }
@@ -593,7 +501,11 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     // once per settings change for the same reason — a burst reads it, it does
     // not recompute it.
     const matchedCanvasOverridesSignature = computed(() =>
-        scanCleanupMatchedCanvasOverridesSignature(options.settings.pageOverrides, options.settings.pageOverrideDefaults),
+        scanCleanupMatchedCanvasOverridesSignature(
+            options.settings.pageOverrides,
+            options.settings.pageOverrideDefaults,
+            options.settings.marginsMm,
+        ),
     );
 
     function resolveOutputModeRecommendation(pageNumber: number) {
@@ -663,6 +575,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const outputModeRecommendation = resolveOutputModeRecommendation(pageNumber);
         const softAlphaForegroundRecommendation = resolveSoftAlphaForegroundRecommendation(pageNumber);
         const pagePlanEvidence = detected(pageNumber)?.pagePlanEvidence;
+        const detectionResultStoreId =
+            previewOptions.matchPageSize && previewOptions.crop ? (options.detectionResultStoreId?.value ?? undefined) : undefined;
+        const pagePlanEvidenceByPage =
+            previewOptions.matchPageSize && previewOptions.crop && detectionResultStoreId === undefined
+                ? options.pagePlanEvidenceByPage?.value
+                : undefined;
         return {
             requestId,
             sourcePdfPath: previewSourcePath,
@@ -675,6 +593,8 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             ...(softAlphaForegroundRecommendation === undefined ? {} : {softAlphaForegroundRecommendation}),
             ...(pagePlanEvidence === undefined ? {} : {pagePlanEvidence}),
             ...(placementAnchors === undefined ? {} : {placementAnchors}),
+            ...(detectionResultStoreId === undefined ? {} : {detectionResultStoreId}),
+            ...(pagePlanEvidenceByPage === undefined ? {} : {pagePlanEvidenceByPage}),
             layoutDetectionComplete: options.layoutDetectionComplete.value,
             layoutByPage: layoutByPage.value,
         };
