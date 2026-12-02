@@ -130,12 +130,10 @@ pub(crate) fn write_annotation_name(dict: &mut Dictionary, id: &str) {
 
 /// Reuse a unique `/NM` value or mint a deterministic UUID-shaped identity.
 ///
-/// The wasm build deliberately uses a zero-filling getrandom backend, so a
-/// random UUID would repeat there. Hashing the page/object/subtype gives each
-/// annotation a stable identity without adding a randomness dependency or
-/// making the result depend on a parse request's timestamp. A collision suffix
-/// handles duplicate `/NM` values and the otherwise possible direct-dictionary
-/// object `0R0`.
+/// Hashing the page/object/subtype gives each annotation a stable,
+/// deterministic identity without making the result depend on random bytes or
+/// a parse request's timestamp. A collision suffix handles duplicate `/NM`
+/// values and the otherwise possible direct-dictionary object `0R0`.
 pub(crate) fn resolve_or_mint_name(
     dict: &Dictionary,
     existing_names: &HashSet<String>,

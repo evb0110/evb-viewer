@@ -80,6 +80,7 @@ pub(crate) struct IncrementalDocument {
     /// page dictionaries and their inherited-attribute ancestors, so it has no
     /// page tree to walk: the pages it located by number.
     pub(crate) located_pages: Option<LocatedPages>,
+    pub(crate) preserve_trailer_id: bool,
     pub(crate) new_document: Document,
 }
 
@@ -101,6 +102,7 @@ impl IncrementalDocument {
             cleared_real_prefixes: HashMap::new(),
             has_base_reals: false,
             located_pages: None,
+            preserve_trailer_id: false,
             new_document,
         }
     }
@@ -269,6 +271,7 @@ impl IncrementalDocument {
         self.previous_len = new_len;
         self.previous_last_byte = new_last_byte;
         self.previous_xref_start = new_xref_start;
+        self.preserve_trailer_id = false;
         self.new_document = Document::new_from_prev(&self.previous_document);
         self.new_document
             .trailer
@@ -282,6 +285,7 @@ impl IncrementalDocument {
         let previous_xref_start = self.previous_xref_start;
         self.pending_reals.clear();
         self.cleared_real_prefixes.clear();
+        self.preserve_trailer_id = false;
         self.new_document = Document::new_from_prev(&self.previous_document);
         self.new_document
             .trailer

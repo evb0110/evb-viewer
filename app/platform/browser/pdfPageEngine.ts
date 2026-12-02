@@ -22,6 +22,7 @@ import {
 } from '@contracts/browserPageOpsWorker';
 import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
+import {fillCheckedWasmCryptoRandom} from '@contracts/getCheckedWasmMemoryView';
 import type {TNativeErrorCode} from '@contracts/nativeErrors';
 import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
 import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
@@ -69,7 +70,7 @@ let openFiles: {files: IPageStructureFiles; copies: IPageStructureCopy[]; error:
 
 /** The engine's `evb_host` imports over `openFiles`. A host failure answers -1 and is kept for the caller. */
 export function createPageOpsHostImports(memory: () => WebAssembly.Memory) {
-    const view = (pointer: number, len: number) => new Uint8Array(memory().buffer, pointer >>> 0, len >>> 0);
+    const view = (p: number, len: number) => new Uint8Array(memory().buffer, p >>> 0, len >>> 0);
     const call = (run: (open: NonNullable<typeof openFiles>) => void) => {
         const open = openFiles;
         if (!open) {
@@ -85,13 +86,14 @@ export function createPageOpsHostImports(memory: () => WebAssembly.Memory) {
     };
     return {
         evb_host: {
-            evb_host_source_len: (source: number) => openFiles?.files.sources[source]?.size ?? -1,
-            evb_host_source_read: (source: number, at: number, pointer: number, len: number) =>
-                call(({files}) => files.sources[source]!.read(view(pointer, len), at)),
+            evb_host_source_len: (s: number) => openFiles?.files.sources[s]?.size ?? -1,
+            evb_host_source_read: (s: number, at: number, p: number, len: number) =>
+                call(({files}) => files.sources[s]!.read(view(p, len), at)),
             evb_host_source_copy: (source: number, from: number, length: number, at: number) =>
                 call(({copies}) => copies.push({source, from, length, at})),
-            evb_host_sink_write: (at: number, pointer: number, len: number) => call(({files}) => files.sink.write(view(pointer, len), at)),
-            evb_host_sink_read: (at: number, pointer: number, len: number) => call(({files}) => files.sink.read(view(pointer, len), at)),
+            evb_host_sink_write: (at: number, p: number, len: number) => call(({files}) => files.sink.write(view(p, len), at)),
+            evb_host_sink_read: (at: number, p: number, len: number) => call(({files}) => files.sink.read(view(p, len), at)),
+            evb_host_random_fill: (p: number, len: number) => fillCheckedWasmCryptoRandom(memory, p, len),
         },
     };
 }
@@ -103,7 +105,7 @@ const pageOpsWasm = createNativeWasmToolLoader({
     label: 'browser page tool',
     maxRequestBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES,
     maxOutputBytes: BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES,
-    imports: (getMemory) => createPageOpsHostImports(getMemory),
+    imports: createPageOpsHostImports,
     trapErrorCode: 'too-large',
 });
 
@@ -111,26 +113,17 @@ const pageOpsWasm = createNativeWasmToolLoader({
  * Lets the next request load a fresh engine: a trap leaves `tool` unusable. An engine that already stopped
  * being this thread's, such as one a request held past its retirement, leaves its replacement alone.
  */
-export function discardPdfPageOpsWasm(tool: IPdfPageOpsWasmExports) {
-    pageOpsWasm.discard(tool);
-}
+export const discardPdfPageOpsWasm = pageOpsWasm.discard;
 
 /**
  * Called when a request on `tool` has ended: an engine whose memory grew past the high-water mark stops being
  * this thread's engine, so its memory goes once nothing holds it. A request still holding it, such as a
  * page-structure edit between its write and its verification, finishes on it; the next request loads a fresh one.
  */
-export function releasePdfPageOpsWasmAboveHighWater(tool: IPdfPageOpsWasmExports) {
-    pageOpsWasm.releaseIfAboveHighWater(tool);
-}
-
-export function loadPdfPageOpsWasm() {
-    return pageOpsWasm.load();
-}
-
+export const releasePdfPageOpsWasmAboveHighWater = pageOpsWasm.releaseIfAboveHighWater;
+export const loadPdfPageOpsWasm = pageOpsWasm.load;
 export const callPdfPageOpsWasm = pageOpsWasm.callLoaded;
-
-export const readPdfPageOpsWasmDigest = () => pageOpsWasm.readDigest();
+export const readPdfPageOpsWasmDigest = pageOpsWasm.readDigest;
 
 export function createWasmLoadFailure(error: unknown) {
     return createWasmFailure(

@@ -94,18 +94,15 @@ fn apply_content_transform_incremental(
 }
 
 fn split_source_page_number(source_page_index: usize) -> Result<u32> {
-    let page_number = source_page_index.checked_add(1).ok_or_else(|| {
-        domain_error(
-            NativeErrorCode::InvalidRequest,
-            "split-pages sourcePageIndex is too large",
-        )
-    })?;
-    u32::try_from(page_number).map_err(|_| {
-        domain_error(
-            NativeErrorCode::InvalidRequest,
-            "split-pages sourcePageIndex is too large",
-        )
-    })
+    source_page_index
+        .checked_add(1)
+        .and_then(|page_number| u32::try_from(page_number).ok())
+        .ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::InvalidRequest,
+                "split-pages sourcePageIndex is too large",
+            )
+        })
 }
 
 pub(crate) struct SplitOutputPage {
@@ -215,7 +212,7 @@ pub(crate) fn build_split_output(
             for (_, id) in copies {
                 target
                     .get_dictionary_mut(*id)?
-                    .remove(crate::split_navigation::SOURCE_ANNOTATION_SLOT);
+                    .remove(SOURCE_ANNOTATION_SLOT);
             }
         }
     }
@@ -330,6 +327,11 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
     target.prune_objects();
     let accessibility_tags_removed = source_tagged && !has_tags(&target);
     let pages = u32::try_from(target.get_pages().len())?;
+    if matches!(instructions.catalog, SplitCatalog::Source) {
+        target
+            .trailer
+            .set("ID", file_identifiers(None, &pages.to_le_bytes())?);
+    }
     let written = write_document(
         &target,
         |id| source.stream_range(id),
@@ -369,11 +371,11 @@ pub(crate) fn allocate_split_annotations(
     target: &mut Document,
     pages: &mut [SplitOutputPage],
 ) -> Result<(SplitAnnotationMap, PendingSplitAnnotations)> {
-    let mut copies = crate::split_output::SplitAnnotationMap::new();
+    let mut copies = SplitAnnotationMap::new();
     let mut pending = Vec::new();
     let mut listed_by_page: HashMap<ObjectId, (HashSet<ObjectId>, PdfRect, i64)> = HashMap::new();
     for (index, output) in pages.iter_mut().enumerate() {
-        let entries = crate::split_navigation::source_annotation_entries(source, output.source_id);
+        let entries = source_annotation_entries(source, output.source_id);
         let mut kept = Vec::with_capacity(entries.len());
         let page_context = if entries.is_empty() {
             None
@@ -427,10 +429,7 @@ pub(crate) fn allocate_split_annotations(
             if let Ok(subtype) = annotation.get(b"Subtype") {
                 annotation.set("Subtype", source.resolved(subtype)?.clone());
             }
-            annotation.set(
-                crate::split_navigation::SOURCE_ANNOTATION_SLOT,
-                i64::try_from(slot)?,
-            );
+            annotation.set(SOURCE_ANNOTATION_SLOT, i64::try_from(slot)?);
             kept.push(Object::Reference(copy_id));
             pending.push((index, copy_id, annotation));
         }

@@ -210,10 +210,7 @@ impl IndexedXrefBudget {
         let added_entries = new_object_numbers.saturating_add(usize::from(wrote_xref_stream));
         let next_entries = self.entries.saturating_add(added_entries);
         if next_entries > MAX_PDF_OBJECTS {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
-            ));
+            return Err(object_ceiling_error());
         }
         let xref_stream_values = if wrote_xref_stream {
             // An appended cross-reference stream dictionary adds /Type, /Size,
@@ -370,6 +367,7 @@ impl<S: ByteSource> SourcePdf<S> {
         let (parts, extra) = {
             let (reader, index) = open_append_base_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
+            target.load_trailer_id();
             let extra = load(&mut target)?;
             (target.into_parts(), extra)
         };
@@ -463,10 +461,7 @@ impl<S: ByteSource> SourcePdf<S> {
                 ));
             }
             (true, OpenMode::AppendBase | OpenMode::AppendBaseRaw) => {
-                return Err(domain_error(
-                    NativeErrorCode::Encrypted,
-                    "Unlock the encrypted PDF before editing it",
-                ));
+                return Err(unlock_encrypted_error());
             }
             _ => {}
         }
@@ -505,10 +500,7 @@ impl<S: ByteSource> SourcePdf<S> {
                 continue;
             }
             if document.objects.len() >= MAX_PDF_OBJECTS {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
-                ));
+                return Err(object_ceiling_error());
             }
             match loader.load(id) {
                 Ok(object) => {
@@ -973,10 +965,7 @@ pub(crate) fn validate_page_tree_source<S: ByteSource>(bytes: S, len: u64) -> Re
     let reader = Reader::new(&bytes, len)?;
     let index = reader.index()?;
     if index.trailer.has(b"Encrypt") {
-        return Err(domain_error(
-            NativeErrorCode::Encrypted,
-            "Unlock the encrypted PDF before editing it",
-        ));
+        return Err(unlock_encrypted_error());
     }
     let mut document = Document::with_version(reader.version.clone());
     document.trailer = index.trailer.clone();
@@ -1059,6 +1048,20 @@ fn classify_page_tree_error(has_indexed_pages: bool, error: Box<dyn Error>) -> B
     }
 }
 
+fn unlock_encrypted_error() -> Box<dyn Error> {
+    domain_error(
+        NativeErrorCode::Encrypted,
+        "Unlock the encrypted PDF before editing it",
+    )
+}
+
+fn object_ceiling_error() -> Box<dyn Error> {
+    domain_error(
+        NativeErrorCode::TooLarge,
+        format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
+    )
+}
+
 fn open_append_base_index<'a, S: ByteSource>(
     bytes: &'a S,
     len: u64,
@@ -1069,10 +1072,7 @@ fn open_append_base_index<'a, S: ByteSource>(
     }
     let index = reader.index_at(reader.qpdf_start()?)?;
     if index.trailer.has(b"Encrypt") {
-        return Err(domain_error(
-            NativeErrorCode::Encrypted,
-            "Unlock the encrypted PDF before editing it",
-        ));
+        return Err(unlock_encrypted_error());
     }
     Ok((reader, index))
 }
@@ -1118,15 +1118,22 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         }
     }
 
+    fn load_trailer_id(&mut self) {
+        if let Ok(raw) = self.document.trailer.get(b"ID").cloned() {
+            if let Ok(Object::Array(items)) = self.ensure_resolved_object(raw) {
+                if let Some(first) = items.into_iter().next() {
+                    let _ = self.ensure_resolved_object(first);
+                }
+            }
+        }
+    }
+
     fn ensure_object(&mut self, id: ObjectId) -> Result<()> {
         if self.document.objects.contains_key(&id) {
             return Ok(());
         }
         if self.document.objects.len() >= MAX_PDF_OBJECTS {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
-            ));
+            return Err(object_ceiling_error());
         }
         let object = self.loader.load(id)?;
         self.document.objects.insert(id, object);
@@ -2199,12 +2206,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                     ))
                 }
                 Err(Crowded) => return Err(too_many_elements(format!("at offset {offset}"))),
-                Err(TooManyObjects) => {
-                    return Err(domain_error(
-                        NativeErrorCode::TooLarge,
-                        format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
-                    ))
-                }
+                Err(TooManyObjects) => return Err(object_ceiling_error()),
                 Err(DuplicateKey(key)) => {
                     return Err(corrupt(format!(
                         "PDF object at offset {offset} has duplicate dictionary key /{key}"
@@ -2300,10 +2302,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 ));
             }
             if entries.len() > MAX_PDF_OBJECTS {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
-                ));
+                return Err(object_ceiling_error());
             }
             let previous = section_trailer.get(b"Prev").and_then(Object::as_i64).ok();
             for key in [b"Root".as_slice(), b"Info", b"Encrypt", b"ID"] {

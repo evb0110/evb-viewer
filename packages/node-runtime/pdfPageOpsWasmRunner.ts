@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {randomFillSync, randomUUID} from 'node:crypto';
 import {
     chmodSync,
     closeSync,
@@ -762,7 +762,7 @@ function ensureSourceLenSync(io: IHostIoContext, index: number): number {
     }
 }
 
-function ensureSourceIdentitySync(entry: IHostSourceEntry) {
+function ensureFdIdentitySync(entry: {fd: number | null; dev?: bigint | undefined; ino?: bigint | undefined}) {
     if (entry.fd === null || (entry.dev !== undefined && entry.ino !== undefined)) {
         return;
     }
@@ -770,19 +770,6 @@ function ensureSourceIdentitySync(entry: IHostSourceEntry) {
         const st = fstatSync(entry.fd, {bigint: true});
         entry.dev = st.dev;
         entry.ino = st.ino;
-    } catch {
-        // Fall back to path-based alias comparison when fstat fails.
-    }
-}
-
-function ensureSinkIdentitySync(sink: IHostSinkState) {
-    if (sink.fd === null || (sink.dev !== undefined && sink.ino !== undefined)) {
-        return;
-    }
-    try {
-        const st = fstatSync(sink.fd, {bigint: true});
-        sink.dev = st.dev;
-        sink.ino = st.ino;
     } catch {
         // Fall back to path-based alias comparison when fstat fails.
     }
@@ -796,8 +783,8 @@ function doesOpenSourceAliasSinkSync(source: IHostSourceEntry, sink: IHostSinkSt
     if (source.aliasCheckOpenGen === sinkOpenGen && source.aliasesSink !== undefined) {
         return source.aliasesSink;
     }
-    ensureSourceIdentitySync(source);
-    ensureSinkIdentitySync(sink);
+    ensureFdIdentitySync(source);
+    ensureFdIdentitySync(sink);
     let aliased: boolean;
     if (
         source.dev !== undefined &&
@@ -838,7 +825,7 @@ function invalidateAliasedSourcesFrom(
         return;
     }
     sink.mutationGeneration = (sink.mutationGeneration ?? 0) + 1;
-    ensureSinkIdentitySync(sink);
+    ensureFdIdentitySync(sink);
     for (const i of collectInvalidationCandidateSources(openSources, readCache)) {
         const source = io.sources[i];
         if (!source || !doesOpenSourceAliasSinkSync(source, sink)) {
@@ -862,7 +849,7 @@ function invalidateAliasedSourcesAfterSinkMutation(
         return;
     }
     sink.mutationGeneration = (sink.mutationGeneration ?? 0) + 1;
-    ensureSinkIdentitySync(sink);
+    ensureFdIdentitySync(sink);
     for (const i of collectInvalidationCandidateSources(openSources, readCache)) {
         const source = io.sources[i];
         if (!source || !doesOpenSourceAliasSinkSync(source, sink)) {
@@ -887,7 +874,7 @@ function ensureSourceFdSync(io: IHostIoContext, index: number, openSources: Set<
         return -1;
     }
     if (entry.fd !== null) {
-        ensureSourceIdentitySync(entry);
+        ensureFdIdentitySync(entry);
         openSources.add(index);
         if (index > 0) {
             const pos = io.extraOpenOrder.indexOf(index);
@@ -1018,30 +1005,27 @@ export function createPdfPageOpsWasmRunner(
             sink.dev = undefined;
             sink.ino = undefined;
             sink.openGeneration = (sink.openGeneration ?? 0) + 1;
-            ensureSinkIdentitySync(sink);
+            ensureFdIdentitySync(sink);
             if (truncatesExisting) {
                 // Opening with `'w+'` truncates any aliased target to 0 bytes.
                 invalidateAliasedSourcesFrom(io, activeOpenSources, activeReadCache, 0);
             }
         } else {
-            ensureSinkIdentitySync(sink);
+            ensureFdIdentitySync(sink);
         }
         return sink;
     }
 
+    const checkedView = (pointer: number, len: number, label: string, memory = activeIo?.memory ?? tool?.memory) =>
+        memory ? getCheckedWasmMemoryView(memory, pointer, len, label) : null;
+
     const hostImports: WebAssembly.Imports = {
         evb_host: {
             evb_host_source_len(index: number): number {
-                if (!activeIo) {
-                    return -1;
-                }
-                return ensureSourceLenSync(activeIo, index);
+                return activeIo ? ensureSourceLenSync(activeIo, index) : -1;
             },
             evb_host_source_read(index: number, offset: number, pointer: number, len: number): number {
-                if (!activeIo || !activeIo.memory) {
-                    return -1;
-                }
-                if (!Number.isFinite(offset) || offset < 0 || len < 0) {
+                if (!activeIo?.memory || !Number.isFinite(offset) || offset < 0 || len < 0) {
                     return -1;
                 }
                 if (len === 0) {
@@ -1052,7 +1036,7 @@ export function createPdfPageOpsWasmRunner(
                     if (fd < 0) {
                         return -1;
                     }
-                    const view = getCheckedWasmMemoryView(activeIo.memory, pointer, len, 'evb_host_source_read');
+                    const view = checkedView(pointer, len, 'evb_host_source_read', activeIo.memory)!;
                     const ok = activeReadCache ? activeReadCache.readExact(index, fd, view, offset) : readExactSync(fd, view, offset);
                     return ok ? 0 : -1;
                 } catch {
@@ -1060,21 +1044,12 @@ export function createPdfPageOpsWasmRunner(
                 }
             },
             evb_host_source_copy(index: number, offset: number, len: number, at: number): number {
-                if (!activeIo) {
-                    return -1;
-                }
-                if (!Number.isFinite(offset) || !Number.isFinite(len) || !Number.isFinite(at)) {
-                    return -1;
-                }
-                if (offset < 0 || len < 0 || at < 0) {
+                if (!activeIo || !Number.isFinite(offset) || !Number.isFinite(len) || !Number.isFinite(at) || offset < 0 || len < 0 || at < 0) {
                     return -1;
                 }
                 try {
                     const srcFd = ensureSourceFdSync(activeIo, index, activeOpenSources, activeReadCache);
-                    if (srcFd < 0) {
-                        return -1;
-                    }
-                    const sink = ensureSinkOpen(activeIo);
+                    const sink = srcFd >= 0 ? ensureSinkOpen(activeIo) : null;
                     if (!sink || sink.fd === null) {
                         return -1;
                     }
@@ -1107,10 +1082,7 @@ export function createPdfPageOpsWasmRunner(
                 }
             },
             evb_host_sink_write(at: number, pointer: number, len: number): number {
-                if (!activeIo || !activeIo.memory) {
-                    return -1;
-                }
-                if (!Number.isFinite(at) || at < 0 || len < 0) {
+                if (!activeIo?.memory || !Number.isFinite(at) || at < 0 || len < 0) {
                     return -1;
                 }
                 try {
@@ -1125,12 +1097,7 @@ export function createPdfPageOpsWasmRunner(
                     if (!sink.inPlace && !sink.baseCopied && !sink.writtenAny && sink.baseSourceLen > 0 && at >= sink.baseSourceLen) {
                         const source0 = activeIo.sources[0];
                         const source0Fd = source0 ? ensureSourceFdSync(activeIo, 0, activeOpenSources, activeReadCache) : -1;
-                        if (!source0 || source0Fd < 0) {
-                            return -1;
-                        }
-                        // Refuse a separate staging target that aliases source 0 (e.g. via hardlink
-                        // or symlink) before opening or truncating it.
-                        if (sameFileSync(source0.path, sink.path)) {
+                        if (!source0 || source0Fd < 0 || sameFileSync(source0.path, sink.path)) {
                             return -1;
                         }
                         if (sink.fd !== null) {
@@ -1143,7 +1110,7 @@ export function createPdfPageOpsWasmRunner(
                             sink.dev = undefined;
                             sink.ino = undefined;
                             sink.openGeneration = (sink.openGeneration ?? 0) + 1;
-                            ensureSinkIdentitySync(sink);
+                            ensureFdIdentitySync(sink);
                             invalidateAliasedSourcesFrom(activeIo, activeOpenSources, activeReadCache, 0);
                         }
                         sink.baseCopied = true;
@@ -1156,7 +1123,7 @@ export function createPdfPageOpsWasmRunner(
                     }
                     const prevMaxLen = sink.maxLen;
                     if (len > 0) {
-                        const view = getCheckedWasmMemoryView(activeIo.memory, pointer, len, 'evb_host_sink_write');
+                        const view = checkedView(pointer, len, 'evb_host_sink_write', activeIo.memory)!;
                         let written = false;
                         try {
                             written = writeExactSync(sink.fd, view, at);
@@ -1184,19 +1151,34 @@ export function createPdfPageOpsWasmRunner(
             evb_host_sink_read(offset: number, pointer: number, len: number): number {
                 // Post-write readback validation MUST always read real bytes directly
                 // from the OS descriptor, never from any cached source blocks.
-                if (!activeIo || !activeIo.memory) {
-                    return -1;
-                }
-                const sink = activeIo.sink;
-                if (!sink || sink.fd === null || !Number.isFinite(offset) || offset < 0 || len < 0) {
+                const sink = activeIo?.sink;
+                if (!activeIo?.memory || !sink || sink.fd === null || !Number.isFinite(offset) || offset < 0 || len < 0) {
                     return -1;
                 }
                 if (len === 0) {
                     return 0;
                 }
                 try {
-                    const view = getCheckedWasmMemoryView(activeIo.memory, pointer, len, 'evb_host_sink_read');
+                    const view = checkedView(pointer, len, 'evb_host_sink_read', activeIo.memory)!;
                     return readExactSync(sink.fd, view, offset) ? 0 : -1;
+                } catch {
+                    return -1;
+                }
+            },
+            evb_host_random_fill(pointer: number, len: number): number {
+                if (len === 0) {
+                    return 0;
+                }
+                if (!Number.isInteger(len) || len < 0) {
+                    return -1;
+                }
+                try {
+                    const view = checkedView(pointer, len, 'evb_host_random_fill');
+                    if (!view) {
+                        return -1;
+                    }
+                    randomFillSync(view);
+                    return 0;
                 } catch {
                     return -1;
                 }
@@ -1949,7 +1931,7 @@ function withHostFiles<T>(
                 maxLen: inPlace ? source0Len : 0,
             };
             if (sink.fd !== null) {
-                ensureSinkIdentitySync(sink);
+                ensureFdIdentitySync(sink);
             }
         }
 

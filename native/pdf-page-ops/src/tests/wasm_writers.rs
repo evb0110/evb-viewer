@@ -5,6 +5,7 @@
 //! input.
 
 use super::*;
+use crate::mask_trailer_ids;
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::{
     fs,
@@ -183,7 +184,7 @@ fn split_pages_returns_the_file_the_desktop_command_writes() {
         let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
         assert_eq!(browser.kind, RESPONSE_REPORTED_PDF);
         assert!(
-            browser.data == desktop,
+            mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
             "split-pages bytes differ: {instructions}"
         );
         assert_eq!(browser.page_count, 3);
@@ -229,7 +230,7 @@ fn split_pages_with_a_source_clip_returns_the_file_the_desktop_command_writes() 
         let desktop = run_cli(&scratch, "split-pages", &source, &instructions, None).unwrap();
         let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
         assert!(
-            browser.data == desktop,
+            mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
             "split-pages bytes differ: {instructions}"
         );
         let content = String::from_utf8(first_page_content(&browser.data)).unwrap();
@@ -247,7 +248,7 @@ fn split_pages_keeps_tags_for_an_unchanged_page_order_and_says_nothing() {
     let instructions = split_instructions([0, 1, 2], 200, false, false);
     let desktop = run_cli(&scratch, "split-pages", &source, &instructions, None).unwrap();
     let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
-    assert!(browser.data == desktop);
+    assert!(mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop));
     assert_eq!(browser.report, serde_json::json!({}));
     assert!(Document::load_mem(&browser.data)
         .unwrap()
@@ -292,7 +293,7 @@ fn overlay_text_returns_the_file_the_desktop_command_writes() {
         let browser = run_wasm(OP_OVERLAY_TEXT, &staged, &instructions, &[&source]);
         assert_eq!(browser.kind, RESPONSE_REPORTED_PDF);
         assert!(
-            browser.data == desktop,
+            mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
             "overlay-text bytes differ: {instructions}"
         );
         assert_eq!(browser.page_count, 3);
@@ -444,7 +445,13 @@ fn recompress_images_appends_the_revision_the_desktop_command_appends() {
         assert_eq!(browser.kind, RESPONSE_REPORTED_INCREMENT);
         assert_eq!(browser.page_count, 2);
         assert_eq!(!browser.data.is_empty(), changed);
-        assert!(appended(&input, &browser.data) == desktop, "{instructions}");
+        assert_eq!(
+            appended(&input, &browser.data)
+                .as_deref()
+                .map(mask_trailer_ids),
+            desktop.as_deref().map(mask_trailer_ids),
+            "{instructions}"
+        );
         assert_eq!(browser.report["format"], "evb-pdf-recompress-images");
         assert_eq!(
             browser.report["images"][0]["outcome"],
@@ -579,7 +586,12 @@ fn replace_page_images_appends_the_revision_the_desktop_command_appends() {
     assert_eq!(browser.kind, RESPONSE_REPORTED_INCREMENT);
     assert_eq!(browser.page_count, 2);
     assert!(!browser.data.is_empty());
-    assert!(appended(&input, &browser.data) == desktop);
+    assert_eq!(
+        appended(&input, &browser.data)
+            .as_deref()
+            .map(mask_trailer_ids),
+        desktop.as_deref().map(mask_trailer_ids)
+    );
     let outcomes = browser.report["pages"]
         .as_array()
         .unwrap()
