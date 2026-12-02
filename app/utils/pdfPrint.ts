@@ -1,5 +1,6 @@
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {range} from 'es-toolkit/math';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import pdfjsLib, {createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {resolvePerformanceProfile, type IPerformanceProfile} from '@app/utils/performanceProfile';
@@ -23,6 +24,7 @@ export interface IBrowserPrintDpiAdjustment {
 
 export interface IRenderPdfPagesForBrowserPrintOptions {
     signal?: AbortSignal;
+    pageNumbers?: number[];
     onDpiAdjusted?: (adjustment: IBrowserPrintDpiAdjustment) => void;
     performanceProfile?: Pick<IPerformanceProfile, 'tier' | 'mobile'>;
     aggregatePixelBudget?: number;
@@ -308,34 +310,96 @@ export async function renderPdfPagesForBrowserPrint(
     root.replaceChildren();
 
     const pdfjsLib = await getPdfjsPrintLib();
-    const pdfData = printablePdf instanceof Blob ? new Uint8Array(await printablePdf.arrayBuffer()) : clonePdfBytes(printablePdf);
-    const loadingTask = pdfjsLib.getDocument({
-        data: pdfData,
-        ...createPdfjsDocumentOptions(pdfjsLib),
+    const renderAbortController = new AbortController();
+    let rangeFailureError: Error | null = null;
+    let rejectRangeReadFailure: ((error: Error) => void) | null = null;
+    let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+    let destroyPromise: Promise<void> | null = null;
+    const destroyLoadingTask = () => {
+        if (!loadingTask) {
+            return Promise.resolve();
+        }
+        return (destroyPromise ??= loadingTask.destroy());
+    };
+    const rangeReadFailure = new Promise<never>((_resolve, reject) => {
+        rejectRangeReadFailure = reject;
     });
-    let pdfDocument: IPdfDocument;
-    try {
-        throwIfBrowserPrintAborted(options.signal);
-        pdfDocument = await loadingTask.promise;
-        throwIfBrowserPrintAborted(options.signal);
-    } catch (error) {
-        await loadingTask.destroy();
-        throwIfBrowserPrintAborted(options.signal);
-        throw error;
-    }
+    rangeReadFailure.catch(() => undefined);
+
+    const onExternalAbort = () => {
+        renderAbortController.abort();
+        void destroyLoadingTask().catch(() => undefined);
+    };
+    options.signal?.addEventListener('abort', onExternalAbort, {once: true});
 
     try {
-        await renderPdfPageNumbersForBrowserPrint(
-            targetDocument,
-            root,
-            range(1, pdfDocument.numPages + 1),
-            (pageNumber) => pdfDocument.getPage(pageNumber),
-            options,
-        );
+        throwIfBrowserPrintAborted(options.signal);
+        let documentInit: Parameters<typeof pdfjsLib.getDocument>[0];
+        if (printablePdf instanceof Blob) {
+            const {createBrowserPdfjsDocumentInit} = await import('@app/platform/browser-api/public');
+            throwIfBrowserPrintAborted(options.signal);
+            documentInit = await createBrowserPdfjsDocumentInit(pdfjsLib, printablePdf, {
+                onRangeReadFailure: (error) => {
+                    rangeFailureError ??= error;
+                    renderAbortController.abort(error);
+                    rejectRangeReadFailure?.(error);
+                    void destroyLoadingTask().catch(() => undefined);
+                },
+            });
+        } else {
+            documentInit = {
+                data: clonePdfBytes(printablePdf),
+                ...createPdfjsDocumentOptions(pdfjsLib),
+            };
+        }
+        throwIfBrowserPrintAborted(options.signal);
+        loadingTask = pdfjsLib.getDocument(documentInit);
+        loadingTask.promise.catch(() => undefined);
+
+        let pdfDocument: IPdfDocument;
+        try {
+            throwIfBrowserPrintAborted(options.signal);
+            pdfDocument = await awaitWithAbort(Promise.race([loadingTask.promise, rangeReadFailure]), options.signal);
+            throwIfBrowserPrintAborted(options.signal);
+        } catch (error) {
+            throwIfBrowserPrintAborted(options.signal);
+            throw rangeFailureError ?? error;
+        }
+
+        const pageNumbers =
+            options.pageNumbers !== undefined
+                ? normalizePrintPageNumbers(options.pageNumbers, pdfDocument.numPages)
+                : range(1, pdfDocument.numPages + 1);
+        try {
+            await awaitWithAbort(
+                Promise.race([
+                    renderPdfPageNumbersForBrowserPrint(
+                        targetDocument,
+                        root,
+                        pageNumbers,
+                        (pageNumber) => pdfDocument.getPage(pageNumber),
+                        {
+                            ...options,
+                            signal: renderAbortController.signal,
+                        },
+                    ),
+                    rangeReadFailure,
+                ]),
+                options.signal,
+            );
+            if (rangeFailureError) {
+                throw rangeFailureError;
+            }
+        } catch (error) {
+            throwIfBrowserPrintAborted(options.signal);
+            throw rangeFailureError ?? error;
+        }
     } finally {
+        options.signal?.removeEventListener('abort', onExternalAbort);
+        rejectRangeReadFailure = null;
         // The loading task owns the document and its worker, so destroying
         // it is the whole disposal.
-        await loadingTask.destroy();
+        await destroyLoadingTask().catch(() => undefined);
     }
 }
 

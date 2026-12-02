@@ -21,10 +21,12 @@ import {
     isBrowserPageOpsWasmFailure,
 } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
+    createMemorySink,
     createSyncBlobSource,
     PDF_PAGE_OPS_WASM_PATH,
     runPageStructureEdit,
-    type IPageStructureFiles,
+    runPrintAppearances,
+    type TPageStructureSink,
 } from '@app/platform/browser/pdfPageEngine';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {handlePrecompiledWasmModuleMessage, readLoadedWasmDigest} from '@app/platform/browser/loadWasmWithDeadline';
@@ -35,12 +37,6 @@ import {getErrorMessage} from '@app/utils/error';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const COPY_YIELD_BYTES = 16 * 1024 * 1024;
-
-type TPageStructureSink = IPageStructureFiles['sink'] & {
-    /** Makes the output durable; returns its bytes when it has no file. */
-    finish(length: number): Uint8Array | undefined;
-    close(): void;
-};
 
 /**
  * The new revision file at the store path `output`. No other context opens it before the edit is committed,
@@ -66,45 +62,6 @@ async function openStoreSink(output: string): Promise<TPageStructureSink> {
             return undefined;
         },
         close: () => handle.close(),
-    };
-}
-
-/** The output of a document the browser keeps in memory, returned as bytes. */
-function createMemorySink(): TPageStructureSink {
-    let buffer: Uint8Array<ArrayBuffer> = new Uint8Array(1 << 20);
-    let length = 0;
-    return {
-        write(bytes, at) {
-            const end = at + bytes.byteLength;
-            if (end > buffer.byteLength) {
-                const grown = new Uint8Array(Math.max(end, buffer.byteLength * 2));
-                grown.set(buffer.subarray(0, length));
-                buffer = grown;
-            }
-            buffer.set(bytes, at);
-            length = Math.max(length, end);
-        },
-        read(into, at) {
-            if (at + into.byteLength > length) {
-                throw new Error('The written output ended early');
-            }
-            into.set(buffer.subarray(at, at + into.byteLength));
-        },
-        finish(written) {
-            const source = buffer;
-            buffer = new Uint8Array(0);
-            const clamped = Math.min(written, source.byteLength);
-            if (clamped === source.byteLength) {
-                return source;
-            }
-            if (typeof source.buffer.transfer === 'function') {
-                return new Uint8Array(source.buffer.transfer(clamped));
-            }
-            return source.slice(0, clamped);
-        },
-        close() {
-            buffer = new Uint8Array(0);
-        },
     };
 }
 
@@ -162,6 +119,7 @@ const WASM_WRITER_REQUEST_TYPES = [
     'textBoxAppearance',
     'decrypt',
     'printLayout',
+    'printAppearances',
     'repairPageTree',
     'splitPages',
     'renderScanCleanupRaster',
@@ -197,20 +155,17 @@ function packScanCleanupRasterPpm(
 }
 
 async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
+    if (request.type === 'printAppearances') {
+        return runPrintAppearances(request.payload.source);
+    }
+    if (isWasmWriterRequest(request)) {
+        return tryRunBrowserPageOpsWithWasm(request.type, request.payload as never);
+    }
     switch (request.type) {
-        case 'textBoxAppearance':
-        case 'decrypt':
-        case 'printLayout':
         case 'readPageSizes':
         case 'appendAdmission':
-        case 'repairPageTree':
         case 'ocrTextVisibility':
         case 'inspectScanCleanupPdf':
-        case 'splitPages':
-        case 'renderScanCleanupRaster':
-        case 'overlayText':
-        case 'recompressImages':
-        case 'replacePageImages':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload);
         case 'pageStructure':
             return handlePageStructureRequest(request);

@@ -104,6 +104,8 @@ const SCAN_CLEANUP_RASTER_REPORT_SCHEMA = v.union([
     v.strictObject({unsupported: v.string()}),
 ]);
 
+const blobSourceSchema = v.object({source: v.instance(Blob)});
+
 const workerRequestPayloadSchemas = {
     textBoxAppearance: v.pipe(
         v.unknown(),
@@ -134,13 +136,14 @@ const workerRequestPayloadSchemas = {
         source: v.instance(Blob),
         pageNumber: positiveIntegerSchema,
     }),
-    /** Reads take their document as a Blob the engine reads by range. */
-    readPageSizes: v.object({source: v.instance(Blob)}),
-    appendAdmission: v.object({source: v.instance(Blob)}),
-    repairPageTree: v.object({source: v.instance(Blob)}),
-    parseAnnotations: v.object({source: v.instance(Blob)}),
-    readCatalog: v.object({source: v.instance(Blob)}),
-    conformance: v.object({source: v.instance(Blob)}),
+    /** Reads and incremental passes take their document as a Blob the engine reads by range. */
+    readPageSizes: blobSourceSchema,
+    appendAdmission: blobSourceSchema,
+    repairPageTree: blobSourceSchema,
+    parseAnnotations: blobSourceSchema,
+    readCatalog: blobSourceSchema,
+    conformance: blobSourceSchema,
+    printAppearances: blobSourceSchema,
     decrypt: v.object({
         source: v.instance(Blob),
         password: PDF_DECRYPT_PASSWORD_SCHEMA,
@@ -191,98 +194,16 @@ const workerRequestPayloadSchemas = {
     }),
 };
 
-const workerRequestSchema = v.union([
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('textBoxAppearance'),
-        payload: workerRequestPayloadSchemas.textBoxAppearance,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('printLayout'),
-        payload: workerRequestPayloadSchemas.printLayout,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('decrypt'),
-        payload: workerRequestPayloadSchemas.decrypt,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('pageStructure'),
-        payload: workerRequestPayloadSchemas.pageStructure,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('getPageGeometry'),
-        payload: workerRequestPayloadSchemas.getPageGeometry,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('readPageSizes'),
-        payload: workerRequestPayloadSchemas.readPageSizes,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('appendAdmission'),
-        payload: workerRequestPayloadSchemas.appendAdmission,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('repairPageTree'),
-        payload: workerRequestPayloadSchemas.repairPageTree,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('parseAnnotations'),
-        payload: workerRequestPayloadSchemas.parseAnnotations,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('readCatalog'),
-        payload: workerRequestPayloadSchemas.readCatalog,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('conformance'),
-        payload: workerRequestPayloadSchemas.conformance,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('ocrTextVisibility'),
-        payload: workerRequestPayloadSchemas.ocrTextVisibility,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('inspectScanCleanupPdf'),
-        payload: workerRequestPayloadSchemas.inspectScanCleanupPdf,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('renderScanCleanupRaster'),
-        payload: workerRequestPayloadSchemas.renderScanCleanupRaster,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('splitPages'),
-        payload: workerRequestPayloadSchemas.splitPages,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('overlayText'),
-        payload: workerRequestPayloadSchemas.overlayText,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('recompressImages'),
-        payload: workerRequestPayloadSchemas.recompressImages,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('replacePageImages'),
-        payload: workerRequestPayloadSchemas.replacePageImages,
-    }),
-]);
+const workerRequestSchema = v.variant(
+    'type',
+    (Object.keys(workerRequestPayloadSchemas) as TBrowserPageOpsWorkerRequestType[]).map((type) =>
+        v.object({
+            id: workerRequestIdSchema,
+            type: v.literal(type),
+            payload: workerRequestPayloadSchemas[type],
+        }),
+    ),
+);
 
 const pageMutationResultSchema = v.object({
     data: pdfBytesSchema,
@@ -293,18 +214,8 @@ const pageMutationResultSchema = v.object({
     ),
 });
 const annotationParseResultSchema = v.object({data: pdfBytesSchema});
-// The whole rewritten PDF and the report its CLI command prints.
-const reportedPdfResultSchema = v.object({
-    ...pageMutationResultSchema.entries,
-    report: SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA,
-});
-const printLayoutResultSchema = v.object({
-    ...pageMutationResultSchema.entries,
-    report: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
-});
-// `data` is the revision the writer appends to the request's document, empty
-// when the pass changed nothing; `report` is what its CLI command prints.
-const reportedIncrementResultSchema = <TReport extends v.GenericSchema>(report: TReport) =>
+// Whole rewritten PDF or incremental revision (`data` empty when unchanged) plus its CLI report.
+const reportedPdfResultSchema = <TReport extends v.GenericSchema>(report: TReport) =>
     v.object({
         ...pageMutationResultSchema.entries,
         report,
@@ -382,7 +293,8 @@ const workerResultSchemas = {
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     decrypt: v.union([decryptFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    printLayout: v.union([printLayoutResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    printLayout: v.union([reportedPdfResultSchema(PDF_PRINT_LAYOUT_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    printAppearances: v.union([reportedPdfResultSchema(PDF_PRINT_LAYOUT_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     // `written`: the output's page count and length, and its bytes when the request named no file.
     pageStructure: v.union([
         v.object({
@@ -418,131 +330,11 @@ const workerResultSchemas = {
         }),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
-    splitPages: v.union([reportedPdfResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    overlayText: v.union([reportedPdfResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    recompressImages: v.union([reportedIncrementResultSchema(RECOMPRESS_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    replacePageImages: v.union([reportedIncrementResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    splitPages: v.union([reportedPdfResultSchema(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    overlayText: v.union([reportedPdfResultSchema(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    recompressImages: v.union([reportedPdfResultSchema(RECOMPRESS_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    replacePageImages: v.union([reportedPdfResultSchema(REPLACE_PAGE_IMAGES_REPORT_SCHEMA), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
 };
-
-const workerSuccessResponseSchema = v.union([
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('textBoxAppearance'),
-        ok: v.literal(true),
-        data: workerResultSchemas.textBoxAppearance,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('printLayout'),
-        ok: v.literal(true),
-        data: workerResultSchemas.printLayout,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('decrypt'),
-        ok: v.literal(true),
-        data: workerResultSchemas.decrypt,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('pageStructure'),
-        ok: v.literal(true),
-        data: workerResultSchemas.pageStructure,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('getPageGeometry'),
-        ok: v.literal(true),
-        data: workerResultSchemas.getPageGeometry,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('readPageSizes'),
-        ok: v.literal(true),
-        data: workerResultSchemas.readPageSizes,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('appendAdmission'),
-        ok: v.literal(true),
-        data: workerResultSchemas.appendAdmission,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('repairPageTree'),
-        ok: v.literal(true),
-        data: workerResultSchemas.repairPageTree,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('parseAnnotations'),
-        ok: v.literal(true),
-        data: workerResultSchemas.parseAnnotations,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('readCatalog'),
-        ok: v.literal(true),
-        data: workerResultSchemas.readCatalog,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('conformance'),
-        ok: v.literal(true),
-        data: workerResultSchemas.conformance,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('ocrTextVisibility'),
-        ok: v.literal(true),
-        data: workerResultSchemas.ocrTextVisibility,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('inspectScanCleanupPdf'),
-        ok: v.literal(true),
-        data: workerResultSchemas.inspectScanCleanupPdf,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('renderScanCleanupRaster'),
-        ok: v.literal(true),
-        data: workerResultSchemas.renderScanCleanupRaster,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('splitPages'),
-        ok: v.literal(true),
-        data: workerResultSchemas.splitPages,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('overlayText'),
-        ok: v.literal(true),
-        data: workerResultSchemas.overlayText,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('recompressImages'),
-        ok: v.literal(true),
-        data: workerResultSchemas.recompressImages,
-    }),
-    v.object({
-        id: workerRequestIdSchema,
-        type: v.literal('replacePageImages'),
-        ok: v.literal(true),
-        data: workerResultSchemas.replacePageImages,
-    }),
-]);
-
-const workerResponseSchema = v.union([
-    workerSuccessResponseSchema,
-    v.object({
-        id: workerRequestIdSchema,
-        ok: v.literal(false),
-        error: v.string(),
-    }),
-]);
 
 type IBrowserPageOpsWorkerRequestMap = {
     [K in keyof typeof workerRequestPayloadSchemas]: v.InferOutput<(typeof workerRequestPayloadSchemas)[K]>;
@@ -553,14 +345,33 @@ type IBrowserPageOpsWorkerResultMap = {
 };
 
 type TBrowserPageOpsWorkerRequestType = keyof IBrowserPageOpsWorkerRequestMap;
-type TBrowserPageOpsWorkerRequest = v.InferOutput<typeof workerRequestSchema>;
+type TBrowserPageOpsWorkerRequest = {
+    [K in TBrowserPageOpsWorkerRequestType]: {
+        id: number;
+        type: K;
+        payload: IBrowserPageOpsWorkerRequestMap[K];
+    };
+}[TBrowserPageOpsWorkerRequestType];
 type IBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType = TBrowserPageOpsWorkerRequestType> = Extract<
     TBrowserPageOpsWorkerRequest,
     {type: K}
 >;
 type IPageMutationWorkerResult = v.InferOutput<typeof pageMutationResultSchema>;
 type IBrowserPdfConformanceFacts = v.InferOutput<typeof conformanceFactsSchema>;
-type TBrowserPageOpsWorkerResponse = v.InferOutput<typeof workerResponseSchema>;
+type TBrowserPageOpsWorkerResponse =
+    | {
+          [K in TBrowserPageOpsWorkerRequestType]: {
+              id: number;
+              type: K;
+              ok: true;
+              data: IBrowserPageOpsWorkerResultMap[K];
+          };
+      }[TBrowserPageOpsWorkerRequestType]
+    | {
+          id: number;
+          ok: false;
+          error: string;
+      };
 
 export function getBrowserPageOpsWorkerRequestId(value: unknown) {
     return isRecord(value) && isSafeWorkerRequestId(value.id) ? value.id : null;
@@ -569,7 +380,7 @@ export function getBrowserPageOpsWorkerRequestId(value: unknown) {
 export function parseBrowserPageOpsWorkerRequest(value: unknown): TBrowserPageOpsWorkerRequest | null {
     try {
         const result = v.safeParse(workerRequestSchema, value, {abortEarly: true});
-        return result.success ? result.output : null;
+        return result.success ? (result.output as TBrowserPageOpsWorkerRequest) : null;
     } catch {
         // Native mutation normalizers reject cross-field semantics at this wire boundary.
         return null;

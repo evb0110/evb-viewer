@@ -516,4 +516,138 @@ describe('pdfPrint', () => {
         expect(environment.root.replaceChildren).toHaveBeenCalledTimes(2);
         vi.unstubAllGlobals();
     });
+
+    it('renders only the selected page from a prepared two-page Blob while preserving its native point dimensions', async () => {
+        vi.stubGlobal('document', undefined);
+        try {
+            const environment = createPrintEnvironment();
+            const pages = [environment.createPage(612, 792), environment.createPage(360, 240)];
+            const getPage = vi.fn(async (pageNumber: number) => pages[pageNumber - 1]);
+            const destroy = vi.fn(async () => {});
+            pdfjsModule.getDocument.mockReturnValue({
+                destroy,
+                promise: Promise.resolve({
+                    getPage,
+                    numPages: 2,
+                }),
+            });
+
+            await renderPdfPagesForBrowserPrint(environment.targetDocument, new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]), {
+                pageNumbers: [2],
+            });
+
+            expect(getPage).toHaveBeenCalledTimes(1);
+            expect(getPage).toHaveBeenCalledWith(2);
+            expect(environment.sections.map((section) => section.className)).toEqual(['browser-print-page browser-print-page-2']);
+            expect(environment.head.appendChild).toHaveBeenCalledTimes(1);
+            expect(environment.head.appendChild).toHaveBeenCalledWith(
+                expect.objectContaining({textContent: expect.stringContaining('size: 360pt 240pt')}),
+            );
+            expect(environment.images).toHaveLength(1);
+            expect(environment.images[0]?.style).toEqual({
+                width: '5in',
+                height: '3.3333in',
+            });
+            expect(destroy).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('opens large prepared Blobs through PDF.js range loading without reading the full Blob into memory and tears down on range failure', async () => {
+        vi.stubGlobal('document', undefined);
+        try {
+            const environment = createPrintEnvironment();
+            const largeBlob = new Blob([new Uint8Array(2 * 1024 * 1024)]);
+            const fullArrayBufferSpy = vi.spyOn(largeBlob, 'arrayBuffer');
+            const destroy = vi.fn(async () => {});
+            const page = environment.createPage(360, 240);
+            pdfjsModule.getDocument.mockImplementationOnce((init: {range?: {requestDataRange?: (begin: number, end: number) => void}}) => {
+                expect(init.range).toBeDefined();
+                expect(fullArrayBufferSpy).not.toHaveBeenCalled();
+                return {
+                    destroy,
+                    promise: Promise.resolve({
+                        getPage: async () => page,
+                        numPages: 1,
+                    }),
+                };
+            });
+
+            await renderPdfPagesForBrowserPrint(environment.targetDocument, largeBlob, {pageNumbers: [1]});
+            expect(fullArrayBufferSpy).not.toHaveBeenCalled();
+            expect(environment.images).toHaveLength(1);
+            expect(destroy).toHaveBeenCalledTimes(1);
+
+            // Range failure after opening propagates into teardown and destroys the loading task.
+            const failingBlob = new Blob([new Uint8Array(2 * 1024 * 1024)]);
+            const originalSlice = failingBlob.slice.bind(failingBlob);
+            let sliceCount = 0;
+            vi.spyOn(failingBlob, 'slice').mockImplementation((start, end, contentType) => {
+                sliceCount += 1;
+                if (sliceCount > 2) {
+                    return {
+                        arrayBuffer: async () => {
+                            throw new Error('Range read failed');
+                        },
+                    } as unknown as Blob;
+                }
+                return originalSlice(start, end, contentType);
+            });
+            const destroyOnFailure = vi.fn(async () => {});
+            let capturedRange: {requestDataRange: (begin: number, end: number) => void} | undefined;
+            pdfjsModule.getDocument.mockImplementationOnce((init: {range?: {requestDataRange: (begin: number, end: number) => void}}) => {
+                capturedRange = init.range;
+                return {
+                    destroy: destroyOnFailure,
+                    promise: Promise.resolve({
+                        getPage: async () => {
+                            capturedRange?.requestDataRange(512 * 1024, 1024 * 1024);
+                            return new Promise(() => undefined);
+                        },
+                        numPages: 1,
+                    }),
+                };
+            });
+
+            await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, failingBlob, {pageNumbers: [1]})).rejects.toThrow(
+                'Range read failed',
+            );
+            expect(destroyOnFailure).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('rejects promptly and destroys the loading task when aborted while loadingTask.promise stays pending', async () => {
+        vi.stubGlobal('document', undefined);
+        try {
+            const environment = createPrintEnvironment();
+            const abortController = new AbortController();
+            const destroy = vi.fn(async () => {});
+            let notifyOpened: (() => void) | undefined;
+            const opened = new Promise<void>((resolve) => {
+                notifyOpened = resolve;
+            });
+            pdfjsModule.getDocument.mockImplementationOnce(() => {
+                notifyOpened?.();
+                return {
+                    destroy,
+                    promise: new Promise(() => undefined),
+                };
+            });
+
+            const pendingPrint = renderPdfPagesForBrowserPrint(environment.targetDocument, Uint8Array.of(1, 2, 3), {
+                pageNumbers: [1],
+                signal: abortController.signal,
+            });
+            await opened;
+            abortController.abort();
+
+            await expect(pendingPrint).rejects.toMatchObject({name: 'AbortError'});
+            expect(destroy).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
 });

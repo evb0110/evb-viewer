@@ -163,6 +163,28 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                 },
                 cropRemovedMatchesMedia: true,
             });
+            const printAppearances = await page.evaluate(async () => {
+                const run = Reflect.get(globalThis, '__evbRunBrowserPrintAppearancesAcceptance');
+                if (typeof run !== 'function') {
+                    throw new Error('Browser print-appearances acceptance entry point was not installed');
+                }
+                return run();
+            });
+            expect(printAppearances).toMatchObject({
+                firstPassChanged: true,
+                firstPassPageCount: 2,
+                prefixPreserved: true,
+                secondPassIdentical: true,
+                boxes: [
+                    [360, 240],
+                    [360, 240],
+                ],
+                page1RedInk: 0,
+                page2Ink: 0,
+            });
+            expect((printAppearances as {page1TextInkInRect: number}).page1TextInkInRect).toBeGreaterThan(200);
+            expect((printAppearances as {page1CyanInExplicitAp: number}).page1CyanInExplicitAp).toBeGreaterThan(1_000);
+            expect((printAppearances as {composedOmittedCount: number}).composedOmittedCount).toBeGreaterThanOrEqual(1);
         } finally {
             await closeChromiumBrowser(browser);
         }

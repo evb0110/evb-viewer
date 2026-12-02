@@ -594,6 +594,25 @@ describe('browser document lifecycle UI', () => {
                     })
                     .isEnabled(),
             ).toBe(true);
+
+            await page
+                .getByRole('button', {
+                    name: 'Menu',
+                    exact: true,
+                })
+                .click();
+            await page.getByRole('menuitem', {name: /^Print Current Page/u}).click();
+            const dirtyCurrent = await readSheets('dirty-current');
+            expect(dirtyCurrent).toHaveLength(1);
+            expect(dirtyCurrent[0]!.yellowPixels).toBeGreaterThan(50);
+            expect(
+                await page
+                    .getByRole('button', {
+                        name: 'Save',
+                        exact: true,
+                    })
+                    .isEnabled(),
+            ).toBe(true);
         } finally {
             await page.screenshot({path: resolve(evidence, 'workspace.png')});
             writeFileSync(
@@ -610,4 +629,240 @@ describe('browser document lifecycle UI', () => {
             await page.context().close();
         }
     }, 90_000);
+
+    // Audit finding #7: RC-only FreeText without /AP must print on Current Page, Selected, and Custom 1
+    // at original 360x240 geometry while preserving explicit /AP, honoring non-printing flags, and keeping All/1-2 A4 composed.
+    it('prints RC-only FreeText on Current Page, Selected, Custom, and All while preserving geometry and explicit appearances', async () => {
+        const evidence = resolve(process.cwd(), `.devkit/print-rc-current-page/browser-${process.pid}`);
+        mkdirSync(evidence, {recursive: true});
+        const page = await lifecycle.browser.newPage({
+            viewport: {
+                width: 1_280,
+                height: 800,
+            },
+        });
+        const problems = collectConsoleProblems(page);
+        try {
+            await page.addInitScript(() => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+                window.print = () => {
+                    const sheets = Array.from(document.querySelectorAll<HTMLImageElement>('.browser-print-page img'), (image) => {
+                        if (!image.complete || image.naturalWidth === 0) {
+                            throw new Error('An unloaded sheet reached window.print');
+                        }
+                        const canvas = document.createElement('canvas');
+                        canvas.width = image.naturalWidth;
+                        canvas.height = image.naturalHeight;
+                        const context = canvas.getContext('2d')!;
+                        context.drawImage(image, 0, 0);
+                        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+                        let darkInTextRect = 0;
+                        let darkOutsideTextRect = 0;
+                        let cyanInExplicitAp = 0;
+                        let redNonPrintInk = 0;
+                        let totalNonWhite = 0;
+                        for (let y = 0; y < canvas.height; y += 1) {
+                            const ny = y / canvas.height;
+                            for (let x = 0; x < canvas.width; x += 1) {
+                                const nx = x / canvas.width;
+                                const index = (y * canvas.width + x) * 4;
+                                const r = pixels[index]!;
+                                const g = pixels[index + 1]!;
+                                const b = pixels[index + 2]!;
+                                if (Math.min(r, g, b) < 240) {
+                                    totalNonWhite += 1;
+                                }
+                                if (r < 180 && g < 180 && b < 180) {
+                                    if (nx >= 0.12 && nx <= 0.88 && ny >= 0.3 && ny <= 0.7) {
+                                        darkInTextRect += 1;
+                                    } else {
+                                        darkOutsideTextRect += 1;
+                                    }
+                                }
+                                if (r < 100 && g > 150 && b > 150 && nx <= 0.22 && ny >= 0.72) {
+                                    cyanInExplicitAp += 1;
+                                }
+                                if (r > 150 && g < 100 && b < 100) {
+                                    redNonPrintInk += 1;
+                                }
+                            }
+                        }
+                        return {
+                            width: canvas.width,
+                            height: canvas.height,
+                            darkInTextRect,
+                            darkOutsideTextRect,
+                            cyanInExplicitAp,
+                            redNonPrintInk,
+                            totalNonWhite,
+                        };
+                    });
+                    Reflect.set(window.top!, '__rcPrintSheets', sheets);
+                };
+            });
+
+            const pdf = await PDFDocument.create();
+            const page1 = pdf.addPage([360, 240]);
+            pdf.addPage([360, 240]);
+            const explicitAp = pdf.context.register(
+                pdf.context.flateStream('0 1 1 rg 0 0 40 40 re f', {
+                    Type: 'XObject',
+                    Subtype: 'Form',
+                    BBox: [0, 0, 40, 40],
+                    Resources: {},
+                }),
+            );
+            page1.node.set(
+                PDFName.of('Annots'),
+                pdf.context.obj([
+                    pdf.context.register(
+                        pdf.context.obj({
+                            Type: 'Annot',
+                            Subtype: 'FreeText',
+                            F: 4,
+                            Rect: [60, 90, 300, 150],
+                            RC: PDFString.of(
+                                '<?xml version="1.0"?><body xmlns="http://www.w3.org/1999/xhtml"><p>Review required</p></body>',
+                            ),
+                            DA: PDFString.of('/Helv 18 Tf 0 g'),
+                        }),
+                    ),
+                    pdf.context.register(
+                        pdf.context.obj({
+                            Type: 'Annot',
+                            Subtype: 'FreeText',
+                            F: 4,
+                            Rect: [10, 10, 50, 50],
+                            Contents: PDFString.of('Explicit AP overrides text'),
+                            DA: PDFString.of('/Helv 12 Tf 1 0 0 rg'),
+                            AP: {N: explicitAp},
+                        }),
+                    ),
+                    pdf.context.register(
+                        pdf.context.obj({
+                            Type: 'Annot',
+                            Subtype: 'FreeText',
+                            F: 0,
+                            Rect: [305, 185, 350, 230],
+                            Contents: PDFString.of('Hidden non-printing'),
+                            DA: PDFString.of('/Helv 14 Tf 1 0 0 rg'),
+                        }),
+                    ),
+                ]),
+            );
+            const bytes = Buffer.from(await pdf.save({useObjectStreams: false}));
+            await openPdfFromChooser(page, {
+                name: 'rc-only-current-page.pdf',
+                mimeType: 'application/pdf',
+                buffer: bytes,
+            });
+            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+
+            type TRcSheet = {
+                width: number;
+                height: number;
+                darkInTextRect: number;
+                darkOutsideTextRect: number;
+                cyanInExplicitAp: number;
+                redNonPrintInk: number;
+                totalNonWhite: number;
+            };
+            const readSheets = async () => {
+                await expect.poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__rcPrintSheets'))), {timeout: 20_000}).toBe(true);
+                return page.evaluate(() => {
+                    const sheets = Reflect.get(window, '__rcPrintSheets') as TRcSheet[];
+                    Reflect.deleteProperty(window, '__rcPrintSheets');
+                    return sheets;
+                });
+            };
+            const assertPage1Printed = (sheet: TRcSheet, expectedGeometry: 'raw' | 'a4') => {
+                expect(sheet.darkInTextRect).toBeGreaterThan(2_000);
+                expect(sheet.darkOutsideTextRect).toBe(0);
+                expect(sheet.cyanInExplicitAp).toBeGreaterThan(5_000);
+                expect(sheet.redNonPrintInk).toBe(0);
+                if (expectedGeometry === 'raw') {
+                    expect(sheet.width).toBe(Math.ceil(360 * (300 / 72)));
+                    expect(sheet.height).toBe(Math.ceil(240 * (300 / 72)));
+                } else {
+                    expect(sheet.width / sheet.height).toBeCloseTo(841.89 / 595.28, 1);
+                }
+            };
+            const submitPrintDialog = async (chooseScope: () => Promise<void>) => {
+                await page.getByRole('button', {name: 'Print', exact: true}).click();
+                await chooseScope();
+                await page.getByRole('button', {name: 'Print...', exact: true}).click();
+                return readSheets();
+            };
+
+            // 1. Menu Print Current Page -> original 360x240 geometry with RC ink
+            await page.getByRole('button', {name: 'Menu', exact: true}).click();
+            await page.getByRole('menuitem', {name: /^Print Current Page/u}).click();
+            const menuCurrent = await readSheets();
+            expect(menuCurrent).toHaveLength(1);
+            assertPage1Printed(menuCurrent[0]!, 'raw');
+
+            // 2. Dialog Current page -> original 360x240 geometry with RC ink
+            const dialogCurrent = await submitPrintDialog(async () => {
+                await page.getByRole('radio', {name: /^Current page/u}).click();
+            });
+            expect(dialogCurrent).toHaveLength(1);
+            assertPage1Printed(dialogCurrent[0]!, 'raw');
+
+            // 3. Custom "1" -> original 360x240 geometry with RC ink
+            const custom1 = await submitPrintDialog(async () => {
+                await page.getByRole('radio', {name: 'Page range', exact: true}).click();
+                await page.getByRole('dialog').getByRole('textbox').fill('1');
+            });
+            expect(custom1).toHaveLength(1);
+            assertPage1Printed(custom1[0]!, 'raw');
+
+            // 4. Custom "2" -> 1 blank sheet at original 360x240 geometry
+            const custom2 = await submitPrintDialog(async () => {
+                await page.getByRole('radio', {name: 'Page range', exact: true}).click();
+                await page.getByRole('dialog').getByRole('textbox').fill('2');
+            });
+            expect(custom2).toHaveLength(1);
+            expect(custom2[0]!.width).toBe(Math.ceil(360 * (300 / 72)));
+            expect(custom2[0]!.height).toBe(Math.ceil(240 * (300 / 72)));
+            expect(custom2[0]!.totalNonWhite).toBe(0);
+
+            // 5. All -> 2 A4-composed sheets, ink only on page 1
+            const allPages = await submitPrintDialog(async () => {
+                await page.getByRole('radio', {name: /^All pages/u}).click();
+            });
+            expect(allPages).toHaveLength(2);
+            assertPage1Printed(allPages[0]!, 'a4');
+            expect(allPages[1]!.totalNonWhite).toBe(0);
+
+            // 6. Custom "1-2" -> 2 A4-composed sheets, ink only on page 1
+            const custom12 = await submitPrintDialog(async () => {
+                await page.getByRole('radio', {name: 'Page range', exact: true}).click();
+                await page.getByRole('dialog').getByRole('textbox').fill('1-2');
+            });
+            expect(custom12).toHaveLength(2);
+            assertPage1Printed(custom12[0]!, 'a4');
+            expect(custom12[1]!.totalNonWhite).toBe(0);
+
+            // 7. Selected thumbnail 1 -> 1 sheet at original 360x240 geometry with RC ink
+            if (!(await page.locator('[data-thumbnail-page="1"]').first().isVisible())) {
+                await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
+            }
+            const selectFirst = page.locator(
+                '.workspace-host[data-workspace-active="true"] [data-thumbnail-page="1"] .pdf-thumbnail-selection-toggle',
+            );
+            await selectFirst.click();
+            await expect.poll(() => selectFirst.getAttribute('aria-pressed')).toBe('true');
+            const selected1 = await submitPrintDialog(async () => {
+                await page.getByRole('radio', {name: /^Selected pages/u}).click();
+            });
+            expect(selected1).toHaveLength(1);
+            assertPage1Printed(selected1[0]!, 'raw');
+
+            expect(problems).toEqual([]);
+        } finally {
+            writeFileSync(resolve(evidence, 'console.json'), JSON.stringify(problems));
+            await page.context().close();
+        }
+    });
 });

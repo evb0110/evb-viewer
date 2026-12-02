@@ -17,8 +17,10 @@ import {
     isBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWorkerRequestMap,
+    type IBrowserPageOpsWorkerResultMap,
     type IOcrTextLayerInstructions,
 } from '@contracts/browserPageOpsWorker';
+import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import type {TNativeErrorCode} from '@contracts/nativeErrors';
 import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
@@ -222,7 +224,7 @@ export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest,
     return result.status === 'succeeded' ? result.output : result;
 }
 
-/** A WRITTEN_HEADER answer: what the engine wrote, and a save's identity bindings as JSON after it. */
+/** A WRITTEN_HEADER answer: what the engine wrote, and a save's identity bindings or report JSON after it. */
 function readWritten(output: Uint8Array | IBrowserPageOpsWasmFailure) {
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
@@ -518,4 +520,133 @@ export async function appendPdfMutationsToBytes(data: Uint8Array, request: IPdfA
         request,
     );
     return isBrowserPageOpsWasmFailure(result) ? result : {...result, data: buffer.slice(0, result.length)};
+}
+
+export type TPageStructureSink = IPageStructureFiles['sink'] & {
+    /** Makes the output durable; returns its bytes when it has no file. */
+    finish(length: number): Uint8Array | undefined;
+    close(): void;
+};
+
+/** The output of a document the browser keeps in memory, returned as bytes. */
+export function createMemorySink(initialBytes = 1 << 20): TPageStructureSink {
+    let buffer: Uint8Array<ArrayBuffer> = new Uint8Array(initialBytes);
+    let length = 0;
+    return {
+        write(bytes, at) {
+            const end = at + bytes.byteLength;
+            if (end > buffer.byteLength) {
+                const grown = new Uint8Array(Math.max(end, Math.max(4096, buffer.byteLength * 2)));
+                grown.set(buffer.subarray(0, length));
+                buffer = grown;
+            }
+            buffer.set(bytes, at);
+            length = Math.max(length, end);
+        },
+        read(into, at) {
+            if (at < 0 || at + into.byteLength > length) {
+                throw new Error('The written output ended early');
+            }
+            into.set(buffer.subarray(at, at + into.byteLength));
+        },
+        finish(written) {
+            const source = buffer;
+            buffer = new Uint8Array(0);
+            const clamped = Math.min(written, source.byteLength);
+            if (clamped === source.byteLength) {
+                return source;
+            }
+            if (typeof source.buffer.transfer === 'function') {
+                return new Uint8Array(source.buffer.transfer(clamped));
+            }
+            return source.slice(0, clamped);
+        },
+        close() {
+            buffer = new Uint8Array(0);
+        },
+    };
+}
+
+const SINGLE_AUTO_PRINT_OPTIONS = new TextEncoder().encode('single auto');
+
+/**
+ * Runs Rust host-file print appearance synthesis (operation 40, empty page list)
+ * over `source` by range, capturing only the appended incremental suffix without
+ * copying or rewriting the base document.
+ */
+export async function runPrintAppearances(source: Blob): Promise<IBrowserPageOpsWorkerResultMap['printAppearances']> {
+    let exports: IPdfPageOpsWasmExports;
+    try {
+        exports = await loadPdfPageOpsWasm();
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    const sourceSize = source.size;
+    const memorySink = createMemorySink(0);
+    let suffixLength = 0;
+    try {
+        const files: IPageStructureFiles = {
+            sources: [await blobSource(source)],
+            sink: {
+                write(bytes, at) {
+                    const offset = at - sourceSize;
+                    if (!Number.isSafeInteger(at) || offset < 0) {
+                        throw new Error('Print appearance pass wrote before the end of its source');
+                    }
+                    memorySink.write(bytes, offset);
+                    suffixLength = Math.max(suffixLength, offset + bytes.byteLength);
+                },
+                read(into, at) {
+                    const offset = at - sourceSize;
+                    if (!Number.isSafeInteger(at) || offset < 0 || offset + into.byteLength > suffixLength) {
+                        throw new Error('Print appearance pass read outside its appended revision');
+                    }
+                    memorySink.read(into, offset);
+                },
+            },
+            copy: () => Promise.reject(new Error('Print appearance pass copies nothing')),
+        };
+        const written = await withOpenFiles(files, async () =>
+            readWritten(
+                runFileRequest(exports, {
+                    operation: OPERATION_CODES.printLayoutFile,
+                    sourceCount: 1,
+                    pages: [],
+                    payload: SINGLE_AUTO_PRINT_OPTIONS,
+                }),
+            ),
+        );
+        if (isBrowserPageOpsWasmFailure(written)) {
+            return written;
+        }
+        if (
+            !Number.isSafeInteger(written.pageCount) ||
+            written.pageCount < 1 ||
+            !Number.isSafeInteger(written.length) ||
+            written.length < 0
+        ) {
+            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+        }
+        const unchanged = written.length === 0;
+        if (unchanged ? suffixLength !== 0 : suffixLength === 0 || written.length !== sourceSize + suffixLength) {
+            return createWasmFailure('invalid-request', 'Print appearance output length did not match written bytes');
+        }
+        let reportJson: unknown;
+        try {
+            reportJson = JSON.parse(new TextDecoder().decode(written.tail));
+        } catch {
+            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+        }
+        const parsedReport = v.safeParse(PDF_PRINT_LAYOUT_REPORT_SCHEMA, reportJson, {abortEarly: true});
+        if (!parsedReport.success) {
+            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+        }
+        return {
+            data: unchanged ? new Uint8Array(0) : (memorySink.finish(suffixLength) ?? new Uint8Array(0)),
+            pageCount: written.pageCount,
+            report: parsedReport.output,
+        };
+    } finally {
+        memorySink.close();
+    }
 }
