@@ -2959,7 +2959,7 @@ describe('read-only source Save As and read-only destination Save refusal (T3)',
                 for (const expected of [baseline, null] as const) {
                     await chmod(destination, 0o644);
                     await expect(
-                        pub.publish(destination, publishSource, expected, async () => {
+                        pub.publish(destination, publishSource as Parameters<typeof pub.publish>[1], expected, async () => {
                             await chmod(destination, 0o444);
                         }),
                     ).rejects.toMatchObject({code: expect.stringMatching(/^(?:EACCES|EPERM)$/u)});

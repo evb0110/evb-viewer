@@ -1059,7 +1059,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
 
         const openPaths = vi.fn(async (paths: string[]) => ({
             kind: 'djvu' as const,
-            workingPath: '',
+            workingPath: '' as const,
             originalPath: requireDocumentRef(paths[0]!),
         }));
         const openResult = await openPickedIndirectDjvu(
@@ -1249,7 +1249,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             const setRetentionSpy = vi.spyOn(browserDocumentStore, 'setRetention').mockResolvedValue(undefined);
             const openPaths = vi.fn(async (paths: string[]) => ({
                 kind: 'djvu' as const,
-                workingPath: '',
+                workingPath: '' as const,
                 originalPath: requireDocumentRef(paths[0]!),
             }));
 
@@ -1355,7 +1355,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const setRetentionSpy = vi.spyOn(browserDocumentStore, 'setRetention').mockResolvedValue(undefined);
         const openPaths = vi.fn(async (paths: string[]) => ({
             kind: 'djvu' as const,
-            workingPath: '',
+            workingPath: '' as const,
             originalPath: requireDocumentRef(paths[0]!),
         }));
 
@@ -1429,7 +1429,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const removeDocSpy = vi.spyOn(browserDocumentStore, 'remove').mockResolvedValue(undefined);
         await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, siblings, async (paths) => ({
             kind: 'djvu',
-            workingPath: '',
+            workingPath: '' as const,
             originalPath: requireDocumentRef(paths[0]!),
         }));
         expect(await getBrowserDjvuComponentGroup('late-fail-1')).not.toBeNull();
@@ -1494,7 +1494,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         });
         const openOk = vi.fn(async (paths: string[]) => ({
             kind: 'djvu' as const,
-            workingPath: '',
+            workingPath: '' as const,
             originalPath: requireDocumentRef(paths[0]!),
         }));
 
@@ -1603,7 +1603,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
 
             await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle}, siblings, async (paths) => ({
                 kind: 'djvu',
-                workingPath: '',
+                workingPath: '' as const,
                 originalPath: requireDocumentRef(paths[0]!),
             }));
 

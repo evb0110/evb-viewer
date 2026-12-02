@@ -1088,9 +1088,10 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(wasmPath).toBeTruthy();
 
         const readTrailerIds = async (filePath: string): Promise<[string, string]> => {
-            const {stdout} = await runQpdf(['--show-object=trailer', filePath]);
-            const match = /\/ID\s*\[\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\]/u.exec(stdout);
-            expect(match, `expected /ID in trailer: ${stdout}`).toBeTruthy();
+            const raw = (await readFile(filePath)).toString('latin1');
+            const matches = [...raw.matchAll(/\/ID\s*\[\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\]/gu)];
+            const match = matches.at(-1);
+            expect(match, `expected /ID in trailer of ${filePath}`).toBeTruthy();
             return [match![1]!.toLowerCase(), match![2]!.toLowerCase()];
         };
 

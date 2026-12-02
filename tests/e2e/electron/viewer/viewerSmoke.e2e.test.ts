@@ -8145,7 +8145,7 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
 
             // Also verify intrinsic DjVu rotation aligns the native search highlight with the measured MARKER ink edges before and after zoom.
             const rotatedOrientation = MEASURED_SEARCH_MARKER_ORIENTATIONS[1]!;
-            const rotatedPath = createFixturePath('djvu-rotated-search-marker', '.djvu');
+            const rotatedPath = createFixturePath('djvu-rotated-search-marker.djvu');
             onTestFinished(async () => {
                 await rm(rotatedPath, {force: true}).catch(() => undefined);
             });

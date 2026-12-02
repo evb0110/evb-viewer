@@ -3028,7 +3028,7 @@ describe('browser page-ops WASM fast path', () => {
             indChunks.push(x);
             const indBytes = new Uint8Array(Buffer.from(indChunks.join(''), 'latin1'));
             const rotated = await appendPdfMutationsToBytes(indBytes, {
-                mutations: normalizePdfNativeMutationSet({pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]}),
+                mutations: normalizePdfNativeMutationSet({pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]}, 'test'),
                 modifiedAt: 'D:20261203000000Z',
             });
             expect(isBrowserPageOpsWasmFailure(rotated)).toBe(false);
