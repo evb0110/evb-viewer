@@ -241,7 +241,12 @@ export async function renderPageRaster(
         }
         throw error;
     });
-    if (rendered !== null && !isBrowserPageOpsWasmFailure(rendered) && 'width' in rendered.report) {
+    if (
+        rendered !== null &&
+        !isBrowserPageOpsWasmFailure(rendered) &&
+        'width' in rendered.report &&
+        rendered.report.compatibility === 'exact'
+    ) {
         const {width, height} = rendered.report;
         if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX) {
             throw tooLarge(width, height);
@@ -325,13 +330,7 @@ export interface IBrowserScanCleanupPreviewRendering {
     base: IBrowserScanCleanupPreviewBase | null;
 }
 
-/**
- * Renders one page of the workspace preview as desktop's preview renderer
- * does: the original at the base preview resolution, streamed as soon as it
- * is painted, then each output's cleaned composite, or a detail tile over a
- * base this session already rendered. Every decision is the shared policy's;
- * only the rasters (PDF.js instead of Poppler) and the engine host differ.
- */
+/** Renders one workspace preview page or detail tile using the shared preview policy. */
 export async function renderBrowserScanCleanupWorkspacePreview(
     input: IRenderBrowserScanCleanupPreviewInput,
 ): Promise<IBrowserScanCleanupPreviewRendering> {

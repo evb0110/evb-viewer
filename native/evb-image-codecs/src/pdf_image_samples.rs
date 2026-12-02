@@ -69,8 +69,51 @@ pub fn decode_dct(
     decode_dct_rust(bytes, width, height, components, max_pixels)
 }
 
-/// [`decode_dct`] through zune-jpeg, for a stream whose PDF `/ColorTransform`
-/// overrides the default libjpeg applies.
+/// Returns the Adobe APP14 `ColorTransform` code if the JPEG header carries an
+/// Adobe APP14 marker before the start of scan. Per ISO 32000-1 Table 13, an
+/// Adobe APP14 marker overrides the PDF `DCTDecode` `/ColorTransform` value.
+pub fn jpeg_adobe_app14_color_transform(bytes: &[u8]) -> Option<u8> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut index = 2;
+    let mut transform = None;
+    while index < bytes.len() {
+        if bytes[index] != 0xFF {
+            return transform;
+        }
+        while index < bytes.len() && bytes[index] == 0xFF {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return transform;
+        }
+        let marker = bytes[index];
+        index += 1;
+        match marker {
+            // Stuffed byte or start of scan / end of image.
+            0x00 | 0xD9 | 0xDA => return transform,
+            // Standalone markers with no length field (TEM, RST0..RST7, SOI).
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        if index + 2 > bytes.len() {
+            return transform;
+        }
+        let segment_len = usize::from(u16::from_be_bytes([bytes[index], bytes[index + 1]]));
+        if segment_len < 2 || index + segment_len > bytes.len() {
+            return transform;
+        }
+        let payload = &bytes[index + 2..index + segment_len];
+        if marker == 0xEE && payload.len() >= 12 && &payload[..5] == b"Adobe" {
+            transform = Some(payload[11]);
+        }
+        index += segment_len;
+    }
+    transform
+}
+
+/// [`decode_dct`] through zune-jpeg.
 pub fn decode_dct_rust(
     bytes: &[u8],
     width: u32,
@@ -78,21 +121,72 @@ pub fn decode_dct_rust(
     components: u8,
     max_pixels: u64,
 ) -> Result<Option<DecodedSamples>> {
-    let color_space = match components {
+    decode_dct_rust_with_color_transform(bytes, width, height, components, None, max_pixels)
+}
+
+/// [`decode_dct`] through zune-jpeg, honoring an optional PDF `/ColorTransform`
+/// parameter per ISO 32000-1 Table 13 when no Adobe APP14 marker overrides it.
+pub fn decode_dct_rust_with_color_transform(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    components: u8,
+    color_transform: Option<i64>,
+    max_pixels: u64,
+) -> Result<Option<DecodedSamples>> {
+    let default_out = match components {
         1 => ColorSpace::Luma,
         3 => ColorSpace::RGB,
         _ => return Ok(None),
     };
     admit(width, height, components, max_pixels)?;
-    let options = DecoderOptions::default()
+    let base_options = DecoderOptions::default()
         .set_strict_mode(true)
         .set_max_width(width as usize)
-        .set_max_height(height as usize)
-        .jpeg_set_out_colorspace(color_space);
-    let data = JpegDecoder::new_with_options(Cursor::new(bytes), options)
+        .set_max_height(height as usize);
+    let mut decoder = JpegDecoder::new_with_options(
+        Cursor::new(bytes),
+        base_options.jpeg_set_out_colorspace(default_out),
+    );
+    let out_color_space = if components == 3 && jpeg_adobe_app14_color_transform(bytes).is_none() {
+        match color_transform {
+            None => default_out,
+            Some(0) => {
+                decoder
+                    .decode_headers()
+                    .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
+                match decoder.input_colorspace() {
+                    // Matching output to input skips zune-jpeg's YCbCr -> RGB
+                    // conversion and yields the raw decoded components.
+                    Some(input @ (ColorSpace::YCbCr | ColorSpace::RGB)) => input,
+                    _ => return Ok(None),
+                }
+            }
+            Some(1) => {
+                decoder
+                    .decode_headers()
+                    .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
+                match decoder.input_colorspace() {
+                    Some(ColorSpace::YCbCr) => ColorSpace::RGB,
+                    // zune-jpeg cannot force YCbCr -> RGB when it classified
+                    // the stream as RGB (e.g. 'R','G','B' component IDs).
+                    _ => return Ok(None),
+                }
+            }
+            Some(_) => return Ok(None),
+        }
+    } else {
+        default_out
+    };
+    if out_color_space != default_out {
+        decoder.set_options(base_options.jpeg_set_out_colorspace(out_color_space));
+    }
+    let data = decoder
         .decode()
         .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
-    if data.len() != width as usize * height as usize * usize::from(components) {
+    if decoder.dimensions() != Some((width as usize, height as usize))
+        || data.len() != width as usize * height as usize * usize::from(components)
+    {
         return Err("decoded JPEG does not match its image dictionary".into());
     }
     Ok(Some(DecodedSamples {
@@ -415,5 +509,103 @@ mod tests {
         let mut rows = vec![0b1010_0000, 0b0100_0000, 0xFF, 0b1100_0000];
         invert_rows(&mut rows, 10, 2);
         assert_eq!(rows, vec![0b0101_1111, 0b1000_0000, 0x00, 0b0000_0000]);
+    }
+
+    fn encode_solid_red_jpeg() -> Vec<u8> {
+        let mut encoded = Vec::new();
+        let encoder = jpeg_encoder::Encoder::new(&mut encoded, 95);
+        let pixels = [255u8, 0, 0].repeat(16 * 16);
+        encoder
+            .encode(&pixels, 16, 16, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        encoded
+    }
+
+    fn with_adobe_app14(jpeg: &[u8], transform: u8) -> Vec<u8> {
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        let mut out = Vec::with_capacity(jpeg.len() + 16);
+        out.extend_from_slice(&jpeg[..2]);
+        // APP14 marker: FF EE, length 14 (00 0E), "Adobe", version 100, flags0 0, flags1 0, transform.
+        out.extend_from_slice(&[
+            0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
+            0x00, transform,
+        ]);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn parses_adobe_app14_color_transform_before_sos_only() {
+        let jfif = encode_solid_red_jpeg();
+        assert_eq!(jpeg_adobe_app14_color_transform(&jfif), None);
+        assert_eq!(
+            jpeg_adobe_app14_color_transform(&with_adobe_app14(&jfif, 0)),
+            Some(0)
+        );
+        assert_eq!(
+            jpeg_adobe_app14_color_transform(&with_adobe_app14(&jfif, 1)),
+            Some(1)
+        );
+        // Bytes matching APP14 after SOS must be ignored.
+        let mut trailing = jfif;
+        trailing.extend_from_slice(&[
+            0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ]);
+        assert_eq!(jpeg_adobe_app14_color_transform(&trailing), None);
+    }
+
+    #[test]
+    fn honors_pdf_color_transform_and_adobe_app14_precedence() {
+        let jfif_red = encode_solid_red_jpeg();
+
+        // Without APP14: ColorTransform 1 converts YCbCr -> RGB (red).
+        let ct1 = decode_dct_rust_with_color_transform(&jfif_red, 16, 16, 3, Some(1), 1 << 20)
+            .unwrap()
+            .unwrap();
+        assert!(!ct1.matches_poppler);
+        let px1 = &ct1.data[..3];
+        assert!(px1[0] > 240 && px1[1] < 10 && px1[2] < 10, "got {px1:?}");
+
+        // Without APP14: ColorTransform 0 skips YCbCr -> RGB (raw YCbCr ~= (76, 85, 255)).
+        let ct0 = decode_dct_rust_with_color_transform(&jfif_red, 16, 16, 3, Some(0), 1 << 20)
+            .unwrap()
+            .unwrap();
+        assert!(!ct0.matches_poppler);
+        let px0 = &ct0.data[..3];
+        assert!(
+            (70..=82).contains(&px0[0]) && (79..=91).contains(&px0[1]) && px0[2] > 245,
+            "expected raw YCbCr components, got {px0:?}"
+        );
+
+        // With APP14 transform=1: APP14 overrides PDF ColorTransform 0 -> red.
+        let app14_ycbcr = with_adobe_app14(&jfif_red, 1);
+        let overridden_ycbcr =
+            decode_dct_rust_with_color_transform(&app14_ycbcr, 16, 16, 3, Some(0), 1 << 20)
+                .unwrap()
+                .unwrap();
+        let px_ov1 = &overridden_ycbcr.data[..3];
+        assert!(
+            px_ov1[0] > 240 && px_ov1[1] < 10 && px_ov1[2] < 10,
+            "APP14=1 must override ColorTransform 0, got {px_ov1:?}"
+        );
+
+        // With APP14 transform=0: APP14 overrides PDF ColorTransform 1 -> raw components.
+        let app14_rgb = with_adobe_app14(&jfif_red, 0);
+        let overridden_rgb =
+            decode_dct_rust_with_color_transform(&app14_rgb, 16, 16, 3, Some(1), 1 << 20)
+                .unwrap()
+                .unwrap();
+        let px_ov0 = &overridden_rgb.data[..3];
+        assert!(
+            (70..=82).contains(&px_ov0[0]) && (79..=91).contains(&px_ov0[1]) && px_ov0[2] > 245,
+            "APP14=0 must override ColorTransform 1, got {px_ov0:?}"
+        );
+
+        // Invalid ColorTransform without APP14 falls back cleanly.
+        assert_eq!(
+            decode_dct_rust_with_color_transform(&jfif_red, 16, 16, 3, Some(2), 1 << 20).unwrap(),
+            None
+        );
     }
 }
