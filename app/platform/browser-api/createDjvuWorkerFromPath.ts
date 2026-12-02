@@ -675,17 +675,18 @@ export async function retainBrowserDjvuViewingWorker(path: TDocumentRef) {
     }
 }
 
-export function releaseBrowserDjvuViewingWorker(path: TDocumentRef) {
+export function releaseBrowserDjvuViewingWorker(path: TDocumentRef): boolean {
     const entry = sharedViewingWorkers.get(path);
     if (!entry) {
-        return;
+        return true;
     }
     entry.refs -= 1;
     if (entry.refs > 0) {
-        return;
+        return false;
     }
     sharedViewingWorkers.delete(path);
     void entry.worker.then((worker) => worker.terminate()).catch(() => undefined);
+    return true;
 }
 
 function createPngObjectUrl(bytes: Uint8Array) {
@@ -1081,7 +1082,9 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             }
             fallbackWindowObjectUrls.clear();
             if (isSharedBrowserWorker) {
-                releaseBrowserDjvuViewingWorker(djvuPath);
+                if (releaseBrowserDjvuViewingWorker(djvuPath)) {
+                    void browserDocumentStore.cleanupDetachedDocument(djvuPath).catch(() => undefined);
+                }
             } else {
                 worker.terminate();
             }

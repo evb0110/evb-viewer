@@ -75,6 +75,7 @@ export interface IBrowserDocumentEntry {
     byteRevisionOffset?: number;
     retainedRevisions?: readonly TDocumentRevisionToken[];
     closed?: boolean;
+    cleanupDeferred?: boolean;
     endStream?: (reason: unknown) => Promise<void>;
 }
 
@@ -373,13 +374,33 @@ export class BrowserDocumentStore {
         return ref;
     }
 
-    public async withPendingOpen<T>(refs: readonly string[], task: () => Promise<T>) {
+    public async withPendingOpen<T>(
+        refs: readonly string[],
+        task: () => Promise<T>,
+        keep?: (result: T | undefined, error?: unknown) => boolean,
+    ) {
         const pin = refs.flatMap((ref) => [ref, this.entries.get(ref)?.sourceRef]);
         this.opening.add(pin);
+        let retain = false;
         try {
-            return await task();
+            const result = await task();
+            retain = keep?.(result) ?? false;
+            return result;
+        } catch (error) {
+            retain = keep?.(undefined, error) ?? false;
+            throw error;
         } finally {
             this.opening.delete(pin);
+            for (const ref of new Set(pin)) {
+                const entry = ref ? this.entries.get(ref) : undefined;
+                if (entry?.cleanupDeferred) {
+                    if (retain) {
+                        entry.cleanupDeferred = false;
+                    } else {
+                        await this.cleanupDetachedDocument(ref!).catch(() => undefined);
+                    }
+                }
+            }
         }
     }
 
@@ -799,13 +820,15 @@ export class BrowserDocumentStore {
         if (!entry) {
             return false;
         }
+        const pendingOpen = [...this.opening].some((refs) => refs.includes(ref));
         if (
             entry.retention === 'durable' &&
             entry.kind !== 'working' &&
             (!entry.memoryOnly ||
-                [...this.opening].some((refs) => refs.includes(ref)) ||
+                pendingOpen ||
                 this.openEntries().some((other) => other !== entry && !other.closed && other.sourceRef === ref))
         ) {
+            entry.cleanupDeferred = entry.memoryOnly && pendingOpen;
             this.unload(ref);
             return false;
         }

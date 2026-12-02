@@ -754,6 +754,48 @@ it('releases a memory-only source and its stored bytes on last close while keepi
     expect(repo.openEntries()).toEqual([]);
     expect(await memory.port.list('documents')).toEqual([]);
 
+    // Closing the last working copy during a second open that rejects must still
+    // release the memory-only source once the failed open settles.
+    const failSource = await repo.registerFile(new File([encode('fail-open-base')], 'fail-open.pdf', {type: 'application/pdf'}));
+    const failWorking = await repo.cloneAsWorkingCopy(failSource);
+    const failEntered = gate();
+    const failRelease = gate();
+    const failingOpen = repo.withPendingOpen([failSource], async () => {
+        failEntered.resolve();
+        await failRelease.promise;
+        throw new Error('abandoned second open');
+    });
+    await failEntered.promise;
+    await expect(repo.cleanupDetachedDocument(failWorking)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(failSource)).resolves.toBe(false);
+    failRelease.resolve();
+    await expect(failingOpen).rejects.toThrow('abandoned second open');
+    expect(repo.openEntries()).toEqual([]);
+    expect(await memory.port.list('documents')).toEqual([]);
+
+    // Keeping the source for a password retry during a concurrent close retains it until unlocked or cleaned up.
+    const retrySource = await repo.registerFile(new File([encode('retry-base')], 'retry.pdf', {type: 'application/pdf'}));
+    const retryWorking = await repo.cloneAsWorkingCopy(retrySource);
+    const retryEntered = gate();
+    const retryRelease = gate();
+    const passwordOpen = repo.withPendingOpen(
+        [retrySource],
+        async () => {
+            retryEntered.resolve();
+            await retryRelease.promise;
+            return {kind: 'pdf-needs-password' as const};
+        },
+        (result) => result?.kind === 'pdf-needs-password',
+    );
+    await retryEntered.promise;
+    await expect(repo.cleanupDetachedDocument(retryWorking)).resolves.toBe(true);
+    await expect(repo.cleanupDetachedDocument(retrySource)).resolves.toBe(false);
+    retryRelease.resolve();
+    await expect(passwordOpen).resolves.toEqual({kind: 'pdf-needs-password'});
+    expect(decode(await repo.read(retrySource))).toBe('retry-base');
+    await expect(repo.cleanupDetachedDocument(retrySource)).resolves.toBe(true);
+    expect(await memory.port.list('documents')).toEqual([]);
+
     // Save As / handle adoption clears memoryOnly so closing the working copy keeps the durable handle-backed source.
     const adopted = await repo.registerFile(new File([encode('adopt-me')], 'adopt.pdf', {type: 'application/pdf'}));
     const adoptedWorking = await repo.cloneAsWorkingCopy(adopted);

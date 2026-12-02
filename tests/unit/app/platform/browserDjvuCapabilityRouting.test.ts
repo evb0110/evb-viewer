@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     getPageSizes: vi.fn(),
     readFile: vi.fn(),
     readFileRange: vi.fn(),
+    releaseViewingWorker: vi.fn(() => false),
     retainViewingWorker: vi.fn(),
     statFile: vi.fn(),
 }));
@@ -16,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
     createDjvuWorkerFromPath: mocks.createWorker,
     getDjvuWorkerPageSizes: mocks.getPageSizes,
-    releaseBrowserDjvuViewingWorker: vi.fn(),
+    releaseBrowserDjvuViewingWorker: mocks.releaseViewingWorker,
     retainBrowserDjvuViewingWorker: mocks.retainViewingWorker,
 }));
 
@@ -164,5 +165,33 @@ describe('browserDjvuCapability routing', () => {
             error: 'worker crashed',
         });
         expect(unexplained).not.toHaveProperty('errorEnvelope');
+    });
+
+    it('releases a memory-only DjVu source only when the last viewing worker reference closes', async () => {
+        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
+        const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
+        const {browserPublication} = await import('@app/platform/browser/browserPublication');
+        const memory = {port: createMemoryStorePort(), publication: browserPublication};
+        const storesSpy = vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable: null, memory});
+        try {
+            const bytes = Uint8Array.of(0x41, 0x54, 0x26, 0x54, 0x46, 0x4f, 0x52, 0x4d);
+            const djvuRef = await browserDocumentStore.registerFile(new File([bytes], 'book.djvu', {type: 'image/vnd.djvu'}), {
+                kind: 'source',
+                saveKind: 'generic',
+            });
+            // Non-final release keeps the memory-only DjVu source readable for remaining viewers.
+            mocks.releaseViewingWorker.mockReturnValueOnce(false);
+            await browserDjvuCapability.releaseViewingPath(djvuRef);
+            await expect(browserDocumentStore.read(djvuRef)).resolves.toEqual(bytes);
+            expect(await memory.port.list('documents')).toHaveLength(1);
+
+            // Final release removes the memory-only DjVu source and its store directory.
+            mocks.releaseViewingWorker.mockReturnValueOnce(true);
+            await browserDjvuCapability.releaseViewingPath(djvuRef);
+            expect(await browserDocumentStore.exists(djvuRef)).toBe(false);
+            expect(await memory.port.list('documents')).toEqual([]);
+        } finally {
+            storesSpy.mockRestore();
+        }
     });
 });
