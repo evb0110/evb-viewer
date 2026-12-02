@@ -152,22 +152,57 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
     const textBoxDraftRects = shallowReactive(new Map<string, IAnnotationMarkerRect>());
     // Every view reads the page groups, summaries and tombstones derived from this one snapshot.
     const {entities, entitiesByPage} = useAnnotationStoreSnapshot(application);
+    // Canonical summaries rebuild only when the document source, store or entity
+    // snapshot changes; compareAnnotationCommentSummaries does not read text, so
+    // open FreeText drafts overlay onto this sorted list without re-projecting or
+    // re-sorting every annotation on each keystroke.
+    const baseComments = computed(() => {
+        if (!options.source.value) {
+            return {
+                rows: [] as IAnnotationCommentSummary[],
+                textBoxIndexById: new Map<string, number>(),
+            };
+        }
+        const rows = application.value
+            .listCommentSummaries(entities.value)
+            .map((comment) => Object.freeze(comment))
+            .sort(compareAnnotationCommentSummaries);
+        const textBoxIndexById = new Map<string, number>();
+        for (let index = 0; index < rows.length; index += 1) {
+            const comment = rows[index];
+            if (comment?.annotationKind === 'text-box') {
+                textBoxIndexById.set(comment.appAnnotationId ?? '', index);
+            }
+        }
+        return {
+            rows,
+            textBoxIndexById,
+        };
+    });
     // A closed document lists nothing; a text box lists the draft a view holds open.
-    const comments = computed<IAnnotationCommentSummary[]>(() =>
-        options.source.value
-            ? application.value
-                  .listCommentSummaries(entities.value)
-                  .map((comment) =>
-                      Object.freeze({
-                          ...comment,
-                          text:
-                              (comment.annotationKind === 'text-box' ? textBoxDrafts.get(comment.appAnnotationId ?? '') : undefined) ??
-                              comment.text,
-                      }),
-                  )
-                  .sort(compareAnnotationCommentSummaries)
-            : [],
-    );
+    const comments = computed<IAnnotationCommentSummary[]>(() => {
+        const {rows, textBoxIndexById} = baseComments.value;
+        if (rows.length === 0 || textBoxDrafts.size === 0) {
+            return rows;
+        }
+        let nextRows: IAnnotationCommentSummary[] | null = null;
+        for (const [annotationId, draftText] of textBoxDrafts) {
+            const index = textBoxIndexById.get(annotationId);
+            if (index === undefined) {
+                continue;
+            }
+            const comment = rows[index];
+            if (!comment || comment.text === draftText) {
+                continue;
+            }
+            nextRows ??= rows.slice();
+            nextRows[index] = Object.freeze({
+                ...comment,
+                text: draftText,
+            });
+        }
+        return nextRows ?? rows;
+    });
     // Tombstones by id and PDF ref, with creations an undo removed while their redo remains.
     const deletedAnnotationIds = computed(
         () =>
