@@ -5,7 +5,7 @@ use lopdf::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{Seek, SeekFrom, Write},
     path::Path,
@@ -146,10 +146,18 @@ pub(crate) fn resolved_dictionary<'a>(
     document.resolved(object).ok()?.as_dict().ok()
 }
 
-fn collect_image_dimensions(
+#[derive(Clone, Copy)]
+enum PageXObject {
+    Image(i64, i64),
+    Form(ObjectId),
+}
+
+const MAX_FORM_XOBJECT_DEPTH: usize = 8;
+
+fn collect_xobjects(
     document: &Document,
     resources: &Dictionary,
-    images: &mut HashMap<Vec<u8>, (i64, i64)>,
+    xobjects_out: &mut HashMap<Vec<u8>, PageXObject>,
 ) {
     let Some(xobjects) = resources
         .get(b"XObject")
@@ -159,7 +167,7 @@ fn collect_image_dimensions(
         return;
     };
     for (name, object) in xobjects {
-        images.remove(name);
+        xobjects_out.remove(name);
         let Some(stream) = document
             .resolved(object)
             .ok()
@@ -167,36 +175,40 @@ fn collect_image_dimensions(
         else {
             continue;
         };
-        if stream.dict.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Image") {
-            continue;
-        }
-        let width = stream.dict.get(b"Width").and_then(Object::as_i64).ok();
-        let height = stream.dict.get(b"Height").and_then(Object::as_i64).ok();
-        if let (Some(width), Some(height)) = (width, height) {
-            if width > 0 && height > 0 {
-                images.insert(name.clone(), (width, height));
+        match stream.dict.get(b"Subtype").and_then(Object::as_name).ok() {
+            Some(b"Image") => {
+                let width = stream.dict.get(b"Width").and_then(Object::as_i64).ok();
+                let height = stream.dict.get(b"Height").and_then(Object::as_i64).ok();
+                if let (Some(width), Some(height)) = (width, height) {
+                    if width > 0 && height > 0 {
+                        xobjects_out.insert(name.clone(), PageXObject::Image(width, height));
+                    }
+                }
             }
+            Some(b"Form") => {
+                if let Ok(form_id) = object.as_reference() {
+                    xobjects_out.insert(name.clone(), PageXObject::Form(form_id));
+                }
+            }
+            _ => {}
         }
     }
 }
 
-fn page_image_dimensions(
-    document: &Document,
-    page_id: ObjectId,
-) -> Result<HashMap<Vec<u8>, (i64, i64)>> {
+fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<HashMap<Vec<u8>, PageXObject>> {
     let (direct_resources, resource_ids) = document.get_page_resources(page_id)?;
-    let mut images = HashMap::new();
+    let mut xobjects = HashMap::new();
     // Inherited resources are the fallback; a nearer page resource with the
     // same name overrides them.
     for resource_id in resource_ids.into_iter().rev() {
         if let Ok(resources) = document.get_dictionary(resource_id) {
-            collect_image_dimensions(document, resources, &mut images);
+            collect_xobjects(document, resources, &mut xobjects);
         }
     }
     if let Some(resources) = direct_resources {
-        collect_image_dimensions(document, resources, &mut images);
+        collect_xobjects(document, resources, &mut xobjects);
     }
-    Ok(images)
+    Ok(xobjects)
 }
 
 pub(crate) fn object_number(object: &Object) -> Option<f64> {
@@ -273,30 +285,109 @@ fn decode_page_content_read<'d>(
     Ok((content, inline_images))
 }
 
-fn dominant_full_page_image_with_limit<'d>(
-    document: &'d Document,
-    page_id: ObjectId,
-    page_view: PdfRect,
-    max_decompressed_bytes: usize,
-    read: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
-) -> Result<Option<FullPageImage>> {
-    let images = page_image_dimensions(document, page_id)
-        .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
-    if images.is_empty() {
-        return Ok(None);
+fn form_xobject_matrix(document: &Document, form_dict: &Dictionary) -> Matrix {
+    let Ok(matrix_obj) = form_dict.get(b"Matrix") else {
+        return Matrix::IDENTITY;
+    };
+    let Some(values) = document
+        .resolved(matrix_obj)
+        .ok()
+        .and_then(|obj| obj.as_array().ok())
+    else {
+        return Matrix::IDENTITY;
+    };
+    if values.len() != 6 {
+        return Matrix::IDENTITY;
     }
-    let (content, inline_images) =
-        decode_page_content_read(document, page_id, max_decompressed_bytes, read)?;
-    let mut aligned = inline_images.is_empty();
-    let mut matrix = Matrix::IDENTITY;
+    let Some(nums) = values
+        .iter()
+        .map(|entry| document.resolved(entry).ok().and_then(object_number))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Matrix::IDENTITY;
+    };
+    Matrix {
+        a: nums[0],
+        b: nums[1],
+        c: nums[2],
+        d: nums[3],
+        e: nums[4],
+        f: nums[5],
+    }
+}
+
+fn form_bbox_covers_page(
+    document: &Document,
+    form_dict: &Dictionary,
+    form_ctm: Matrix,
+    page_view: PdfRect,
+) -> bool {
+    let Ok(bbox_obj) = form_dict.get(b"BBox") else {
+        return true;
+    };
+    let Some(values) = document
+        .resolved(bbox_obj)
+        .ok()
+        .and_then(|obj| obj.as_array().ok())
+    else {
+        return true;
+    };
+    if values.len() != 4 {
+        return true;
+    }
+    let Some(nums) = values
+        .iter()
+        .map(|entry| document.resolved(entry).ok().and_then(object_number))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
+    };
+    let (x0, x1) = (nums[0].min(nums[2]), nums[0].max(nums[2]));
+    let (y0, y1) = (nums[1].min(nums[3]), nums[1].max(nums[3]));
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
+        (
+            form_ctm.a * x + form_ctm.c * y + form_ctm.e,
+            form_ctm.b * x + form_ctm.d * y + form_ctm.f,
+        )
+    });
+    let min_x = corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let max_x = corners
+        .iter()
+        .map(|c| c.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+    let max_y = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    max_x.min(page_view.x2) - min_x.max(page_view.x1) >= page_view.width() * 0.98
+        && max_y.min(page_view.y2) - min_y.max(page_view.y1) >= page_view.height() * 0.98
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_operations_for_dominant_image<'d>(
+    document: &'d Document,
+    operations: &[Operation],
+    xobjects: &HashMap<Vec<u8>, PageXObject>,
+    page_xobjects_fallback: &HashMap<Vec<u8>, PageXObject>,
+    page_view: PdfRect,
+    initial_matrix: Matrix,
+    max_decompressed_bytes: usize,
+    remaining_bytes: &mut usize,
+    read: &impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+    depth: usize,
+    visited_forms: &mut HashSet<ObjectId>,
+    dominant: &mut Option<FullPageImage>,
+    aligned: &mut bool,
+) -> Result<()> {
+    let mut matrix = initial_matrix;
     let mut stack = Vec::new();
-    let mut dominant: Option<FullPageImage> = None;
-    for operation in content.operations {
+    for operation in operations {
         match operation.operator.as_str() {
             "q" if operation.operands.is_empty() => stack.push(matrix),
             "Q" if operation.operands.is_empty() => match stack.pop() {
                 Some(saved) => matrix = saved,
-                None => aligned = false,
+                None => *aligned = false,
             },
             "cm" if operation.operands.len() == 6 => {
                 let values = operation
@@ -314,53 +405,180 @@ fn dominant_full_page_image_with_limit<'d>(
                         f: values[5],
                     });
                 } else {
-                    aligned = false;
+                    *aligned = false;
                 }
             }
-            "cm" => aligned = false,
+            "cm" => *aligned = false,
             "Do" => {
-                let same = |a: f64, b: f64| (a - b).abs() <= 0.001;
-                aligned &= operation.operands.len() == 1
-                    && matrix.a > 0.0
-                    && matrix.d > 0.0
-                    && same(matrix.b, 0.0)
-                    && same(matrix.c, 0.0)
-                    && same(matrix.a, page_view.width())
-                    && same(matrix.d, page_view.height())
-                    && same(matrix.e, page_view.x1)
-                    && same(matrix.f, page_view.y1);
-                if operation.operands.len() != 1 || !covers_page(matrix, page_view) {
-                    continue;
-                }
-                let Ok(name) = operation.operands[0].as_name() else {
-                    aligned = false;
+                let Ok(name) = operation
+                    .operands
+                    .first()
+                    .filter(|_| operation.operands.len() == 1)
+                    .ok_or(())
+                    .and_then(|operand| operand.as_name().map_err(|_| ()))
+                else {
+                    *aligned = false;
                     continue;
                 };
-                let Some(&(width_px, height_px)) = images.get(name) else {
-                    aligned = false;
-                    continue;
-                };
-                let candidate = FullPageImage {
-                    width_px,
-                    height_px,
-                    width_points: matrix.a.hypot(matrix.b),
-                    height_points: matrix.c.hypot(matrix.d),
-                    all_images_page_aligned: false,
-                };
-                let candidate_area = candidate.width_px.saturating_mul(candidate.height_px);
-                if candidate_area
-                    > dominant.map_or(0, |image| image.width_px.saturating_mul(image.height_px))
-                {
-                    dominant = Some(candidate);
+                match xobjects.get(name).copied() {
+                    Some(PageXObject::Image(width_px, height_px)) => {
+                        let same = |a: f64, b: f64| (a - b).abs() <= 0.001;
+                        *aligned &= depth == 0
+                            && matrix.a > 0.0
+                            && matrix.d > 0.0
+                            && same(matrix.b, 0.0)
+                            && same(matrix.c, 0.0)
+                            && same(matrix.a, page_view.width())
+                            && same(matrix.d, page_view.height())
+                            && same(matrix.e, page_view.x1)
+                            && same(matrix.f, page_view.y1);
+                        if !covers_page(matrix, page_view) {
+                            continue;
+                        }
+                        let candidate = FullPageImage {
+                            width_px,
+                            height_px,
+                            width_points: matrix.a.hypot(matrix.b),
+                            height_points: matrix.c.hypot(matrix.d),
+                            all_images_page_aligned: false,
+                        };
+                        let candidate_area = candidate.width_px.saturating_mul(candidate.height_px);
+                        if candidate_area
+                            > dominant
+                                .map_or(0, |image| image.width_px.saturating_mul(image.height_px))
+                        {
+                            *dominant = Some(candidate);
+                        }
+                    }
+                    Some(PageXObject::Form(form_id)) => {
+                        // Form-wrapped scans can still carry an exact dominant
+                        // raster DPI, while staying conservatively non-aligned
+                        // for direct lossless/MRC layer reuse.
+                        *aligned = false;
+                        if depth >= MAX_FORM_XOBJECT_DEPTH || !visited_forms.insert(form_id) {
+                            continue;
+                        }
+                        let scan_result = (|| -> Result<()> {
+                            let Ok(stream) =
+                                document.get_object(form_id).and_then(Object::as_stream)
+                            else {
+                                return Ok(());
+                            };
+                            let form_matrix = form_xobject_matrix(document, &stream.dict);
+                            let form_ctm = matrix.concat(form_matrix);
+                            if !form_bbox_covers_page(document, &stream.dict, form_ctm, page_view) {
+                                return Ok(());
+                            }
+                            let limit = *remaining_bytes;
+                            if limit == 0 {
+                                return Ok(());
+                            }
+                            let Ok(loaded) = read(form_id, stream, max_decompressed_bytes) else {
+                                return Ok(());
+                            };
+                            let form_bytes =
+                                match crate::load_policy::decompressed_stream_with_limit(
+                                    &loaded, limit,
+                                ) {
+                                    Ok(data) => data,
+                                    Err(LopdfError::Decompress(
+                                        DecompressError::MemoryLimitExceeded { .. },
+                                    )) => return Ok(()),
+                                    Err(_) => {
+                                        if loaded.content.len() > limit {
+                                            return Ok(());
+                                        }
+                                        loaded.content.clone()
+                                    }
+                                };
+                            *remaining_bytes = remaining_bytes.saturating_sub(form_bytes.len());
+                            let Ok((Ok(form_content), _)) =
+                                crate::content_parse::parse_content_with_inline_images(&form_bytes)
+                            else {
+                                return Ok(());
+                            };
+                            let form_xobjects = stream
+                                .dict
+                                .get(b"Resources")
+                                .ok()
+                                .and_then(|res| resolved_dictionary(document, res))
+                                .map(|resources| {
+                                    let mut map = HashMap::new();
+                                    collect_xobjects(document, resources, &mut map);
+                                    map
+                                });
+                            let child_xobjects =
+                                form_xobjects.as_ref().unwrap_or(page_xobjects_fallback);
+                            scan_operations_for_dominant_image(
+                                document,
+                                &form_content.operations,
+                                child_xobjects,
+                                page_xobjects_fallback,
+                                page_view,
+                                form_ctm,
+                                max_decompressed_bytes,
+                                remaining_bytes,
+                                read,
+                                depth + 1,
+                                visited_forms,
+                                dominant,
+                                aligned,
+                            )
+                        })();
+                        visited_forms.remove(&form_id);
+                        scan_result?;
+                    }
+                    None => {
+                        *aligned = false;
+                    }
                 }
             }
             "w" | "J" | "j" | "M" | "d" | "ri" | "i" | "g" | "G" | "rg" | "RG" | "k" | "K"
             | "cs" | "CS" | "sc" | "SC" | "scn" | "SCN" | "BMC" | "BDC" | "EMC" => {}
-            _ => aligned = false,
+            _ => *aligned = false,
         }
     }
+    if !stack.is_empty() {
+        *aligned = false;
+    }
+    Ok(())
+}
+
+fn dominant_full_page_image_with_limit<'d>(
+    document: &'d Document,
+    page_id: ObjectId,
+    page_view: PdfRect,
+    max_decompressed_bytes: usize,
+    read: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<Option<FullPageImage>> {
+    let xobjects = page_xobjects(document, page_id)
+        .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
+    if xobjects.is_empty() {
+        return Ok(None);
+    }
+    let (content, inline_images) =
+        decode_page_content_read(document, page_id, max_decompressed_bytes, &read)?;
+    let mut aligned = inline_images.is_empty();
+    let mut dominant: Option<FullPageImage> = None;
+    let mut visited_forms = HashSet::new();
+    let mut remaining_bytes = max_decompressed_bytes;
+    scan_operations_for_dominant_image(
+        document,
+        &content.operations,
+        &xobjects,
+        &xobjects,
+        page_view,
+        Matrix::IDENTITY,
+        max_decompressed_bytes,
+        &mut remaining_bytes,
+        &read,
+        0,
+        &mut visited_forms,
+        &mut dominant,
+        &mut aligned,
+    )?;
     if let Some(image) = &mut dominant {
-        image.all_images_page_aligned = aligned && stack.is_empty();
+        image.all_images_page_aligned = aligned;
     }
     Ok(dominant)
 }
@@ -1943,5 +2161,235 @@ pub(crate) mod tests {
             NativeErrorCode::CorruptXref,
             "declared count exceeds reachable pages",
         );
+    }
+
+    #[test]
+    fn nested_form_xobject_full_page_image_reports_dominant_dimensions() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1262,
+                "Height" => 1036,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0u8; 16],
+        ));
+        let inner_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 1262.into(), 1036.into()],
+                "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Im0" => image_id },
+                },
+            },
+            b"q 1262 0 0 1036 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let empty_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+            },
+            Vec::new(),
+        ));
+        let outer_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 1262.into(), 1036.into()],
+                "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! {
+                        "Fx0" => inner_form_id,
+                        "Fx1" => empty_form_id,
+                    },
+                },
+            },
+            b"q 1 0 0 1 0 0 cm /Fx0 Do Q q 1 0 0 1 630.5 517.5 cm /Fx1 Do Q".to_vec(),
+        ));
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 1 0 0 1 0 0 cm /Fx0 Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 1262.into(), 1036.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Fx0" => outer_form_id },
+            },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let output = collect_page_sizes(&doc).unwrap();
+        let entry = &output.pages[0];
+        let json = serde_json::to_value(entry).unwrap();
+        assert_eq!(json["dominantImageWidthPx"], 1262);
+        assert_eq!(json["dominantImageHeightPx"], 1036);
+        assert_eq!(json["dominantImageWidthPoints"], 1262.0);
+        assert_eq!(json["dominantImageHeightPoints"], 1036.0);
+        assert_eq!(json["allImagesPageAligned"], false);
+    }
+
+    #[test]
+    fn clipped_small_form_xobject_does_not_win_dominant_dpi() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let full_scan_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1200,
+                "Height" => 1600,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0u8; 16],
+        ));
+        let clipped_hires_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4000,
+                "Height" => 5000,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0u8; 16],
+        ));
+        let small_clipped_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 60.into(), 80.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImHi" => clipped_hires_id },
+                },
+            },
+            b"q 600 0 0 800 0 0 cm /ImHi Do Q".to_vec(),
+        ));
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 600 0 0 800 0 0 cm /ImScan Do Q q 1 0 0 1 0 0 cm /SmallForm Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! {
+                    "ImScan" => full_scan_id,
+                    "SmallForm" => small_clipped_form_id,
+                },
+            },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let output = collect_page_sizes(&doc).unwrap();
+        let json = serde_json::to_value(&output.pages[0]).unwrap();
+        assert_eq!(json["dominantImageWidthPx"], 1200);
+        assert_eq!(json["dominantImageHeightPx"], 1600);
+    }
+
+    #[test]
+    fn nested_form_without_resources_inherits_page_xobjects() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1000,
+                "Height" => 1400,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0u8; 16],
+        ));
+        let inner_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            },
+            b"q 600 0 0 800 0 0 cm /Im Do Q".to_vec(),
+        ));
+        let outer_form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Inner" => inner_form_id },
+                },
+            },
+            b"q 1 0 0 1 0 0 cm /Inner Do Q".to_vec(),
+        ));
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 1 0 0 1 0 0 cm /Outer Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! {
+                    "Im" => image_id,
+                    "Outer" => outer_form_id,
+                },
+            },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let output = collect_page_sizes(&doc).unwrap();
+        let json = serde_json::to_value(&output.pages[0]).unwrap();
+        assert_eq!(json["dominantImageWidthPx"], 1000);
+        assert_eq!(json["dominantImageHeightPx"], 1400);
     }
 }

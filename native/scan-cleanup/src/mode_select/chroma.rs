@@ -823,7 +823,7 @@ pub(super) fn chroma_evidence_and_mask(
 /// Whether a component is a thin strip confined to the raster edge band and
 /// running along that edge (used by faint-stroke preservation and chroma
 /// raster-edge slivers; never shifted inward onto a verified sheet).
-pub(super) fn is_leaf_edge_strip(component: &Component, width: usize, height: usize) -> bool {
+pub(crate) fn is_leaf_edge_strip(component: &Component, width: usize, height: usize) -> bool {
     let band_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
     let band_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
     let component_width = component.right - component.left + 1;

@@ -1679,25 +1679,25 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         let mut split_is_full_resolution = false;
         let mut split = match analysis_threshold {
             None => crate::split::single_page(layout_plane.width(), layout_plane.height()),
-            Some(analysis_threshold) if options.ocr_mode => {
-                detect_split_at_analysis_level_with_threshold(
-                    layout_plane,
-                    effective_dpi,
-                    crate::LayoutMode::Single,
-                    None,
-                    analysis_threshold,
-                    None,
-                    false,
-                )
-            }
-            Some(analysis_threshold) => detect_split_at_analysis_level_with_threshold(
+            Some(threshold) => crate::split::detect_split_at_analysis_level_with_raw(
                 layout_plane,
+                &rotated,
                 effective_dpi,
-                options.layout,
-                options.resolved_split_x(rotated.width()),
-                analysis_threshold,
-                applicable_prior,
-                upright_facing_pair,
+                if options.ocr_mode {
+                    crate::LayoutMode::Single
+                } else {
+                    options.layout
+                },
+                (!options.ocr_mode)
+                    .then(|| options.resolved_split_x(rotated.width()))
+                    .flatten(),
+                threshold,
+                if options.ocr_mode {
+                    None
+                } else {
+                    applicable_prior
+                },
+                !options.ocr_mode && upright_facing_pair,
             ),
         };
         if matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence() {

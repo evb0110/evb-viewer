@@ -1,17 +1,15 @@
-mod chroma;
+pub(crate) mod chroma;
 
 use crate::coherent_edges::has_coherent_edge_structure;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
-use crate::{calibration::PageCalibration, faint_core, io::png::RgbImage, OutputMode};
+use crate::{calibration::PageCalibration, io::png::RgbImage, OutputMode};
 pub(crate) use chroma::independent_chroma_mask;
 use chroma::{
-    chroma_evidence, chroma_evidence_and_mask, has_significant_chroma, is_leaf_edge_strip,
+    chroma_evidence, chroma_evidence_and_mask, has_significant_chroma,
     CHROMA_COMPONENT_HYSTERESIS_PIXELS, CHROMA_SATURATION_FLOOR, COLOR_PIXEL_FRACTION_FLOOR,
     COLOR_PIXEL_FRACTION_HYSTERESIS, SIGNIFICANT_CHROMA_COMPONENT_PIXELS,
 };
-use scan_primitives::{
-    threshold::otsu_from_histogram, BinaryImage, Component, ComponentMap, GrayImage,
-};
+use scan_primitives::{threshold::otsu_from_histogram, BinaryImage, GrayImage};
 use serde::{Deserialize, Serialize};
 
 const COLOR_DOMINANT_FRACTION_FLOOR: f64 = 0.18;
@@ -214,7 +212,7 @@ pub(crate) struct LuminanceEvidence {
     bimodality: f64,
     midtone_fraction: f64,
     relative_midtone_fraction: f64,
-    mode_distance: f64,
+    pub(crate) mode_distance: f64,
     ink_fraction: f64,
     edge_fraction: f64,
     robust_luminance_range: f64,
@@ -832,59 +830,7 @@ pub(crate) fn qualifies_independent_outside_tone(
     outside_tone.coherent() && outside_tone.fraction <= MAX_INDEPENDENT_OUTSIDE_TONE_FRACTION
 }
 
-/// Partition shallow components by the existing continuity proof, on one census.
-pub(crate) fn faint_stroke_masks(
-    image: &GrayImage,
-    luminance: LuminanceEvidence,
-) -> [Option<BinaryImage>; 2] {
-    let paper = grayscale_percentile(image, 0.7);
-    let maximum_depth = luminance.mode_distance * 0.5;
-    let marks = BinaryImage::from_fn_parallel(image.width(), image.height(), |x, y| {
-        paper.saturating_sub(image.get(x, y)) >= BLANK_EDGE_DIFFERENCE
-    });
-    let map = ComponentMap::from_binary(&marks);
-    let shallow = |component: &Component| {
-        (component.top..=component.bottom).all(|y| {
-            (component.left..=component.right).all(|x| {
-                map.label_at(x, y) != component.label
-                    || f64::from(paper.saturating_sub(image.get(x, y))) < maximum_depth
-            })
-        })
-    };
-    let shallow: Vec<_> = map.components().iter().map(shallow).collect();
-    let widths = map.maximum_values_by_component(
-        &scan_primitives::distance::squared_euclidean_distance(&marks.invert()),
-    );
-    let preserved = map.retain(|component| {
-        let width = component.right - component.left + 1;
-        let height = component.bottom - component.top + 1;
-        let (span, minor) = (width.max(height), width.min(height));
-        let belongs = |x, y| map.label_at(x, y) == component.label;
-        // Curvature scales with this contour's bounds, not the surrounding page.
-        // Rectilinear glyphs have few corners; stroke diameter is bounded first.
-        shallow[component.label as usize - 1]
-            && minor.saturating_mul(8) >= span
-            && (widths[component.label as usize] as usize).saturating_mul(64)
-                <= minor.saturating_mul(minor)
-            && component.left > 0
-            && component.top > 0
-            && component.right + 1 < image.width()
-            && component.bottom + 1 < image.height()
-            && !is_leaf_edge_strip(component, image.width(), image.height())
-            && {
-                let curved = (component.top..=component.bottom)
-                    .flat_map(|y| (component.left..=component.right).map(move |x| (x, y)))
-                    .filter(|&(x, y)| {
-                        belongs(x, y)
-                            && belongs(x - 1, y) != belongs(x + 1, y)
-                            && belongs(x, y - 1) != belongs(x, y + 1)
-                    })
-                    .count();
-                curved.saturating_mul(2) >= width.saturating_add(height)
-            }
-    });
-    faint_core::split(&map, &shallow, preserved)
-}
+pub(crate) use crate::faint_core::faint_stroke_masks;
 
 #[cfg(test)]
 pub(crate) fn recommend_output_mode(
@@ -1692,6 +1638,7 @@ mod tests {
         calibration::{CalibrationConfig, PageCalibration},
         picture::detect_picture_mask,
     };
+    use scan_primitives::ComponentMap;
     use std::path::PathBuf;
 
     #[test]

@@ -38,10 +38,9 @@ import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {assertOcrPageSelectionWithinDocument} from '@contracts/ocrRequestValidation';
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
-import {OCR_RASTER_BATCH_CHUNK_SIZE} from '@ocr-core/ocrRasterBatches';
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {canReadEarlyPrintForSelection, getMultilingualPassPlanKey, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
+import {canReadEarlyPrintForSelection} from '@ocr-core/multilingualFusion';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import {OCR_TEXT_PROBE_UNAVAILABLE, selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
@@ -526,31 +525,15 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             maxPagePixels = Math.max(maxPagePixels, area * (pageDpi / 72) ** 2);
         }
         // A lane may read an all-Latin early-print page again with its rereading
-        // models, and a multi-script chunk holds up to `OCR_RASTER_BATCH_CHUNK_SIZE`
-        // page-owned rasters across its script passes; book both before admission.
+        // models; each lane holds at most one page-owned raster across all of
+        // its passes.
         const laneModelCodes = queue.some((page) => canReadEarlyPrintForSelection(page.languages as readonly TOcrLanguageCode[]))
             ? withOcrModelSublanguages([...modelCodes, ...EARLY_PRINT_MODEL_CODES])
             : modelCodes;
-        let maxHeldRasterPages = 1;
-        let activeMultilingualKey: string | null = null;
-        let activeMultilingualRun = 0;
-        for (const page of queue) {
-            const plan = planMultilingualScriptPasses(page.languages as readonly TOcrLanguageCode[]);
-            if (plan.passes.length > 1) {
-                const key = getMultilingualPassPlanKey(plan);
-                activeMultilingualRun = key === activeMultilingualKey ? activeMultilingualRun + 1 : 1;
-                activeMultilingualKey = key;
-                maxHeldRasterPages = Math.max(maxHeldRasterPages, Math.min(OCR_RASTER_BATCH_CHUNK_SIZE, activeMultilingualRun));
-            } else {
-                activeMultilingualKey = null;
-                activeMultilingualRun = 0;
-            }
-        }
-        const {lanes, preprocessLanes, maxChunkPages} = resolveBrowserOcrLanes(
+        const {lanes, preprocessLanes} = resolveBrowserOcrLanes(
             maxPagePixels,
             laneModelCodes.reduce((bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code], 0),
             cleanupMode,
-            maxHeldRasterPages,
         );
         // Lanes share the preprocessing workers this job's memory affords. A
         // threaded cleanup engine splits the cores among the pages in flight:
@@ -660,7 +643,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 sourceDpiByPage,
                 options: input.options,
                 lanes,
-                ...(maxChunkPages === undefined ? {} : {maxChunkPages}),
                 signal,
                 renderPage,
                 // The page owns its raster until it settles; each engine request takes a copy.

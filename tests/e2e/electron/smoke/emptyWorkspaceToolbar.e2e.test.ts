@@ -101,6 +101,137 @@ describe('empty workspace toolbar contract', () => {
         expect(documentToolbar.rightControls.map((item) => item.label)).toEqual(empty.rightControls.map((item) => item.label));
         expect(documentToolbar.rightControls.map((item) => item.right)).toEqual(empty.rightControls.map((item) => item.right));
     }, 90_000);
+
+    it('sheds one toolbar cluster per tier across narrow desktop widths without overflowing or emptying the bar', async () => {
+        const session = sessions.getSession();
+        await session.page.waitForSelector('#editor-global-toolbar-host [role="toolbar"]', {timeout: 20_000});
+        const previousAssistantEnabled = await session.page.evaluate(async () => {
+            const api = (
+                window as Window & {
+                    electronAPI?: {
+                        settings: {
+                            get: () => Promise<{assistantPanelEnabled?: boolean}>;
+                            save: (patch: {assistantPanelEnabled: boolean}) => Promise<unknown>;
+                        };
+                    };
+                }
+            ).electronAPI;
+            const current = await api!.settings.get();
+            await api!.settings.save({assistantPanelEnabled: true});
+            return current.assistantPanelEnabled === true;
+        });
+        try {
+            await session.page.reload({waitUntil: 'domcontentloaded'});
+            await session.page.waitForSelector('#editor-global-toolbar-host [role="toolbar"]', {timeout: 20_000});
+            const pdfPath = await createMultiPageTextFixturePdf(`toolbar-collapse-tiers-${Date.now()}.pdf`, 4);
+            await openPdfInApp(session.page, pdfPath);
+            await waitForPdfLoaded(session.page);
+
+            const readState = async (width: number) => {
+                await readToolbarAtWidth(session, width);
+                const state = await session.page.evaluate(() => {
+                    const toolbar = document.querySelector<HTMLElement>('#editor-global-toolbar-host [role="toolbar"]');
+                    const shell = toolbar?.closest<HTMLElement>('.editor-global-toolbar-shell');
+                    const inline = Array.from(shell?.querySelectorAll<HTMLElement>('button[aria-label]') ?? [])
+                        .filter((button) => {
+                            const rect = button.getBoundingClientRect();
+                            return rect.width > 8 && rect.height > 8 && getComputedStyle(button).visibility !== 'hidden';
+                        })
+                        .map((button) => ({
+                            label: button.getAttribute('aria-label') ?? '',
+                            right: button.getBoundingClientRect().right,
+                        }));
+                    return {
+                        layout: toolbar?.dataset.toolbarLayout ?? '',
+                        overflow: toolbar ? Math.round(toolbar.scrollWidth - toolbar.clientWidth) : -1,
+                        clipped: inline.filter((button) => button.right > window.innerWidth + 1).map((button) => button.label),
+                        inlineLabels: inline.map((button) => button.label),
+                    };
+                });
+                await clickAsUser(session.page, 'button[aria-label="More tools"]');
+                await session.page.waitForSelector('.overflow-menu [role="menuitem"]', {timeout: 5_000});
+                const menuLabels = await session.page.$$eval('.overflow-menu [role="menuitem"]', (items) =>
+                    items.map((item) => (item.textContent ?? '').trim().replace(/\s+/g, ' ')),
+                );
+                await session.page.keyboard.press('Escape');
+                return {
+                    ...state,
+                    menuLabels,
+                };
+            };
+
+            const expectStep = (
+                state: Awaited<ReturnType<typeof readState>>,
+                expectedInline: string[],
+                expectedCollapsed: Array<{inlineLabel: string; menuPrefix: string}>,
+            ) => {
+                const evidence = JSON.stringify(state);
+                expect(state.layout, evidence).toBe('desktop-assistant');
+                expect(state.overflow, evidence).toBeLessThanOrEqual(1);
+                expect(state.clipped, evidence).toEqual([]);
+                for (const label of expectedInline) {
+                    expect(state.inlineLabels, evidence).toContain(label);
+                }
+                for (const item of expectedCollapsed) {
+                    expect(state.inlineLabels, evidence).not.toContain(item.inlineLabel);
+                    expect(
+                        state.menuLabels.some((menuLabel) => menuLabel.startsWith(item.menuPrefix)),
+                        `${item.menuPrefix} must move to More tools: ${evidence}`,
+                    ).toBe(true);
+                }
+            };
+
+            // 1000 px: region tools (Screenshot/Crop) collapse while interaction tools (Hand/Text Select) stay inline.
+            expectStep(
+                await readState(1000),
+                ['Save', 'Print', 'Undo', 'Redo', 'Zoom Out', 'Zoom In', 'Hand Tool', 'Text Select'],
+                [
+                    {inlineLabel: 'Screenshot', menuPrefix: 'Screenshot'},
+                    {inlineLabel: 'Crop Pages', menuPrefix: 'Crop'},
+                ],
+            );
+
+            // 832 px (half-screen desktop): Undo/Redo collapse while Save, Print, and Zoom +/- stay inline.
+            expectStep(
+                await readState(832),
+                ['Toggle Sidebar', 'Save', 'Print', 'Zoom Out', 'Zoom In', 'Settings'],
+                [
+                    {inlineLabel: 'Hand Tool', menuPrefix: 'Hand Tool'},
+                    {inlineLabel: 'Undo', menuPrefix: 'Undo'},
+                    {inlineLabel: 'Redo', menuPrefix: 'Redo'},
+                ],
+            );
+
+            // 740 px: Save/Print collapse while Zoom +/- still stay inline.
+            expectStep(
+                await readState(740),
+                ['Toggle Sidebar', 'Zoom Out', 'Zoom In', 'Settings'],
+                [
+                    {inlineLabel: 'Save', menuPrefix: 'Save'},
+                    {inlineLabel: 'Print', menuPrefix: 'Print'},
+                ],
+            );
+
+            // 640 px: Zoom +/- collapse while shell controls (Sidebar, Settings) remain inline.
+            const at640 = await readState(640);
+            expectStep(at640, ['Toggle Sidebar', 'Settings'], []);
+            expect(at640.inlineLabels).not.toContain('Zoom Out');
+            expect(at640.inlineLabels).not.toContain('Zoom In');
+        } finally {
+            await session.page.evaluate(async (restore) => {
+                await (
+                    window as Window & {
+                        electronAPI?: {
+                            settings: {
+                                save: (patch: {assistantPanelEnabled: boolean}) => Promise<unknown>;
+                            };
+                        };
+                    }
+                ).electronAPI!.settings.save({assistantPanelEnabled: restore});
+            }, previousAssistantEnabled);
+            await readToolbarAtWidth(session, 900);
+        }
+    });
 });
 
 // I1, #1608: the real tab menu must acknowledge a rejected clipboard write.

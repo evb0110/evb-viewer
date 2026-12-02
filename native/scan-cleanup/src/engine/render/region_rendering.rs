@@ -2162,12 +2162,7 @@ fn prepare_render_planes(
                         rendered_height,
                     )
                 },
-                // Only bilevel output is enlarged, and it publishes no colour.
-                color_source
-                    .filter(|_| !render_plan.is_enlarged())
-                    .map(|color| {
-                        render_affine_rgb(color, rendered_width, rendered_height, inverse)
-                    }),
+                source_gray::render_rgb(color_source, render_plan, rendered_width, rendered_height),
                 Some(forward),
                 Some(inverse),
                 None,
@@ -4216,4 +4211,4 @@ mod tests;
 mod bilevel_enlargement_tests;
 
 #[path = "source_gray.rs"]
-mod source_gray;
+pub(super) mod source_gray;

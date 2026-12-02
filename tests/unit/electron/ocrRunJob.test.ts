@@ -1860,21 +1860,21 @@ describe('runOcrJob', () => {
             );
 
             expect(result.success).toBe(true);
-            // Language-major across the chunk: all 3 pages run `eng` first, then all 3 run `heb`.
+            // Streams per-page in warm-engine ping-pong order (`1:eng`, `1:heb`, `2:heb`, `2:eng`, `3:eng`, `3:heb`).
             expect(engineCalls.map((call) => `${call.pageNumber}:${call.languages.join('+')}`)).toEqual([
                 '1:eng',
-                '2:eng',
-                '3:eng',
                 '1:heb',
                 '2:heb',
+                '2:eng',
+                '3:eng',
                 '3:heb',
             ]);
             // Each page renders once and reuses its exact raster file across both passes, then unlinks it.
             expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(3);
             expect(engineCalls.every((call) => call.exists)).toBe(true);
-            expect(engineCalls[0]!.path).toBe(engineCalls[3]!.path);
-            expect(engineCalls[1]!.path).toBe(engineCalls[4]!.path);
-            expect(engineCalls[2]!.path).toBe(engineCalls[5]!.path);
+            expect(engineCalls[0]!.path).toBe(engineCalls[1]!.path);
+            expect(engineCalls[2]!.path).toBe(engineCalls[3]!.path);
+            expect(engineCalls[4]!.path).toBe(engineCalls[5]!.path);
             for (const path of rasterPathsByPage.values()) {
                 expect(existsSync(path)).toBe(false);
             }
@@ -1897,7 +1897,7 @@ describe('runOcrJob', () => {
                 expect(ocrPageLayerText(layer!)).toBe(`Hello${pageNumber} שלום`);
             }
 
-            // Now verify canceling mid-chunk releases all rendered rasters and persists zero partial checkpoints.
+            // Now verify canceling mid-page releases the rendered raster and persists zero partial checkpoints for the aborted page.
             const cancelController = new AbortController();
             const cancelRasterPaths: string[] = [];
             mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
@@ -1919,7 +1919,7 @@ describe('runOcrJob', () => {
                         runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
                             const lang = request.passes[0]!.languages[0]!;
                             if (lang === 'eng') {
-                                cancelController.abort(new DOMException('Canceled mid-chunk', 'AbortError'));
+                                cancelController.abort(new DOMException('Canceled mid-page', 'AbortError'));
                                 throw cancelController.signal.reason;
                             }
                             return {passes: [{stderr: '', outputs: [hocr('שלום', 'heb', 'rtl', 200, 320)]}]};
@@ -1928,7 +1928,7 @@ describe('runOcrJob', () => {
                 ),
             ).rejects.toMatchObject({name: 'AbortError'});
 
-            expect(cancelRasterPaths).toHaveLength(2);
+            expect(cancelRasterPaths).toHaveLength(1);
             for (const path of cancelRasterPaths) {
                 expect(existsSync(path)).toBe(false);
             }
@@ -1943,7 +1943,7 @@ describe('runOcrJob', () => {
         }
     });
 
-    it('bounds desktop multi-script chunks and Poppler prefetch batches by estimated scratch budget', async () => {
+    it('bounds desktop multi-script live rasters and Poppler prefetch batches by estimated scratch budget', async () => {
         const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
             globalPageSlots: 1,
             modelDownloadConcurrency: 1,
@@ -1965,11 +1965,11 @@ describe('runOcrJob', () => {
                 pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 21, height: 22}])),
             });
 
-            // Case 1: 188 MiB scratch budget (700 MiB free disk minus 512 MiB reserve) -> 1 page fits per chunk,
-            // never 6 x 119 MiB = 714 MiB before pass 1 starts.
+            // Case 1: 188 MiB scratch budget (700 MiB free disk minus 512 MiB reserve) -> 1 page fits per raster batch,
+            // never prefetching 6 x 119 MiB = 714 MiB onto disk.
             mocks.rasterBudgetBytes = 188 * 1024 * 1024;
             const livePaths1 = new Set<string>();
-            let maxLiveBeforePass1 = 0;
+            let maxLiveDuringRecognition = 0;
             const calls1: string[] = [];
             mocks.prepareOcrPageRasterFile.mockImplementation(async ({renderedPath}: {renderedPath: string}) => ({
                 width: 800,
@@ -1992,9 +1992,7 @@ describe('runOcrJob', () => {
                         const pageNumber = Number(/-page-(\d+)-/u.exec(path)?.[1]);
                         const lang = request.passes[0]!.languages[0]!;
                         const currentlyExisting = [...livePaths1].filter((candidate) => existsSync(candidate)).length;
-                        if (lang === 'eng') {
-                            maxLiveBeforePass1 = Math.max(maxLiveBeforePass1, currentlyExisting);
-                        }
+                        maxLiveDuringRecognition = Math.max(maxLiveDuringRecognition, currentlyExisting);
                         calls1.push(`${pageNumber}:${lang}`);
                         return {
                             passes: [
@@ -2013,25 +2011,24 @@ describe('runOcrJob', () => {
             );
 
             expect(result1.success).toBe(true);
-            expect(maxLiveBeforePass1).toBe(1);
+            expect(maxLiveDuringRecognition).toBe(1);
             expect(calls1).toEqual([
                 '1:eng',
                 '1:heb',
-                '2:eng',
                 '2:heb',
+                '2:eng',
                 '3:eng',
                 '3:heb',
-                '4:eng',
                 '4:heb',
+                '4:eng',
                 '5:eng',
                 '5:heb',
-                '6:eng',
                 '6:heb',
+                '6:eng',
             ]);
 
             // Case 2: 250 MiB scratch budget with mixed DPI (page 1 at 150 DPI, pages 2-4 at 300 DPI).
-            // Page 1 (~119 MiB because 42 x 44 in at 150 DPI = 6300 x 6600) + Page 2 (~119 MiB) form chunk 0,
-            // Pages 3 + 4 form chunk 1; Poppler batch prefetch must NOT batch [2, 3] across chunk boundaries.
+            // Page 1 renders alone (150 DPI); pages 2+3 (~238 MiB <= 250 MiB) batch together in Poppler; page 4 renders alone.
             mocks.rasterBudgetBytes = 250 * 1024 * 1024;
             const fourPages = [1, 2, 3, 4].map((pageNumber) => ({
                 pageNumber: requirePageNumber(pageNumber),
@@ -2087,11 +2084,10 @@ describe('runOcrJob', () => {
             );
 
             expect(result2.success).toBe(true);
-            expect(calls2).toEqual(['1:eng', '2:eng', '1:heb', '2:heb', '3:eng', '4:eng', '3:heb', '4:heb']);
-            expect(batchedPageGroups).toEqual([[3, 4]]);
+            expect(calls2).toEqual(['1:eng', '1:heb', '2:heb', '2:eng', '3:eng', '3:heb', '4:heb', '4:eng']);
+            expect(batchedPageGroups).toEqual([[2, 3]]);
 
-            // Case 3: Unknown page geometry uses the conservative OCR_UNMEASURED_RASTER_BYTES (~128.75 MiB/page)
-            // fallback, so under a 200 MiB scratch budget 3 unknown-geometry pages run 1 per chunk.
+            // Case 3: Unknown page geometry renders one page at a time without batching.
             mocks.rasterBudgetBytes = 200 * 1024 * 1024;
             mocks.detectSourceDpiDetails.mockResolvedValue(null);
             pageSizeRead.mockResolvedValue({status: 'available', pageSizes: new Map()});
@@ -2125,7 +2121,7 @@ describe('runOcrJob', () => {
                 }),
             );
             expect(result3.success).toBe(true);
-            expect(calls3).toEqual(['1:eng', '1:heb', '2:eng', '2:heb', '3:eng', '3:heb']);
+            expect(calls3).toEqual(['1:eng', '1:heb', '2:heb', '2:eng', '3:eng', '3:heb']);
         } finally {
             mocks.rasterBudgetBytes = undefined;
             policySpy.mockRestore();

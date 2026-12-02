@@ -30,6 +30,9 @@ const PDFIMAGES_BASELINE_PROBE_SPAN = 48;
 const PDFIMAGES_PROBE_START_MS = 5 * 1000;
 const PDFIMAGES_MAX_CONTIGUOUS_PROBE_SPAN = 1_024;
 const PDFIMAGES_PROBE_CONCURRENCY = 4;
+// Multi-hundred-page tiled/MRC scans easily emit >256 KiB from `pdfimages -list`
+// (for example, 3,827 image rows = ~356 KiB across 286 pages). Give each probe
+// enough headroom so page detection does not abort on large documents.
 const PDFIMAGES_LIST_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
 
 interface IPdfImagesProbe {

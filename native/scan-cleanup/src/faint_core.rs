@@ -7,8 +7,159 @@
 //! the darkest footprint path that joins any core pieces the threshold split
 //! apart, so every footprint component still prints as one component.
 
-use crate::mode_select::grayscale_percentile;
-use scan_primitives::{BinaryImage, ComponentMap, GrayImage};
+use crate::mode_select::{
+    chroma::is_leaf_edge_strip, grayscale_percentile, LuminanceEvidence, BLANK_EDGE_DIFFERENCE,
+};
+use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
+
+/// Partition shallow components by stroke-width, curvature, and core continuity,
+/// on one census. Halo-merged reverse-side show-through word blobs shatter into
+/// three or more disconnected dark glyph cores at 70% of their 90th-percentile
+/// depth with no single dominant stroke, whereas continuous faint pencil strokes
+/// and rings stay cohesive (one stroke or a two-piece stroke with a light middle).
+pub(crate) fn faint_stroke_masks(
+    image: &GrayImage,
+    luminance: LuminanceEvidence,
+) -> [Option<BinaryImage>; 2] {
+    let paper = grayscale_percentile(image, 0.7);
+    let maximum_depth = luminance.mode_distance * 0.5;
+    let marks = BinaryImage::from_fn_parallel(image.width(), image.height(), |x, y| {
+        paper.saturating_sub(image.get(x, y)) >= BLANK_EDGE_DIFFERENCE
+    });
+    let map = ComponentMap::from_binary(&marks);
+    let shallow = |component: &Component| {
+        (component.top..=component.bottom).all(|y| {
+            (component.left..=component.right).all(|x| {
+                map.label_at(x, y) != component.label
+                    || f64::from(paper.saturating_sub(image.get(x, y))) < maximum_depth
+            })
+        })
+    };
+    let shallow: Vec<_> = map.components().iter().map(shallow).collect();
+    let widths = map.maximum_values_by_component(
+        &scan_primitives::distance::squared_euclidean_distance(&marks.invert()),
+    );
+    let preserved = map.retain(|component| {
+        let width = component.right - component.left + 1;
+        let height = component.bottom - component.top + 1;
+        let (span, minor) = (width.max(height), width.min(height));
+        let belongs = |x, y| map.label_at(x, y) == component.label;
+        // Curvature scales with this contour's bounds, not the surrounding page.
+        // Rectilinear glyphs have few corners; stroke diameter is bounded first.
+        shallow[component.label as usize - 1]
+            && minor.saturating_mul(8) >= span
+            && (widths[component.label as usize] as usize).saturating_mul(64)
+                <= minor.saturating_mul(minor)
+            && component.left > 0
+            && component.top > 0
+            && component.right + 1 < image.width()
+            && component.bottom + 1 < image.height()
+            && !is_leaf_edge_strip(component, image.width(), image.height())
+            && {
+                let curved = (component.top..=component.bottom)
+                    .flat_map(|y| (component.left..=component.right).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        belongs(x, y)
+                            && belongs(x - 1, y) != belongs(x + 1, y)
+                            && belongs(x, y - 1) != belongs(x, y + 1)
+                    })
+                    .count();
+                curved.saturating_mul(2) >= width.saturating_add(height)
+            }
+            && has_continuous_faint_core(&map, component, image, paper)
+    });
+    split(&map, &shallow, preserved)
+}
+
+/// Rejects shallow 2D blobs formed by blurred reverse-side glyphs touching only
+/// through pale halos: sparse 1D curves (pencil strokes, underlines, rings) stay
+/// below 16% bounding-box fill, and crisp recto pencil handwriting keeps sharp
+/// 3x3 edge contrast (`p90_contrast >= p90_depth`) with light fill (< 24%).
+/// Verso show-through word blobs fill >= 16% of their box, soften across the
+/// paper (`p90_contrast < p90_depth`, or dense >= 24% fill), and shatter into
+/// three or more separate core pieces at 65% of their 90th-percentile depth.
+fn has_continuous_faint_core(
+    map: &ComponentMap,
+    component: &Component,
+    image: &GrayImage,
+    paper: u8,
+) -> bool {
+    let cw = component.right - component.left + 1;
+    let ch = component.bottom - component.top + 1;
+    let box_area = cw.saturating_mul(ch);
+    if component.area < 80 || component.area.saturating_mul(100) < box_area.saturating_mul(16) {
+        return true;
+    }
+    let dense_blob = component.area.saturating_mul(100) >= box_area.saturating_mul(24);
+    let mut depths = Vec::with_capacity(component.area);
+    let mut contrasts = if dense_blob {
+        Vec::new()
+    } else {
+        Vec::with_capacity(component.area)
+    };
+    let max_x = image.width().saturating_sub(1);
+    let max_y = image.height().saturating_sub(1);
+    for y in component.top..=component.bottom {
+        for x in component.left..=component.right {
+            if map.label_at(x, y) == component.label {
+                depths.push(paper.saturating_sub(image.get(x, y)));
+                if !dense_blob {
+                    let mut lo = u8::MAX;
+                    let mut hi = 0u8;
+                    for ny in y.saturating_sub(1)..=(y + 1).min(max_y) {
+                        for nx in x.saturating_sub(1)..=(x + 1).min(max_x) {
+                            let v = image.get(nx, ny);
+                            lo = lo.min(v);
+                            hi = hi.max(v);
+                        }
+                    }
+                    contrasts.push(hi.saturating_sub(lo));
+                }
+            }
+        }
+    }
+    if depths.len() < 12 {
+        return true;
+    }
+    depths.sort_unstable();
+    let p90 = depths[depths.len().saturating_mul(9) / 10];
+    if !dense_blob {
+        contrasts.sort_unstable();
+        let p90_contrast = contrasts[contrasts.len().saturating_mul(9) / 10];
+        if p90_contrast >= p90 {
+            return true;
+        }
+    }
+    let cutoff = ((f64::from(p90) * 0.65).round() as u8).max(BLANK_EDGE_DIFFERENCE);
+    let mut core = BinaryImage::new(cw, ch);
+    for y in component.top..=component.bottom {
+        for x in component.left..=component.right {
+            if map.label_at(x, y) == component.label
+                && paper.saturating_sub(image.get(x, y)) >= cutoff
+            {
+                core.set(x - component.left, y - component.top, true);
+            }
+        }
+    }
+    let pieces = ComponentMap::from_binary(&core);
+    let mut total_core = 0usize;
+    let mut largest_piece = 0usize;
+    let mut significant_pieces = 0usize;
+    for piece in pieces.components() {
+        total_core = total_core.saturating_add(piece.area);
+        largest_piece = largest_piece.max(piece.area);
+        if piece.area >= 3 {
+            significant_pieces += 1;
+        }
+    }
+    if total_core == 0 {
+        return false;
+    }
+    let dominant_share = largest_piece as f64 / total_core as f64;
+    let fragmented = (significant_pieces >= 3 && dominant_share < 0.80)
+        || (dense_blob && significant_pieces >= 4 && dominant_share < 0.88);
+    !fragmented
+}
 
 /// Fraction of a mark's deepest pixel that a pixel must reach to print. Half
 /// (the midpoint between paper and the darkest pixel) breaks handwriting into
@@ -348,5 +499,82 @@ mod tests {
         let expected = super::join_split_cores(&strokes, &map, expected_core, &image, paper);
         assert_eq!(actual, expected);
         assert_eq!(component_count(&actual), 2);
+    }
+
+    #[test]
+    fn halo_merged_verso_glyph_cluster_is_not_preserved_as_faint_stroke() {
+        let mut image = GrayImage::new(220, 140, 250);
+        // Dark recto text line to establish realistic ink/paper mode separation.
+        for y in 12..26 {
+            for x in 20..190 {
+                if (x / 6) % 2 == 0 {
+                    image.set(x, y, 30);
+                }
+            }
+        }
+        // Blurred reverse-side show-through word: 4 separate glyph cores (depth 40)
+        // joined only through a pale blurred halo (depth 16) so the whole word forms
+        // one wiggly shallow component.
+        for y in 66..88 {
+            for x in 36..148 {
+                if y == 74 || y == 75 || (x % 14 < 8 && (y - 66 + x % 5) % 4 != 0) {
+                    image.set(x, y, 234); // depth 16 halo bridge
+                }
+            }
+        }
+        for gx in [40usize, 68, 96, 124] {
+            for y in 68..85 {
+                for x in gx..gx + 10 {
+                    if x < gx + 3 || y < 71 || (75..78).contains(&y) {
+                        image.set(x, y, 210); // depth 40 separate glyph cores
+                    }
+                }
+            }
+        }
+        let [preserved, rejected] = faint_stroke_masks(&image, luminance_evidence(&image));
+        assert!(
+            preserved
+                .as_ref()
+                .is_none_or(|mask| { (64..92).all(|y| (32..152).all(|x| !mask.get(x, y))) }),
+            "halo-merged multi-glyph show-through cluster must not be preserved as a faint stroke"
+        );
+        assert!(
+            rejected
+                .as_ref()
+                .is_some_and(|mask| (64..92).any(|y| (32..152).any(|x| mask.get(x, y)))),
+            "rejected shallow mask should classify the show-through cluster"
+        );
+    }
+
+    #[test]
+    fn tiny_faint_ring_with_uneven_pressure_is_preserved() {
+        let mut image = GrayImage::new(140, 120, 250);
+        // Dark recto text line to establish realistic ink/paper mode separation.
+        for y in 10..24 {
+            for x in 15..125 {
+                if (x / 5) % 2 == 0 {
+                    image.set(x, y, 30);
+                }
+            }
+        }
+        // Small radius-4 pencil ring (area ~32 px, >24% box fill) with 4 darker
+        // cardinal pressure arcs (depth 45) joined by lighter diagonal arcs (depth 18).
+        let (cx, cy) = (70isize, 70isize);
+        for y in 64isize..=76 {
+            for x in 64isize..=76 {
+                let d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                if (12..=20).contains(&d2) {
+                    let cardinal = (x - cx).abs() <= 1 || (y - cy).abs() <= 1;
+                    image.set(x as usize, y as usize, if cardinal { 205 } else { 232 });
+                }
+            }
+        }
+        let [preserved, _] = faint_stroke_masks(&image, luminance_evidence(&image));
+        assert!(
+            preserved
+                .as_ref()
+                .is_some_and(|mask| (64..=76).any(|y| (64..=76).any(|x| mask.get(x, y)))),
+            "tiny uneven-pressure faint ring must stay preserved"
+        );
     }
 }

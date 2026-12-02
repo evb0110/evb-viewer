@@ -55,7 +55,7 @@ export interface IOcrPageConcurrency {
 }
 
 function getCpuSlotCount(logicalCpus: number) {
-    return Math.max(1, Math.floor(logicalCpus / 2));
+    return Math.max(1, Math.floor(logicalCpus * 0.75));
 }
 
 function getMemorySlotCount(memoryBytes: number) {
@@ -103,9 +103,10 @@ export function getOcrRuntimePolicy() {
 
 /**
  * Pages one desktop OCR job recognizes at once, and the Rayon threads each
- * page's native cleanup may use. Polarity-only (`preprocessingMode === 'off'`)
- * runs single-threaded (`cleanupThreads = 1`) so it does not throttle page
- * lanes; full cleanup (`'clean'`) splits broker CPU tokens across page slots.
+ * page's native cleanup may use. Multi-page jobs keep `cleanupThreads = 1` so
+ * preprocessing never cuts Tesseract recognition lanes (and `mainJobBroker`
+ * bounds concurrent native cleanup processes); single-lane jobs give the one
+ * in-flight page all broker CPU tokens when full cleanup (`'clean'`) runs.
  */
 export function resolveOcrPageConcurrency(input: {
     globalPageSlots: number;
@@ -117,12 +118,10 @@ export function resolveOcrPageConcurrency(input: {
     const globalPageSlots = Math.max(1, Math.floor(input.globalPageSlots));
     const cpuTokens = Math.max(1, Math.floor(input.cpuTokens));
     const maxPageConcurrency = Math.max(1, Math.floor(input.maxPageConcurrency));
-    const cleanupThreads =
-        input.hasScanCleanupBinary && cpuTokens > 2 && input.preprocessingMode === 'clean'
-            ? Math.max(1, Math.ceil(cpuTokens / globalPageSlots))
-            : 1;
+    const lanes = Math.max(1, Math.min(globalPageSlots, cpuTokens, maxPageConcurrency));
+    const cleanupThreads = lanes === 1 && input.hasScanCleanupBinary && input.preprocessingMode === 'clean' ? cpuTokens : 1;
     return {
-        lanes: Math.max(1, Math.min(globalPageSlots, Math.floor(cpuTokens / cleanupThreads), maxPageConcurrency)),
+        lanes,
         cleanupThreads,
     };
 }

@@ -546,7 +546,17 @@ pub fn detect_split(
     mode: LayoutMode,
     manual_split_x: Option<f64>,
 ) -> SplitResult {
-    detect_split_impl(gray, dpi, mode, manual_split_x, false, None, None, false)
+    detect_split_impl(
+        gray,
+        None,
+        dpi,
+        mode,
+        manual_split_x,
+        false,
+        None,
+        None,
+        false,
+    )
 }
 
 /// `facing_pair` says the source PDF declares this page as two of the
@@ -563,6 +573,31 @@ pub(crate) fn detect_split_at_analysis_level_with_threshold(
 ) -> SplitResult {
     detect_split_impl(
         gray,
+        None,
+        dpi,
+        mode,
+        manual_split_x,
+        true,
+        Some(threshold),
+        document_prior,
+        facing_pair,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn detect_split_at_analysis_level_with_raw(
+    gray: &GrayImage,
+    raw_gray: &GrayImage,
+    dpi: f64,
+    mode: LayoutMode,
+    manual_split_x: Option<f64>,
+    threshold: u8,
+    document_prior: Option<DocumentPrior>,
+    facing_pair: bool,
+) -> SplitResult {
+    detect_split_impl(
+        gray,
+        Some(raw_gray),
         dpi,
         mode,
         manual_split_x,
@@ -576,6 +611,7 @@ pub(crate) fn detect_split_at_analysis_level_with_threshold(
 #[allow(clippy::too_many_arguments)]
 fn detect_split_impl(
     gray: &GrayImage,
+    raw_gray: Option<&GrayImage>,
     dpi: f64,
     mode: LayoutMode,
     manual_split_x: Option<f64>,
@@ -656,11 +692,35 @@ fn detect_split_impl(
         }
     }
     let prior_ratio = candidate_prior_ratio(document_prior);
+    let aspect_ratio = analysis.gray.width() as f64 / analysis.gray.height().max(1) as f64;
+    let spine_gray: Cow<'_, GrayImage> = match raw_gray.filter(|raw| {
+        raw.width() == analysis.gray.width() && raw.height() == analysis.gray.height()
+    }) {
+        Some(raw) if analysis.deskew_angle_degrees.abs() > 0.05 => {
+            Cow::Owned(rotate_gray(raw, -analysis.deskew_angle_degrees))
+        }
+        Some(raw) => Cow::Borrowed(raw),
+        None => Cow::Borrowed(&analysis.gray),
+    };
+    let bed_footprint = (aspect_ratio >= 1.0)
+        .then(|| detect_outer_scanner_bed_footprint(&spine_gray))
+        .flatten();
     let whitespace = whitespace_candidate(&analysis.cleaned, true, prior_ratio);
     let offcut_whitespace = whitespace_candidate(&analysis.cleaned, false, None);
-    let aspect_ratio = analysis.gray.width() as f64 / analysis.gray.height().max(1) as f64;
     let fold = (aspect_ratio >= 1.0)
-        .then(|| fold_line_candidate(&analysis.gray, analysis.fold_votes(), prior_ratio))
+        .then(|| {
+            fold_line_candidate_in_footprint(
+                &analysis.gray,
+                analysis.fold_votes(),
+                prior_ratio,
+                bed_footprint,
+            )
+        })
+        .flatten();
+    let physical_spine = (aspect_ratio >= 1.0)
+        .then(|| {
+            physical_spine_candidate(&spine_gray, &analysis.cleaned, prior_ratio, bed_footprint)
+        })
         .flatten();
     let mut diagnostics = SplitDiagnostics {
         analysis_dpi: analysis.dpi,
@@ -678,15 +738,24 @@ fn detect_split_impl(
         if let Some(result) = spread_decision(
             gray,
             &analysis,
+            &spine_gray,
             whitespace,
             fold,
+            physical_spine,
+            bed_footprint,
             document_prior,
             &mut diagnostics,
         ) {
             return result;
         }
     }
-    if let Some(result) = offcut_decision(gray, &analysis, offcut_whitespace, &mut diagnostics) {
+    if let Some(result) = offcut_decision(
+        gray,
+        &analysis,
+        offcut_whitespace,
+        physical_spine,
+        &mut diagnostics,
+    ) {
         return result;
     }
 
@@ -740,15 +809,51 @@ fn prepare_analysis(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spread_decision(
     original: &GrayImage,
     analysis: &AnalysisImage<'_>,
+    spine_gray: &GrayImage,
     whitespace: Option<Candidate>,
     fold: Option<FoldCandidate>,
+    physical_spine: Option<SoftGutterCandidate>,
+    bed_footprint: Option<(usize, usize)>,
     document_prior: Option<DocumentPrior>,
     diagnostics: &mut SplitDiagnostics,
 ) -> Option<SplitResult> {
-    let whitespace = whitespace?;
+    let strong_physical_spine = physical_spine.filter(|spine| {
+        spine.score >= 0.35
+            && spine.mean_depression >= 8.0
+            && spine.vertical_coverage >= 0.72
+            && spine.continuity >= 0.45
+    });
+    let central_whitespace = whitespace.filter(|candidate| {
+        let position = candidate.x / analysis.gray.width().max(1) as f64;
+        (0.28..=0.72).contains(&position)
+    });
+    let whitespace = match (central_whitespace, strong_physical_spine) {
+        (Some(candidate), _) => candidate,
+        (None, Some(spine)) => {
+            let half = (analysis.gray.width() as f64 * 0.015).round().max(4.0) as usize;
+            let center = clamp_cutter(analysis.gray.width(), spine.x);
+            Candidate {
+                x: spine.x,
+                score: spine.score.clamp(0.45, 0.85),
+                start: center.saturating_sub(half),
+                end: (center + half + 1).min(analysis.gray.width()),
+            }
+        }
+        (None, None) => {
+            if let Some(candidate) = whitespace {
+                diagnostics.whitespace_score = candidate.score;
+                diagnostics.whitespace_x = candidate.x;
+                diagnostics.whitespace_gate_passed = candidate.score >= 0.20;
+                diagnostics.central_position_gate_passed = false;
+                diagnostics.abstained = true;
+            }
+            return None;
+        }
+    };
     diagnostics.whitespace_score = whitespace.score;
     diagnostics.whitespace_x = whitespace.x;
     diagnostics.whitespace_gate_passed = whitespace.score >= 0.20;
@@ -775,31 +880,49 @@ fn spread_decision(
         (Some(local), _) => Some(local),
         (None, global) => global,
     };
-    let fold_score = selected_fold.map_or(0.0, |candidate| candidate.score);
+    let mut fold_score = selected_fold.map_or(0.0, |candidate| candidate.score);
     let fold_x = selected_fold.map_or(whitespace.x, |candidate| candidate.x);
     let fold_darkness = gutter_darkness_score(&analysis.gray, fold_x);
     let (shadow_x, shadow_score) = darkest_gutter_position(&analysis.gray, whitespace);
     let soft_gutter = soft_gutter_candidate(&analysis.gray, whitespace);
     let sparse_gutter = sparse_gutter_candidate(&analysis.gray, whitespace);
-    let (line_decision_x, gutter_darkness) = if shadow_score > fold_darkness {
+    let (line_decision_x, mut gutter_darkness) = if shadow_score > fold_darkness {
         (shadow_x, shadow_score)
     } else {
         (fold_x, fold_darkness)
     };
     let decision_x = soft_gutter
-        .filter(|candidate| candidate.score > gutter_darkness.max(fold_score))
+        .filter(|candidate| {
+            candidate.score > gutter_darkness.max(fold_score)
+                || (gutter_darkness < 0.10 && candidate.score >= 0.35)
+        })
         .map_or(line_decision_x, |candidate| candidate.x);
     // A justified column ends in a vertical edge that votes like a fold line.
     // In a gutter of flat paper, with no darkness or valley anywhere across
     // it, a line where the blank run meets ink is that column edge, not where
-    // the pages meet: cutting there leaves one page without its inner margin.
+    // the pages meet: cutting there leaves one page without its inner margin,
+    // and that column edge must not supply independent fold evidence.
     let edge_reach = (analysis.gray.width() as f64 * 0.01).max(3.0);
     let at_ink_edge = [whitespace.start, whitespace.end]
         .iter()
         .any(|&edge| (decision_x - edge as f64).abs() <= edge_reach);
     let flat_gutter =
         soft_gutter.is_none() && flat_paper_between(&analysis.gray, whitespace, edge_reach);
-    let (decision_x, decision_slope) = if flat_gutter && at_ink_edge {
+    let column_edge_rejected = flat_gutter && at_ink_edge;
+    let disagreeing_column_edge = column_edge_rejected
+        && !agrees
+        && fold.is_some_and(|global| {
+            let w = analysis.gray.width().max(1) as f64;
+            let global_pos = global.x / w;
+            let global_gap = (global.x - decision_x).abs() / w;
+            (0.42..=0.58).contains(&global_pos)
+                && (position - 0.5).abs() > 0.08
+                && global_gap > MAX_EVIDENCE_DISAGREEMENT
+        });
+    let (mut decision_x, mut decision_slope) = if column_edge_rejected {
+        if disagreeing_column_edge {
+            fold_score = 0.0;
+        }
         (whitespace.x, 0.0)
     } else {
         (
@@ -807,15 +930,42 @@ fn spread_decision(
             selected_fold.map_or(0.0, |candidate| candidate.slope),
         )
     };
-    let agreement_score = if fold.is_some() && !agrees { 0.65 } else { 1.0 };
-    let soft_gutter_score = soft_gutter.map_or(0.0, |candidate| candidate.score);
+    let mut soft_gutter_score = soft_gutter.map_or(0.0, |candidate| candidate.score);
+    let mut agreement_score = if fold.is_some() && !agrees { 0.65 } else { 1.0 };
+    let mut spine_anchored = false;
+    // When a broad, vertically continuous physical book spine exists in the
+    // admissible central band and the whitespace/edge path either missed it
+    // (darkness < 0.15) or landed on a zero-darkness vertical rule, anchor the
+    // cut on the physical spine valley instead of letting a printed rule win.
+    if let Some(spine) = strong_physical_spine {
+        let current_spine_darkness = gutter_darkness_score(&analysis.gray, decision_x)
+            .max(gutter_darkness_score(spine_gray, decision_x));
+        let candidate_spine_darkness = gutter_darkness_score(&analysis.gray, spine.x)
+            .max(gutter_darkness_score(spine_gray, spine.x));
+        let spine_much_stronger = spine.score >= soft_gutter_score + 0.15
+            && candidate_spine_darkness > current_spine_darkness + 0.15;
+        if (gutter_darkness < 0.15 && current_spine_darkness < 0.15) || spine_much_stronger {
+            decision_x = spine.x;
+            decision_slope = 0.0;
+            gutter_darkness = candidate_spine_darkness;
+            soft_gutter_score = spine.score;
+            agreement_score = 1.0;
+            spine_anchored = true;
+        }
+    }
+    let effective_soft_gutter = if spine_anchored {
+        strong_physical_spine.or(soft_gutter)
+    } else {
+        soft_gutter
+    };
     let gutter_score = gutter_darkness.max(fold_score).max(soft_gutter_score) * agreement_score;
-    let folded_sheet_balance = folded_sheet_balance(soft_gutter, gutter_darkness);
-    let bilateral = bilateral_page_score(
+    let folded_sheet_balance = folded_sheet_balance(effective_soft_gutter, gutter_darkness);
+    let bilateral = bilateral_page_score_in_footprint(
         &analysis.cleaned,
         &analysis.gray,
         decision_x,
         folded_sheet_balance,
+        bed_footprint,
     );
     let outer_margins = outer_margin_scores(&analysis.cleaned, &analysis.binary, decision_x);
     let (mut confidence, independent_spread_cues) = spread_confidence(
@@ -852,10 +1002,11 @@ fn spread_decision(
     diagnostics.gutter_darkness_score = gutter_darkness;
     diagnostics.soft_gutter_score = soft_gutter_score;
     diagnostics.soft_gutter_coverage =
-        soft_gutter.map_or(0.0, |candidate| candidate.vertical_coverage);
-    diagnostics.soft_gutter_continuity = soft_gutter.map_or(0.0, |candidate| candidate.continuity);
+        effective_soft_gutter.map_or(0.0, |candidate| candidate.vertical_coverage);
+    diagnostics.soft_gutter_continuity =
+        effective_soft_gutter.map_or(0.0, |candidate| candidate.continuity);
     diagnostics.soft_gutter_mean_depression =
-        soft_gutter.map_or(0.0, |candidate| candidate.mean_depression);
+        effective_soft_gutter.map_or(0.0, |candidate| candidate.mean_depression);
     diagnostics.sparse_gutter_score = sparse_gutter.map_or(0.0, |candidate| candidate.score);
     diagnostics.sparse_gutter_coverage =
         sparse_gutter.map_or(0.0, |candidate| candidate.vertical_coverage);
@@ -874,9 +1025,10 @@ fn spread_decision(
         fold_score >= 0.25 || soft_gutter_score >= 0.25 || gutter_darkness >= 0.25;
     diagnostics.aspect_support_gate_passed =
         fold_score >= 0.25 || gutter_darkness >= 0.25 || diagnostics.aspect_spread_score >= 0.15;
-    diagnostics.evidence_agreement_gate_passed = fold.is_none()
+    diagnostics.evidence_agreement_gate_passed = spine_anchored
+        || fold.is_none()
         || agrees
-        || local_fold.is_some()
+        || (!disagreeing_column_edge && local_fold.is_some())
         || gutter_darkness.max(soft_gutter_score) >= 0.25;
 
     // The bilateral minimum remains the normal policy. Recovery is local and
@@ -1122,6 +1274,7 @@ fn offcut_decision(
     original: &GrayImage,
     analysis: &AnalysisImage<'_>,
     whitespace: Option<Candidate>,
+    physical_spine: Option<SoftGutterCandidate>,
     diagnostics: &mut SplitDiagnostics,
 ) -> Option<SplitResult> {
     let edge_whitespace = whitespace.filter(|candidate| {
@@ -1173,18 +1326,49 @@ fn offcut_decision(
     let decision_x = gutter_shadow_band(&analysis.gray, fold.x)
         .map_or(fold.x, |(left, right)| (left + right) * 0.5);
 
-    diagnostics.whitespace_score = diagnostics.whitespace_score.max(whitespace_score);
-    diagnostics.whitespace_x = edge_whitespace.map_or(0.0, |candidate| candidate.x);
-    diagnostics.fold_x = fold.x;
-    diagnostics.decision_x = decision_x;
     diagnostics.offcut_boundary_score = boundary_score;
     diagnostics.offcut_empty_score = empty_score;
     diagnostics.offcut_populated_score = populated_score;
     diagnostics.offcut_width_score = width_score;
     diagnostics.offcut_no_text_rows_score = no_text_rows_score;
-    diagnostics.evidence_product = diagnostics.evidence_product.max(evidence_product);
 
-    if boundary_score < 0.45
+    // A landscape scan whose retained body contains an internal physical
+    // two-leaf binding with printed bodies on both sides is a spread with an
+    // outer edge artifact, not a single page with an offcut.
+    let retained_contains_internal_spread = diagnostics.aspect_ratio >= 1.15
+        && physical_spine.is_some_and(|spine| {
+            let spine_strong = spine.score >= 0.25
+                && spine.mean_depression >= 4.5
+                && spine.vertical_coverage >= 0.65
+                && spine.continuity >= 0.40;
+            if !spine_strong {
+                return false;
+            }
+            let (ret_left, ret_right) = if fold.x <= analysis.gray.width() as f64 * 0.5 {
+                (
+                    clamp_cutter(analysis.gray.width(), fold.x),
+                    analysis.gray.width(),
+                )
+            } else {
+                (0, clamp_cutter(analysis.gray.width(), fold.x))
+            };
+            let ret_width = ret_right.saturating_sub(ret_left);
+            if ret_width < 16 {
+                return false;
+            }
+            let rel = (spine.x - ret_left as f64) / ret_width as f64;
+            if !(0.25..=0.75).contains(&rel) {
+                return false;
+            }
+            let spine_col = clamp_cutter(analysis.gray.width(), spine.x);
+            let left_body = side_page_score(&analysis.cleaned, &analysis.gray, ret_left, spine_col);
+            let right_body =
+                side_page_score(&analysis.cleaned, &analysis.gray, spine_col, ret_right);
+            left_body.page_score >= 0.10 && right_body.page_score >= 0.10
+        });
+
+    if retained_contains_internal_spread
+        || boundary_score < 0.45
         || (empty_score < 0.95 && populated_score < 0.80)
         || width_score <= 0.0
         || no_text_rows_score < 0.90
@@ -1193,6 +1377,12 @@ fn offcut_decision(
         diagnostics.abstained = true;
         return None;
     }
+
+    diagnostics.whitespace_score = diagnostics.whitespace_score.max(whitespace_score);
+    diagnostics.whitespace_x = edge_whitespace.map_or(0.0, |candidate| candidate.x);
+    diagnostics.fold_x = fold.x;
+    diagnostics.decision_x = decision_x;
+    diagnostics.evidence_product = diagnostics.evidence_product.max(evidence_product);
 
     let cutter = scale_x(decision_x, analysis.gray.width(), original.width());
     Some(split_at(
@@ -1437,9 +1627,22 @@ fn bilateral_page_score(
     cutter_x: f64,
     folded_sheet_balance: f64,
 ) -> BilateralScore {
+    bilateral_page_score_in_footprint(cleaned, gray, cutter_x, folded_sheet_balance, None)
+}
+
+fn bilateral_page_score_in_footprint(
+    cleaned: &BinaryImage,
+    gray: &GrayImage,
+    cutter_x: f64,
+    folded_sheet_balance: f64,
+    footprint: Option<(usize, usize)>,
+) -> BilateralScore {
     let cutter = clamp_cutter(cleaned.width(), cutter_x);
-    let left = side_page_score(cleaned, gray, 0, cutter);
-    let right = side_page_score(cleaned, gray, cutter, cleaned.width());
+    let (left_bound, right_bound) = footprint
+        .filter(|&(l, r)| l < cutter && cutter < r)
+        .unwrap_or((0, cleaned.width()));
+    let left = side_page_score(cleaned, gray, left_bound, cutter);
+    let right = side_page_score(cleaned, gray, cutter, right_bound);
     let content_balance = if left.ink == 0 || right.ink == 0 {
         0.0
     } else {
@@ -1941,21 +2144,275 @@ fn prefixed_mean_luminance(prefix: &[u32], left: usize, right: usize) -> f64 {
     f64::from(prefix[right] - prefix[left]) / (right - left) as f64
 }
 
-fn fold_line_candidate(
+/// Detects a wide, solid dark scanner bed occupying one outer side of a
+/// landscape scan (e.g. a narrow book scanned against a black platen covering
+/// at least 14% of the raster width). Returns the paper footprint `(left, right)`
+/// excluding that bed, so global fold votes and leaf aspect checks measure the
+/// physical book instead of the scanner bed boundary.
+fn detect_outer_scanner_bed_footprint(gray: &GrayImage) -> Option<(usize, usize)> {
+    let (width, height) = (gray.width(), gray.height());
+    if width < 64 || height < 32 {
+        return None;
+    }
+    let y_start = height / 10;
+    let y_end = height - y_start;
+    let rows = (y_end - y_start).max(1);
+    let min_bed_cols = (width as f64 * 0.14).ceil() as usize;
+    let max_bed_cols = (width as f64 * 0.42).floor() as usize;
+    let is_dark_bed_col = |x: usize| {
+        let mut dark_rows = 0usize;
+        let mut sum = 0u64;
+        for y in y_start..y_end {
+            let value = gray.get(x, y);
+            sum += u64::from(value);
+            if value < 64 {
+                dark_rows += 1;
+            }
+        }
+        (sum as f64 / rows as f64) <= 52.0 && dark_rows * 10 >= rows * 8
+    };
+    let mut left_bed = 0usize;
+    while left_bed < max_bed_cols && is_dark_bed_col(left_bed) {
+        left_bed += 1;
+    }
+    let mut right_bed = 0usize;
+    while right_bed < max_bed_cols && is_dark_bed_col(width - 1 - right_bed) {
+        right_bed += 1;
+    }
+    let left_trim = if left_bed >= min_bed_cols {
+        left_bed
+    } else {
+        0
+    };
+    let right_trim = if right_bed >= min_bed_cols {
+        right_bed
+    } else {
+        0
+    };
+    if left_trim == 0 && right_trim == 0 {
+        return None;
+    }
+    let paper_left = left_trim;
+    let paper_right = width.saturating_sub(right_trim);
+    if paper_right.saturating_sub(paper_left) * 2 < width {
+        return None;
+    }
+    Some((paper_left, paper_right))
+}
+
+/// Measures a broad, vertically continuous physical book spine shadow directly
+/// in grayscale across the admissible central band, without requiring a clean
+/// binary whitespace run first. Uses the median luminance of a multi-pixel core
+/// against both flanking paper shoulders so thin 1-2 px printed vertical rules
+/// and synthetic 2 px lines never trigger it, while wide dark book bindings
+/// (even > 2.5% width) are located accurately.
+fn physical_spine_candidate(
+    gray: &GrayImage,
+    cleaned: &BinaryImage,
+    prior: Option<(f64, f64)>,
+    footprint: Option<(usize, usize)>,
+) -> Option<SoftGutterCandidate> {
+    let (width, height) = (gray.width(), gray.height());
+    if width < 64 || height < 48 {
+        return None;
+    }
+    let max_text_band_height = (height as f64 * 0.04).ceil().max(4.0) as usize;
+    let crosses_text_lines = |x: usize| {
+        if cleaned.width() != width || cleaned.height() != height {
+            return false;
+        }
+        let lo = x.saturating_sub(1);
+        let hi = (x + 2).min(width);
+        let mut short_bands = 0usize;
+        let mut run = 0usize;
+        for y in 0..height {
+            let has_ink = (lo..hi).any(|cx| cleaned.get(cx, y));
+            if has_ink {
+                run += 1;
+            } else if run > 0 {
+                if run <= max_text_band_height {
+                    short_bands += 1;
+                    if short_bands >= 5 {
+                        return true;
+                    }
+                }
+                run = 0;
+            }
+        }
+        if run > 0 && run <= max_text_band_height {
+            short_bands += 1;
+        }
+        short_bands >= 5
+    };
+    let core_radius = (width as f64 * 0.0035).round().max(2.0) as usize;
+    let inner_radius = (width as f64 * 0.018).round().max(5.0) as usize;
+    let shoulder_radius = (width as f64 * 0.060).round().max(12.0) as usize;
+    let y_start = height / 20;
+    let y_end = height - y_start;
+    let y_step = ((y_end - y_start) / 160).max(1);
+
+    let (foot_left, foot_right) = footprint.unwrap_or((0, width));
+    let foot_width = foot_right.saturating_sub(foot_left);
+    let (mut search_start, mut search_end) = (
+        (foot_left as f64 + foot_width as f64 * 0.28).round() as usize,
+        (foot_left as f64 + foot_width as f64 * 0.72).round() as usize,
+    );
+    if let Some((ratio, strength)) = prior {
+        let half_width = 0.16 - 0.08 * strength.clamp(0.0, 1.0);
+        search_start = search_start.max(((ratio - half_width) * width as f64).round() as usize);
+        search_end = search_end.min(((ratio + half_width) * width as f64).round() as usize);
+    }
+    search_start = search_start.max(shoulder_radius + 1);
+    search_end = search_end.min(width.saturating_sub(shoulder_radius + 1));
+    if search_start >= search_end {
+        return None;
+    }
+    let x_step = ((search_end - search_start) / 140).max(1);
+    let sample_rows: Vec<usize> = (y_start..y_end).step_by(y_step).collect();
+    let core_len = core_radius * 2 + 1;
+    let shoulder_cap = (shoulder_radius - inner_radius).div_ceil(2).max(1);
+    let mut core_buf = vec![0u8; core_len];
+    let mut left_buf = Vec::with_capacity(shoulder_cap);
+    let mut right_buf = Vec::with_capacity(shoulder_cap);
+    let eval_column = |x: usize,
+                       core_buf: &mut [u8],
+                       left_buf: &mut Vec<u8>,
+                       right_buf: &mut Vec<u8>|
+     -> SoftGutterCandidate {
+        let mut samples = 0usize;
+        let mut depressed = 0usize;
+        let mut longest_run = 0usize;
+        let mut current_run = 0usize;
+        let mut gap = 0usize;
+        let mut depression_sum = 0.0;
+        for &y in &sample_rows {
+            samples += 1;
+            for (slot, sx) in core_buf.iter_mut().zip(x - core_radius..=x + core_radius) {
+                *slot = gray.get(sx, y);
+            }
+            let (_, mid, _) = core_buf.select_nth_unstable(core_len / 2);
+            let core_median = f64::from(*mid);
+            left_buf.clear();
+            for sx in (x - shoulder_radius..x - inner_radius).step_by(2) {
+                left_buf.push(gray.get(sx, y));
+            }
+            right_buf.clear();
+            for sx in (x + inner_radius..x + shoulder_radius).step_by(2) {
+                right_buf.push(gray.get(sx, y));
+            }
+            if left_buf.is_empty() || right_buf.is_empty() {
+                gap += 1;
+                if gap > 2 {
+                    current_run = 0;
+                }
+                continue;
+            }
+            let li = (left_buf.len() - 1) * 3 / 4;
+            let ri = (right_buf.len() - 1) * 3 / 4;
+            let left = f64::from(*left_buf.select_nth_unstable(li).1);
+            let right = f64::from(*right_buf.select_nth_unstable(ri).1);
+            let depression = left.min(right) - core_median;
+            if core_median <= 248.0 && depression >= 4.0 {
+                depressed += 1;
+                current_run += 1;
+                gap = 0;
+                longest_run = longest_run.max(current_run);
+                depression_sum += depression;
+            } else {
+                gap += 1;
+                if gap > 2 {
+                    current_run = 0;
+                }
+            }
+        }
+        let coverage = depressed as f64 / samples.max(1) as f64;
+        let continuity = longest_run as f64 / samples.max(1) as f64;
+        let mean_depression = depression_sum / depressed.max(1) as f64;
+        let score = ramp(mean_depression, 4.0, 20.0)
+            * ramp(coverage, 0.55, 0.85)
+            * ramp(continuity, 0.40, 0.72);
+        SoftGutterCandidate {
+            x: x as f64,
+            score,
+            vertical_coverage: coverage,
+            continuity,
+            mean_depression,
+        }
+    };
+    let mut best: Option<SoftGutterCandidate> = None;
+
+    for x in (search_start..search_end).step_by(x_step) {
+        if crosses_text_lines(x) {
+            continue;
+        }
+        let candidate = eval_column(x, &mut core_buf, &mut left_buf, &mut right_buf);
+        if best.is_none_or(|current| {
+            candidate
+                .score
+                .total_cmp(&current.score)
+                .then_with(|| {
+                    candidate
+                        .mean_depression
+                        .total_cmp(&current.mean_depression)
+                })
+                .is_gt()
+        }) {
+            best = Some(candidate);
+        }
+    }
+    // Refine x locally at 1 px step around the winning valley center.
+    let best = best.filter(|candidate| candidate.score >= 0.25)?;
+    let refine_start = (best.x as usize)
+        .saturating_sub(x_step * 2)
+        .max(search_start);
+    let refine_end = ((best.x as usize) + x_step * 2 + 1).min(search_end);
+    let mut refined = best;
+    for x in refine_start..refine_end {
+        if crosses_text_lines(x) {
+            continue;
+        }
+        let candidate = eval_column(x, &mut core_buf, &mut left_buf, &mut right_buf);
+        if candidate
+            .score
+            .total_cmp(&refined.score)
+            .then_with(|| {
+                candidate
+                    .mean_depression
+                    .total_cmp(&refined.mean_depression)
+            })
+            .is_gt()
+        {
+            refined = candidate;
+        }
+    }
+    Some(refined)
+}
+
+fn fold_line_candidate_in_footprint(
     gray: &GrayImage,
     votes: &FoldVotes,
     prior: Option<(f64, f64)>,
+    footprint: Option<(usize, usize)>,
 ) -> Option<FoldCandidate> {
+    let (foot_left, foot_right) = footprint.unwrap_or((0, gray.width()));
+    let foot_width = foot_right.saturating_sub(foot_left);
     let (search_left, search_right) = prior.map_or(
-        (gray.width() / 4, gray.width() * 3 / 4),
+        (foot_left + foot_width / 4, foot_left + foot_width * 3 / 4),
         |(ratio, strength)| {
             let half_width = 0.16 - 0.08 * strength.clamp(0.0, 1.0);
             (
-                ((ratio - half_width) * gray.width() as f64).round() as usize,
-                ((ratio + half_width) * gray.width() as f64).round() as usize,
+                ((ratio - half_width) * gray.width() as f64)
+                    .round()
+                    .max(foot_left as f64) as usize,
+                ((ratio + half_width) * gray.width() as f64)
+                    .round()
+                    .min(foot_right as f64) as usize,
             )
         },
     );
+    if search_left >= search_right {
+        return None;
+    }
     let candidates = fold_line_candidates_in_range(gray, votes, search_left, search_right);
     candidates.into_iter().max_by(|left, right| {
         left.score
@@ -2685,6 +3142,9 @@ pub fn reconcile_layout_decision(
                 if (ratio - median).abs() <= 0.035 {
                     return Some(ratio * width as f64);
                 }
+                if whitespace_score >= 0.65 && agreement >= 0.45 && (ratio - median).abs() <= 0.06 {
+                    return Some(ratio * width as f64);
+                }
                 // A strong cluster prior already incorporates both dominant
                 // layout support and cutter consistency. On sparse pages the
                 // broadest quiet run can sit away from a faint physical seam;
@@ -3034,7 +3494,7 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
         (gray.width() as f64 * height as f64 * FOLD_SUPPORT_MAX_COMPONENT_AREA_FRACTION)
             .ceil()
             .max(8.0) as usize;
-    let glyph_like_components = components
+    let eligible_glyphs: Vec<&scan_primitives::Component> = components
         .components()
         .iter()
         .filter(|component| {
@@ -3044,32 +3504,81 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
                 && component.bottom - component.top < max_component_height
                 && component.area <= max_component_area
         })
-        .count();
+        .collect();
+    let glyph_like_components = eligible_glyphs.len();
+    let substantial_glyphs: Vec<&scan_primitives::Component> = eligible_glyphs
+        .iter()
+        .copied()
+        .filter(|component| component.area >= 4)
+        .collect();
+    let substantial_glyph_area: usize = substantial_glyphs.iter().map(|c| c.area).sum();
     let max_row_height = (height as f64 * FOLD_SUPPORT_MAX_ROW_HEIGHT_FRACTION)
         .ceil()
         .max(3.0) as usize;
     let short_support_rows = row_bands
         .iter()
         .all(|&(top, bottom)| bottom.saturating_sub(top) <= max_row_height);
-    // Require separated, glyph-sized rows for confident support. This keeps a
-    // textured scanner shadow from shrinking the measured fold band.
+    // A wide shadow corridor can contain both real printed glyphs and a long
+    // shadow streak whose union merges `row_has_support` past `max_row_height`.
+    // Measure glyph-only row bands and a multi-glyph cluster independently so
+    // a merged shadow streak never disables text protection.
+    let mut glyph_row_has_support = vec![false; height];
+    for component in &eligible_glyphs {
+        for flag in &mut glyph_row_has_support[component.top..=component.bottom] {
+            *flag = true;
+        }
+    }
+    let mut glyph_row_bands = Vec::new();
+    let mut g_start = None;
+    for (y, &has_support) in glyph_row_has_support.iter().enumerate() {
+        match (g_start, has_support) {
+            (None, true) => g_start = Some(y),
+            (Some(start), false) => {
+                glyph_row_bands.push((start, y));
+                g_start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = g_start {
+        glyph_row_bands.push((start, height));
+    }
+    let short_glyph_rows = !glyph_row_bands.is_empty()
+        && glyph_row_bands
+            .iter()
+            .all(|&(top, bottom)| bottom.saturating_sub(top) <= max_row_height);
+    // Require separated, glyph-sized rows or a substantial cluster of real
+    // glyph-sized components for confident support. This keeps a textured
+    // scanner shadow from shrinking the measured fold band while never letting
+    // shadow streaks or curved/vertical text disable protection.
     let repeated_rows = row_bands.len() >= FOLD_SUPPORT_MIN_REPEATED_ROWS
         && row_bands.len() as f64 / height as f64 <= 0.55
         && short_support_rows;
-    let glyph_like = glyph_like_components >= 2 && short_support_rows;
-    let confident = repeated_rows || glyph_like;
+    let glyph_like = glyph_like_components >= 2 && (short_support_rows || short_glyph_rows);
+    let glyph_cluster = substantial_glyphs.len() >= 4 && substantial_glyph_area >= 32;
+    let confident = repeated_rows || glyph_like || glyph_cluster;
     let fill = dark_pixels as f64 / (width * height) as f64;
     let ambiguous = !confident
         && fill <= FOLD_SUPPORT_AMBIGUOUS_FILL
         && glyph_like_components <= 2
-        && short_support_rows
-        && components.components().iter().any(|component| {
-            component.right < width
-                && component.left < width
-                && component.right - component.left < max_component_width
-                && component.bottom - component.top < max_component_height
-                && component.area <= max_component_area
-        });
+        && (short_support_rows || short_glyph_rows)
+        && !eligible_glyphs.is_empty();
+    let (out_min_x, out_max_x) = if !short_support_rows && !eligible_glyphs.is_empty() {
+        let mut g_min = width;
+        let mut g_max = 0;
+        let source_glyphs = if !substantial_glyphs.is_empty() {
+            &substantial_glyphs
+        } else {
+            &eligible_glyphs
+        };
+        for component in source_glyphs {
+            g_min = g_min.min(component.left);
+            g_max = g_max.max(component.right);
+        }
+        (g_min, g_max)
+    } else {
+        (min_x, max_x)
+    };
     FoldEndpointSupport {
         kind: Some(if confident {
             FoldSupportKind::Confident
@@ -3078,8 +3587,8 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
         } else {
             FoldSupportKind::None
         }),
-        min_x,
-        max_x,
+        min_x: out_min_x,
+        max_x: out_max_x,
     }
 }
 
@@ -4532,5 +5041,198 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn thick_dark_spine_with_left_table_rule_splits_as_spread_not_offcut() {
+        let mut gray = GrayImage::new(1200, 800, 244);
+        add_text_lines(&mut gray, 110, 540);
+        add_text_lines(&mut gray, 650, 1120);
+        // Vertical left table border on the left leaf.
+        for y in 50..740 {
+            for x in 90..93 {
+                gray.set(x, y, 25);
+            }
+        }
+        // Thick dark physical spine (~3.2% width, wider than the 2.5% quiet-run cap).
+        for y in 0..800 {
+            for x in 581..620 {
+                let d = (x as f64 - 600.0).abs();
+                let v = if d <= 8.0 {
+                    20
+                } else {
+                    (20.0 + (d - 8.0) * 14.0).min(244.0) as u8
+                };
+                gray.set(x, y, v);
+            }
+        }
+        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "thick spine spread must not be downgraded to offcut or single: {result:#?}"
+        );
+        let cutter = result.cutter_x.expect("spread has a cutter");
+        assert!(
+            (580.0..=620.0).contains(&cutter),
+            "cutter {cutter} must sit in the physical spine"
+        );
+    }
+
+    #[test]
+    fn saturated_vertical_table_border_does_not_steal_cutter_from_grayscale_spine() {
+        let mut gray = GrayImage::new(1200, 800, 242);
+        add_text_lines(&mut gray, 70, 535);
+        add_text_lines(&mut gray, 665, 1130);
+        // Crisp 2 px vertical table border near the inner margin of the right leaf
+        // with bright paper on both sides (zero darkness beside the rule).
+        for y in 60..740 {
+            gray.set(660, y, 18);
+            gray.set(661, y, 18);
+        }
+        // Broad continuous-tone spine shadow centered at x=600.
+        for y in 12..788 {
+            for x in 580..=620 {
+                let d = (x as f64 - 600.0).abs();
+                let drop = ((1.0 - d / 21.0).max(0.0) * 65.0).round() as u8;
+                gray.set(x, y, 242u8.saturating_sub(drop));
+            }
+        }
+        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "{result:#?}"
+        );
+        let cutter = result.cutter_x.expect("spread has a cutter");
+        assert!(
+            (582.0..=618.0).contains(&cutter),
+            "cutter {cutter} was pulled off the spine valley toward the table rule: {result:#?}"
+        );
+    }
+
+    #[test]
+    fn tall_shadow_streak_inside_gutter_band_does_not_disable_glyph_protection() {
+        let mut gray = GrayImage::new(1200, 800, 245);
+        add_text_lines(&mut gray, 60, 560);
+        add_text_lines(&mut gray, 640, 1140);
+        // Wide gutter shadow covering x=540..=660 so both leaves' inner print falls in the band.
+        for y in 0..800 {
+            for x in 540..=660 {
+                let d = (x as f64 - 600.0).abs();
+                let shade = (165.0 + (d / 60.0) * 55.0).min(230.0) as u8;
+                gray.set(x, y, shade);
+            }
+            // Tall vertical shadow streaks (< 60% column occupancy, > 40 rows tall,
+            // disconnected from glyphs) inside the band so raw row_has_support merges
+            // into a long run and only the glyph-only path protects the endpoints.
+            for x in [586usize, 587, 612, 613] {
+                if (120..520).contains(&y) {
+                    gray.set(x, y, 95);
+                }
+            }
+        }
+        // Distinct inner margin glyph columns under the gutter shadow at x=562..580 and x=618..636.
+        for y in (60..740).step_by(24) {
+            for x in (562..582).step_by(5) {
+                for dy in 0..8 {
+                    for dx in 0..3 {
+                        gray.set(x + dx, y + dy, 30);
+                    }
+                }
+            }
+            for x in (618..638).step_by(5) {
+                for dy in 0..8 {
+                    for dx in 0..3 {
+                        gray.set(x + dx, y + dy, 30);
+                    }
+                }
+            }
+        }
+        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "{result:#?}"
+        );
+        let leaves = leaf_x_extents(&result);
+        assert!(
+            leaves[0].1 >= 580.0,
+            "left leaf excluded inner glyph column: leaves={leaves:?}"
+        );
+        assert!(
+            leaves[1].0 <= 618.0,
+            "right leaf excluded inner glyph column: leaves={leaves:?}"
+        );
+    }
+
+    #[test]
+    fn two_column_leaf_facing_blank_leaf_does_not_split_between_columns() {
+        let mut gray = GrayImage::new(1200, 800, 245);
+        // Strong physical binding fold at x=600 separating blank left leaf from right leaf.
+        for y in 0..800 {
+            for x in 592..=608 {
+                let d = (x as f64 - 600.0).abs();
+                let v = (40.0 + d * 20.0).min(245.0) as u8;
+                gray.set(x, y, v);
+            }
+        }
+        // Two-column abbreviations list on the right leaf with a flat gap around x=810 (67.5%).
+        add_justified_glyph_lines(&mut gray, 650, 770);
+        add_justified_glyph_lines(&mut gray, 850, 1130);
+        let result = detect_split(&gray, 150.0, LayoutMode::Auto, None);
+        if let Some(cutter) = result.cutter_x {
+            assert!(
+                (cutter - 810.0).abs() > 50.0,
+                "cutter {cutter} split between the two columns on one printed leaf: {result:#?}"
+            );
+        }
+        for &(left, right) in &leaf_x_extents(&result) {
+            let overlaps_col1 = left < 770.0 && right > 650.0;
+            let overlaps_col2 = left < 1130.0 && right > 850.0;
+            if overlaps_col1 || overlaps_col2 {
+                assert!(
+                    overlaps_col1 && overlaps_col2,
+                    "both columns of the right leaf must stay together: leaves={:?}",
+                    leaf_x_extents(&result)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reconcile_layout_decision_accepts_corroborated_central_valley_within_six_percent() {
+        let prior = DocumentPrior {
+            dominant_layout: LayoutClassification::TwoPageSpread,
+            cutter_ratio_median: Some(0.50),
+            cluster_dims: ClusterDimensions {
+                width: 1200.0,
+                height: 800.0,
+            },
+            agreement_strength: 0.60,
+            stroke_width_median_px: None,
+            x_height_median_px: None,
+        };
+        let reconciled = reconcile_layout_decision(
+            LayoutClassification::SingleUncutPage,
+            0.35,
+            None,
+            Some(0.545), // 0.045 from 0.50 median -> inside 0.06 wide tolerance
+            0.72,        // strong whitespace valley (>= 0.65)
+            1200,
+            800,
+            prior,
+            0.60,
+        );
+        assert_eq!(
+            reconciled.classification,
+            LayoutClassification::TwoPageSpread,
+            "corroborated central valley within 6% of cohort median must reconcile to spread: {reconciled:#?}"
+        );
+        let cutter = reconciled.cutter_x.expect("reconciled spread has a cutter");
+        assert!(
+            (cutter - 654.0).abs() <= 1.0,
+            "reconciled cutter {cutter} should use the valley at 654.0"
+        );
     }
 }
