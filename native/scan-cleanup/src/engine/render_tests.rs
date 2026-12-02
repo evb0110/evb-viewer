@@ -9207,12 +9207,33 @@ mod tests {
         for row_idx in 0..6 {
             let y0 = 100 + row_idx * 55;
             for y in y0..y0 + 22 {
-                for x in 396..399 {
+                for x in 397..399 {
                     binary.set(x, y, true);
                 }
             }
         }
         let initial_black = binary.count_black();
+        // Control: when the physical page edge sits at x=400, the rail classifier
+        // removes the exact same stems.
+        let uncropped_region = Rect::new(0.0, 0.0, 400.0, height as f64);
+        let uncropped_plan = fold_test_plan(uncropped_region);
+        let uncropped_kept = filter_fold_edge_fragments(
+            &binary,
+            None,
+            None,
+            None,
+            PageHalf::Full,
+            &fold_test_split(400, height),
+            uncropped_region,
+            &uncropped_plan,
+            None,
+            false,
+            300.0,
+        );
+        assert!(
+            uncropped_kept.count_black() < initial_black,
+            "control: stems at an uncropped physical edge should trigger rail removal"
+        );
         let kept = filter_fold_edge_fragments(
             &binary,
             None,
@@ -9296,46 +9317,65 @@ mod tests {
             }
         }
         // Solid black spine strip on the right side of the cut (x=602..624).
+        let mut color_spread = RgbImage::new(w, h, [245; 3]);
+        for y in 0..h {
+            for x in 0..w {
+                let v = spread.get(x, y);
+                color_spread.set(x, y, [v, v, v]);
+            }
+        }
         for y in 0..h {
             for x in 602..624 {
                 spread.set(x, y, 12);
+                color_spread.set(x, y, [12, 12, 12]);
             }
         }
 
-        let result = clean_page_with_color(
-            &spread,
-            None,
-            &CleanupOptions {
-                dpi: 150.0,
-                output_mode: OutputMode::Grayscale,
-                layout: crate::LayoutMode::TwoPage,
-                manual_split_x: Some(crate::NormalizedSplit {
-                    x: 0.5,
-                    rotation: crate::OrthogonalRotation::default(),
-                }),
-                crop_content: false,
-                match_page_size: false,
-                manual_skew_degrees: Some(1.2),
-                ..CleanupOptions::default()
-            },
-            0,
-        )
-        .unwrap();
-        assert_eq!(result.outputs.len(), 2, "spread should emit two leaves");
-        let left_leaf = &result.outputs[0].image;
-        // Check the rightmost 8 columns near the bottom-right corner where unclamped
-        // affine rotation would reach into the black spine at x >= 602.
-        let mut dark_bleed = 0usize;
-        for y in left_leaf.height().saturating_sub(150)..left_leaf.height() {
-            for x in left_leaf.width().saturating_sub(8)..left_leaf.width() {
-                if left_leaf.get(x, y) < 180 {
-                    dark_bleed += 1;
+        for mode in [OutputMode::Grayscale, OutputMode::Color] {
+            let result = clean_page_with_color(
+                &spread,
+                Some(&color_spread),
+                &CleanupOptions {
+                    dpi: 150.0,
+                    output_mode: mode,
+                    normalize_illumination: false,
+                    layout: crate::LayoutMode::TwoPage,
+                    manual_split_x: Some(crate::NormalizedSplit {
+                        x: 0.5,
+                        rotation: crate::OrthogonalRotation::default(),
+                    }),
+                    crop_content: false,
+                    match_page_size: false,
+                    margins_mm: None,
+                    margins_pixels: Some([0.0; 4]),
+                    manual_skew_degrees: Some(1.2),
+                    ..CleanupOptions::default()
+                },
+                0,
+            )
+            .unwrap();
+            assert_eq!(result.outputs.len(), 2, "spread should emit two leaves");
+            let left_leaf = &result.outputs[0];
+            // Check the full height of the rightmost 8 columns so whichever corner
+            // the inverse deskew rotation pulls past x=600 is covered.
+            let mut dark_bleed = 0usize;
+            for y in 0..left_leaf.image.height() {
+                for x in left_leaf.image.width().saturating_sub(8)..left_leaf.image.width() {
+                    if left_leaf.image.get(x, y) < 180 {
+                        dark_bleed += 1;
+                    }
+                    if let Some(rgb) = left_leaf.color_image.as_ref() {
+                        let px = rgb.get(x, y);
+                        if px[0] < 180 || px[1] < 180 || px[2] < 180 {
+                            dark_bleed += 1;
+                        }
+                    }
                 }
             }
+            assert_eq!(
+                dark_bleed, 0,
+                "deskewed left leaf ({mode:?}) must not sample black spine pixels from outside its assigned region"
+            );
         }
-        assert_eq!(
-            dark_bleed, 0,
-            "deskewed left leaf must not sample black spine pixels from outside its assigned region"
-        );
     }
 }

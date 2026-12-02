@@ -947,8 +947,8 @@ fn spread_decision(
         if (gutter_darkness < 0.15 && current_spine_darkness < 0.15) || spine_much_stronger {
             decision_x = spine.x;
             decision_slope = 0.0;
-            gutter_darkness = gutter_darkness.max(candidate_spine_darkness);
-            soft_gutter_score = soft_gutter_score.max(spine.score);
+            gutter_darkness = candidate_spine_darkness;
+            soft_gutter_score = spine.score;
             agreement_score = 1.0;
             spine_anchored = true;
         }
@@ -2410,6 +2410,9 @@ fn fold_line_candidate_in_footprint(
             )
         },
     );
+    if search_left >= search_right {
+        return None;
+    }
     let candidates = fold_line_candidates_in_range(gray, votes, search_left, search_right);
     candidates.into_iter().max_by(|left, right| {
         left.score
@@ -5120,10 +5123,13 @@ mod tests {
                 let shade = (165.0 + (d / 60.0) * 55.0).min(230.0) as u8;
                 gray.set(x, y, shade);
             }
-            // Tall vertical shadow streak right beside the inner print on both sides,
-            // merging raw row_has_support across the full height.
-            for x in 594..=606 {
-                gray.set(x, y, 95);
+            // Tall vertical shadow streaks (< 60% column occupancy, > 40 rows tall,
+            // disconnected from glyphs) inside the band so raw row_has_support merges
+            // into a long run and only the glyph-only path protects the endpoints.
+            for x in [586usize, 587, 612, 613] {
+                if (120..520).contains(&y) {
+                    gray.set(x, y, 95);
+                }
             }
         }
         // Distinct inner margin glyph columns under the gutter shadow at x=562..580 and x=618..636.

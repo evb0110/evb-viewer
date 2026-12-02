@@ -92,7 +92,11 @@ fn has_continuous_faint_core(
     }
     let dense_blob = component.area.saturating_mul(100) >= box_area.saturating_mul(24);
     let mut depths = Vec::with_capacity(component.area);
-    let mut contrasts = Vec::with_capacity(component.area);
+    let mut contrasts = if dense_blob {
+        Vec::new()
+    } else {
+        Vec::with_capacity(component.area)
+    };
     let max_x = image.width().saturating_sub(1);
     let max_y = image.height().saturating_sub(1);
     for y in component.top..=component.bottom {

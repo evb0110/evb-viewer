@@ -811,29 +811,22 @@ pub(crate) fn detect_acquisition_edge_bars(
                 }
             }
 
-            // Follow a faint continuation of an already-accepted inset physical
-            // sheet rail along its established outer-surround trajectory (e.g.
-            // a fore-edge whose lower tail fades above `core_cut` yet still
-            // binarizes as a dark stub). Require the flat outer surround, clear
-            // inner margin, and tight depth tracking so authored marks beside
-            // the edge are never absorbed.
+            // Follow a faint continuation of an accepted inset sheet rail within ±3 px
+            // of its anchor depth, requiring flat outer surround and clear inner margin.
             if inset_sheet_rail {
                 let tail_gap_limit = (3.0 * px_per_mm).round().max(8.0) as usize;
                 let tail_cut = support_cut.max(paper.saturating_sub(14));
-                let trace_tail = |mask: &mut BinaryImage,
-                                  start_u: usize,
-                                  dir: isize,
-                                  mut track_a: usize,
-                                  mut track_b: usize| {
+                let max_d = depth_max.min(probe_d).saturating_sub(1);
+                let trace_tail = |mask: &mut BinaryImage, start_u: usize, dir: isize| {
+                    let lo = d0_arr[start_u].unwrap_or(0).saturating_sub(3);
+                    let hi = (d1_arr[start_u] + 3).min(max_d);
                     let mut u_cur = start_u as isize + dir;
                     let mut gap = 0usize;
                     while u_cur >= 0 && (u_cur as usize) < span && gap <= tail_gap_limit {
                         let uu = u_cur as usize;
-                        let lo = track_a.saturating_sub(3);
-                        let hi = (track_b + 3).min(depth_max.min(probe_d).saturating_sub(1));
-                        let found =
-                            (lo..=hi).find(|&d| sample_strip_pixel(raw, side, uu, d) <= tail_cut);
-                        if let Some(first_d) = found {
+                        if let Some(first_d) =
+                            (lo..=hi).find(|&d| sample_strip_pixel(raw, side, uu, d) <= tail_cut)
+                        {
                             let mut a = first_d;
                             while a > lo && sample_strip_pixel(raw, side, uu, a - 1) <= tail_cut {
                                 a -= 1;
@@ -843,13 +836,12 @@ pub(crate) fn detect_acquisition_edge_bars(
                                 b += 1;
                             }
                             let outer_clear = a >= 2
-                                && (0..a.saturating_sub(1)).all(|d| {
+                                && (0..a - 1).all(|d| {
                                     sample_strip_pixel(raw, side, uu, d) >= surround_floor
                                 });
-                            let inner_clear_end = (b + 1 + min_clear_gap).min(probe_d);
-                            let inner_clear = (b + 1..inner_clear_end)
+                            let inner_clear = (b + 1..(b + 1 + min_clear_gap).min(probe_d))
                                 .all(|d| sample_strip_pixel(raw, side, uu, d) > core_cut);
-                            let detached_dark = gap > 2
+                            let detached_dark = gap > 0
                                 && (a..=b)
                                     .any(|d| sample_strip_pixel(raw, side, uu, d) <= core_cut);
                             if outer_clear && inner_clear && !detached_dark && b - a < max_bar_thick
@@ -857,8 +849,6 @@ pub(crate) fn detect_acquisition_edge_bars(
                                 for d in a..=b {
                                     set_strip_pixel(mask, side, uu, d);
                                 }
-                                track_a = a;
-                                track_b = b;
                                 gap = 0;
                             } else {
                                 gap += 1;
@@ -869,12 +859,8 @@ pub(crate) fn detect_acquisition_edge_bars(
                         u_cur += dir;
                     }
                 };
-                let start_a = d0_arr[u_start].unwrap_or(0);
-                let start_b = d1_arr[u_start];
-                let end_a = d0_arr[u_end].unwrap_or(0);
-                let end_b = d1_arr[u_end];
-                trace_tail(&mut mask, u_start, -1, start_a, start_b);
-                trace_tail(&mut mask, u_end, 1, end_a, end_b);
+                trace_tail(&mut mask, u_start, -1);
+                trace_tail(&mut mask, u_end, 1);
             }
         }
     }
