@@ -15,7 +15,11 @@ import {
     serializeRecentFilesPayload,
     writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
-import {BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, forgetRecentCopies} from '@app/platform/browser/browserRecentSourceRoots';
+import {
+    BROWSER_RECENT_FILES_STORAGE_LOCK_KEY,
+    forgetRecentCopies,
+    tryReadRecentFilesFromStorage,
+} from '@app/platform/browser/browserRecentSourceRoots';
 import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
 
 export class BrowserRecentFilesStorageUnavailableError extends Error {
@@ -26,7 +30,7 @@ export class BrowserRecentFilesStorageUnavailableError extends Error {
     }
 }
 
-export {BROWSER_RECENT_FILES_STORAGE_LOCK_KEY};
+export {BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, tryReadRecentFilesFromStorage};
 
 // Where a reader left a Recent document, with the witness of the source file
 // it was left on. As on desktop it rides on its Recent entry, so
@@ -89,15 +93,6 @@ export function readRecentFilesFromStorage() {
     }
     const raw = result.status === 'present' ? result.value : null;
     return parseRecentFilesPayload(raw);
-}
-
-/** Maintenance must fail closed when localStorage is unavailable. */
-export function tryReadRecentFilesFromStorage() {
-    try {
-        return readRecentFilesFromStorage();
-    } catch {
-        return null;
-    }
 }
 
 /** Writes the list; an entry that stays keeps its reading view. */

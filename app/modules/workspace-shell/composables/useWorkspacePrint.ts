@@ -616,12 +616,12 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 throwIfPrintAborted(signal);
             }
 
-            installAfterPrintCleanup(frameWindow, owner);
             await waitForPrintFrameReady(frameWindow, signal);
             await assertBeforeHandoff?.();
             if (printRunOwner) {
                 assertPrintRunCurrent(printRunOwner);
             }
+            installAfterPrintCleanup(frameWindow, owner);
             closePrintDialogForSystemDialog();
             frameWindow.focus();
             throwIfPrintAborted(signal);

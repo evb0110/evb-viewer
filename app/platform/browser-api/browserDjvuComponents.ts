@@ -47,6 +47,7 @@ interface IComponentGroupSnapshot {
 interface IReplacementRollback {
     id: string;
     previousSnapshot: IComponentGroupSnapshot | null;
+    installedSnapshot: IComponentGroupSnapshot | null;
     previousIdbGroup: IStoredDjvuComponentGroup | null;
     replacedIdb: boolean;
 }
@@ -195,7 +196,15 @@ function installSnapshot(indexRef: TDocumentRef, files: readonly File[], indexDi
     return snapshot;
 }
 
-async function restoreReplacementRollback(indexRef: TDocumentRef, rollback: IReplacementRollback) {
+async function restoreReplacementRollback(
+    indexRef: TDocumentRef,
+    rollback: IReplacementRollback,
+    lease?: IBrowserDjvuGroupReadLease | null,
+) {
+    if (rollback.installedSnapshot && componentGroupsByRef.get(indexRef) !== rollback.installedSnapshot) {
+        lease?.release();
+        return;
+    }
     if (rollback.previousSnapshot) {
         componentGroupsByRef.set(indexRef, rollback.previousSnapshot);
         componentGroupsById.set(rollback.id, rollback.previousSnapshot);
@@ -205,9 +214,20 @@ async function restoreReplacementRollback(indexRef: TDocumentRef, rollback: IRep
             componentGroupsById.delete(rollback.id);
         }
     }
-    if (rollback.replacedIdb && rollback.previousIdbGroup) {
-        await putBrowserDjvuComponentGroup(rollback.id, rollback.previousIdbGroup).catch(() => undefined);
+    if (rollback.replacedIdb) {
+        if (rollback.previousIdbGroup) {
+            await putBrowserDjvuComponentGroup(rollback.id, rollback.previousIdbGroup).catch(() => undefined);
+            lease?.release();
+            return;
+        }
+        lease?.release();
+        await lease?.waitForRelease();
+        if (!hasLocalActiveDjvuGroupReader(rollback.id)) {
+            await rollbackNewBrowserDjvuComponentGroup(rollback.id);
+        }
+        return;
     }
+    lease?.release();
 }
 
 export function getBrowserDjvuComponentFiles(indexRef: TDocumentRef) {
@@ -225,13 +245,13 @@ export function setBrowserDjvuComponentFiles(indexRef: TDocumentRef, files: read
 export async function acquireBrowserDjvuDirectOpenLease(indexRef: TDocumentRef) {
     const id = tryBrowserDocumentRefId(indexRef);
     const lease = id !== null ? await acquireBrowserDjvuGroupReadLock(id) : null;
+    const previous = openingLeases.get(indexRef);
     const pending: IPendingOpeningLease = {
         lease,
-        created: false,
-        persistedInIdb: false,
-        replacementRollback: null,
+        created: previous?.created ?? false,
+        persistedInIdb: previous?.persistedInIdb ?? false,
+        replacementRollback: previous?.replacementRollback ?? null,
     };
-    const previous = openingLeases.get(indexRef);
     openingLeases.set(indexRef, pending);
     previous?.lease?.release();
     return () => {
@@ -263,9 +283,10 @@ export async function failBrowserDjvuOpeningLease(indexRef: TDocumentRef) {
     }
     openingLeases.delete(indexRef);
     if (pending.replacementRollback) {
-        await restoreReplacementRollback(indexRef, pending.replacementRollback);
+        await restoreReplacementRollback(indexRef, pending.replacementRollback, pending.lease);
+    } else {
+        pending.lease?.release();
     }
-    pending.lease?.release();
     if (!pending.created) {
         return;
     }
@@ -433,6 +454,7 @@ export async function openPickedIndirectDjvu(
                             replacementRollback = {
                                 id,
                                 previousSnapshot: componentGroupsByRef.get(registered.ref) ?? null,
+                                installedSnapshot: null,
                                 previousIdbGroup: await getBrowserDjvuComponentGroup(id),
                                 replacedIdb: false,
                             };
@@ -441,12 +463,13 @@ export async function openPickedIndirectDjvu(
                             indexDigest: resolved.indexDigest,
                             files: resolved.files,
                         });
+                        const installed = installSnapshot(registered.ref, resolved.files, resolved.indexDigest, false);
                         if (registered.created) {
                             wroteIdbForNewRef = true;
                         } else if (replacementRollback) {
                             replacementRollback.replacedIdb = true;
+                            replacementRollback.installedSnapshot = installed;
                         }
-                        installSnapshot(registered.ref, resolved.files, resolved.indexDigest, false);
                     } catch (storageError) {
                         emitBrowserDocumentPersistenceWarning({
                             fileName: pickedIndex.file.name,
@@ -479,9 +502,10 @@ export async function openPickedIndirectDjvu(
                 openingLeases.delete(registered.ref);
             }
             if (replacementRollback) {
-                await restoreReplacementRollback(registered.ref, replacementRollback);
+                await restoreReplacementRollback(registered.ref, replacementRollback, openingLease);
+            } else {
+                openingLease?.release();
             }
-            openingLease?.release();
             if (registered.created) {
                 await browserDocumentStore.remove(registered.ref).catch(() => undefined);
                 if (wroteIdbForNewRef && id !== null) {
@@ -497,9 +521,10 @@ export async function openPickedIndirectDjvu(
             openingLeases.delete(registered.ref);
         }
         if (replacementRollback) {
-            await restoreReplacementRollback(registered.ref, replacementRollback);
+            await restoreReplacementRollback(registered.ref, replacementRollback, openingLease);
+        } else {
+            openingLease?.release();
         }
-        openingLease?.release();
         if (registered.created) {
             componentGroupsByRef.delete(registered.ref);
             if (id !== null && !hasLocalActiveDjvuGroupReader(id)) {

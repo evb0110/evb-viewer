@@ -62,20 +62,29 @@ export function registerBrowserWorkspaceRetention(source: IBrowserWorkspaceReten
     workspaceRetentionSource = source;
 }
 
-function readRecentFilesFallback(): IRecentFile[] | null {
+/** Fails closed on unavailable storage or malformed payloads; absent keys and valid empty lists return `[]`. */
+export function tryReadRecentFilesFromStorage(): IRecentFile[] | null {
     const result = readLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
     if (result.status === 'unavailable') {
         return null;
     }
+    if (result.status === 'absent' || result.value === null || result.value === '') {
+        return [];
+    }
     try {
-        return parseRecentFilesPayload(result.status === 'present' ? result.value : null);
+        const parsed: unknown = JSON.parse(result.value);
+        const validShape = Array.isArray(parsed) || (isRecord(parsed) && (Array.isArray(parsed.files) || Array.isArray(parsed.f)));
+        if (!validShape) {
+            return null;
+        }
+        return parseRecentFilesPayload(result.value);
     } catch {
         return null;
     }
 }
 
 function readRecentFilesStrict(readRecentFiles?: () => IRecentFile[] | null): IRecentFile[] | null {
-    const reader = readRecentFiles ?? workspaceRetentionSource?.readRecentFiles ?? readRecentFilesFallback;
+    const reader = readRecentFiles ?? workspaceRetentionSource?.readRecentFiles ?? tryReadRecentFilesFromStorage;
     try {
         return reader();
     } catch {
@@ -565,7 +574,7 @@ export async function collectOrInspectBrowserDocuments(
     readRecentFiles?: () => IRecentFile[] | null,
 ) {
     const roots = await readBrowserRecentSourceRoots(durable, heldLocks, readRecentFiles);
-    if (!roots.recentReadable) {
+    if (!roots.allReadable) {
         return discoverUnsavedDocumentsReadOnly(durable, documentLockName);
     }
     const {unsaved, held, unreadable} = await collectDocuments(durable, (id) =>
@@ -574,7 +583,11 @@ export async function collectOrInspectBrowserDocuments(
     for (const {path, error} of unreadable) {
         BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Kept recovery data that cannot be read', {path, error});
     }
-    await collectBrowserRetentionResources(durable, roots, unreadable, documentLockName, readRecentFiles);
+    try {
+        await collectBrowserRetentionResources(durable, roots, unreadable, documentLockName, readRecentFiles);
+    } catch (error) {
+        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Failed to clean up unused browser retention resources', {error});
+    }
     return {
         unsaved: [...unsaved, ...unreadable.flatMap((entry) => entry.directory ?? [])],
         held: held.filter((id) => !roots.recentIds.has(id)),

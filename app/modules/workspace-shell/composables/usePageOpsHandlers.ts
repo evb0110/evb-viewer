@@ -40,6 +40,7 @@ export interface IPageOperationPresentation {
 export interface IPageOpsView {
     selectedThumbnailPages: Readonly<Ref<number[]>>;
     selectedPageSelection: Readonly<Ref<TPageSelection | null>>;
+    isSelectionRevisionPending?: Readonly<Ref<boolean>>;
     setSelectedPageSelection: (selection: TPageSelection) => void;
     clearCommittedSelection: (pageCount: number) => void;
     pageContextMenu: Readonly<
@@ -179,6 +180,9 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
             });
             const outcome = await job?.finished;
             if (outcome?.status === 'failed') {
+                for (const port of views.viewPorts.value.values()) {
+                    port.view.resetSelectedPages();
+                }
                 throw outcome.error;
             }
             return job !== null;
@@ -368,16 +372,22 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
                     if (compactDeleteRanges.length === 0) {
                         return false;
                     }
+                    if (isPdfPageOperationBlocked() || isPageOperationInProgress.value) {
+                        return false;
+                    }
                     const selectionBeforeDelete = view.selectedPageSelection.value;
                     const shouldDeselectKeepFirst =
                         selectedCount >= expectedTotalPages &&
                         selectionBeforeDelete !== null &&
                         pageSelectionCount(selectionBeforeDelete) >= expectedTotalPages;
-                    if (shouldDeselectKeepFirst) {
-                        pendingKeepFirstDeselect = {
-                            view,
-                            expectedBefore: selectionBeforeDelete,
-                        };
+                    const keepFirstMarker = shouldDeselectKeepFirst
+                        ? {
+                              view,
+                              expectedBefore: selectionBeforeDelete,
+                          }
+                        : null;
+                    if (keepFirstMarker) {
+                        pendingKeepFirstDeselect = keepFirstMarker;
                     }
                     try {
                         return await runStructuralPageMutation(
@@ -388,7 +398,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
                             },
                         );
                     } finally {
-                        if (pendingKeepFirstDeselect?.view === view) {
+                        if (keepFirstMarker && pendingKeepFirstDeselect === keepFirstMarker) {
                             pendingKeepFirstDeselect = null;
                         }
                     }
@@ -485,7 +495,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
             const cleanupDroppedFiles = async () => {
                 await Promise.allSettled(payload.filePaths.map((path) => getDocumentWorkingCopyCapability().cleanupFile(path)));
             };
-            if (isPdfPageOperationBlocked()) {
+            if (isPdfPageOperationBlocked() || view.isSelectionRevisionPending?.value === true) {
                 return cleanupDroppedFiles();
             }
             return runPageOperationDetached('insert PDF files', () =>
