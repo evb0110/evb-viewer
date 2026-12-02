@@ -6,6 +6,9 @@ export const PDF_DECRYPT_OUTCOME_SCHEMA_VERSION = 1 as const;
 export const PDF_PAGE_SIZES_SIDECAR_FORMAT = 'evb-pdf-page-sizes' as const;
 export const PDF_PAGE_SIZES_SIDECAR_SCHEMA_VERSION = 1 as const;
 export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = 4194304 as const;
+export const PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES = 32 as const;
+
+export type TPdfaMetadataReasonWire = 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';
 
 export interface IPdfConformanceFactsWire {
     isSigned: boolean;
@@ -13,6 +16,8 @@ export interface IPdfConformanceFactsWire {
     isTagged: boolean;
     hasAcroForm: boolean;
     hasXfa: boolean;
+    pdfaLevel: string | null;
+    pdfaMetadataReason: TPdfaMetadataReasonWire;
 }
 
 export type TPdfDecryptOutcomeWire =
@@ -48,6 +53,8 @@ export type TPdfNativeSaveReportWire =
         annotationDeleteEffects: IPdfAnnotationDeleteEffectsWire;
     };
 
+export type TPdfAppendAdmissionRepairKindWire = 'xref' | 'page-tree';
+
 export type TPdfAppendAdmissionVerdictWire = 'appendable' | 'repairable' | 'limited' | 'unverified';
 
 export type TPdfDesktopAppendAdmissionWire =
@@ -56,6 +63,32 @@ export type TPdfDesktopAppendAdmissionWire =
         reason: null;
     }
     | {
-        verdict: Exclude<TPdfAppendAdmissionVerdictWire, 'appendable'>;
+        verdict: 'repairable';
+        repairKind: TPdfAppendAdmissionRepairKindWire;
+        reason: string;
+    }
+    | {
+        verdict: 'limited' | 'unverified';
         reason: string;
     };
+
+export type TPdfPrintAnnotationOmissionReasonWire =
+    | 'unsupported-widget'
+    | 'ambiguous-widget-state'
+    | 'unsupported-annotation'
+    | 'invalid-geometry'
+    | 'invalid-appearance';
+
+export interface IPdfPrintAnnotationAppearanceOmittedWarningWire {
+    code: 'annotation-appearance-omitted';
+    pageNumber: number;
+    annotationIndex: number;
+    reason: TPdfPrintAnnotationOmissionReasonWire;
+}
+
+export type TPdfPrintLayoutWarningWire = IPdfPrintAnnotationAppearanceOmittedWarningWire;
+
+export interface IPdfPrintLayoutReportWire {
+    omittedAnnotationCount: number;
+    warnings: TPdfPrintLayoutWarningWire[];
+}

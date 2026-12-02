@@ -210,7 +210,13 @@ export function getPdfjsPageViewBox(page: {view?: unknown; rotate?: unknown}): I
 }
 
 function createPageSpaceBox(state: ITextState, ctm: TMatrix, glyphWidth: number, glyphHeight: number, pageBox: IPdfjsPageViewBox) {
+    if (!Number.isFinite(glyphWidth) || !Number.isFinite(glyphHeight) || glyphWidth === 0 || glyphHeight <= 0) {
+        return null;
+    }
     const textToPage = multiplyMatrices(ctm, state.textMatrix);
+    if (textToPage[0] * textToPage[3] - textToPage[1] * textToPage[2] === 0) {
+        return null;
+    }
     // PDF text rise (Ts) shifts the glyph vertically in unscaled text space, so
     // superscripts/subscripts paint above/below the baseline. Offset the glyph's
     // text-space y before mapping to page space, or the box lands on the baseline.
@@ -325,7 +331,7 @@ function showGlyphArray(
 ) {
     let nextActiveWord = activeWord;
     const fontSize = Math.max(0, state.fontSize);
-    const hScale = state.hScale || 1;
+    const hScale = Number.isFinite(state.hScale) ? state.hScale : 1;
     const glyphHeight = fontSize;
 
     for (const glyph of glyphs) {
@@ -361,7 +367,7 @@ function showGlyphArray(
         state.repositioned = false;
         if (spaceGlyph) {
             nextActiveWord = flushActiveWord(words, nextActiveWord);
-        } else if (text.length > 0) {
+        } else if (text.length > 0 && hScale !== 0) {
             const box = createPageSpaceBox(state, ctm, glyphWidth, glyphHeight, pageBox);
             if (box) {
                 const startOffset = nextActiveWord?.text.length ?? 0;

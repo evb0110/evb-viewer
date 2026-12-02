@@ -12,6 +12,9 @@ import {checkpointWindowId, type IUnreadableEntry, readWorkspaceCheckpoints, WOR
  * host to report: an unreadable manifest keeps its directory, and an unreadable checkpoint keeps every directory it
  * might name. Temporary files of checkpoint writes that crashed are removed.
  */
+const SIGNED_ORIGINALS_DIR = 'signed-originals';
+const SIGNED_ORIGINAL_FILE_PATTERN = /^([a-zA-Z0-9_-]+)\.json$/u;
+
 export async function collectDocuments(store: IDocumentStore, hold: (id: string) => Promise<(() => void) | null>) {
     const {port} = store;
     for (const name of await port.list(WORKSPACES_DIR)) {
@@ -29,6 +32,7 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
     const removed: string[] = [];
     const unsaved: string[] = [];
     const held: string[] = [];
+    const surviving = new Set<string>();
     for (const id of await port.list(DOCUMENTS_DIR)) {
         if (!STORE_ID_PATTERN.test(id)) {
             continue;
@@ -36,6 +40,7 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
         const release = await hold(id);
         if (!release) {
             held.push(id);
+            surviving.add(id);
             continue;
         }
         try {
@@ -51,17 +56,27 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
                       })
                 : undefined;
             if (manifest === null) {
+                surviving.add(id);
                 continue;
             }
             const unnamed = referencesKnown && !referenced.has(id);
             if (manifest && isDirty(manifest) && !(unnamed && isOpenOnlyManifest(manifest))) {
                 unsaved.push(id);
+                surviving.add(id);
             } else if (!manifest || unnamed) {
                 await port.remove(dir);
                 removed.push(id);
+            } else {
+                surviving.add(id);
             }
         } finally {
             release();
+        }
+    }
+    for (const name of await port.list(SIGNED_ORIGINALS_DIR)) {
+        const match = SIGNED_ORIGINAL_FILE_PATTERN.exec(name);
+        if (!match || !STORE_ID_PATTERN.test(match[1]!) || !surviving.has(match[1]!)) {
+            await port.remove(`${SIGNED_ORIGINALS_DIR}/${name}`).catch(() => undefined);
         }
     }
     return {removed, unsaved, held, unreadable};

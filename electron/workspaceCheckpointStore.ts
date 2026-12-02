@@ -37,6 +37,10 @@ import {
 import {findUnshownUnsavedDirectories} from '@electron/file-access/findUnshownUnsavedDirectories';
 import {findKeptOriginal, withKeptOriginalReadBatch} from '@electron/file-access/keptOriginalNotices';
 import {requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import {
+    readPersistedProtectedSignedOriginal,
+    restoreProtectedSignedOriginal,
+} from '@electron/features/documents/main/signedOriginalProtection';
 import {touchScanCleanupGeneratedOutput} from '@electron/features/scan-cleanup/public/generatedOutputs';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
@@ -357,11 +361,12 @@ async function unshownTab(directory: string, paneId: IWorkspaceCheckpointTab['pa
         return null;
     }
     const destination = manifest?.destination;
+    const protectedOriginal = await readPersistedProtectedSignedOriginal(directory);
     return {
         ...blankTab(createTabId(), paneId),
         fileName: destination === undefined ? 'Recovered document.pdf' : basename(destination),
         sourceRef: destination === undefined ? null : requireDocumentRef(destination),
-        ...(destination === undefined ? {requiresSaveAsOnFirstSave: true} : {}),
+        ...(destination === undefined || protectedOriginal !== null ? {requiresSaveAsOnFirstSave: true} : {}),
         isDirty: true,
     };
 }
@@ -599,6 +604,9 @@ async function reopenTab(
                 : tab;
         }
         const ref = requireDocumentRef(entry.ref);
+        const fallbackProtectedPath =
+            tab.requiresSaveAsOnFirstSave === true ? (state.destination ?? entry.originalPath ?? tab.sourceRef) : null;
+        const protectedSignedOriginal = await restoreProtectedSignedOriginal(entry, fallbackProtectedPath);
         const rawDrafts =
             state.drafts === undefined ? undefined : isRecord(state.drafts) ? (state.drafts.annotationRecovery ?? null) : null;
         return {
@@ -606,6 +614,7 @@ async function reopenTab(
             isDirty: true,
             workingCopyRef: ref,
             sourceRef: requireDocumentRef(state.destination ?? entry.originalPath ?? tab.sourceRef ?? entry.ref),
+            ...(protectedSignedOriginal ? {requiresSaveAsOnFirstSave: true as const} : {}),
             ...decodeWorkspaceTabDrafts(
                 rawDrafts,
                 (issue) =>

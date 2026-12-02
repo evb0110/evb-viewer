@@ -209,4 +209,27 @@ describe('openInputPaths broker admission', () => {
             vi.useRealTimers();
         }
     });
+
+    it('forwards requiresSaveAsOnFirstSave from openFileAsDocument without marking the document generated', async () => {
+        const entry = {
+            ref: '/tmp/working-signed-repaired.pdf',
+            openingPageGeometry: undefined as unknown,
+        };
+        mocks.openFileAsDocument.mockResolvedValueOnce({
+            entry,
+            wasEncrypted: false,
+            requiresSaveAsOnFirstSave: true,
+        });
+        mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
+        mocks.readExactPageGeometry.mockResolvedValueOnce(null);
+
+        const result = await openInputPaths(['/tmp/signed-repaired.pdf'], {recordRecent: false}, 7);
+
+        expect(result).toEqual({
+            kind: 'pdf',
+            workingPath: '/tmp/working-signed-repaired.pdf',
+            originalPath: '/tmp/signed-repaired.pdf',
+            requiresSaveAsOnFirstSave: true,
+        });
+    });
 });

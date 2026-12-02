@@ -4,12 +4,17 @@ use crate::annotation_threads::transform_split_annotations;
 use crate::split_pages::validate_content_transform;
 use lopdf::dictionary;
 
+#[allow(clippy::too_many_arguments)]
 fn apply_content_transform_incremental(
     base: &Document,
     target: &mut Document,
+    source_page_id: ObjectId,
     page: &mut Dictionary,
     transform: Option<SplitContentTransform>,
     clip: Option<PdfRect>,
+    structural: Option<StructuralSource<'_>>,
+    unavailable_base_streams: Option<&HashSet<ObjectId>>,
+    scanned_balance: &mut HashMap<ObjectId, (usize, usize)>,
 ) -> Result<()> {
     let transform = transform.map(validate_content_transform).transpose()?;
     let mut operations = Vec::new();
@@ -34,16 +39,53 @@ fn apply_content_transform_incremental(
     if operations.is_empty() {
         return Ok(());
     }
+    let (underflow, open_depth) = match scanned_balance.get(&source_page_id) {
+        Some(&balance) => balance,
+        None => {
+            let balance =
+                scan_page_graphics_state(base, page, structural, unavailable_base_streams)?;
+            scanned_balance.insert(source_page_id, balance);
+            balance
+        }
+    };
     let prefix = lopdf::content::Content { operations }.encode()?;
-    let mut streams = vec![target.add_object(Object::Stream(Stream::new(
-        Dictionary::new(),
-        [b"q ", prefix.as_slice(), b"\n"].concat(),
-    )))];
+    let wrapper_limit_error = || {
+        domain_error(
+            NativeErrorCode::TooLarge,
+            "split-pages graphics-state wrapper exceeds byte ceiling",
+        )
+    };
+    // Save `underflow` extra states AFTER installing placement and clip so an
+    // unmatched `Q` in source content always restores a clipped state.
+    let extra_saves = underflow.checked_mul(2).ok_or_else(wrapper_limit_error)?;
+    let prefix_len = 2usize
+        .checked_add(prefix.len())
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(extra_saves))
+        .filter(|&n| n <= MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        .ok_or_else(wrapper_limit_error)?;
+    let mut prefix_bytes = Vec::with_capacity(prefix_len);
+    prefix_bytes.extend_from_slice(b"q ");
+    prefix_bytes.extend_from_slice(&prefix);
+    prefix_bytes.push(b'\n');
+    for _ in 0..underflow {
+        prefix_bytes.extend_from_slice(b"q\n");
+    }
+    let restores = open_depth.checked_add(1).ok_or_else(wrapper_limit_error)?;
+    let suffix_len = restores
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        .ok_or_else(wrapper_limit_error)?;
+    let mut suffix_bytes = Vec::with_capacity(suffix_len);
+    suffix_bytes.push(b'\n');
+    for _ in 0..restores {
+        suffix_bytes.extend_from_slice(b"Q\n");
+    }
+    let mut streams =
+        vec![target.add_object(Object::Stream(Stream::new(Dictionary::new(), prefix_bytes)))];
     streams.extend(content_stream_ids_from_base(base, target, page)?);
-    streams.push(target.add_object(Object::Stream(Stream::new(
-        Dictionary::new(),
-        b"\nQ\n".to_vec(),
-    ))));
+    streams.push(target.add_object(Object::Stream(Stream::new(Dictionary::new(), suffix_bytes))));
     page.set(
         "Contents",
         Object::Array(streams.into_iter().map(Object::Reference).collect()),
@@ -85,13 +127,20 @@ pub(crate) type SplitAnnotationMap = HashMap<ObjectId, Vec<(ObjectId, ObjectId)>
 
 pub(crate) fn build_split_output(
     source: &Document,
+    source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
     target: &mut Document,
+    target_reals: &mut HashMap<ObjectId, RealSpellings>,
     instructions: &SplitPagesFile,
-) -> Result<()> {
+    structural: Option<StructuralSource<'_>>,
+    unavailable_base_streams: Option<&HashSet<ObjectId>>,
+) -> Result<HashMap<ObjectId, ObjectId>> {
+    let source_view = DocumentWithSpellings::new(source, source_reals);
     let source_pages = source.get_pages();
     let page_index = page_index_by_id(&source_pages);
     let pages_id = target.new_object_id();
     let mut pages = Vec::new();
+    let mut page_origins = HashMap::new();
+    let mut scanned_balance = HashMap::new();
 
     for instruction in &instructions.pages {
         if !(0..=3).contains(&instruction.rotation_quarter_turns) {
@@ -102,7 +151,7 @@ pub(crate) fn build_split_output(
         }
         let page_number = split_source_page_number(instruction.source_page_index)?;
         let source_page_id = resolve_page_id(&source_pages, page_number)?;
-        let source_rotation = resolve_page_rotation(source, source_page_id)?;
+        let source_rotation = resolve_page_rotation(&source_view, source_page_id)?;
         let clips = instruction
             .outputs
             .iter()
@@ -115,17 +164,30 @@ pub(crate) fn build_split_output(
             .collect::<Result<Vec<_>>>()?;
         for (index, output_instruction) in instruction.outputs.iter().enumerate() {
             let crop = validate_crop_rect(output_instruction.crop_rect)?;
-            let mut page = materialized_page_dictionary(source, source_page_id)?;
+            let mut page = materialized_page_dictionary(&source_view, source_page_id)?;
             let page_id = target.new_object_id();
+            page_origins.insert(page_id, source_page_id);
             apply_content_transform_incremental(
                 source,
                 target,
+                source_page_id,
                 &mut page,
                 output_instruction.content_transform,
                 clips[index],
+                structural,
+                unavailable_base_streams,
+                &mut scanned_balance,
             )?;
-            page.set("MediaBox", rect_object(crop));
-            page.set("CropBox", rect_object(crop));
+            let (media_obj, media_spellings) = exact_box_object_and_spellings(b"MediaBox", crop)?;
+            let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", crop)?;
+            page.set("MediaBox", media_obj);
+            page.set("CropBox", crop_obj);
+            if !media_spellings.is_empty() || !crop_spellings.is_empty() {
+                let entry = target_reals.entry(page_id).or_default();
+                for (path, bits, text) in media_spellings.into_iter().chain(crop_spellings) {
+                    entry.insert(path, (bits, text));
+                }
+            }
             page.remove(b"BleedBox");
             page.remove(b"TrimBox");
             page.remove(b"ArtBox");
@@ -196,7 +258,95 @@ pub(crate) fn build_split_output(
         }
     }
     stamp_split_info(source, target, instructions)?;
-    Ok(())
+    Ok(page_origins)
+}
+
+/// Full-rewrite `split-pages` through the shared indexed writer, preserving
+/// source real spellings, exact f64 output boxes, and range-backed stream data.
+pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
+    mut source: SourcePdf<S>,
+    instructions: &SplitPagesFile,
+    output: W,
+) -> Result<(u32, bool, W)> {
+    let has_tags = |document: &Document| {
+        document
+            .catalog()
+            .is_ok_and(|catalog| catalog.has(b"StructTreeRoot"))
+    };
+    let source_tagged =
+        matches!(instructions.catalog, SplitCatalog::Source) && has_tags(&source.document);
+    let mut source_doc = std::mem::take(&mut source.document);
+    let source_pages = source_doc.get_pages();
+    for instruction in &instructions.pages {
+        if instruction
+            .outputs
+            .iter()
+            .any(|out| out.content_transform.is_some())
+        {
+            let page_number = split_source_page_number(instruction.source_page_index)?;
+            let source_page_id = resolve_page_id(&source_pages, page_number)?;
+            if let Ok(annots) = source_doc
+                .get_dictionary(source_page_id)
+                .and_then(|page| page.get(b"Annots"))
+                .cloned()
+            {
+                source.read_streams_into(
+                    &mut source_doc,
+                    &annots,
+                    |_| false,
+                    MAX_ENCODED_PDF_BYTES,
+                )?;
+            }
+        }
+    }
+    let unread: HashSet<ObjectId> = source
+        .stream_ids()
+        .into_iter()
+        .filter(|id| {
+            matches!(
+                source_doc.objects.get(id),
+                Some(Object::Stream(stream)) if stream.content.is_empty()
+            )
+        })
+        .collect();
+    let mut target = Document::with_version(source_doc.version.clone());
+    target.max_id = source_doc.max_id;
+    target.trailer = source_doc.trailer.clone();
+    let mut target_reals = HashMap::new();
+    let page_origins = build_split_output(
+        &source_doc,
+        Some(source.reals()),
+        &mut target,
+        &mut target_reals,
+        instructions,
+        Some(&source as StructuralSource),
+        Some(&unread),
+    )?;
+    for (id, object) in source_doc.objects {
+        if !matches!(object, Object::Null) {
+            target.objects.entry(id).or_insert(object);
+        }
+    }
+    target.prune_objects();
+    let accessibility_tags_removed = source_tagged && !has_tags(&target);
+    let pages = u32::try_from(target.get_pages().len())?;
+    let written = write_document(
+        &target,
+        |id| source.stream_range(id),
+        |id, path, value| {
+            lookup_real_spelling(&target_reals, id, path, value).or_else(|| {
+                if let Some(&src_page) = page_origins.get(&id) {
+                    if matches!(path_first_key(path), Some(b"MediaBox" | b"CropBox")) {
+                        return None;
+                    }
+                    return source.spelling(src_page, path, value);
+                }
+                source.spelling(id, path, value)
+            })
+        },
+        output,
+    )?;
+    Ok((pages, accessibility_tags_removed, written))
 }
 
 pub(crate) fn split_annotation_matrix(transform: Option<SplitContentTransform>) -> [f64; 6] {

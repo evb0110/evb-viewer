@@ -10,6 +10,7 @@ const openPdfResultSchema = v.object({
     originalPath: documentRefSchema,
     isGenerated: v.exactOptional(v.boolean()),
     recoveryDirtyBaseline: v.exactOptional(v.boolean()),
+    requiresSaveAsOnFirstSave: v.exactOptional(v.literal(true)),
     wasEncrypted: v.exactOptional(v.literal(true)),
     /** A file recovery after an interrupted save kept beside the PDF, told once at this open. */
     keptOriginalPath: v.exactOptional(documentRefSchema),

@@ -53,6 +53,7 @@ function classifyCombineError(error: unknown, signal?: AbortSignal): TCombinePdf
         case 'unsupported-filter':
             return 'unsupported';
         case 'corrupt-xref':
+        case 'no-pages':
         case 'invalid-request':
             return 'invalid-input';
         case undefined:

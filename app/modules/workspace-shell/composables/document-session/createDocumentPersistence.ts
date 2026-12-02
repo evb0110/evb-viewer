@@ -331,6 +331,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                             saveMode: 'save_as_rewrite',
                             expectedWorkingPath: workingPath,
                             expectedDocumentRevisionToken,
+                            forbidOverwriteOriginal: true,
                         }),
                 );
             },
@@ -605,7 +606,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             return createStalePersistResult(opts.saveMode, false);
         }
 
-        const save = async (saveAsCopy: boolean): Promise<IPdfPersistResult> => {
+        const save = async (saveAsCopy: boolean, forbidOverwriteOriginal = false): Promise<IPdfPersistResult> => {
             const markClean = deps.captureHistoryCleanState();
             const phaseTimings: IPdfPersistPhaseTiming[] = [];
             const operationStart = performance.now();
@@ -685,6 +686,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                                 expectedDocumentRevisionToken,
                                 stagedOutput,
                                 ...(opts.optimizeLossless ? {optimizeLossless: true} : {}),
+                                ...(forbidOverwriteOriginal ? {forbidOverwriteOriginal: true as const} : {}),
                             });
                             if (stagedSaveAsResult.success) {
                                 stagedSaveAsResult = {
@@ -865,7 +867,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             opts.saveMode,
             workingPath,
             () => save(false),
-            () => save(true),
+            () => save(true, true),
         );
     }
 
@@ -874,6 +876,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         opts?: IWorkingCopyPersistOptions & {
             optimizeLossless?: boolean;
             stagedOutput?: ITypedStagedArtifact;
+            forbidOverwriteOriginal?: true;
         },
     ): Promise<IPdfPersistResult> {
         const requestedSaveMode = opts?.saveMode ?? 'save_as_rewrite';
@@ -886,6 +889,9 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 const saveAsOptions = {
                     ...(opts?.optimizeLossless === true ? {optimizeLossless: true} : {}),
                     ...(opts?.stagedOutput ? {stagedOutput: opts.stagedOutput} : {}),
+                    ...(opts?.forbidOverwriteOriginal === true || state.requiresSaveAsOnFirstSave.value === true
+                        ? {forbidOverwriteOriginal: true as const}
+                        : {}),
                 };
                 const savedPath = await getDocumentFilesCapability().savePdfAs(
                     workingPath,

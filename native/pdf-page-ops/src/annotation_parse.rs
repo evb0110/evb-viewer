@@ -17,6 +17,7 @@ const MAX_STAMP_IMAGE_GRAPH_NODES: usize = 32;
 pub(crate) const MAX_STAMP_APPEARANCE_STREAM_BYTES: usize = 1024 * 1024;
 const MARKER_RECT_THRESHOLD: f64 = 0.02;
 const MARKER_RECT_EPSILON: f64 = f64::EPSILON * 16.0;
+const PDF_REFERENCE_LIMIT: usize = 128;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,14 +81,55 @@ pub(crate) struct PdfAnnotationParseNote {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum PdfAnnotationParseForeignLocation {
+    #[serde(rename_all = "camelCase")]
+    Indirect {
+        object_number: u64,
+        generation_number: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Inline { inline_key: String },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PdfAnnotationParseForeign {
     pub(crate) page_index: u64,
-    pub(crate) object_number: u64,
-    pub(crate) generation_number: u64,
+    #[serde(flatten)]
+    pub(crate) location: PdfAnnotationParseForeignLocation,
     pub(crate) name: String,
     pub(crate) subtype: String,
     pub(crate) reason: String,
+}
+
+#[cfg(test)]
+impl PdfAnnotationParseForeign {
+    pub(crate) fn object_number(&self) -> Option<u64> {
+        match &self.location {
+            PdfAnnotationParseForeignLocation::Indirect { object_number, .. } => {
+                Some(*object_number)
+            }
+            PdfAnnotationParseForeignLocation::Inline { .. } => None,
+        }
+    }
+
+    pub(crate) fn inline_key(&self) -> Option<&str> {
+        match &self.location {
+            PdfAnnotationParseForeignLocation::Inline { inline_key } => Some(inline_key.as_str()),
+            PdfAnnotationParseForeignLocation::Indirect { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AnnotationRelationship {
+    Reply(ObjectId),
+    Group(ObjectId),
+    Unsupported {
+        parent: Option<ObjectId>,
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -241,6 +283,20 @@ impl<'a> ParsePages<'a> {
     }
 }
 
+struct ParsedRelationshipIndex {
+    /// Ordinary `/R` replies keyed by canonical parent `ObjectId`, storing
+    /// `(listed_reply_id, canonical_reply_id, page_index)` in page & array order.
+    reply_children: HashMap<ObjectId, Vec<(ObjectId, ObjectId, u64)>>,
+    /// Canonical `ObjectId`s targeted by at least one `/RT /Group` member.
+    group_primaries: HashSet<ObjectId>,
+    /// Classified relationship for each listed indirect annotation with `/IRT`,
+    /// keyed by canonical `ObjectId`.
+    relationships: HashMap<ObjectId, AnnotationRelationship>,
+    /// Listed indirect annotations with `/IRT` in page & array order (deduplicated
+    /// by canonical `ObjectId`): `(listed_id, canonical_id, page_index)`.
+    relationship_records: Vec<(ObjectId, ObjectId, u64)>,
+}
+
 /// Scan the document one page at a time. The callback receives only the
 /// current entry, so callers can stream a large document without retaining its
 /// entity set in the renderer or native process. A scope reads only its pages:
@@ -257,8 +313,13 @@ where
     let pages = ParsePages::new(document, scope)?;
     let mut scan = AnnotationParseScan::default();
     let mut existing_names = HashSet::new();
-    let mut reply_children: HashMap<ObjectId, Vec<(ObjectId, u64)>> = HashMap::new();
-    let mut reply_count = 0;
+    let mut relationship_index = ParsedRelationshipIndex {
+        reply_children: HashMap::new(),
+        group_primaries: HashSet::new(),
+        relationships: HashMap::new(),
+        relationship_records: Vec::new(),
+    };
+    let mut relationship_count = 0usize;
     pages.for_each(document, |page_index, page_id| {
         let annots = get_page_annots(document, page_id)?;
         if annots.len() > MAX_PAGE_ANNOTATIONS {
@@ -267,22 +328,52 @@ where
                 "PDF page annotation array exceeds the admission ceiling",
             ));
         }
-        for (reply_id, parent_id) in annots.iter().filter_map(|object| {
-            let id = object.as_reference().ok()?;
-            let dict = document.dictionary(id).ok()?;
-            Some((id, annotation_related_ref(dict, b"IRT")?))
-        }) {
-            reply_count += 1;
-            if reply_count > MAX_PAGE_ANNOTATIONS {
+        for object in &annots {
+            let Ok(listed_id) = object.as_reference() else {
+                continue;
+            };
+            if listed_id.0 == 0 {
+                continue;
+            }
+            let Ok(dict) = document.dictionary(listed_id) else {
+                continue;
+            };
+            if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
+                continue;
+            }
+            let Some(relationship) = classify_annotation_relationship(document, dict)? else {
+                continue;
+            };
+            let canonical_id = canonical_indirect_id(document, listed_id).unwrap_or(listed_id);
+            if relationship_index.relationships.contains_key(&canonical_id) {
+                continue;
+            }
+            relationship_count += 1;
+            if relationship_count > MAX_PAGE_ANNOTATIONS {
                 return Err(domain_error(
                     NativeErrorCode::TooLarge,
                     "PDF document reply index exceeds the admission ceiling",
                 ));
             }
-            reply_children
-                .entry(parent_id)
-                .or_default()
-                .push((reply_id, page_index));
+            match &relationship {
+                AnnotationRelationship::Reply(parent_id) => {
+                    relationship_index
+                        .reply_children
+                        .entry(*parent_id)
+                        .or_default()
+                        .push((listed_id, canonical_id, page_index));
+                }
+                AnnotationRelationship::Group(primary_id) => {
+                    relationship_index.group_primaries.insert(*primary_id);
+                }
+                AnnotationRelationship::Unsupported { .. } => {}
+            }
+            relationship_index
+                .relationships
+                .insert(canonical_id, relationship);
+            relationship_index
+                .relationship_records
+                .push((listed_id, canonical_id, page_index));
         }
         Ok(())
     })?;
@@ -301,6 +392,7 @@ where
         }
         on_entry(entry)
     };
+    let mut visited_replies = HashSet::new();
     scan.page_count = pages.for_each(document, |page_index, page_id| {
         scan_page_annotations(
             document,
@@ -309,9 +401,18 @@ where
             &mut emit,
             &mut scan.entry_count,
             &mut existing_names,
-            &reply_children,
+            &relationship_index,
+            &mut visited_replies,
         )
     })?;
+    emit_unvisited_relationships(
+        document,
+        &relationship_index,
+        &visited_replies,
+        &mut existing_names,
+        &mut emit,
+        &mut scan.entry_count,
+    )?;
     Ok(scan)
 }
 
@@ -558,6 +659,7 @@ pub(crate) fn collect_parsed_annotations(
     Ok(entries)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
     page_id: ObjectId,
@@ -565,7 +667,8 @@ fn scan_page_annotations<F>(
     on_entry: &mut F,
     entry_count: &mut u64,
     existing_names: &mut HashSet<String>,
-    reply_children: &HashMap<ObjectId, Vec<(ObjectId, u64)>>,
+    relationship_index: &ParsedRelationshipIndex,
+    visited_replies: &mut HashSet<ObjectId>,
 ) -> Result<()>
 where
     F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
@@ -573,15 +676,51 @@ where
     let page_view = resolve_page_view(document, page_id)?;
     let page_rotation = resolve_page_rotation(document, page_id)?;
     let annots = get_page_annots(document, page_id)?;
-    for object in &annots {
-        let dict = match object {
-            Object::Reference(id) => document.dictionary(*id).ok(),
-            _ => object.as_dict().ok(),
+    for (slot_index, object) in annots.iter().enumerate() {
+        // Inline /Annots dictionaries have display identity only (never 0R0)
+        // and go straight to the foreign path before subtype/relationship dispatch.
+        if let Object::Dictionary(dict) = object {
+            let subtype = annotation_subtype_name(document, dict);
+            if subtype.eq_ignore_ascii_case("Popup") {
+                continue;
+            }
+            if subtype.eq_ignore_ascii_case("Link") {
+                existing_names.extend(read_annotation_name(dict));
+                continue;
+            }
+            let inline_key = format!("inline:{page_index}:{slot_index}");
+            let name = read_annotation_name(dict)
+                .filter(|candidate| !existing_names.contains(candidate))
+                .unwrap_or_else(|| inline_key.clone());
+            existing_names.insert(name.clone());
+            on_entry(inline_foreign_entry(
+                page_index,
+                inline_key,
+                name,
+                subtype,
+                "Inline annotation dictionary is read-only",
+            ))?;
+            *entry_count = entry_count
+                .checked_add(1)
+                .ok_or("PDF annotation parse entry count overflow")?;
+            continue;
+        }
+        let Ok(object_id) = object.as_reference() else {
+            continue;
         };
-        let Some(dict) = dict else { continue };
+        if object_id.0 == 0 {
+            continue;
+        }
+        let Ok(dict) = document.dictionary(object_id) else {
+            continue;
+        };
+        let canonical_id = canonical_indirect_id(document, object_id).unwrap_or(object_id);
         let subtype = annotation_subtype_name(document, dict);
-        // Replies belong only to a supported parent's document-wide thread.
-        if subtype.eq_ignore_ascii_case("Popup") || dict.get(b"IRT").is_ok() {
+        // Popups are auxiliary; annotations with /IRT are handled under their
+        // editable parent's reply thread or in the post-root foreign pass.
+        if subtype.eq_ignore_ascii_case("Popup")
+            || relationship_index.relationships.contains_key(&canonical_id)
+        {
             continue;
         }
 
@@ -591,103 +730,108 @@ where
             continue;
         }
 
-        let object_id = object.as_reference().unwrap_or((0, 0));
         let name = resolve_or_mint_name(dict, existing_names, page_index, object_id, &subtype);
         existing_names.insert(name.clone());
         let kind = parsed_annotation_subtype(&subtype);
-        let entry = match kind {
-            kind if kind == "Text"
-                || kind == "FreeText"
-                    && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
-            {
-                (|| {
-                    let rect = read_annotation_rect(document, dict)?;
-                    let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
-                        .map_err(|error| error.to_string())?;
-                    let contents = read_optional_annotation_text(document, dict, b"Contents")?
-                        .unwrap_or_default();
-                    let color = read_annotation_color(document, dict);
-                    let open =
-                        read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
-                    Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
-                        recovery_data: None,
+        let entry = if relationship_index.group_primaries.contains(&canonical_id) {
+            Err("Annotation is the primary of an annotation group".to_string())
+        } else {
+            match kind {
+                kind if kind == "Text"
+                    || kind == "FreeText"
+                        && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
+                {
+                    (|| {
+                        if annotation_is_restricted(document, dict)? {
+                            return Err("Note has visibility or edit restrictions".to_string());
+                        }
+                        let rect = read_annotation_rect(document, dict)?;
+                        let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
+                            .map_err(|error| error.to_string())?;
+                        let contents = read_optional_annotation_text(document, dict, b"Contents")?
+                            .unwrap_or_default();
+                        let color = read_annotation_color(document, dict);
+                        let open = read_optional(document, dict, b"Open", Object::as_bool)?
+                            .unwrap_or(false);
+                        Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
+                            recovery_data: None,
+                            page_index,
+                            object_number: u64::from(object_id.0),
+                            generation_number: u64::from(object_id.1),
+                            name: name.clone(),
+                            author: read_optional_annotation_author(document, dict)?,
+                            created_at: read_annotation_date(document, dict, b"CreationDate"),
+                            modified_at: read_annotation_date(document, dict, b"M"),
+                            position,
+                            contents,
+                            color,
+                            open,
+                            replies: Vec::new(),
+                        }))
+                    })()
+                }
+                "FreeText" => (|| {
+                    if annotation_is_restricted(document, dict)? {
+                        return Err("FreeText has visibility or edit restrictions".to_string());
+                    }
+                    parse_text_box_entry(
+                        document,
+                        dict,
+                        object_id,
                         page_index,
-                        object_number: u64::from(object_id.0),
-                        generation_number: u64::from(object_id.1),
-                        name: name.clone(),
-                        author: read_optional_annotation_author(document, dict)?,
-                        created_at: read_annotation_date(document, dict, b"CreationDate"),
-                        modified_at: read_annotation_date(document, dict, b"M"),
-                        position,
-                        contents,
-                        color,
-                        open,
-                        replies: Vec::new(),
-                    }))
-                })()
+                        page_view,
+                        page_rotation,
+                        &name,
+                    )
+                    .map(PdfAnnotationParseEntry::TextBox)
+                })(),
+                "Highlight" | "Underline" | "StrikeOut" | "Squiggly" => parse_highlight_entry(
+                    document,
+                    dict,
+                    object_id,
+                    page_index,
+                    page_view,
+                    page_rotation,
+                    kind,
+                    &name,
+                )
+                .map(PdfAnnotationParseEntry::Highlight),
+                "Stamp" => parse_stamp_entry(
+                    document,
+                    dict,
+                    object_id,
+                    page_index,
+                    page_view,
+                    page_rotation,
+                    &name,
+                )
+                .map(PdfAnnotationParseEntry::Stamp),
+                "Square" | "Circle" | "Line" | "PolyLine" | "Polygon" | "Ink" => parse_shape_entry(
+                    document,
+                    dict,
+                    object_id,
+                    page_index,
+                    page_view,
+                    page_rotation,
+                    kind,
+                    &name,
+                )
+                .map(PdfAnnotationParseEntry::Shape),
+                _ => Err(format!("Unsupported annotation subtype /{subtype}")),
             }
-            "FreeText" => parse_text_box_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::TextBox),
-            "Highlight" | "Underline" | "StrikeOut" | "Squiggly" => parse_highlight_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                kind,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::Highlight),
-            "Stamp" => parse_stamp_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::Stamp),
-            "Square" | "Circle" | "Line" | "PolyLine" | "Polygon" | "Ink" => parse_shape_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                kind,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::Shape),
-            _ => Err(format!("Unsupported annotation subtype /{subtype}")),
         };
 
         let mut reply_refs = BTreeMap::new();
-        let replies = if entry.is_ok() && object_id != (0, 0) {
+        let mut reply_canonical_ids = Vec::new();
+        let mut unreadable_replies = Vec::new();
+        let replies = if entry.is_ok() {
             parse_replies(
                 document,
-                object_id,
-                reply_children,
+                canonical_id,
+                relationship_index,
                 &mut reply_refs,
-                |reply_id, page_index, reason| {
-                    let dict = document.dictionary(reply_id)?;
-                    let subtype = annotation_subtype_name(document, dict);
-                    let name =
-                        resolve_or_mint_name(dict, existing_names, page_index, reply_id, &subtype);
-                    existing_names.insert(name.clone());
-                    on_entry(foreign_entry(page_index, reply_id, name, subtype, reason))?;
-                    *entry_count += 1;
-                    Ok(())
-                },
+                &mut reply_canonical_ids,
+                &mut unreadable_replies,
             )?
         } else {
             Ok(Vec::new())
@@ -711,9 +855,194 @@ where
             *target = replies;
             Ok(entry)
         });
-        let entry = entry
-            .unwrap_or_else(|reason| foreign_entry(page_index, object_id, name, subtype, &reason));
-        on_entry(entry)?;
+        match entry {
+            Ok(parsed_entry) => {
+                // Only after the parent succeeds (parse, reply cap, and recovery),
+                // emit individual unreadable replies and mark the thread visited.
+                for (reply_id, reply_page_index, reason) in unreadable_replies {
+                    let reply_dict = document.dictionary(reply_id)?;
+                    let reply_subtype = annotation_subtype_name(document, reply_dict);
+                    let reply_name = resolve_or_mint_name(
+                        reply_dict,
+                        existing_names,
+                        reply_page_index,
+                        reply_id,
+                        &reply_subtype,
+                    );
+                    existing_names.insert(reply_name.clone());
+                    on_entry(foreign_entry(
+                        reply_page_index,
+                        reply_id,
+                        reply_name,
+                        reply_subtype,
+                        &reason,
+                    ))?;
+                    *entry_count = entry_count
+                        .checked_add(1)
+                        .ok_or("PDF annotation parse entry count overflow")?;
+                }
+                visited_replies.extend(reply_canonical_ids);
+                on_entry(parsed_entry)?;
+            }
+            Err(reason) => {
+                on_entry(foreign_entry(page_index, object_id, name, subtype, &reason))?;
+            }
+        }
+        *entry_count = entry_count
+            .checked_add(1)
+            .ok_or("PDF annotation parse entry count overflow")?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnvisitedRelationshipState {
+    InCycle,
+    LeadsToCycle,
+    GroupMember,
+    Unsupported,
+    ForeignOrUnreachableParent,
+}
+
+fn classify_unvisited_relationships(
+    relationship_index: &ParsedRelationshipIndex,
+    visited_replies: &HashSet<ObjectId>,
+) -> HashMap<ObjectId, UnvisitedRelationshipState> {
+    let mut states: HashMap<ObjectId, UnvisitedRelationshipState> = HashMap::new();
+    let mut path: Vec<ObjectId> = Vec::new();
+    let mut path_pos: HashMap<ObjectId, usize> = HashMap::new();
+
+    for &(_, start_id, _) in &relationship_index.relationship_records {
+        if visited_replies.contains(&start_id) || states.contains_key(&start_id) {
+            continue;
+        }
+        path.clear();
+        path_pos.clear();
+        let mut current = start_id;
+        loop {
+            if let Some(&done) = states.get(&current) {
+                let tail_state = match done {
+                    UnvisitedRelationshipState::InCycle
+                    | UnvisitedRelationshipState::LeadsToCycle => {
+                        UnvisitedRelationshipState::LeadsToCycle
+                    }
+                    _ => UnvisitedRelationshipState::ForeignOrUnreachableParent,
+                };
+                for node in path.drain(..) {
+                    let node_state = match relationship_index.relationships.get(&node) {
+                        Some(AnnotationRelationship::Group(_)) => {
+                            UnvisitedRelationshipState::GroupMember
+                        }
+                        Some(AnnotationRelationship::Unsupported { .. }) => {
+                            UnvisitedRelationshipState::Unsupported
+                        }
+                        _ => tail_state,
+                    };
+                    states.insert(node, node_state);
+                }
+                break;
+            }
+            if let Some(&cycle_start) = path_pos.get(&current) {
+                for &node in &path[cycle_start..] {
+                    let node_state = match relationship_index.relationships.get(&node) {
+                        Some(AnnotationRelationship::Group(_)) => {
+                            UnvisitedRelationshipState::GroupMember
+                        }
+                        Some(AnnotationRelationship::Unsupported { .. }) => {
+                            UnvisitedRelationshipState::Unsupported
+                        }
+                        _ => UnvisitedRelationshipState::InCycle,
+                    };
+                    states.insert(node, node_state);
+                }
+                for &node in &path[..cycle_start] {
+                    let node_state = match relationship_index.relationships.get(&node) {
+                        Some(AnnotationRelationship::Group(_)) => {
+                            UnvisitedRelationshipState::GroupMember
+                        }
+                        Some(AnnotationRelationship::Unsupported { .. }) => {
+                            UnvisitedRelationshipState::Unsupported
+                        }
+                        _ => UnvisitedRelationshipState::LeadsToCycle,
+                    };
+                    states.insert(node, node_state);
+                }
+                path.clear();
+                break;
+            }
+            match relationship_index.relationships.get(&current) {
+                Some(AnnotationRelationship::Group(_)) => {
+                    states.insert(current, UnvisitedRelationshipState::GroupMember);
+                    for node in path.drain(..) {
+                        states.insert(node, UnvisitedRelationshipState::ForeignOrUnreachableParent);
+                    }
+                    break;
+                }
+                Some(AnnotationRelationship::Unsupported { .. }) => {
+                    states.insert(current, UnvisitedRelationshipState::Unsupported);
+                    for node in path.drain(..) {
+                        states.insert(node, UnvisitedRelationshipState::ForeignOrUnreachableParent);
+                    }
+                    break;
+                }
+                Some(AnnotationRelationship::Reply(parent_id)) => {
+                    path_pos.insert(current, path.len());
+                    path.push(current);
+                    current = *parent_id;
+                }
+                None => {
+                    for node in path.drain(..) {
+                        states.insert(node, UnvisitedRelationshipState::ForeignOrUnreachableParent);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    states
+}
+
+fn emit_unvisited_relationships<F>(
+    document: &impl PdfObjectSource,
+    relationship_index: &ParsedRelationshipIndex,
+    visited_replies: &HashSet<ObjectId>,
+    existing_names: &mut HashSet<String>,
+    on_entry: &mut F,
+    entry_count: &mut u64,
+) -> Result<()>
+where
+    F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
+{
+    let states = classify_unvisited_relationships(relationship_index, visited_replies);
+    for &(listed_id, canonical_id, page_index) in &relationship_index.relationship_records {
+        if visited_replies.contains(&canonical_id) {
+            continue;
+        }
+        let Ok(dict) = document.dictionary(listed_id) else {
+            continue;
+        };
+        let subtype = annotation_subtype_name(document, dict);
+        let name = resolve_or_mint_name(dict, existing_names, page_index, listed_id, &subtype);
+        existing_names.insert(name.clone());
+        let reason = match states.get(&canonical_id) {
+            Some(UnvisitedRelationshipState::GroupMember) => {
+                "Annotation belongs to an annotation group (/RT /Group)"
+            }
+            Some(UnvisitedRelationshipState::InCycle) => {
+                "Annotation /IRT relationship forms a cycle"
+            }
+            Some(UnvisitedRelationshipState::LeadsToCycle) => {
+                "Annotation /IRT relationship leads into a cycle"
+            }
+            Some(UnvisitedRelationshipState::Unsupported) => {
+                match relationship_index.relationships.get(&canonical_id) {
+                    Some(AnnotationRelationship::Unsupported { reason, .. }) => reason.as_str(),
+                    _ => "Unsupported annotation relationship",
+                }
+            }
+            _ => "Reply parent is not an editable annotation",
+        };
+        on_entry(foreign_entry(page_index, listed_id, name, subtype, reason))?;
         *entry_count = entry_count
             .checked_add(1)
             .ok_or("PDF annotation parse entry count overflow")?;
@@ -730,8 +1059,30 @@ fn foreign_entry(
 ) -> PdfAnnotationParseEntry {
     PdfAnnotationParseEntry::Foreign(PdfAnnotationParseForeign {
         page_index,
-        object_number: u64::from(object_id.0),
-        generation_number: u64::from(object_id.1),
+        location: PdfAnnotationParseForeignLocation::Indirect {
+            object_number: u64::from(object_id.0),
+            generation_number: u64::from(object_id.1),
+        },
+        name,
+        subtype: if subtype.is_empty() {
+            "Unknown".to_string()
+        } else {
+            subtype
+        },
+        reason: truncate_reason(reason),
+    })
+}
+
+fn inline_foreign_entry(
+    page_index: u64,
+    inline_key: String,
+    name: String,
+    subtype: String,
+    reason: &str,
+) -> PdfAnnotationParseEntry {
+    PdfAnnotationParseEntry::Foreign(PdfAnnotationParseForeign {
+        page_index,
+        location: PdfAnnotationParseForeignLocation::Inline { inline_key },
         name,
         subtype: if subtype.is_empty() {
             "Unknown".to_string()
@@ -796,7 +1147,7 @@ fn parse_highlight_quad_points(
     page_rotation: i64,
 ) -> std::result::Result<Vec<MarkerRect>, String> {
     let rect = read_annotation_rect(document, dict)?;
-    if dict.get(b"QuadPoints").is_err() {
+    if resolve_optional(document, dict, b"QuadPoints")?.is_none() {
         // No quad points at all: fall back to one quad derived from `/Rect`,
         // mirroring the writer's `ensure_markup_quad_points` fallback.
         return pdf_rect_to_marker_rect(rect, page_view, page_rotation)
@@ -844,10 +1195,450 @@ fn parse_stamp_entry(
     page_rotation: i64,
     name: &str,
 ) -> std::result::Result<PdfAnnotationParseStamp, String> {
+    if annotation_is_restricted(document, dict)? {
+        return Err("Stamp has visibility or edit restrictions".to_string());
+    }
+    let validated = validate_stamp_image_graph(document, dict, page_view, page_rotation)?;
+    let image = stamp_image_reference(document, validated.image_id, validated.image_stream)?;
+    Ok(PdfAnnotationParseStamp {
+        replies: Vec::new(),
+        page_index,
+        object_number: u64::from(object_id.0),
+        generation_number: u64::from(object_id.1),
+        name: name.to_string(),
+        author: read_optional_annotation_author(document, dict)?,
+        created_at: read_annotation_date(document, dict, b"CreationDate"),
+        modified_at: read_annotation_date(document, dict, b"M"),
+        rect: validated.marker_rect,
+        rotation: validated.rotation,
+        image,
+    })
+}
+
+const MAX_STAMP_GRAPHICS_STATE_DEPTH: usize = 64;
+
+pub(crate) struct StampFormNode<'a> {
+    pub(crate) id: ObjectId,
+    pub(crate) stream: &'a Stream,
+    pub(crate) child_name: Vec<u8>,
+}
+
+pub(crate) struct DiscoveredStampImageGraph<'a> {
+    pub(crate) forms: Vec<StampFormNode<'a>>,
+    pub(crate) image_id: ObjectId,
+    pub(crate) image_stream: &'a Stream,
+}
+
+impl DiscoveredStampImageGraph<'_> {
+    pub(crate) fn appearance_id(&self) -> ObjectId {
+        self.forms[0].id
+    }
+}
+
+pub(crate) struct ValidatedStampImageGraph<'a> {
+    pub(crate) appearance_id: ObjectId,
+    pub(crate) image_id: ObjectId,
+    pub(crate) image_stream: &'a Stream,
+    pub(crate) marker_rect: MarkerRect,
+    pub(crate) rotation: f64,
+}
+
+/// Dictionary-only discovery of a single-chain stamp appearance graph:
+/// `/AP /N` -> one indirect `/XObject` per Form -> terminal indirect Image.
+/// Shared by stream materialization, parse admission, geometry save, and
+/// postconditions so unread structural base streams can be discovered before
+/// loading their bytes.
+pub(crate) fn discover_stamp_image_graph<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<DiscoveredStampImageGraph<'a>, String> {
+    let appearance = resolve_optional(document, dict, b"AP")?
+        .and_then(|object| object.as_dict().ok())
+        .ok_or_else(|| "Stamp has no JPEG image in its appearance graph".to_string())?;
+    let appearance_id = annotation_related_ref(appearance, b"N")
+        .filter(|id| id.0 > 0)
+        .ok_or_else(|| "Stamp has no JPEG image in its appearance graph".to_string())?;
+
+    let mut visited = HashSet::new();
+    let mut forms = Vec::new();
+    let mut current_id = appearance_id;
+    loop {
+        if visited.len() >= MAX_STAMP_IMAGE_GRAPH_NODES {
+            return Err("Stamp appearance graph exceeds the admission ceiling".to_string());
+        }
+        if !visited.insert(current_id) {
+            return Err("Stamp appearance graph contains a cycle".to_string());
+        }
+        let Object::Stream(stream) = document
+            .object(current_id)
+            .map_err(|_| "Stamp appearance graph references a missing XObject".to_string())?
+        else {
+            return Err("Stamp appearance graph references a non-stream XObject".to_string());
+        };
+        let subtype = resolve_optional(document, &stream.dict, b"Subtype")?
+            .and_then(|value| value.as_name().ok());
+        if subtype == Some(b"Image".as_slice()) {
+            if forms.is_empty() {
+                return Err("Stamp has no JPEG image appearance form".to_string());
+            }
+            validate_stamp_image_dict(document, dict, stream, forms.len() > 1)?;
+            return Ok(DiscoveredStampImageGraph {
+                forms,
+                image_id: current_id,
+                image_stream: stream,
+            });
+        }
+        if subtype != Some(b"Form".as_slice()) {
+            return Err("Stamp appearance graph references an unsupported XObject".to_string());
+        }
+        if resolve_optional(document, &stream.dict, b"Group")?.is_some() {
+            return Err("Stamp appearance Form uses a transparency group".to_string());
+        }
+        if resolve_optional(document, &stream.dict, b"SMask")?.is_some()
+            || resolve_optional(document, &stream.dict, b"Mask")?.is_some()
+        {
+            return Err("Stamp appearance Form uses an unsupported mask".to_string());
+        }
+        let resources = resolve_optional(document, &stream.dict, b"Resources")?
+            .and_then(|value| value.as_dict().ok())
+            .ok_or_else(|| "Stamp appearance Form has no JPEG image resources".to_string())?;
+        let xobjects = resolve_optional(document, resources, b"XObject")?
+            .and_then(|value| value.as_dict().ok())
+            .ok_or_else(|| "Stamp appearance Form has no JPEG image XObject".to_string())?;
+        if xobjects.is_empty() {
+            return Err("Stamp appearance Form has no JPEG image XObject".to_string());
+        }
+        if xobjects.len() > 1 {
+            return Err("Stamp appearance Form declares multiple XObjects".to_string());
+        }
+        let (child_name, child_value) = xobjects
+            .iter()
+            .next()
+            .ok_or_else(|| "Stamp appearance Form has no JPEG image XObject".to_string())?;
+        let child_id = child_value
+            .as_reference()
+            .ok()
+            .filter(|id| id.0 > 0)
+            .ok_or_else(|| {
+                "Stamp appearance Form XObject must be an indirect reference".to_string()
+            })?;
+        forms.push(StampFormNode {
+            id: current_id,
+            stream,
+            child_name: child_name.clone(),
+        });
+        current_id = child_id;
+    }
+}
+
+fn validate_stamp_image_dict(
+    document: &impl PdfObjectSource,
+    stamp_dict: &Dictionary,
+    image_stream: &Stream,
+    nested: bool,
+) -> std::result::Result<(), String> {
+    if resolve_optional(document, &image_stream.dict, b"Mask")?.is_some()
+        || resolve_optional(document, &image_stream.dict, b"ImageMask")?.is_some()
+    {
+        return Err("Stamp image uses an unsupported mask".to_string());
+    }
+    let has_smask = resolve_optional(document, &image_stream.dict, b"SMask")?.is_some();
+    let is_jpeg =
+        resolve_optional(document, &image_stream.dict, b"Filter")?.is_some_and(
+            |value| match value {
+                Object::Name(name) => name == b"DCTDecode",
+                Object::Array(names) => {
+                    names.len() == 1
+                        && document
+                            .resolved(&names[0])
+                            .ok()
+                            .and_then(|item| item.as_name().ok())
+                            == Some(b"DCTDecode".as_slice())
+                }
+                _ => false,
+            },
+        );
+    if is_jpeg {
+        if has_smask
+            || resolve_optional(document, &image_stream.dict, b"Decode")?.is_some()
+            || resolve_optional(document, &image_stream.dict, b"DecodeParms")?.is_some()
+        {
+            return Err("Unsupported JPEG sample interpretation".to_string());
+        }
+        return Ok(());
+    }
+    if nested {
+        return Err("Nested stamp appearance must reference a JPEG image".to_string());
+    }
+    if !is_managed_placed_image_stamp(stamp_dict) || !image_stream.dict.has(b"EVBImageSourceLength")
+    {
+        return Err("Stamp image is not JPEG-encoded or an EVB raster".to_string());
+    }
+    Ok(())
+}
+
+fn stamp_matrix_is_finite(matrix: crate::split_pages::PdfMatrix) -> bool {
+    [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+        .iter()
+        .all(|value| value.is_finite())
+}
+
+fn read_stamp_form_bbox(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<PdfRect, String> {
+    let values = resolve_optional(document, dict, b"BBox")?
+        .and_then(|value| value.as_array().ok())
+        .ok_or_else(|| "Stamp appearance Form is missing a valid BBox".to_string())?;
+    if values.len() != 4 {
+        return Err("Stamp appearance Form BBox must contain 4 values".to_string());
+    }
+    let mut coords = [0.0f64; 4];
+    for (slot, value) in coords.iter_mut().zip(values.iter()) {
+        let resolved = document
+            .resolved(value)
+            .map_err(|error| error.to_string())?;
+        *slot = object_to_f64(resolved).map_err(|error| error.to_string())?;
+    }
+    let rect = PdfRect {
+        x1: coords[0].min(coords[2]),
+        y1: coords[1].min(coords[3]),
+        x2: coords[0].max(coords[2]),
+        y2: coords[1].max(coords[3]),
+    };
+    if !rect.width().is_finite()
+        || !rect.height().is_finite()
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+    {
+        return Err("Stamp appearance Form BBox has degenerate dimensions".to_string());
+    }
+    Ok(rect)
+}
+
+fn read_stamp_form_matrix(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<crate::split_pages::PdfMatrix, String> {
+    let Some(value) = resolve_optional(document, dict, b"Matrix")? else {
+        return Ok(crate::split_pages::PdfMatrix::IDENTITY);
+    };
+    let values = value
+        .as_array()
+        .map_err(|_| "Stamp appearance Form Matrix must be an array".to_string())?;
+    if values.len() != 6 {
+        return Err("Stamp appearance Form Matrix must contain 6 numbers".to_string());
+    }
+    let mut entries = [0.0f64; 6];
+    for (slot, item) in entries.iter_mut().zip(values.iter()) {
+        let resolved = document.resolved(item).map_err(|error| error.to_string())?;
+        *slot = object_to_f64(resolved).map_err(|error| error.to_string())?;
+    }
+    let matrix = crate::split_pages::PdfMatrix::from_values(entries);
+    if !stamp_matrix_is_finite(matrix) {
+        return Err("Stamp appearance Form Matrix is not finite".to_string());
+    }
+    Ok(matrix)
+}
+
+fn parse_stamp_form_content_ctm(
+    bytes: &[u8],
+    expected_child_name: &[u8],
+) -> std::result::Result<crate::split_pages::PdfMatrix, String> {
+    let content = crate::content_parse::parse_content(bytes)
+        .map_err(|error| error.to_string())?
+        .map_err(|_| "Stamp appearance stream could not be parsed".to_string())?;
+    let mut ctm = crate::split_pages::PdfMatrix::IDENTITY;
+    let mut stack: Vec<crate::split_pages::PdfMatrix> = Vec::new();
+    let mut do_ctm: Option<crate::split_pages::PdfMatrix> = None;
+    for operation in &content.operations {
+        match operation.operator.as_str() {
+            "q" => {
+                if !operation.operands.is_empty() {
+                    return Err("Stamp appearance q operator has unexpected operands".to_string());
+                }
+                if stack.len() >= MAX_STAMP_GRAPHICS_STATE_DEPTH {
+                    return Err(
+                        "Stamp appearance graphics state nesting exceeds the admission ceiling"
+                            .to_string(),
+                    );
+                }
+                stack.push(ctm);
+            }
+            "Q" => {
+                if !operation.operands.is_empty() {
+                    return Err("Stamp appearance Q operator has unexpected operands".to_string());
+                }
+                ctm = stack.pop().ok_or_else(|| {
+                    "Stamp appearance has unbalanced Q graphics state".to_string()
+                })?;
+            }
+            "cm" => {
+                let matrix = crate::split_pages::PdfMatrix::from_operation(operation)
+                    .filter(|matrix| stamp_matrix_is_finite(*matrix))
+                    .ok_or_else(|| {
+                        "Stamp appearance cm operator must have six finite numbers".to_string()
+                    })?;
+                ctm = ctm.concat(matrix);
+                if !stamp_matrix_is_finite(ctm) {
+                    return Err("Stamp appearance transform overflowed".to_string());
+                }
+            }
+            "Do" => {
+                if operation.operands.len() != 1 {
+                    return Err("Stamp appearance Do operator has unexpected operands".to_string());
+                }
+                let name = operation.operands[0].as_name().map_err(|_| {
+                    "Stamp appearance Do operand must be an XObject name".to_string()
+                })?;
+                if name != expected_child_name {
+                    return Err("Stamp appearance Do targets an unexpected XObject".to_string());
+                }
+                if do_ctm.is_some() {
+                    return Err("Stamp appearance draws multiple XObjects".to_string());
+                }
+                do_ctm = Some(ctm);
+            }
+            _ => {
+                return Err(format!(
+                    "Stamp appearance uses unsupported operator '{}'",
+                    operation.operator
+                ));
+            }
+        }
+    }
+    if !stack.is_empty() {
+        return Err("Stamp appearance has unbalanced q graphics state".to_string());
+    }
+    do_ctm.ok_or_else(|| "Stamp appearance Form does not draw its XObject".to_string())
+}
+
+fn unit_square_within_bbox(matrix: crate::split_pages::PdfMatrix, bbox: PdfRect) -> bool {
+    let tolerance = bbox.width().max(bbox.height()).max(1.0) * 1e-4 + 1e-4;
+    [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        .into_iter()
+        .all(|(u, v)| {
+            let (x, y) = matrix.transform(u, v);
+            x.is_finite()
+                && y.is_finite()
+                && x >= bbox.x1 - tolerance
+                && x <= bbox.x2 + tolerance
+                && y >= bbox.y1 - tolerance
+                && y <= bbox.y2 + tolerance
+        })
+}
+
+/// Validates a stamp's loaded appearance graph end-to-end and proves that a
+/// single canonical placed-image Form can faithfully rebuild it. Used by parse
+/// admission, geometry save, and postconditions.
+pub(crate) fn validate_stamp_image_graph<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &Dictionary,
+    page_view: PdfRect,
+    page_rotation: i64,
+) -> std::result::Result<ValidatedStampImageGraph<'a>, String> {
+    let discovered = discover_stamp_image_graph(document, dict)?;
+    struct FormStep {
+        bbox: PdfRect,
+        matrix: crate::split_pages::PdfMatrix,
+        content_ctm: crate::split_pages::PdfMatrix,
+    }
+    let mut remaining_bytes = MAX_STAMP_APPEARANCE_STREAM_BYTES;
+    let mut steps = Vec::with_capacity(discovered.forms.len());
+    for form in &discovered.forms {
+        if is_unread_base_stream(document, form.stream) {
+            return Err("Stamp appearance Form stream is unavailable".to_string());
+        }
+        let bbox = read_stamp_form_bbox(document, &form.stream.dict)?;
+        let matrix = read_stamp_form_matrix(document, &form.stream.dict)?;
+        let bytes = decompressed_stream_with_limit(form.stream, remaining_bytes)
+            .map_err(|error| error.to_string())?;
+        remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+        let content_ctm = parse_stamp_form_content_ctm(&bytes, &form.child_name)?;
+        steps.push(FormStep {
+            bbox,
+            matrix,
+            content_ctm,
+        });
+    }
+
+    let mut image_in_form = crate::split_pages::PdfMatrix::IDENTITY;
+    for (index, step) in steps.iter().enumerate().rev() {
+        image_in_form = if index + 1 == steps.len() {
+            step.content_ctm
+        } else {
+            step.content_ctm
+                .concat(steps[index + 1].matrix)
+                .concat(image_in_form)
+        };
+        if !stamp_matrix_is_finite(image_in_form) {
+            return Err("Stamp appearance transform is not finite".to_string());
+        }
+        if !unit_square_within_bbox(image_in_form, step.bbox) {
+            return Err("Stamp appearance Form clips its image outside BBox".to_string());
+        }
+    }
+
     let painted_rect = read_annotation_rect(document, dict)?;
-    let rotation = stamp_rotation(document, dict).map_err(|error| error.to_string())?;
-    let rotation = if is_managed_placed_image_stamp(dict) {
-        let measured = (page_rotation as f64 + rotation).rem_euclid(360.0);
+    let rect_width = painted_rect.width();
+    let rect_height = painted_rect.height();
+    if !rect_width.is_finite()
+        || !rect_height.is_finite()
+        || rect_width <= 0.0
+        || rect_height <= 0.0
+    {
+        return Err("Stamp annotation rectangle is degenerate".to_string());
+    }
+    let top = &steps[0];
+    let top_bounds = top.matrix.bounds(top.bbox);
+    if !top_bounds.width().is_finite()
+        || !top_bounds.height().is_finite()
+        || top_bounds.width() <= 0.0
+        || top_bounds.height() <= 0.0
+    {
+        return Err("Stamp appearance bounds are degenerate".to_string());
+    }
+    let sx = rect_width / top_bounds.width();
+    let sy = rect_height / top_bounds.height();
+    let ap_to_rect_local = crate::split_pages::PdfMatrix::from_values([
+        sx,
+        0.0,
+        0.0,
+        sy,
+        -sx * top_bounds.x1,
+        -sy * top_bounds.y1,
+    ]);
+    let image_in_rect = ap_to_rect_local.concat(top.matrix).concat(image_in_form);
+    if !stamp_matrix_is_finite(image_in_rect) {
+        return Err("Stamp image transform is not finite".to_string());
+    }
+    let determinant = image_in_rect.a * image_in_rect.d - image_in_rect.b * image_in_rect.c;
+    if !determinant.is_finite() || determinant <= 0.0 {
+        return Err("Stamp image transform is flipped or degenerate".to_string());
+    }
+    let width = image_in_rect.a.hypot(image_in_rect.b);
+    let height = image_in_rect.c.hypot(image_in_rect.d);
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 1e-6
+        || height <= 1e-6
+        || (image_in_rect.a * image_in_rect.c + image_in_rect.b * image_in_rect.d).abs()
+            > width * height * 1e-4 + (width + height) * 1e-4
+    {
+        return Err("Stamp image transform is not rectangular".to_string());
+    }
+
+    let managed = is_managed_placed_image_stamp(dict);
+    let rotate = read_optional(document, dict, b"Rotate", Object::as_i64)?;
+    let measured_pdf_angle = -image_in_rect.b.atan2(image_in_rect.a).to_degrees();
+    if !measured_pdf_angle.is_finite() {
+        return Err("Stamp rotation is not finite".to_string());
+    }
+    let measured = (page_rotation as f64 + measured_pdf_angle).rem_euclid(360.0);
+    let rotation = if managed {
+        if rotate.is_some_and(|rotation| rotation != 0) {
+            return Err("Managed stamp has an unsupported external rotation override".to_string());
+        }
         if let Some(authored) = read_optional_annotation_text(document, dict, b"EVBImageRotation")?
         {
             let authored = authored
@@ -868,215 +1659,87 @@ fn parse_stamp_entry(
             measured
         }
     } else {
-        rotation
-    };
-    let rect = if is_managed_placed_image_stamp(dict) {
-        let [a, b, c, d, _, _] = stamp_appearance_cm_matrix(document, dict)
-            .ok_or("Managed stamp has no supported image transform")?;
-        let width = a.hypot(b);
-        let height = c.hypot(d);
-        if width <= 0.0 || height <= 0.0 || (a * c + b * d).abs() > width * height * 1e-6 {
-            return Err("Managed stamp image transform is not rectangular".to_string());
+        let quarter_turn = (measured / 90.0).round() * 90.0;
+        if (measured - quarter_turn).abs() > 0.001 {
+            return Err("Foreign stamp rotation is not representable by the editor".to_string());
         }
-        let (width, height) = if matches!(normalize_page_rotation(page_rotation), 90 | 270) {
+        let quarter_turn = quarter_turn.rem_euclid(360.0);
+        if let Some(rotate) = rotate {
+            if rotate.rem_euclid(90) != 0 {
+                return Err("Foreign stamp rotation is not representable by the editor".to_string());
+            }
+            let rotate_degrees = (rotate as f64).rem_euclid(360.0);
+            let difference = (rotate_degrees - quarter_turn + 180.0).rem_euclid(360.0) - 180.0;
+            if difference.abs() > 0.001 {
+                return Err(
+                    "Foreign stamp rotation metadata differs from its appearance".to_string(),
+                );
+            }
+        }
+        quarter_turn
+    };
+
+    let (unrotated_width, unrotated_height) =
+        if matches!(normalize_page_rotation(page_rotation), 90 | 270) {
             (height, width)
         } else {
             (width, height)
         };
-        let center_x = (painted_rect.x1 + painted_rect.x2) / 2.0;
-        let center_y = (painted_rect.y1 + painted_rect.y2) / 2.0;
-        let rect = pdf_rect_to_marker_rect_unbounded(
-            PdfRect {
-                x1: center_x - width / 2.0,
-                y1: center_y - height / 2.0,
-                x2: center_x + width / 2.0,
-                y2: center_y + height / 2.0,
-            },
-            page_view,
-            page_rotation,
-        )
-        .map_err(|error| error.to_string())?;
-        let probe = placed_image_geometry_probe(&PlacedImageGeometryUpdate {
-            author: None,
-            page_index: u32::try_from(page_index).map_err(|error| error.to_string())?,
-            source_image: None,
-            stable_key: None,
-            annotation_id: None,
-            x: rect.left,
-            y: rect.top,
-            width: rect.width,
-            height: rect.height,
-            rotation_degrees: Some(rotation),
-        });
-        let geometry = placed_image_geometry(&probe, page_view, page_rotation)
-            .map_err(|error| error.to_string())?;
-        validate_rect_approximately(
-            painted_rect,
-            geometry.rect,
-            "Managed stamp painted rectangle",
-        )
-        .map_err(|error| error.to_string())?;
-        rect
-    } else {
-        pdf_rect_to_marker_rect(painted_rect, page_view, page_rotation)
-            .map_err(|error| error.to_string())?
-    };
-    let image = resolve_stamp_image(document, dict)?;
-    Ok(PdfAnnotationParseStamp {
-        replies: Vec::new(),
-        page_index,
-        object_number: u64::from(object_id.0),
-        generation_number: u64::from(object_id.1),
-        name: name.to_string(),
-        author: read_optional_annotation_author(document, dict)?,
-        created_at: read_annotation_date(document, dict, b"CreationDate"),
-        modified_at: read_annotation_date(document, dict, b"M"),
-        rect,
-        rotation,
-        image,
-    })
-}
-
-/// Managed images retain arbitrary clockwise angles. Foreign appearance
-/// conventions stay bounded to the previously supported quarter turns.
-fn stamp_rotation(document: &impl PdfObjectSource, dict: &Dictionary) -> Result<f64> {
-    let managed = is_managed_placed_image_stamp(dict);
-    let rotate = read_optional(document, dict, b"Rotate", Object::as_i64)?;
-    if managed && rotate.is_some_and(|rotation| rotation != 0) {
-        return Err("Managed stamp has an unsupported external rotation override".into());
-    }
-    let degrees = if let Some(rotate) = rotate.filter(|_| !managed) {
-        rotate as f64
-    } else if let Some([a, b, ..]) = stamp_appearance_cm_matrix(document, dict) {
-        -b.atan2(a).to_degrees()
-    } else {
-        0.0
-    };
-    if !degrees.is_finite() {
-        return Err("Stamp rotation is not finite".into());
-    }
-    if managed {
-        return Ok(degrees.rem_euclid(360.0));
-    }
-    let quarter_turn = (degrees / 90.0).round() * 90.0;
-    if (degrees - quarter_turn).abs() > 0.001 {
-        return Err("Foreign stamp rotation is not representable by the editor".into());
-    }
-    Ok(quarter_turn.rem_euclid(360.0))
-}
-
-/// Read the first `cm` matrix from the stamp's appearance stream. Compressed
-/// foreign appearance streams are left compressed by the structural loader;
-/// without a parseable matrix the rotation falls back to `/Rotate` or 0.
-fn stamp_appearance_cm_matrix(
-    document: &impl PdfObjectSource,
-    dict: &Dictionary,
-) -> Option<[f64; 6]> {
-    let appearance = dict
-        .get(b"AP")
-        .ok()
-        .and_then(|object| document.resolved(object).ok())
-        .and_then(|object| object.as_dict().ok())?;
-    let appearance_id = annotation_related_ref(appearance, b"N")?;
-    let Object::Stream(appearance_stream) = document.object(appearance_id).ok()? else {
-        return None;
-    };
-    let bytes =
-        decompressed_stream_with_limit(appearance_stream, MAX_STAMP_APPEARANCE_STREAM_BYTES)
-            .ok()?;
-    let content = std::str::from_utf8(&bytes).ok()?;
-    let mut values: Vec<f64> = Vec::with_capacity(6);
-    for token in content.split_whitespace() {
-        if token == "cm" {
-            return (values.len() == 6 && values.iter().all(|value| value.is_finite()))
-                .then(|| values.try_into().ok())
-                .flatten();
-        }
-        match token.parse::<f64>() {
-            Ok(value) => {
-                if values.len() == 6 {
-                    values.remove(0);
-                }
-                values.push(value);
-            }
-            Err(_) => values.clear(),
-        }
-    }
-    None
-}
-
-/// Walk the stamp's `/AP` `/N` `/Resources` `/XObject` graph, the same graph
-/// the delete walk traverses, and hash the first JPEG image stream. Unknown
-/// stamp forms (no image, a non-JPEG image) must not become a lossy stamp
-/// entity, so the caller reports them as foreign.
-fn resolve_stamp_image(
-    document: &impl PdfObjectSource,
-    dict: &Dictionary,
-) -> std::result::Result<PdfAnnotationParseStampImage, String> {
-    let graph = stamp_image_graph(document, dict)?;
-    let Some((object_id, stream)) = graph.last().copied() else {
-        return Err("Stamp has no JPEG image in its appearance graph".to_string());
-    };
-    stamp_image_reference(document, object_id, stream)
-}
-
-pub(crate) fn stamp_image_graph<'a>(
-    document: &'a impl PdfObjectSource,
-    dict: &Dictionary,
-) -> std::result::Result<Vec<(ObjectId, &'a Stream)>, String> {
-    let appearance = dict
-        .get(b"AP")
-        .ok()
-        .and_then(|object| document.resolved(object).ok())
-        .and_then(|object| object.as_dict().ok());
-    let appearance_id = annotation_related_ref(
-        appearance.ok_or("Stamp has no JPEG image in its appearance graph")?,
-        b"N",
+    let center_x = (painted_rect.x1 + painted_rect.x2) / 2.0;
+    let center_y = (painted_rect.y1 + painted_rect.y2) / 2.0;
+    let marker_rect = pdf_rect_to_marker_rect_unbounded(
+        PdfRect {
+            x1: center_x - unrotated_width / 2.0,
+            y1: center_y - unrotated_height / 2.0,
+            x2: center_x + unrotated_width / 2.0,
+            y2: center_y + unrotated_height / 2.0,
+        },
+        page_view,
+        page_rotation,
     )
-    .ok_or_else(|| "Stamp has no JPEG image in its appearance graph".to_string())?;
+    .map_err(|error| error.to_string())?;
+    let probe = placed_image_geometry_probe(&PlacedImageGeometryUpdate {
+        author: None,
+        page_index: 0,
+        source_image: None,
+        stable_key: None,
+        annotation_id: None,
+        x: marker_rect.left,
+        y: marker_rect.top,
+        width: marker_rect.width,
+        height: marker_rect.height,
+        rotation_degrees: Some(rotation),
+    });
+    let geometry = placed_image_geometry(&probe, page_view, page_rotation)
+        .map_err(|error| error.to_string())?;
+    validate_rect_approximately(painted_rect, geometry.rect, "Stamp painted rectangle")
+        .map_err(|error| error.to_string())?;
 
-    let mut visited = HashSet::new();
-    let mut pending = vec![appearance_id];
-    let mut streams = Vec::new();
-    while let Some(object_id) = pending.pop() {
-        if visited.contains(&object_id) {
-            continue;
-        }
-        if visited.len() >= MAX_STAMP_IMAGE_GRAPH_NODES {
-            return Err("Stamp appearance graph exceeds the admission ceiling".to_string());
-        }
-        visited.insert(object_id);
-        let Ok(Object::Stream(stream)) = document.object(object_id) else {
-            continue;
-        };
-        streams.push((object_id, stream));
-        if stream
-            .dict
-            .get(b"Subtype")
-            .ok()
-            .and_then(|value| value.as_name().ok())
-            == Some(b"Image".as_slice())
-        {
-            return Ok(streams);
-        }
-        if let Some(xobjects) = stream
-            .dict
-            .get(b"Resources")
-            .ok()
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(|value| value.as_dict().ok())
-            .and_then(|resources| resources.get(b"XObject").ok())
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(|value| value.as_dict().ok())
-        {
-            pending.extend(
-                xobjects
-                    .iter()
-                    .filter_map(|(_, value)| value.as_reference().ok()),
-            );
+    let radians = geometry.rotation_degrees.to_radians();
+    let canonical_in_rect = crate::split_pages::PdfMatrix::from_values([
+        geometry.width * radians.cos(),
+        geometry.width * radians.sin(),
+        -geometry.height * radians.sin(),
+        geometry.height * radians.cos(),
+        geometry.image_x,
+        geometry.image_y,
+    ]);
+    let corner_tol = rect_width.max(rect_height).max(1.0) * 1e-4 + 0.01;
+    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let (ax, ay) = image_in_rect.transform(u, v);
+        let (ex, ey) = canonical_in_rect.transform(u, v);
+        if (ax - ex).abs() > corner_tol || (ay - ey).abs() > corner_tol {
+            return Err("Stamp appearance transform differs from canonical placement".to_string());
         }
     }
-    Err("Stamp has no JPEG image in its appearance graph".to_string())
+
+    Ok(ValidatedStampImageGraph {
+        appearance_id: discovered.appearance_id(),
+        image_id: discovered.image_id,
+        image_stream: discovered.image_stream,
+        marker_rect,
+        rotation,
+    })
 }
 
 fn stamp_image_reference(
@@ -1094,7 +1757,7 @@ fn stamp_image_reference(
     })
 }
 
-fn annotation_is_restricted(
+pub(crate) fn annotation_is_restricted(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
 ) -> std::result::Result<bool, String> {
@@ -1212,17 +1875,35 @@ pub(crate) fn parsed_annotation_subtype(subtype: &str) -> &'static str {
 
 fn parse_replies(
     document: &impl PdfObjectSource,
-    parent_id: ObjectId,
-    reply_children: &HashMap<ObjectId, Vec<(ObjectId, u64)>>,
+    parent_canonical_id: ObjectId,
+    relationship_index: &ParsedRelationshipIndex,
     reply_refs: &mut BTreeMap<ObjectId, u64>,
-    mut on_unreadable: impl FnMut(ObjectId, u64, &str) -> Result<()>,
+    reply_canonical_ids: &mut Vec<ObjectId>,
+    unreadable_replies: &mut Vec<(ObjectId, u64, String)>,
 ) -> Result<std::result::Result<Vec<PdfAnnotationParseReply>, String>> {
     let mut replies = Vec::new();
-    let mut pending = VecDeque::from(reply_children.get(&parent_id).cloned().unwrap_or_default());
-    while let Some((reply_id, page_index)) = pending.pop_front() {
-        if reply_refs.insert(reply_id, page_index).is_some() {
+    let mut seen_canonical = HashSet::new();
+    let mut pending = VecDeque::from(
+        relationship_index
+            .reply_children
+            .get(&parent_canonical_id)
+            .cloned()
+            .unwrap_or_default(),
+    );
+    while let Some((reply_id, canonical_reply_id, page_index)) = pending.pop_front() {
+        if relationship_index
+            .group_primaries
+            .contains(&canonical_reply_id)
+        {
+            // A reply that anchors an annotation group stays unvisited so the
+            // post-root pass emits it and its group as read-only foreign.
             continue;
         }
+        if !seen_canonical.insert(canonical_reply_id) {
+            continue;
+        }
+        reply_refs.insert(reply_id, page_index);
+        reply_canonical_ids.push(canonical_reply_id);
         if reply_refs.len() > MAX_ANNOTATION_REPLIES {
             return Ok(Err(
                 "Annotation reply chain exceeds the admission ceiling".to_string()
@@ -1244,13 +1925,116 @@ fn parse_replies(
         })();
         match reply {
             Ok(reply) => replies.push(reply),
-            Err(reason) => on_unreadable(reply_id, page_index, &reason)?,
+            Err(reason) => unreadable_replies.push((reply_id, page_index, reason)),
         }
-        if let Some(children) = reply_children.get(&reply_id) {
+        if let Some(children) = relationship_index.reply_children.get(&canonical_reply_id) {
             pending.extend(children.iter().copied());
         }
     }
     Ok(Ok(replies))
+}
+
+/// Follows indirect-to-indirect references to the final stored object ID.
+/// Returns `None` for object 0, dangling references, resolved `null`, or cycles.
+pub(crate) fn canonical_indirect_id(
+    document: &impl PdfObjectSource,
+    mut object_id: ObjectId,
+) -> Option<ObjectId> {
+    if object_id.0 == 0 {
+        return None;
+    }
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        match document.stored_object(object_id)? {
+            Object::Null => return None,
+            Object::Reference(next_id) => {
+                if next_id.0 == 0 {
+                    return None;
+                }
+                object_id = *next_id;
+            }
+            _ => return Some(object_id),
+        }
+    }
+    None
+}
+
+fn resolve_optional_with_source_errors<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &'a Dictionary,
+    key: &[u8],
+) -> Result<Option<&'a Object>> {
+    let Some(object) = dict.get(key).ok() else {
+        return Ok(None);
+    };
+    match document.resolved(object) {
+        Ok(Object::Null) => Ok(None),
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(error) if is_dangling_reference(document, object, error.as_ref()) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Classifies an annotation's `/IRT` + `/RT` relationship using the WS-03
+/// optional-reference policy: absent, `null`, or dangling `/IRT` returns
+/// `Ok(None)`; source read errors on `/IRT` propagate as `Err`; non-null `/IRT`
+/// resolves `/RT` (absent/null/dangling -> `/R`, `/Group` -> `Group`,
+/// anything else -> `Unsupported`).
+pub(crate) fn classify_annotation_relationship(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Result<Option<AnnotationRelationship>> {
+    let Some(resolved_irt) = resolve_optional_with_source_errors(document, dict, b"IRT")? else {
+        return Ok(None);
+    };
+    let raw_irt = dict
+        .get(b"IRT")
+        .expect("resolved /IRT must exist in dictionary");
+    let Ok(raw_parent_id) = raw_irt.as_reference() else {
+        return Ok(Some(AnnotationRelationship::Unsupported {
+            parent: None,
+            reason: "/IRT must be an indirect reference".to_string(),
+        }));
+    };
+    let Some(parent_id) = canonical_indirect_id(document, raw_parent_id) else {
+        return Ok(Some(AnnotationRelationship::Unsupported {
+            parent: None,
+            reason: "/IRT reference could not be resolved".to_string(),
+        }));
+    };
+    if resolved_irt.as_dict().is_err() {
+        return Ok(Some(AnnotationRelationship::Unsupported {
+            parent: None,
+            reason: "/IRT must reference an annotation dictionary".to_string(),
+        }));
+    }
+    match resolve_optional_with_source_errors(document, dict, b"RT") {
+        Ok(None) => Ok(Some(AnnotationRelationship::Reply(parent_id))),
+        Ok(Some(resolved_rt)) => match resolved_rt.as_name() {
+            Ok(b"R") => Ok(Some(AnnotationRelationship::Reply(parent_id))),
+            Ok(b"Group") => Ok(Some(AnnotationRelationship::Group(parent_id))),
+            Ok(other) => Ok(Some(AnnotationRelationship::Unsupported {
+                parent: Some(parent_id),
+                reason: format!(
+                    "Unsupported annotation relationship /RT /{}",
+                    String::from_utf8_lossy(other)
+                ),
+            })),
+            Err(error) => Ok(Some(AnnotationRelationship::Unsupported {
+                parent: Some(parent_id),
+                reason: format!("/RT: {error}"),
+            })),
+        },
+        Err(error)
+            if error.downcast_ref::<NativeError>().is_some()
+                || error.downcast_ref::<std::io::Error>().is_some() =>
+        {
+            Err(error)
+        }
+        Err(error) => Ok(Some(AnnotationRelationship::Unsupported {
+            parent: Some(parent_id),
+            reason: format!("/RT: {error}"),
+        })),
+    }
 }
 
 pub(crate) fn annotation_subtype_name(
@@ -1276,17 +2060,54 @@ pub(crate) fn read_annotation_rect(
     parse_rect(resolved).map_err(|error| error.to_string())
 }
 
+fn is_dangling_reference(
+    document: &impl PdfObjectSource,
+    object: &Object,
+    error: &(dyn std::error::Error + 'static),
+) -> bool {
+    if error.downcast_ref::<NativeError>().is_some()
+        || error.downcast_ref::<std::io::Error>().is_some()
+    {
+        return false;
+    }
+    let mut current = object;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Ok(object_id) = current.as_reference() else {
+            return false;
+        };
+        let Some(next) = document.stored_object(object_id) else {
+            return error.to_string()
+                == format!("Object {}R{} was not found", object_id.0, object_id.1);
+        };
+        current = next;
+    }
+    false
+}
+
+fn resolve_optional<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &'a Dictionary,
+    key: &[u8],
+) -> std::result::Result<Option<&'a Object>, String> {
+    let Some(object) = dict.get(key).ok() else {
+        return Ok(None);
+    };
+    match document.resolved(object) {
+        Ok(Object::Null) => Ok(None),
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(error) if is_dangling_reference(document, object, error.as_ref()) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub(crate) fn read_optional_annotation_text(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
     key: &[u8],
 ) -> std::result::Result<Option<String>, String> {
-    let Some(object) = dict.get(key).ok() else {
+    let Some(resolved) = resolve_optional(document, dict, key)? else {
         return Ok(None);
     };
-    let resolved = document
-        .resolved(object)
-        .map_err(|error| error.to_string())?;
     if resolved.as_str().is_err() {
         return Err(format!(
             "/{} must be a PDF string",
@@ -1311,18 +2132,17 @@ pub(crate) fn read_optional_annotation_author(
 }
 
 /// An optional entry read by `read`, such as `Object::as_i64`.
+/// Absent keys, resolved `Null` values, and references to missing objects
+/// return `Ok(None)`; wrong non-null types and dereference/read errors fail.
 pub(crate) fn read_optional<T>(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
     key: &[u8],
     read: fn(&Object) -> lopdf::Result<T>,
 ) -> std::result::Result<Option<T>, String> {
-    let Some(object) = dict.get(key).ok() else {
+    let Some(resolved) = resolve_optional(document, dict, key)? else {
         return Ok(None);
     };
-    let resolved = document
-        .resolved(object)
-        .map_err(|error| error.to_string())?;
     let key = String::from_utf8_lossy(key);
     read(resolved)
         .map(Some)
@@ -1739,12 +2559,34 @@ mod tests {
             "NM" => text("parent-on-second-page"),
             "Contents" => text("parent contents"),
         });
-        let missing_parent_reply_id = document.add_object(dictionary! {
+        let unlisted_parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(5.0, 5.0, 15.0, 15.0),
+            "Contents" => text("unlisted parent"),
+        });
+        let unlisted_parent_reply_id = document.add_object(dictionary! {
             "Type" => "Annot",
             "Subtype" => "Text",
             "Rect" => rect(1.0, 1.0, 10.0, 10.0),
+            "IRT" => Object::Reference(unlisted_parent_id),
+            "Contents" => text("reply with unlisted parent"),
+        });
+        let dangling_irt_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(31.0, 1.0, 40.0, 10.0),
+            "NM" => text("dangling-irt-note"),
             "IRT" => Object::Reference((999_999, 0)),
-            "Contents" => text("reply with missing parent"),
+            "Contents" => text("note with dangling irt"),
+        });
+        let null_irt_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(41.0, 1.0, 50.0, 10.0),
+            "NM" => text("null-irt-note"),
+            "IRT" => Object::Null,
+            "Contents" => text("note with null irt"),
         });
         let cross_page_reply_id = document.add_object(dictionary! {
             "Type" => "Annot",
@@ -1767,7 +2609,9 @@ mod tests {
                 "Parent" => pages_id,
                 "MediaBox" => rect(0.0, 0.0, 200.0, 100.0),
                 "Annots" => Object::Array(vec![
-                    Object::Reference(missing_parent_reply_id),
+                    Object::Reference(unlisted_parent_reply_id),
+                    Object::Reference(dangling_irt_note_id),
+                    Object::Reference(null_irt_note_id),
                     Object::Reference(cross_page_reply_id),
                     Object::Reference(malformed_reply_id),
                 ]),
@@ -1801,10 +2645,26 @@ mod tests {
         document.trailer.set("Root", catalog_id);
 
         let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
-        assert_eq!(entries.len(), 1);
-        let PdfAnnotationParseEntry::Note(parent) = &entries[0] else {
-            panic!("expected the cross-page parent note, got {:?}", entries[0]);
-        };
+        assert_eq!(entries.len(), 5);
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(foreign)
+                if foreign.object_number() == Some(u64::from(unlisted_parent_reply_id.0))
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(foreign)
+                if foreign.object_number() == Some(u64::from(malformed_reply_id.0))
+        )));
+        let parent = entries
+            .iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(note) if note.name == "parent-on-second-page" => {
+                    Some(note)
+                }
+                _ => None,
+            })
+            .expect("expected the cross-page parent note");
         assert_eq!(parent.contents, "parent contents");
         assert_eq!(parent.replies.len(), 1);
         assert_eq!(parent.replies[0].contents, "reply to another page");
@@ -1816,9 +2676,25 @@ mod tests {
             parent.replies[0].generation_number,
             u64::from(cross_page_reply_id.1)
         );
+        // A dangling /IRT is treated as absent by the top-level /IRT filter
+        // (matching ISO 32000-1 §7.3.9), so it is not silently dropped; on a
+        // raw in-memory Document without SourcePdf normalization, note recovery
+        // still demotes the dangling reference to Foreign instead of losing it.
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Note(note) if note.name == "dangling-irt-note"
+        ) || matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(foreign) if foreign.name == "dangling-irt-note"
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Note(note)
+                if note.name == "null-irt-note" && note.contents == "note with null irt"
+        )));
         assert!(entries.iter().all(|entry| {
-            !matches!(entry, PdfAnnotationParseEntry::TextBox(text_box)
-                if text_box.text.contains("reply"))
+            !matches!(entry, PdfAnnotationParseEntry::Note(note)
+                if note.contents.contains("reply"))
         }));
     }
 
@@ -1908,7 +2784,9 @@ mod tests {
             .set("Annots", Object::Array(annots));
 
         let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
-        assert_eq!(entries.len(), 6);
+        // When a parent fails the reply cap and becomes foreign, its unrepresented
+        // replies remain eligible for the post-root foreign pass instead of vanishing.
+        assert_eq!(entries.len(), 6 + MAX_ANNOTATION_REPLIES + 1);
         let note = entries
             .iter()
             .find(|entry| match entry {
@@ -2236,7 +3114,7 @@ mod tests {
             },
             jpeg_bytes.clone(),
         ));
-        let appearance_id = document.add_object(Stream::new(
+        let appearance_90 = document.add_object(Stream::new(
             dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Form",
@@ -2245,14 +3123,33 @@ mod tests {
                     "XObject" => dictionary! { "Im5" => image_id },
                 },
             },
-            b"q\n0 -60 20 0 40 0 cm\n/Im5 Do\nQ\n".to_vec(),
+            b"q\n0 -20 60 0 0 20 cm\n/Im5 Do\nQ\n".to_vec(),
+        ));
+        let appearance_180 = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => rect(0.0, 0.0, 40.0, 20.0),
+                "Matrix" => vec![
+                    (-1).into(),
+                    0.into(),
+                    0.into(),
+                    (-1).into(),
+                    40.into(),
+                    20.into(),
+                ],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Im5" => image_id },
+                },
+            },
+            b"q\n40 0 0 20 0 0 cm\n/Im5 Do\nQ\n".to_vec(),
         ));
         let stamp = dictionary! {
             "Type" => "Annot",
             "Subtype" => "Stamp",
             "Rect" => rect(20.0, 50.0, 80.0, 70.0),
             "NM" => text("stamp-one"),
-            "AP" => dictionary! { "N" => appearance_id },
+            "AP" => dictionary! { "N" => appearance_90 },
         };
         let acrobat_stamp = dictionary! {
             "Type" => "Annot",
@@ -2260,7 +3157,7 @@ mod tests {
             "Rect" => rect(20.0, 20.0, 60.0, 40.0),
             "NM" => text("stamp-two"),
             "Rotate" => 180,
-            "AP" => dictionary! { "N" => appearance_id },
+            "AP" => dictionary! { "N" => appearance_180 },
         };
         let annots = vec![
             Object::Reference(document.add_object(Object::Dictionary(stamp))),
@@ -2280,7 +3177,8 @@ mod tests {
         // The appearance matrix rotates by -90 degrees in PDF space, which is
         // +90 in marker space (the writer negates marker-space rotation).
         assert_eq!(stamp_entry.rotation, 90.0);
-        assert_marker_rect_approx(&stamp_entry.rect, 0.1, 0.3, 0.3, 0.2);
+        // Unrotated 20x60 box centered at (50, 60) on a 200x100 page.
+        assert_marker_rect_approx(&stamp_entry.rect, 0.2, 0.1, 0.1, 0.6);
         assert_eq!(stamp_entry.image.object_number, u64::from(image_id.0));
         assert_eq!(stamp_entry.image.generation_number, u64::from(image_id.1));
         assert_eq!(
@@ -2293,6 +3191,7 @@ mod tests {
             other => panic!("expected stamp, got {other:?}"),
         };
         assert_eq!(acrobat_entry.rotation, 180.0);
+        assert_marker_rect_approx(&acrobat_entry.rect, 0.1, 0.6, 0.2, 0.2);
     }
 
     #[test]
@@ -2631,6 +3530,272 @@ mod tests {
             shape_bindings[0].pdf_ref,
             format!("{} {} R", shape.object_number, shape.generation_number)
         );
+    }
+
+    #[test]
+    fn restricted_notes_free_text_and_stamps_stay_foreign() {
+        let jpeg_bytes = minimal_stamp_jpeg_bytes();
+        for flags in [0, 1, 2, 4, 8, 16, 32, 36, 64, 128, 132, 256, 512, 644] {
+            let expected_foreign = (flags & (2 | 32 | 64 | 128 | 512)) != 0;
+
+            let note = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+                "NM" => text("restricted-note"),
+                "Contents" => text("note"),
+                "F" => flags,
+            };
+            let free_text = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "FreeText",
+                "Rect" => rect(10.0, 10.0, 90.0, 30.0),
+                "NM" => text("restricted-freetext"),
+                "Contents" => text("box"),
+                "DA" => Object::string_literal("/Helv 12 Tf 0 0 1 rg"),
+                "F" => flags,
+            };
+            let (mut document, page_id) = single_page_writer_document();
+            let blank_ap = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => rect(0.0, 0.0, 0.0, 0.0),
+                },
+                Vec::new(),
+            ));
+            let marker_id = document.new_object_id();
+            let marker_popup_id = document.new_object_id();
+            document.set_object(
+                marker_id,
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "FreeText",
+                    "Rect" => rect(0.0, 99.99, 0.01, 100.0),
+                    "NM" => text("restricted-marker"),
+                    "Contents" => text("legacy"),
+                    "Popup" => marker_popup_id,
+                    "AP" => dictionary! {"N" => blank_ap},
+                    "F" => flags,
+                },
+            );
+            document.set_object(
+                marker_popup_id,
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Popup",
+                    "Parent" => marker_id,
+                    "Rect" => rect(0.0, 99.99, 0.01, 100.0),
+                },
+            );
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 1,
+                    "Height" => 1,
+                    "BitsPerComponent" => 8,
+                    "ColorSpace" => "DeviceRGB",
+                    "Filter" => "DCTDecode",
+                },
+                jpeg_bytes.clone(),
+            ));
+            let appearance_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => rect(0.0, 0.0, 60.0, 20.0),
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "Im5" => image_id },
+                    },
+                },
+                b"q\n60 0 0 20 0 0 cm\n/Im5 Do\nQ\n".to_vec(),
+            ));
+            let stamp = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Stamp",
+                "Rect" => rect(20.0, 50.0, 80.0, 70.0),
+                "NM" => text("restricted-stamp"),
+                "AP" => dictionary! { "N" => appearance_id },
+                "F" => flags,
+            };
+            let annots = vec![
+                Object::Reference(document.add_object(Object::Dictionary(note))),
+                Object::Reference(marker_id),
+                Object::Reference(marker_popup_id),
+                Object::Reference(document.add_object(Object::Dictionary(free_text))),
+                Object::Reference(document.add_object(Object::Dictionary(stamp))),
+            ];
+            document
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Annots", annots);
+
+            let entries = collect_parsed_annotations(&document, "").unwrap();
+            assert_eq!(entries.len(), 4, "/F {flags}");
+            for entry in &entries {
+                assert_eq!(
+                    matches!(entry, PdfAnnotationParseEntry::Foreign(_)),
+                    expected_foreign,
+                    "/F {flags}, entry={entry:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_optional_distinguishes_absent_wrong_type_and_read_errors() {
+        struct FailingSource {
+            document: Document,
+            fail_id: ObjectId,
+        }
+
+        impl PdfObjectSource for FailingSource {
+            fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+                self.document.stored_object(object_id)
+            }
+
+            fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+                self.document.page_ids()
+            }
+
+            fn root_id(&self) -> Result<ObjectId> {
+                self.document.root_id()
+            }
+
+            fn resolved<'a>(&'a self, object: &'a Object) -> Result<&'a Object> {
+                if object.as_reference().ok() == Some(self.fail_id) {
+                    return Err(domain_error(NativeErrorCode::Io, "injected read error"));
+                }
+                self.document.resolved(object)
+            }
+        }
+
+        let (mut document, page_id) = single_page_writer_document();
+        let indirect_null = document.add_object(Object::Null);
+        let indirect_text = document.add_object(Object::string_literal("Indirect value"));
+        let cycle_a = document.new_object_id();
+        let cycle_b = document.new_object_id();
+        document.set_object(cycle_a, Object::Reference(cycle_b));
+        document.set_object(cycle_b, Object::Reference(cycle_a));
+        let failing_id = document.add_object(Object::Boolean(true));
+        let dict = dictionary! {
+            "DirectNull" => Object::Null,
+            "IndirectNull" => Object::Reference(indirect_null),
+            "Dangling" => Object::Reference((999_999, 0)),
+            "IndirectText" => Object::Reference(indirect_text),
+            "WrongType" => Object::Integer(7),
+            "Cycle" => Object::Reference(cycle_a),
+            "Failing" => Object::Reference(failing_id),
+        };
+        let failing_source = FailingSource {
+            document: document.clone(),
+            fail_id: failing_id,
+        };
+
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"Missing", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"DirectNull", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"IndirectNull", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"Dangling", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"DirectNull").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"Dangling").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"IndirectText")
+                .unwrap()
+                .as_deref(),
+            Some("Indirect value")
+        );
+        assert!(read_optional(&failing_source, &dict, b"WrongType", Object::as_bool).is_err());
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"WrongType").unwrap_err(),
+            "/WrongType must be a PDF string"
+        );
+        assert!(
+            read_optional(&failing_source, &dict, b"Cycle", Object::as_bool)
+                .unwrap_err()
+                .contains("dereference limit")
+        );
+        assert!(
+            read_optional(&failing_source, &dict, b"Failing", Object::as_bool)
+                .unwrap_err()
+                .contains("injected read error")
+        );
+        assert!(
+            read_optional_annotation_text(&failing_source, &dict, b"Failing")
+                .unwrap_err()
+                .contains("injected read error")
+        );
+
+        // Injected read error on /IRT must propagate out of the document scan.
+        let note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+            "IRT" => Object::Reference(failing_id),
+        });
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let failing_scan_source = FailingSource {
+            document,
+            fail_id: failing_id,
+        };
+        let error = collect_parsed_annotations(&failing_scan_source, "").unwrap_err();
+        assert!(error.to_string().contains("injected read error"), "{error}");
+    }
+
+    #[test]
+    fn foreign_location_union_round_trips_indirect_and_inline_exclusively() {
+        let indirect = foreign_entry(0, (5, 1), "indirect-foreign".into(), "Text".into(), "group");
+        let indirect_json = serde_json::to_string(&indirect).unwrap();
+        assert!(indirect_json.contains("\"objectNumber\":5"));
+        assert!(indirect_json.contains("\"generationNumber\":1"));
+        assert!(!indirect_json.contains("inlineKey"));
+        let decoded_indirect: PdfAnnotationParseEntry =
+            serde_json::from_str(&indirect_json).unwrap();
+        assert_eq!(decoded_indirect, indirect);
+
+        let inline = inline_foreign_entry(
+            2,
+            "inline:2:3".into(),
+            "inline-note".into(),
+            "Text".into(),
+            "Inline annotation dictionary is read-only",
+        );
+        let inline_json = serde_json::to_string(&inline).unwrap();
+        assert!(inline_json.contains("\"inlineKey\":\"inline:2:3\""));
+        assert!(!inline_json.contains("objectNumber"));
+        assert!(!inline_json.contains("generationNumber"));
+        let decoded_inline: PdfAnnotationParseEntry = serde_json::from_str(&inline_json).unwrap();
+        assert_eq!(decoded_inline, inline);
+        let PdfAnnotationParseEntry::Foreign(decoded_inline_foreign) = decoded_inline else {
+            panic!("expected foreign entry");
+        };
+        assert_eq!(decoded_inline_foreign.inline_key(), Some("inline:2:3"));
+        assert_eq!(decoded_inline_foreign.object_number(), None);
+
+        // Mixing both indirect ref fields and inlineKey must fail deserialization.
+        let mixed = r#"{"kind":"foreign","pageIndex":0,"objectNumber":5,"generationNumber":0,"inlineKey":"inline:0:0","name":"x","subtype":"Text","reason":"bad"}"#;
+        assert!(serde_json::from_str::<PdfAnnotationParseEntry>(mixed).is_err());
     }
 
     fn minimal_stamp_jpeg_bytes() -> Vec<u8> {

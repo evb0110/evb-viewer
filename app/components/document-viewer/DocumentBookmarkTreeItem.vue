@@ -69,7 +69,7 @@
         />
         <AppTooltip
             v-else
-            :text="displayTitle"
+            :text="tooltipText"
             :delay-duration="800"
         >
             <span
@@ -153,6 +153,7 @@ const BOOKMARK_DROP_EDGE_ZONE_RATIO = 0.28;
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const editingTitle = ref('');
 const displayTitle = computed(() => item.title || t('bookmarks.untitled'));
+const tooltipText = computed(() => item.tooltip?.trim() || displayTitle.value);
 const rowCssVars = computed(() => ({'--bookmark-depth': String(depth)}));
 const titleColorStyle = computed(() => (item.color ? {'--bookmark-color': item.color} : undefined));
 

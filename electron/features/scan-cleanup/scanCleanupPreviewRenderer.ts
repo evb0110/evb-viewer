@@ -1,6 +1,11 @@
 import {randomUUID} from 'crypto';
 import {isAbsolute, join} from 'path';
-import type {IPdfMrcLayers, IDetectedPageRaster, IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
+import {
+    scaleScanCleanupSourceDpiForUserUnit,
+    type IPdfMrcLayers,
+    type IDetectedPageRaster,
+    type IScanCleanupPageRasterSource,
+} from '@evb/scan-cleanup/core/types';
 import type {
     IScanCleanupPreviewMetadata,
     IScanCleanupRawPreviewEvent,
@@ -213,7 +218,8 @@ export async function scanCleanupPreviewRenderer(
             if (boundedRasterSource?.detected === true) {
                 return null;
             }
-            return retention.sourceDpi(document, request.pageNumber, signal);
+            const detected = await retention.sourceDpi(document, request.pageNumber, signal);
+            return detected === null ? null : scaleScanCleanupSourceDpiForUserUnit(detected, pageSize?.userUnit);
         };
         let sourceDpiCandidate: number | null | undefined;
         if (!request.options.matchPageSize) {
@@ -392,6 +398,7 @@ export async function scanCleanupPreviewRenderer(
                     scratch,
                     dependencies,
                     rasterMaxPixels,
+                    pageSize?.userUnit,
                 );
             }
             fallbackDetail = true;

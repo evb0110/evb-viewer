@@ -270,9 +270,17 @@ impl BilevelStream {
     }
 }
 
+const PDF_14_HEADER: &[u8] = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+const PDF_15_HEADER: &[u8] = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n";
+const CATALOG_14_BODY: &[u8] = b"<< /Type /Catalog /Pages 2 0 R >>";
+const CATALOG_15_BODY: &[u8] = b"<< /Type /Catalog /Version /1.5 /Pages 2 0 R >>";
+
 #[cfg(test)]
 pub(crate) fn build_pdf(pages: &[ImagePage]) -> Result<Vec<u8>> {
-    let mut writer = PdfWriter::new(Vec::new(), None)?;
+    let pdf_15 = pages
+        .iter()
+        .any(|page| matches!(page.payload, ImagePayload::Jpx { .. }));
+    let mut writer = PdfWriter::new_with_version(Vec::new(), None, pdf_15)?;
     for page in pages {
         writer.add_page(page)?;
     }
@@ -281,14 +289,16 @@ pub(crate) fn build_pdf(pages: &[ImagePage]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 pub(crate) fn build_layered_pdf_page(page: &LayeredPdfPage) -> Result<Vec<u8>> {
-    let mut writer = PdfWriter::new(Vec::new(), None)?;
+    let pdf_15 = matches!(page.background.payload, LayeredImagePayload::Jpx { .. });
+    let mut writer = PdfWriter::new_with_version(Vec::new(), None, pdf_15)?;
     writer.add_layered_page(page)?;
     writer.finish()
 }
 
 #[cfg(test)]
 pub(crate) fn build_soft_layered_pdf_page(page: &SoftLayeredPdfPage) -> Result<Vec<u8>> {
-    let mut writer = PdfWriter::new(Vec::new(), None)?;
+    let pdf_15 = matches!(page.background.payload, LayeredImagePayload::Jpx { .. });
+    let mut writer = PdfWriter::new_with_version(Vec::new(), None, pdf_15)?;
     writer.add_soft_layered_page(page)?;
     writer.finish()
 }
@@ -297,7 +307,9 @@ pub(crate) fn build_soft_layered_pdf_page(page: &SoftLayeredPdfPage) -> Result<V
 pub(crate) fn build_affine_masked_layered_pdf_page(
     page: &AffineMaskedLayeredPdfPage,
 ) -> Result<Vec<u8>> {
-    let mut writer = PdfWriter::new(Vec::new(), None)?;
+    let pdf_15 = matches!(page.background.payload, LayeredImagePayload::Jpx { .. })
+        || matches!(page.foreground.payload, LayeredImagePayload::Jpx { .. });
+    let mut writer = PdfWriter::new_with_version(Vec::new(), None, pdf_15)?;
     writer.add_affine_masked_layered_page(page)?;
     writer.finish()
 }
@@ -314,7 +326,7 @@ pub(crate) fn write_pdf_to_writer<W: IoWrite>(
     provenance_stamp_hex: Option<&str>,
     mut write_pages: impl FnMut(&mut PdfWriter<W>) -> Result<()>,
 ) -> Result<W> {
-    let mut writer = PdfWriter::new(writer, provenance_stamp_hex)?;
+    let mut writer = PdfWriter::new_deferred(writer, provenance_stamp_hex)?;
     write_pages(&mut writer)?;
     writer.finish()
 }
@@ -326,25 +338,54 @@ pub(crate) struct PdfWriter<W: IoWrite> {
     next_object: usize,
     bytes_written: u64,
     provenance_stamp_hex: Option<String>,
+    header_written: bool,
+    pdf_15_header: bool,
+    uses_jpx: bool,
 }
 
 impl<W: IoWrite> PdfWriter<W> {
-    fn new(inner: W, provenance_stamp_hex: Option<&str>) -> Result<Self> {
+    fn new_deferred(inner: W, provenance_stamp_hex: Option<&str>) -> Result<Self> {
         if let Some(stamp) = provenance_stamp_hex {
             validate_provenance_stamp_hex(stamp)?;
         }
-        let mut writer = Self {
+        Ok(Self {
             inner,
             offsets: Vec::new(),
             page_objects: Vec::new(),
             next_object: 3,
             bytes_written: 0,
             provenance_stamp_hex: provenance_stamp_hex.map(str::to_owned),
-        };
+            header_written: false,
+            pdf_15_header: false,
+            uses_jpx: false,
+        })
+    }
 
-        writer.write_all(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
-        writer.push_object(1, b"<< /Type /Catalog /Pages 2 0 R >>")?;
+    #[cfg(test)]
+    fn new_with_version(
+        inner: W,
+        provenance_stamp_hex: Option<&str>,
+        pdf_15: bool,
+    ) -> Result<Self> {
+        let mut writer = Self::new_deferred(inner, provenance_stamp_hex)?;
+        writer.ensure_header_written(pdf_15)?;
         Ok(writer)
+    }
+
+    #[cfg(test)]
+    fn new(inner: W, provenance_stamp_hex: Option<&str>) -> Result<Self> {
+        Self::new_with_version(inner, provenance_stamp_hex, false)
+    }
+
+    fn ensure_header_written(&mut self, pdf_15: bool) -> Result<()> {
+        if !self.header_written {
+            let header = if pdf_15 { PDF_15_HEADER } else { PDF_14_HEADER };
+            self.write_all(header)?;
+            self.push_object(1, CATALOG_14_BODY)?;
+            self.header_written = true;
+            self.pdf_15_header = pdf_15;
+        }
+        Ok(())
     }
 
     #[allow(dead_code)]
@@ -403,6 +444,7 @@ impl<W: IoWrite> PdfWriter<W> {
         } else {
             None
         };
+        self.ensure_header_written(matches!(page.payload, ImagePayload::Jpx { .. }))?;
         let page_object = self.next_object;
         let image_object = page_object + 1;
         let content_object = page_object + 2;
@@ -482,6 +524,10 @@ impl<W: IoWrite> PdfWriter<W> {
 
     pub(crate) fn add_layered_page(&mut self, page: &LayeredPdfPage) -> Result<()> {
         validate_page_size(&page.page_size)?;
+        self.ensure_header_written(matches!(
+            page.background.payload,
+            LayeredImagePayload::Jpx { .. }
+        ))?;
         let page_object = self.next_object;
         let background_object = page_object + 1;
         let mask_object = page_object + 2;
@@ -537,6 +583,10 @@ impl<W: IoWrite> PdfWriter<W> {
 
     pub(crate) fn add_soft_layered_page(&mut self, page: &SoftLayeredPdfPage) -> Result<()> {
         validate_page_size(&page.page_size)?;
+        self.ensure_header_written(matches!(
+            page.background.payload,
+            LayeredImagePayload::Jpx { .. }
+        ))?;
         let page_object = self.next_object;
         let background_object = page_object + 1;
         let foreground_object = page_object + 2;
@@ -599,6 +649,10 @@ impl<W: IoWrite> PdfWriter<W> {
             return Err("Masked foreground matrix contains a non-finite value".into());
         }
 
+        self.ensure_header_written(
+            matches!(page.background.payload, LayeredImagePayload::Jpx { .. })
+                || matches!(page.foreground.payload, LayeredImagePayload::Jpx { .. }),
+        )?;
         let page_object = self.next_object;
         let background_object = page_object + 1;
         let foreground_object = page_object + 2;
@@ -650,6 +704,7 @@ impl<W: IoWrite> PdfWriter<W> {
 
     pub(crate) fn add_mask_page(&mut self, page: &MaskPdfPage) -> Result<()> {
         validate_page_size(&page.page_size)?;
+        self.ensure_header_written(false)?;
         let page_object = self.next_object;
         let mask_object = page_object + 1;
         let content_object = page_object + 2;
@@ -681,6 +736,7 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 
     fn finish(mut self) -> Result<W> {
+        self.ensure_header_written(self.uses_jpx)?;
         let mut kids = String::new();
         for page_object in &self.page_objects {
             let _ = write!(kids, "{page_object} 0 R ");
@@ -718,9 +774,29 @@ impl<W: IoWrite> PdfWriter<W> {
             }
             None => (None, after_pages),
         };
+        let classic_catalog_spec =
+            (self.uses_jpx && !self.pdf_15_header).then_some((object_count + 1, CATALOG_15_BODY));
+        let (classic_catalog_offset, classic_xref_offset) = match classic_catalog_spec {
+            Some((object_number, catalog_body)) => {
+                let offset = after_info;
+                let end = checked_add_safe_offset(
+                    offset,
+                    indirect_object_byte_len(object_number, catalog_body),
+                )?;
+                (Some(offset), end)
+            }
+            None => (None, after_info),
+        };
+        let classic_root_object = classic_catalog_spec
+            .map(|(object_number, _)| object_number)
+            .unwrap_or(1);
+        let classic_object_count = classic_catalog_spec
+            .map(|(object_number, _)| object_number)
+            .unwrap_or(object_count);
 
         let mut any_wide_offset = pages_offset > MAX_CLASSIC_XREF_OFFSET
-            || info_offset.is_some_and(|offset| offset > MAX_CLASSIC_XREF_OFFSET);
+            || info_offset.is_some_and(|offset| offset > MAX_CLASSIC_XREF_OFFSET)
+            || classic_catalog_offset.is_some_and(|offset| offset > MAX_CLASSIC_XREF_OFFSET);
         for object_number in 1..=object_count {
             if object_number == 2 || info_object == Some(object_number) {
                 continue;
@@ -736,30 +812,31 @@ impl<W: IoWrite> PdfWriter<W> {
             }
         }
 
-        let classic_xref_header = format!("xref\n0 {}\n", object_count + 1);
+        let classic_xref_header = format!("xref\n0 {}\n", classic_object_count + 1);
         let classic_trailer = match info_object {
             Some(info_object) => format!(
-                "trailer\n<< /Size {} /Root 1 0 R /Info {} 0 R >>\nstartxref\n{}\n%%EOF\n",
-                object_count + 1,
+                "trailer\n<< /Size {} /Root {} 0 R /Info {} 0 R >>\nstartxref\n{}\n%%EOF\n",
+                classic_object_count + 1,
+                classic_root_object,
                 info_object,
-                after_info
+                classic_xref_offset
             ),
             None => format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-                object_count + 1,
-                after_info
+                "trailer\n<< /Size {} /Root {} 0 R >>\nstartxref\n{}\n%%EOF\n",
+                classic_object_count + 1,
+                classic_root_object,
+                classic_xref_offset
             ),
         };
-        let classic_end_offset = (object_count as u64 + 1)
+        let classic_end_offset = (classic_object_count as u64 + 1)
             .checked_mul(20)
             .and_then(|entries_len| entries_len.checked_add(classic_xref_header.len() as u64))
             .and_then(|table_len| table_len.checked_add(classic_trailer.len() as u64))
-            .and_then(|tail_len| after_info.checked_add(tail_len));
+            .and_then(|tail_len| classic_xref_offset.checked_add(tail_len));
         let needs_xref_stream = any_wide_offset
             || classic_end_offset.is_none_or(|end_offset| end_offset > MAX_CLASSIC_XREF_OFFSET);
 
         let xref_stream_plan = if needs_xref_stream {
-            const CATALOG_15_BODY: &[u8] = b"<< /Type /Catalog /Version /1.5 /Pages 2 0 R >>";
             let root_object = object_count + 1;
             let xref_object = root_object + 1;
             let xref_offset = checked_add_safe_offset(
@@ -853,10 +930,15 @@ impl<W: IoWrite> PdfWriter<W> {
             self.write_all(&xref_stream)?;
             self.write_all(stream_end.as_bytes())?;
         } else {
+            if let Some((root_object, catalog_body)) = classic_catalog_spec {
+                self.next_object = root_object + 1;
+                self.push_object(root_object, catalog_body)?;
+            }
+            debug_assert_eq!(self.bytes_written, classic_xref_offset);
             let offsets = std::mem::take(&mut self.offsets);
             self.write_all(classic_xref_header.as_bytes())?;
             writeln!(&mut self, "0000000000 65535 f ")?;
-            for offset in offsets[1..=object_count].iter().flatten() {
+            for offset in offsets[1..=classic_object_count].iter().flatten() {
                 writeln!(&mut self, "{offset:010} 00000 n ")?;
             }
             self.write_all(classic_trailer.as_bytes())?;
@@ -932,7 +1014,10 @@ impl<W: IoWrite> PdfWriter<W> {
                 data,
             ),
             LayeredImagePayload::Jpeg { data } => ("/DCTDecode", String::new(), data),
-            LayeredImagePayload::Jpx { data } => ("/JPXDecode", String::new(), data),
+            LayeredImagePayload::Jpx { data } => {
+                self.uses_jpx = true;
+                ("/JPXDecode", String::new(), data)
+            }
         };
         let dict = format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /SMask {} 0 R /Filter {}{} /Length {} >>",
@@ -985,6 +1070,7 @@ impl<W: IoWrite> PdfWriter<W> {
                 self.push_stream_object(object_number, dict.as_bytes(), data)
             }
             ColorImagePayloadRef::Jpx { data } => {
+                self.uses_jpx = true;
                 let dict = format!(
                     "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /JPXDecode /Length {} >>",
                     width,
@@ -3235,5 +3321,152 @@ if (budgetExceededError) {
         // Matching GRAY ICC profile with DeviceGray succeeds with /N 1.
         let gray_pdf = build_pdf(&[make_page("DeviceGray", make_icc(b"GRAY"))]).unwrap();
         assert!(String::from_utf8_lossy(&gray_pdf).contains("/N 1 /Alternate /DeviceGray"));
+    }
+
+    #[test]
+    fn emits_pdf_15_header_for_jpx_and_pdf_14_otherwise() {
+        let jpeg_page = ImagePage {
+            width: 1,
+            height: 1,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::Jpeg {
+                data: vec![0xff, 0xd8, 0xff, 0xd9],
+            },
+        };
+        let flate_page = ImagePage {
+            width: 1,
+            height: 1,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::RawFlate {
+                data: vec![0],
+                decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 1 >>"
+                    .to_string(),
+            },
+        };
+        let jpx_page = ImagePage {
+            width: 1,
+            height: 1,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::Jpx {
+                data: vec![0, 1, 2, 3],
+            },
+        };
+
+        let jpeg_pdf = build_pdf(std::slice::from_ref(&jpeg_page)).unwrap();
+        assert!(jpeg_pdf.starts_with(b"%PDF-1.4\n"));
+        assert!(!String::from_utf8_lossy(&jpeg_pdf).contains("/Version /1.5"));
+
+        let flate_pdf = build_pdf(std::slice::from_ref(&flate_page)).unwrap();
+        assert!(flate_pdf.starts_with(b"%PDF-1.4\n"));
+
+        let jpx_pdf = build_pdf(std::slice::from_ref(&jpx_page)).unwrap();
+        assert!(jpx_pdf.starts_with(b"%PDF-1.5\n"));
+        assert!(String::from_utf8_lossy(&jpx_pdf).contains("/Filter /JPXDecode"));
+
+        let mixed_known_pdf = build_pdf(&[
+            ImagePage {
+                width: 1,
+                height: 1,
+                dpi_x: 72,
+                dpi_y: 72,
+                color_space: "DeviceGray",
+                icc_profile: None,
+                payload: ImagePayload::Jpeg {
+                    data: vec![0xff, 0xd8, 0xff, 0xd9],
+                },
+            },
+            ImagePage {
+                width: 1,
+                height: 1,
+                dpi_x: 72,
+                dpi_y: 72,
+                color_space: "DeviceGray",
+                icc_profile: None,
+                payload: ImagePayload::Jpx {
+                    data: vec![0, 1, 2, 3],
+                },
+            },
+        ])
+        .unwrap();
+        assert!(mixed_known_pdf.starts_with(b"%PDF-1.5\n"));
+
+        // Layered and affine-masked JPX paths both emit %PDF-1.5.
+        let layered_jpx = sample_layered_page(LayeredImagePayload::Jpx {
+            data: vec![0, 1, 2, 3],
+        });
+        assert!(build_layered_pdf_page(&layered_jpx)
+            .unwrap()
+            .starts_with(b"%PDF-1.5\n"));
+
+        let affine_jpx = AffineMaskedLayeredPdfPage {
+            page_size: PdfPageSize {
+                width_points: 144.0,
+                height_points: 72.0,
+            },
+            background: LayeredPdfImage {
+                width: 4,
+                height: 2,
+                color_space: "DeviceGray",
+                payload: LayeredImagePayload::RawFlate {
+                    data: deflate_up_filtered_slices(&[255; 8], 4, 2).unwrap(),
+                    decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 4 >>"
+                        .to_string(),
+                },
+            },
+            foreground: LayeredPdfImage {
+                width: 8,
+                height: 2,
+                color_space: "DeviceRGB",
+                payload: LayeredImagePayload::Jpx {
+                    data: vec![0, 1, 2, 3],
+                },
+            },
+            foreground_mask: sample_mask(),
+            foreground_matrix: [120.0, 0.0, 0.0, 60.0, 12.0, 6.0],
+        };
+        assert!(build_affine_masked_layered_pdf_page(&affine_jpx)
+            .unwrap()
+            .starts_with(b"%PDF-1.5\n"));
+
+        // Streaming writer: JPX first emits %PDF-1.5 header; late JPX after JPEG
+        // upgrades the document catalog with /Version /1.5 per ISO 32000-1.
+        let streamed_jpx_first = write_pdf_to_writer(Vec::new(), None, |writer| {
+            writer.add_page(&jpx_page)?;
+            writer.add_page(&jpeg_page)
+        })
+        .unwrap();
+        assert!(streamed_jpx_first.starts_with(b"%PDF-1.5\n"));
+        assert!(!String::from_utf8_lossy(&streamed_jpx_first).contains("/Version /1.5"));
+
+        let streamed_jpx_second = write_pdf_to_writer(Vec::new(), None, |writer| {
+            writer.add_page(&jpeg_page)?;
+            writer.add_page(&jpx_page)
+        })
+        .unwrap();
+        assert!(streamed_jpx_second.starts_with(b"%PDF-1.4\n"));
+        let streamed_text = String::from_utf8_lossy(&streamed_jpx_second);
+        assert!(streamed_text.contains("<< /Type /Catalog /Version /1.5 /Pages 2 0 R >>"));
+        assert!(streamed_text.contains("/Root 9 0 R"));
+        let xref_offset = find_bytes(&streamed_jpx_second, b"xref\n").unwrap();
+        let xref = std::str::from_utf8(&streamed_jpx_second[xref_offset..]).unwrap();
+        let mut lines = xref.lines();
+        assert_eq!(lines.next(), Some("xref"));
+        assert_eq!(lines.next(), Some("0 10"));
+        assert_eq!(lines.next(), Some("0000000000 65535 f "));
+        for object_number in 1..=9 {
+            let line = lines.next().unwrap();
+            let offset = line[0..10].parse::<usize>().unwrap();
+            let expected_prefix = format!("{object_number} 0 obj");
+            assert!(streamed_jpx_second[offset..].starts_with(expected_prefix.as_bytes()));
+        }
     }
 }

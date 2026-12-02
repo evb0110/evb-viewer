@@ -18,9 +18,14 @@ export function isQpdfSuccessExitCode(exitCode: number) {
     return QPDF_SUCCESS_EXIT_CODES.includes(exitCode);
 }
 
-/** Rewrites a PDF; qpdf rebuilds a damaged cross-reference table on the way. */
+/** Rewrites a PDF; qpdf rebuilds a damaged cross-reference table while preserving stream data. */
 export function getQpdfRewriteArgs(inputPath: string, outputPath: string) {
-    return [inputPath, outputPath];
+    return ['--stream-data=preserve', inputPath, outputPath];
+}
+
+/** Rebuilds a damaged cross-reference table for conformance inspection without dropping unreferenced objects or re-encoding streams. */
+export function getQpdfConformanceRepairArgs(inputPath: string, outputPath: string) {
+    return ['--warning-exit-0', '--preserve-unreferenced', '--stream-data=preserve', inputPath, outputPath];
 }
 
 /** The full structural check behind PDF validation. */
@@ -43,11 +48,11 @@ export function extractQpdfWarnings(text: string) {
     return compact(text.split(/\r?\n/u).map((line) => line.trim())).filter((line) => !/^checking /iu.test(line));
 }
 
-/** The page count `--show-npages` printed, or null when it printed anything else. */
+/** The page count `--show-npages` printed (including `0`), or null when it printed anything else. */
 export function parseQpdfPageCount(stdout: string) {
     const text = stdout.trim();
     const pageCount = Number(text);
-    return /^[1-9]\d*$/u.test(text) && Number.isSafeInteger(pageCount) ? pageCount : null;
+    return /^(?:0|[1-9]\d*)$/u.test(text) && Number.isSafeInteger(pageCount) ? pageCount : null;
 }
 
 const QPDF_VALIDATE_BASE_TIMEOUT_MS = 30_000;

@@ -397,6 +397,9 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
         browserPdfCombineWorkerMock.run.mockReset();
         browserDjvuCapabilityMock.runConversion.mockReset();
         browserAnnotationParseMock.run.mockReset();
+        browserAnnotationParseMock.run.mockImplementation(async (type: string) =>
+            type === 'decrypt' ? {outcome: 'unchanged', wasEncrypted: false} : undefined,
+        );
         utifMock.decode.mockReset();
         utifMock.decode.mockReturnValue([]);
         utifMock.decodeImage.mockReset();
@@ -1884,7 +1887,10 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
                 semanticScopeSha256: 'a'.repeat(64),
             },
         });
-        browserAnnotationParseMock.run.mockImplementation(async () => {
+        browserAnnotationParseMock.run.mockImplementation(async (type: string) => {
+            if (type === 'decrypt') {
+                return {outcome: 'unchanged', wasEncrypted: false};
+            }
             if (outcome === 'preflight-abort') {
                 throw new DOMException('reset', 'AbortError');
             }
@@ -1894,6 +1900,7 @@ describe('createBrowserDocumentsFileCapability', {timeout: 20_000}, () => {
             return {
                 isSigned: outcome === 'signed',
                 isEncrypted: outcome === 'encrypted',
+                pdfaLevel: outcome === 'pdfa' ? 'PDF/A-2' : null,
                 isTagged: outcome === 'tagged',
                 hasAcroForm: outcome === 'acroform',
                 hasXfa: outcome === 'xfa',

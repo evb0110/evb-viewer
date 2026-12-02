@@ -911,6 +911,7 @@ export default {
         openNote: 'Notitie openen',
         delete: 'Verwijderen',
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',
+        inventoryIncompleteDocumentParseFailure: 'Bestaande annotaties konden niet uit deze PDF worden gelezen.',
         inventoryIncompleteUnreadablePages: "Sommige pagina's konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.",
         inventoryIncompleteScanLimit:
             'Dit document is te groot om volledig te analyseren, waardoor sommige annotaties in deze lijst ontbreken.',
@@ -1226,6 +1227,11 @@ export default {
         reducedResolutionTitle: 'Afdrukresolutie verlaagd voor geheugenveiligheid',
         reducedResolutionDescription:
             '{pages} pagina’s worden afgedrukt met verlaagde resolutie zodat de browser binnen de geheugenlimieten blijft. Druk voor volledige resolutie kleinere paginabereiken af.',
+        omittedAnnotationsTitle: 'Sommige annotaties konden niet worden afgedrukt',
+        omittedAnnotationsDescription: plural({
+            one: '{count} annotatie zonder afdrukbare weergave is weggelaten uit deze samengestelde afdruk.',
+            other: '{count} annotaties zonder afdrukbare weergave zijn weggelaten uit deze samengestelde afdruk.',
+        }),
     },
     menu: {
         noRecentFiles: 'Geen recente bestanden',
@@ -1667,6 +1673,8 @@ export default {
         collapse: 'Bladwijzer inklappen',
         expand: 'Bladwijzer uitklappen',
         untitled: 'Naamloze bladwijzer',
+        remoteDocumentTarget: 'Extern document: {target}',
+        launchTarget: 'Extern bestand: {target}',
         actions: 'Bladwijzeracties',
         topLevelOnly: 'Alleen hoofdniveau',
         expandAll: 'Alle bladwijzers uitklappen',
@@ -1962,6 +1970,7 @@ export default {
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
+            noPages: "Deze PDF bevat geen pagina's.",
             save: 'Kan bestand niet opslaan',
             originalSavedOtherKept:
                 'De pdf is elders gewijzigd tijdens het opslaan. De versie die vlak voor uw opslag op schijf stond, is ernaast bewaard als {path}. Uw wijzigingen zijn hier nog open; gebruik ‘Opslaan als’ om ze te bewaren.',
@@ -1970,6 +1979,11 @@ export default {
                 'Een ander programma heeft deze pdf gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
+            xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
+            xfaFormUnsupportedDescription:
+                'Deze pdf gebruikt een dynamisch XFA-formulier dat EVB Viewer niet kan weergeven. Alleen de statische terugvalpagina’s worden getoond.',
+            xfaHybridFormUnsupportedDescription:
+                'Deze pdf bevat dynamische XFA-formulierfuncties die EVB Viewer niet kan weergeven. Standaardformuliervelden blijven zichtbaar, maar dynamisch XFA-gedrag is niet beschikbaar.',
         },
         save: {
             validation: 'Het document doorstond de geldigheidscontrole niet, dus er is niets weggeschreven.',
@@ -2000,7 +2014,7 @@ export default {
                 "Deze pdf is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar 'Opslaan als' en 'PDF repareren en opslaan' lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.",
             unencryptedTitle: 'Opslaan zonder wachtwoordbeveiliging?',
             unencryptedDescription:
-                'Deze pdf is met een wachtwoord geopend. Bij het opslaan wordt een kopie zonder wachtwoordbeveiliging gemaakt.',
+                'Deze pdf is geopend met een wachtwoord of documentbeperkingen. Bij het opslaan wordt een onversleutelde kopie zonder wachtwoordbeveiliging gemaakt, en de afdruk-, kopieer- en wijzigingsbeperkingen van het document blijven niet behouden.',
             unencryptedDontShowAgain: 'Deze waarschuwing niet meer tonen',
             unencryptedContinue: 'Doorgaan',
         },

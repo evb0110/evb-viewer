@@ -535,9 +535,8 @@ export class BrowserDocumentStore {
         return () => void this.removalListeners.delete(listener);
     }
 
-    public async write(ref: string, data: Uint8Array | ArrayBuffer, options: IWriteOptions = {}) {
+    public async write(ref: string, data: Uint8Array | ArrayBuffer | Blob, options: IWriteOptions = {}) {
         const entry = await this.requireEntry(ref);
-        const imported = options.opened === true && !entry.doc?.state().destination;
         await this.mutate(
             entry,
             options.expectedDocumentRevisionToken,
@@ -545,7 +544,7 @@ export class BrowserDocumentStore {
                 kind: 'rewrite',
                 source: bytesBlob(data),
                 drafts: 'clear',
-                ...(imported ? {imported: true} : options.opened ? {openOnly: true} : {}),
+                ...(options.opened ? (entry.doc?.state().destination ? {openOnly: true} : {imported: true}) : {}),
             },
             options.opened ? 'open' : 'write',
             true,

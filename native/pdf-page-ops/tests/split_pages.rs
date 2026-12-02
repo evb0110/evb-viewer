@@ -605,6 +605,7 @@ fn split_pages_prunes_optional_content_objects_orphaned_by_the_dropped_catalog_e
     });
     let properties_id = document.add_object(dictionary! {
         "OCGs" => vec![Object::Reference(group_id)],
+        "D" => dictionary! {},
     });
     let catalog_id = document.add_object(dictionary! {
         "Type" => "Catalog",
@@ -2814,27 +2815,24 @@ fn split_pages_labels_and_navigation_follow_the_output_page_mapping() {
             let prefixes = nums
                 .chunks_exact(2)
                 .map(|pair| {
-                    split
-                        .dereference(&pair[1])
-                        .unwrap()
-                        .1
-                        .as_dict()
-                        .unwrap()
-                        .get(b"P")
-                        .unwrap()
-                        .as_str()
-                        .unwrap()
-                        .to_vec()
+                    lopdf::decode_text_string(
+                        split
+                            .dereference(&pair[1])
+                            .unwrap()
+                            .1
+                            .as_dict()
+                            .unwrap()
+                            .get(b"P")
+                            .unwrap(),
+                    )
+                    .unwrap()
                 })
                 .collect::<Vec<_>>();
             assert_eq!(
                 prefixes,
                 order
                     .iter()
-                    .map(
-                        |index| [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()][*index]
-                            .clone()
-                    )
+                    .map(|index| ["one", "two", "three"][*index].to_string())
                     .collect::<Vec<_>>()
             );
             let names = split
@@ -3855,8 +3853,16 @@ fn r8_identity_output_retains_accessibility_structure_and_references() {
         objr.get(b"Obj").unwrap().as_reference().unwrap(),
         split_page_annotations(&split, 1)[0].0
     );
-    for page in split.get_pages().values() {
-        assert!(split.get_dictionary(*page).unwrap().has(b"StructParents"));
+    let split_pages = split.get_pages();
+    assert!(split
+        .get_dictionary(split_pages[&1])
+        .unwrap()
+        .has(b"StructParents"));
+    for page_num in [2u32, 3u32] {
+        assert!(!split
+            .get_dictionary(split_pages[&page_num])
+            .unwrap()
+            .has(b"StructParents"));
     }
     for (order, removed) in [(&[0, 1, 2][..], false), (&[2, 0][..], true)] {
         let input = path("r8-tag-result-input", "pdf");

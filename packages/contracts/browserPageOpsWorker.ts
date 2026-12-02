@@ -4,11 +4,13 @@ import {
     PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS,
 } from '@contracts/nativePdfMutations';
 import {PDF_DECRYPT_PASSWORD_SCHEMA} from '@contracts/pdfDecryptSchemas';
+import {PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION} from '@contracts/pdfPageOpsWire.generated';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {BROWSER_APPEND_ADMISSION_VERDICTS} from '@contracts/browserQpdfEngine';
+import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
 import type {ICropMargins} from '@contracts/shared';
 import {PAGE_GEOMETRY_SCHEMA} from '@contracts/decodePageGeometry';
 import {PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA} from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange} from '@contracts/browserPdfCatalog';
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
@@ -135,11 +137,12 @@ const workerRequestPayloadSchemas = {
     /** Reads take their document as a Blob the engine reads by range. */
     readPageSizes: v.object({source: v.instance(Blob)}),
     appendAdmission: v.object({source: v.instance(Blob)}),
+    repairPageTree: v.object({source: v.instance(Blob)}),
     parseAnnotations: v.object({source: v.instance(Blob)}),
     readCatalog: v.object({source: v.instance(Blob)}),
     conformance: v.object({source: v.instance(Blob)}),
     decrypt: v.object({
-        data: pdfBytesSchema,
+        source: v.instance(Blob),
         password: PDF_DECRYPT_PASSWORD_SCHEMA,
     }),
     printLayout: v.object({
@@ -226,6 +229,11 @@ const workerRequestSchema = v.union([
     }),
     v.object({
         id: workerRequestIdSchema,
+        type: v.literal('repairPageTree'),
+        payload: workerRequestPayloadSchemas.repairPageTree,
+    }),
+    v.object({
+        id: workerRequestIdSchema,
         type: v.literal('parseAnnotations'),
         payload: workerRequestPayloadSchemas.parseAnnotations,
     }),
@@ -290,6 +298,10 @@ const reportedPdfResultSchema = v.object({
     ...pageMutationResultSchema.entries,
     report: SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA,
 });
+const printLayoutResultSchema = v.object({
+    ...pageMutationResultSchema.entries,
+    report: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
+});
 // `data` is the revision the writer appends to the request's document, empty
 // when the pass changed nothing; `report` is what its CLI command prints.
 const reportedIncrementResultSchema = <TReport extends v.GenericSchema>(report: TReport) =>
@@ -297,13 +309,33 @@ const reportedIncrementResultSchema = <TReport extends v.GenericSchema>(report: 
         ...pageMutationResultSchema.entries,
         report,
     });
+const pdfaMetadataReasonSchema = v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']);
 const conformanceFactsSchema = v.object({
     isSigned: v.boolean(),
     isEncrypted: v.boolean(),
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    pdfaLevel: v.nullable(v.string()),
+    pdfaMetadataReason: pdfaMetadataReasonSchema,
 });
+const decryptFileResultSchema = v.union([
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('opened'),
+        wasEncrypted: v.literal(false),
+        revision: v.null(),
+    }),
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('rewritten'),
+        wasEncrypted: v.literal(true),
+        revision: v.nullable(v.pipe(v.number(), v.safeInteger())),
+        data: pdfBytesSchema,
+    }),
+]);
 // The shared decoder enforces recursive bookmark depth and aggregate item budgets.
 const catalogResultSchema = v.pipe(
     v.unknown(),
@@ -349,8 +381,8 @@ const workerResultSchemas = {
         ),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
-    decrypt: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    printLayout: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    decrypt: v.union([decryptFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    printLayout: v.union([printLayoutResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     // `written`: the output's page count and length, and its bytes when the request named no file.
     pageStructure: v.union([
         v.object({
@@ -364,7 +396,8 @@ const workerResultSchemas = {
     ]),
     getPageGeometry: PAGE_GEOMETRY_SCHEMA,
     readPageSizes: v.union([pageSizesTableSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    appendAdmission: v.union([v.object({verdict: v.picklist(BROWSER_APPEND_ADMISSION_VERDICTS)}), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    appendAdmission: v.union([PDF_APPEND_ADMISSION_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    repairPageTree: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     parseAnnotations: annotationParseResultSchema,
     readCatalog: catalogResultSchema,
     conformance: conformanceFactsSchema,
@@ -433,6 +466,12 @@ const workerSuccessResponseSchema = v.union([
         type: v.literal('appendAdmission'),
         ok: v.literal(true),
         data: workerResultSchemas.appendAdmission,
+    }),
+    v.object({
+        id: workerRequestIdSchema,
+        type: v.literal('repairPageTree'),
+        ok: v.literal(true),
+        data: workerResultSchemas.repairPageTree,
     }),
     v.object({
         id: workerRequestIdSchema,

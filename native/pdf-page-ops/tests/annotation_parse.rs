@@ -921,9 +921,26 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .unwrap()
         .set("S", "invalid");
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    let skipped_labels = metadata_command("read-document-catalog", &input, None);
+    assert_eq!(skipped_labels["pageLabels"], serde_json::json!([]));
+    assert_eq!(
+        skipped_labels["bookmarks"][0]["title"],
+        "External reference"
+    );
+    let mut deep_labels = labels;
+    for _ in 0..260 {
+        deep_labels =
+            document.add_object(dictionary! { "Kids" => vec![Object::Reference(deep_labels)] });
+    }
+    document
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("PageLabels", Object::Reference(deep_labels));
+    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
     let broken_labels = metadata_command("read-document-catalog", &input, None);
     assert!(broken_labels["pageLabelsError"].is_string());
     assert_eq!(broken_labels["bookmarks"][0]["title"], "External reference");
+    document.get_dictionary_mut(label).unwrap().set("S", "D");
     document
         .get_dictionary_mut(root)
         .unwrap()
@@ -953,6 +970,7 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         serde_json::json!({
             "isSigned": false, "isEncrypted": false, "isTagged": false,
             "hasAcroForm": false, "hasXfa": false,
+            "pdfaLevel": null, "pdfaMetadataReason": "absent",
         })
     );
     let next = document.add_object(dictionary! {"Title" => Object::string_literal("Alias sibling"), "Dest" => vec![Object::Reference(first), Object::Name(b"Fit".to_vec())]});
@@ -1197,6 +1215,7 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
             serde_json::json!({
                 "isSigned": true, "isEncrypted": false, "isTagged": true,
                 "hasAcroForm": true, "hasXfa": true,
+                "pdfaLevel": null, "pdfaMetadataReason": "absent",
             })
         );
         for key in [b"ByteRange".as_slice(), b"Contents", b"V"] {
@@ -1215,13 +1234,10 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         .unwrap()
         .set("AcroForm", 7);
     document.save(&input).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
-        .args(["pdf-conformance", "--input"])
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("AcroForm is not a dictionary"));
+    let bad_acroform = metadata_command("pdf-conformance", &input, None);
+    assert_eq!(bad_acroform["hasAcroForm"], false);
+    assert_eq!(bad_acroform["hasXfa"], false);
+    assert_eq!(bad_acroform["isTagged"], true);
     document
         .get_dictionary_mut(root)
         .unwrap()

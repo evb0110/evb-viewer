@@ -68,6 +68,7 @@ import {
 import {
     resolveScanCleanupAnalysisDpi,
     resolveScanCleanupBilevelEnlargementPixels,
+    resolveScanCleanupPageRasterPixels as pageRasterPixels,
     resolveScanCleanupRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
@@ -88,7 +89,6 @@ import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {createOrderedPdfMerge, overlayPdfTextLayers, splitPdfPages} from '@app/platform/browser-api/browserPageOpsCore';
 import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {
-    pageRasterPixels,
     renderPageRaster,
     runBrowserScanCleanupAnalysis,
     unwrapBrowserScanCleanupOutcome,
@@ -497,17 +497,17 @@ async function runRasterConversion(
             signal,
             estimateItemBytes: (manifestPage, index) => {
                 const plan = planned.rasterPlans[index]!;
-                const geometry = planned.pageGeometryByNumber.get(plan.pageNumber)!;
                 const maxPixels = resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, undefined);
-                const limits = resolveScanCleanupRasterRenderLimits(geometry, plan.dpi, maxPixels);
-                const pixels = pageRasterPixels(geometry, plan.dpi, maxPixels);
+                const {expectedWidthPx: widthPx, expectedHeightPx: heightPx} = resolveScanCleanupRasterRenderLimits(
+                    planned.pageGeometryByNumber.get(plan.pageNumber)!,
+                    plan.dpi,
+                    maxPixels,
+                );
+                const pixels = Math.min(maxPixels, widthPx * heightPx);
                 return estimateBrowserScanCleanupEngineBytes(
                     pixels,
                     plan.resolvedOutputMode !== 'bw' && plan.resolvedOutputMode !== 'grayscale',
-                    resolveScanCleanupBilevelEnlargementPixels(pixels, manifestPage.options, {
-                        widthPx: limits.expectedWidthPx,
-                        heightPx: limits.expectedHeightPx,
-                    }),
+                    resolveScanCleanupBilevelEnlargementPixels(pixels, manifestPage.options, {widthPx, heightPx}),
                 );
             },
             produce: async (manifestPage, index, pageSignal) => {
@@ -1052,10 +1052,7 @@ async function runLosslessConversion(
             ...(documentCanvas === null ? {} : {documentCanvas}),
             signal,
             onEngineIdentity: context.engines.observe('scanCleanup'),
-            estimatePixels: (job) => {
-                const page = facts[job.index]!;
-                return pageRasterPixels(page.view, page.analysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS);
-            },
+            estimatePixels: ({index}) => pageRasterPixels(facts[index]!.view, facts[index]!.analysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS),
             rasterize: async (job, jobSignal) => {
                 const page = facts[job.index]!;
                 const raster = await rasterizePage(context, page.view, page.analysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS, jobSignal);

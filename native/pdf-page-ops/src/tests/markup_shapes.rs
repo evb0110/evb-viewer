@@ -1819,7 +1819,18 @@ fn parse_pdf_color_rejects_non_ascii_hex_without_panic() {
 
 #[test]
 fn validates_required_shape_color() {
-    for color in ["#\u{e9}a", "transparent", "none", ""] {
+    let mut transparent = rectangle_shape("evb-shape:transparent-stroke", "transparent");
+    transparent.fill_color = Some("#00ff00".to_string());
+    assert!(validate_shapes_mutation(&ShapesMutation {
+        total_pages: 1,
+        rewrite_shape_state: true,
+        shapes: vec![transparent],
+        deleted_annotation_ids: Vec::new(),
+        deleted_stable_keys: Vec::new(),
+    })
+    .is_ok());
+
+    for color in ["#\u{e9}a", "none", ""] {
         let mut shape = rectangle_shape("evb-shape:invalid-color", color);
         shape.fill_color = Some("transparent".to_string());
 
@@ -3056,7 +3067,14 @@ fn preserves_an_untouched_imported_appearance_when_a_sibling_shape_changes() {
         ],
     );
     let parsed = collect_parsed_annotations(&document, "D:20261104000000Z").unwrap();
-    assert!(parsed.iter().any(|entry| matches!(entry, PdfAnnotationParseEntry::Foreign(value) if value.object_number == u64::from(foreign_id.0))), "real parser must reject the dashed Square as foreign");
+    assert!(
+        parsed.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(value)
+                if value.object_number() == Some(u64::from(foreign_id.0))
+        )),
+        "real parser must reject the dashed Square as foreign"
+    );
     let mut changed = imported_on_page_square("evb-shape:editable");
     changed.annotation_id = Some(format!("{} 0 R", editable_id.0));
     changed.color = "#112233".to_string();
@@ -3138,7 +3156,11 @@ fn preserves_restricted_and_two_color_shapes_when_a_sibling_changes() {
     document.get_dictionary_mut(page_id).unwrap().set("Annots", vec![locked_id.into(), arrow_id.into(), editable_id.into()]);
     let parsed = collect_parsed_annotations(&document, "").unwrap();
     for id in [locked_id, arrow_id] {
-        assert!(parsed.iter().any(|entry| matches!(entry, PdfAnnotationParseEntry::Foreign(value) if value.object_number == u64::from(id.0))));
+        assert!(parsed.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(value)
+                if value.object_number() == Some(u64::from(id.0))
+        )));
     }
     let mut changed = imported_on_page_square("evb-shape:changed-square");
     changed.annotation_id = Some(format!("{} 0 R", editable_id.0));

@@ -67,6 +67,7 @@ const mocks = vi.hoisted(() => ({
     renderPageCount: 2,
     pdfPageCount: 2,
     nativeImageCombinePath: null as string | null,
+    pdfPageOpsPath: '/mock/evb_pdf_page_ops.wasm' as string | null,
     pdfimagesPath: undefined as string | undefined,
     popplerDataDir: undefined as string | undefined,
     popplerFontConfigDir: undefined as string | undefined,
@@ -167,6 +168,9 @@ vi.mock('@electron/utils/fsyncPath', () => ({
     fsyncFileSync: () => undefined,
 }));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runCommand}));
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
+    resolveNativePageOpsPath: () => mocks.pdfPageOpsPath,
+}));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     resolveDesktopQpdfPath: () => '/mock/qpdf',
     runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runCommand('/mock/qpdf', args, options),
@@ -359,6 +363,10 @@ const realNativeTools = await vi.importActual<typeof TViMockOriginalModule>('@el
 const realQpdfWasm = await vi.importActual<typeof import('@electron/native-tools/qpdfWasmWorkerClient')>(
     '@electron/native-tools/qpdfWasmWorkerClient',
 );
+const realPageOpsWasm = await vi.importActual<typeof import('@node-runtime/pdfPageOpsWasmRunner')>('@node-runtime/pdfPageOpsWasmRunner');
+const realPageOpsWorkerClient = await vi.importActual<typeof import('@electron/native-tools/pdfPageOpsWorkerClient')>(
+    '@electron/native-tools/pdfPageOpsWorkerClient',
+);
 const realFs = await vi.importActual<typeof FsPromises>('fs/promises');
 const realAtomicReplace = await vi.importActual<typeof TAtomicReplace>('@electron/utils/atomicReplace');
 const realManagedScratch = await vi.importActual<typeof TManagedScratch>('@electron/utils/managedScratchTemp');
@@ -481,6 +489,7 @@ describe('image export', () => {
         mocks.renderPageCount = 2;
         mocks.pdfPageCount = 2;
         mocks.nativeImageCombinePath = null;
+        mocks.pdfPageOpsPath = '/mock/evb_pdf_page_ops.wasm';
         mocks.pdfimagesPath = undefined;
         mocks.popplerDataDir = undefined;
         mocks.popplerFontConfigDir = undefined;
@@ -525,6 +534,53 @@ describe('image export', () => {
             if (command === '/mock/qpdf' && args[0] === '--show-npages') {
                 return {
                     stdout: String(mocks.pdfPageCount),
+                    stderr: '',
+                    exitCode: 0,
+                };
+            }
+
+            if (command === mocks.pdfPageOpsPath && args[0] === 'page-sizes') {
+                const outputPath = args[args.indexOf('--output') + 1];
+                if (typeof outputPath !== 'string') {
+                    throw new Error('Expected page-sizes --output path');
+                }
+                const header = JSON.stringify({
+                    format: 'evb-pdf-page-sizes',
+                    schemaVersion: 1,
+                    declaredPageCount: mocks.pdfPageCount,
+                    reachablePageCount: mocks.pdfPageCount,
+                    pageCount: mocks.pdfPageCount,
+                    chunkBytes: 4 * 1024 * 1024,
+                    dominantImageAnalysis: 'skipped',
+                });
+                const lines = [header];
+                const chunkSize = 1000;
+                for (let first = 1, chunkIndex = 0; first <= mocks.pdfPageCount; first += chunkSize, chunkIndex += 1) {
+                    const last = Math.min(mocks.pdfPageCount, first + chunkSize - 1);
+                    const pages = [];
+                    for (let page = first; page <= last; page += 1) {
+                        const overriddenSize = mocks.pageSizeOverrides[page];
+                        const widthPoints = overriddenSize?.widthPts ?? mocks.pageWidthPts;
+                        const heightPoints = overriddenSize?.heightPts ?? mocks.pageHeightPts;
+                        pages.push({
+                            pageNumber: page,
+                            xPoints: 0,
+                            yPoints: 0,
+                            widthPoints,
+                            heightPoints,
+                            mediaXPoints: 0,
+                            mediaYPoints: 0,
+                            mediaWidthPoints: widthPoints,
+                            mediaHeightPoints: heightPoints,
+                            rotation: 0,
+                            userUnit: 1,
+                        });
+                    }
+                    lines.push(JSON.stringify({chunkIndex, firstPageNumber: first, pages}));
+                }
+                await realFs.writeFile(outputPath, `${lines.join('\n')}\n`, 'utf8');
+                return {
+                    stdout: '',
                     stderr: '',
                     exitCode: 0,
                 };
@@ -1091,7 +1147,7 @@ describe('image export', () => {
         });
     });
 
-    it.each(['/mock/pdfinfo', '/mock/pdfimages'])(
+    it.each(['/mock/evb_pdf_page_ops.wasm', '/mock/pdfimages'])(
         'fails a scoped export and keeps its pages while %s may still read them',
         async (probe) => {
             mocks.pdfimagesPath = '/mock/pdfimages';
@@ -1114,7 +1170,8 @@ describe('image export', () => {
                     };
                 }
                 if (command === probe) {
-                    probedPdfPath = args.at(-1)!;
+                    const inputIndex = args.indexOf('--input');
+                    probedPdfPath = inputIndex >= 0 ? args[inputIndex + 1]! : args.at(-1)!;
                     throw markUnprovenNativeTermination(new Error(`${probe} timed out`), `${probe} was not proven dead`);
                 }
                 return defaultRunCommand(command, args, options);
@@ -1707,6 +1764,17 @@ describe('image export', () => {
                     onStdout?: (chunk: string) => void;
                 },
             ) => {
+                if (command === mocks.pdfPageOpsPath) {
+                    const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
+                    if (!wasmPath) {
+                        throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
+                    }
+                    const result = await realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, args, {
+                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                    });
+                    options?.onStdout?.(result.stdout);
+                    return result;
+                }
                 if (command === '/mock/qpdf') {
                     const result = await realQpdfWasm.runDesktopQpdfWasm(args, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),
@@ -1870,6 +1938,17 @@ describe('image export', () => {
                     onStdout?: (chunk: string) => void;
                 },
             ) => {
+                if (command === mocks.pdfPageOpsPath) {
+                    const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
+                    if (!wasmPath) {
+                        throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
+                    }
+                    const result = await realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, args, {
+                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                    });
+                    options?.onStdout?.(result.stdout);
+                    return result;
+                }
                 if (command === '/mock/qpdf') {
                     const result = await realQpdfWasm.runDesktopQpdfWasm(args, {
                         ...(options?.signal === undefined ? {} : {signal: options.signal}),

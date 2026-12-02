@@ -1,0 +1,86 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm 20 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2  >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 8 0 R >> >> /Contents 5 0 R /Annots [21 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Resources << /Font << /F1 8 0 R >> >> /Contents 6 0 R /Annots [23 0 R 25 0 R] >>
+endobj
+5 0 obj
+<< /Length 36  >>
+stream
+BT /F1 11 Tf 10 20 Td (FIRST) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Length 37  >>
+stream
+BT /F1 11 Tf 10 20 Td (SECOND) Tj ET
+
+endstream
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+20 0 obj
+<< /Fields [21 0 R 22 0 R 25 0 R] /CO [21 0 R 22 0 R] /DA (/Custom 12 Tf 0 g) /DR << /Font << /Custom 8 0 R >> >> /NeedAppearances true /XFA [(datasets) 26 0 R] >>
+endobj
+21 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (Field) /V (Merged Value) /P 3 0 R /Rect [5 5 100 35] >>
+endobj
+22 0 obj
+<< /FT /Tx /T (Inherited) /V (Inherited Value) /Kids [23 0 R] >>
+endobj
+23 0 obj
+<< /Type /Annot /Subtype /Widget /Parent 22 0 R /P 4 0 R /Rect [15 45 110 75] >>
+endobj
+25 0 obj
+<< /FT /Sig /T (Unsigned) /Type /Annot /Subtype /Widget /P 4 0 R /Rect [115 45 210 75] >>
+endobj
+26 0 obj
+<< /Length 167  >>
+stream
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><Field>Merged Value</Field><Inherited>Inherited Value</Inherited></xfa:data></xfa:datasets>
+endstream
+endobj
+xref
+0 27
+0000000000 65535 f 
+0000000015 00000 n 
+0000000081 00000 n 
+0000000145 00000 n 
+0000000288 00000 n 
+0000000438 00000 n 
+0000000525 00000 n 
+0000000000 65535 f 
+0000000613 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000683 00000 n 
+0000000863 00000 n 
+0000000980 00000 n 
+0000001061 00000 n 
+0000000000 65535 f 
+0000001158 00000 n 
+0000001264 00000 n 
+trailer
+<< /Size 27 /Root 1 0 R >>
+startxref
+1484
+%%EOF

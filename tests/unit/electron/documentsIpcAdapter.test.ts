@@ -333,7 +333,10 @@ describe('path printing without native layout', () => {
                     orientation: 'auto',
                 },
             }),
-        ).resolves.toBeUndefined();
+        ).resolves.toEqual({
+            omittedAnnotationCount: 0,
+            warnings: [],
+        });
         await expect(
             buildPrintablePdfPath({
                 inputPath: '/source.pdf',

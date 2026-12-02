@@ -388,6 +388,7 @@ export default {
         openNote: 'Open Note',
         delete: 'Delete',
         inventoryIncompleteTitle: 'Incomplete annotation list',
+        inventoryIncompleteDocumentParseFailure: 'Existing annotations could not be read from this PDF.',
         inventoryIncompleteUnreadablePages: 'Some pages could not be read, so their annotations are missing from this list.',
         inventoryIncompleteScanLimit: 'This document is too large to scan completely, so some annotations are missing from this list.',
         noAnnotationsFound: 'No annotations found.',
@@ -1210,6 +1211,11 @@ export default {
         reducedResolutionTitle: 'Print resolution reduced for memory safety',
         reducedResolutionDescription:
             'Printing {pages} pages at reduced resolution so the browser stays within memory limits. For full resolution, print smaller page ranges.',
+        omittedAnnotationsTitle: 'Some annotations could not be printed',
+        omittedAnnotationsDescription: plural({
+            one: '{count} annotation without a printable appearance was omitted from this composed print.',
+            other: '{count} annotations without a printable appearance were omitted from this composed print.',
+        }),
     },
     menu: {
         noRecentFiles: 'No Recent Files',
@@ -1640,6 +1646,8 @@ export default {
         collapse: 'Collapse bookmark',
         expand: 'Expand bookmark',
         untitled: 'Untitled Bookmark',
+        remoteDocumentTarget: 'Remote document: {target}',
+        launchTarget: 'External file: {target}',
         actions: 'Bookmark actions',
         topLevelOnly: 'Top level only',
         expandAll: 'Expand all bookmarks',
@@ -1929,6 +1937,7 @@ export default {
             changedWhileOpening: 'The file changed while it was being opened. Open it again.',
             invalid: 'The file is damaged or is not a supported document.',
             emptyPdf: 'The PDF file is empty (0 bytes)',
+            noPages: 'This PDF has no pages.',
             save: 'Failed to save file',
             originalSavedOtherKept:
                 'The PDF changed elsewhere while it was being saved. The version that was on disk just before your save was kept next to it as {path}. Your changes are still open here; use Save As to keep them.',
@@ -1937,6 +1946,11 @@ export default {
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
+            xfaFormUnsupportedTitle: 'XFA form not supported',
+            xfaFormUnsupportedDescription:
+                'This PDF uses a dynamic XFA form, which EVB Viewer cannot display. Only its static fallback pages are shown.',
+            xfaHybridFormUnsupportedDescription:
+                'This PDF includes dynamic XFA form features, which EVB Viewer cannot display. Standard form fields remain visible, but dynamic XFA behavior is unavailable.',
         },
         save: {
             validation: 'The document did not pass its validity check, so nothing was written.',
@@ -1963,7 +1977,8 @@ export default {
             tooLargeForEdit:
                 'This PDF is too large for EVB Viewer to add this edit to it. Your changes are still open here, but Save As and Repair PDF and Save meet the same limit, so no save route can write them into this file.',
             unencryptedTitle: 'Save without password protection?',
-            unencryptedDescription: 'This PDF was opened with a password. Saving it will create a copy without password protection.',
+            unencryptedDescription:
+                'This PDF was opened with a password or document restrictions. Saving it will create an unencrypted copy without password protection, and the document’s print, copy, and modify restrictions will not be kept.',
             unencryptedDontShowAgain: 'Do not show this warning again',
             unencryptedContinue: 'Continue',
         },

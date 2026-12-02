@@ -74,15 +74,12 @@ fn deleting_an_outlined_page_does_not_resurrect_it() {
         .unwrap()
         .as_reference()
         .unwrap();
-    let destination = output
-        .get_dictionary(first_id)
-        .unwrap()
-        .get(b"Dest")
-        .unwrap()
-        .as_array()
-        .unwrap()[0]
-        .clone();
-    assert_eq!(destination, Object::Null);
+    let first_item = output.get_dictionary(first_id).unwrap();
+    assert_eq!(first_item.get(b"Title").unwrap().as_str().unwrap(), b"Deleted page");
+    assert!(
+        first_item.get(b"Dest").is_err(),
+        "excluded outline destination must be removed instead of writing [null /Fit]"
+    );
 }
 
 #[test]
@@ -335,7 +332,7 @@ fn browser_page_label_rewrites_preserve_utf16_prefixes() {
 }
 
 #[test]
-fn browser_page_label_rewrites_reject_malformed_prefixes() {
+fn browser_page_label_rewrites_skip_malformed_file_origin_prefixes() {
     let (mut source, _) = create_test_document();
     let page_labels = source.add_object(dictionary! {
         "Nums" => vec![
@@ -356,10 +353,10 @@ fn browser_page_label_rewrites_reject_malformed_prefixes() {
         .set("PageLabels", page_labels);
     let mut source_bytes = Vec::new();
     source.save_to(&mut source_bytes).unwrap();
-    let original_bytes = source_bytes.clone();
 
-    assert!(extract_browser_pdf_pages(&source_bytes, &[1]).is_err());
-    assert_eq!(source_bytes, original_bytes);
+    let extracted = extract_browser_pdf_pages(&source_bytes, &[1]).unwrap();
+    let output = Document::load_mem(&extracted.data).unwrap();
+    assert_eq!(page_label_texts(&output), ["1"]);
 }
 
 #[test]
@@ -458,6 +455,21 @@ fn page_subset_operations_detach_removed_and_reorder_retained_destinations() {
         .into()
     }
 
+    fn assert_link_detached(document: &Document, page_id: ObjectId) {
+        let annotation_id = document
+            .get_dictionary(page_id)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let annotation = document.get_dictionary(annotation_id).unwrap();
+        assert!(annotation.get(b"Dest").is_err());
+        assert!(annotation.get(b"A").is_err());
+    }
+
     fn assert_link_target(document: &Document, page_id: ObjectId, target: Object) {
         let annotation_id = document
             .get_dictionary(page_id)
@@ -534,7 +546,7 @@ fn page_subset_operations_detach_removed_and_reorder_retained_destinations() {
         let output = Document::load_mem(&result.data).unwrap();
         let pages = output.get_pages();
         assert_eq!(result.page_count, 2);
-        assert_link_target(&output, *pages.get(&1).unwrap(), Object::Null);
+        assert_link_detached(&output, *pages.get(&1).unwrap());
         assert_link_target(
             &output,
             *pages.get(&2).unwrap(),
@@ -2562,4 +2574,866 @@ fn a_stream_ends_before_the_cross_reference_section_that_follows_it() {
     assert_eq!(source.stream_range((4, 0)).unwrap().2, 3);
     let mut ends = crate::IndirectStreamEnds::new(&pdf);
     assert_eq!(ends.body_len(Some((6, 0)), data as u64).unwrap(), 3);
+}
+
+fn ws09_two_page_doc() -> (Document, ObjectId, ObjectId, ObjectId) {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let content1 = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 11 Tf 10 20 Td (FIRST) Tj ET\n".to_vec(),
+    ));
+    let content2 = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 11 Tf 10 20 Td (SECOND) Tj ET\n".to_vec(),
+    ));
+    let p1 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        "Contents" => content1,
+    });
+    let p2 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 300.into(), 120.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        "Contents" => content2,
+    });
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(p1), Object::Reference(p2)],
+            "Count" => 2,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    (doc, catalog_id, p1, p2)
+}
+
+fn ws09_save(doc: &mut Document) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+fn ws09_split_instructions(pages: &[(usize, f64, f64)]) -> Vec<u8> {
+    let entries: Vec<serde_json::Value> = pages
+        .iter()
+        .map(|&(idx, w, h)| {
+            serde_json::json!({
+                "sourcePageIndex": idx,
+                "rotationQuarterTurns": 0,
+                "outputs": [{ "cropRect": { "x": 0.0, "y": 0.0, "width": w, "height": h } }]
+            })
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({ "pages": entries })).unwrap()
+}
+
+fn ws09_assert_no_null_dest_arrays(doc: &Document) {
+    fn walk(doc: &Document, obj: &Object, seen: &mut HashSet<ObjectId>) {
+        match obj {
+            Object::Reference(id) => {
+                if seen.insert(*id) {
+                    if let Ok(target) = doc.get_object(*id) {
+                        walk(doc, target, seen);
+                    }
+                }
+            }
+            Object::Array(items) => {
+                if items.len() >= 2
+                    && matches!(items[0], Object::Null)
+                    && matches!(
+                        items[1],
+                        Object::Name(ref n)
+                            if matches!(
+                                n.as_slice(),
+                                b"XYZ" | b"Fit" | b"FitH" | b"FitV" | b"FitR" | b"FitB" | b"FitBH" | b"FitBV"
+                            )
+                    )
+                {
+                    panic!("Found destination array starting with null: {items:?}");
+                }
+                for item in items {
+                    walk(doc, item, seen);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, v) in dict.iter() {
+                    walk(doc, v, seen);
+                }
+            }
+            _ => {}
+        }
+    }
+    let root = doc.trailer.get(b"Root").unwrap();
+    walk(doc, root, &mut HashSet::new());
+}
+
+#[test]
+fn ws09b_l30_l31_tolerant_page_labels_and_past_end_drop_across_all_page_ops() {
+    let (mut control, _, _, _) = ws09_two_page_doc();
+    let control_bytes = ws09_save(&mut control);
+
+    // Six malformed fixtures from T2-06 plus probe/labels-past-end.pdf and an invalid duplicate.
+    let cases = [
+        (
+            "labels-zero",
+            vec![0.into(), dictionary! { "S" => "D", "St" => 0 }.into()],
+            vec!["1"],
+            vec!["1", "2"],
+        ),
+        (
+            "labels-negative-start",
+            vec![0.into(), dictionary! { "S" => "D", "St" => -2 }.into()],
+            vec!["1"],
+            vec!["1", "2"],
+        ),
+        (
+            "labels-real-start",
+            vec![0.into(), dictionary! { "S" => "D", "St" => Object::Real(2.5) }.into()],
+            vec!["1"],
+            vec!["1", "2"],
+        ),
+        (
+            "labels-negative-key",
+            vec![
+                (-1).into(),
+                dictionary! { "S" => "D" }.into(),
+                0.into(),
+                dictionary! { "P" => Object::string_literal("OK") }.into(),
+            ],
+            vec!["OK"],
+            vec!["OK", "OK"],
+        ),
+        (
+            "labels-out-of-bounds-key",
+            vec![
+                0.into(),
+                dictionary! { "P" => Object::string_literal("Front") }.into(),
+                Object::Integer(4_294_967_296),
+                dictionary! { "S" => "D" }.into(),
+            ],
+            vec!["Front"],
+            vec!["Front", "Front"],
+        ),
+        (
+            "labels-too-wide",
+            vec![
+                0.into(),
+                dictionary! { "S" => "D", "St" => Object::Integer(4_294_967_296) }.into(),
+            ],
+            vec!["1"],
+            vec!["1", "2"],
+        ),
+        (
+            "labels-past-end",
+            vec![
+                0.into(),
+                dictionary! { "S" => "D" }.into(),
+                5.into(),
+                dictionary! { "P" => Object::string_literal("Late ") }.into(),
+            ],
+            vec!["1"],
+            vec!["1", "2"],
+        ),
+        (
+            "invalid-duplicate-does-not-replace-valid-sibling",
+            vec![
+                0.into(),
+                dictionary! { "P" => Object::string_literal("Keep") }.into(),
+                0.into(),
+                dictionary! { "S" => "D", "St" => 0 }.into(),
+            ],
+            vec!["Keep"],
+            vec!["Keep", "Keep"],
+        ),
+    ];
+
+    let split_all = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+    let split_first = ws09_split_instructions(&[(0, 200.0, 100.0)]);
+
+    for (name, nums, expected_p1, expected_all) in cases {
+        let (mut doc, catalog_id, _, _) = ws09_two_page_doc();
+        doc.get_dictionary_mut(catalog_id)
+            .unwrap()
+            .set("PageLabels", dictionary! { "Nums" => nums });
+        let bytes = ws09_save(&mut doc);
+
+        // Extract page 1
+        let extracted = extract_browser_pdf_pages(&bytes, &[1]).unwrap();
+        let ext_doc = Document::load_mem(&extracted.data).unwrap();
+        assert_eq!(page_label_texts(&ext_doc), expected_p1, "{name} extract");
+
+        // Delete page 2
+        let deleted = delete_browser_pdf_pages(&bytes, &[2]).unwrap();
+        let del_doc = Document::load_mem(&deleted.data).unwrap();
+        assert_eq!(page_label_texts(&del_doc), expected_p1, "{name} delete");
+
+        // Reorder [2, 1]
+        let reordered = reorder_browser_pdf_pages(&bytes, &[2, 1]).unwrap();
+        let reo_doc = Document::load_mem(&reordered.data).unwrap();
+        let mut expected_rev = expected_all.clone();
+        expected_rev.reverse();
+        assert_eq!(page_label_texts(&reo_doc), expected_rev, "{name} reorder");
+
+        // Merge with control
+        let merged = page_structure_bytes(PageStructureEdit::Merge, &[&bytes, &control_bytes]).unwrap();
+        let merge_doc = Document::load_mem(&merged.data).unwrap();
+        let mut expected_merged = expected_all.clone();
+        expected_merged.extend(["1", "2"]);
+        assert_eq!(page_label_texts(&merge_doc), expected_merged, "{name} merge");
+
+        // Insert control after page 1
+        let inserted = insert_browser_pdf_pages(&bytes, &control_bytes, 1).unwrap();
+        let ins_doc = Document::load_mem(&inserted.data).unwrap();
+        assert_eq!(ins_doc.get_pages().len(), 4, "{name} insert");
+
+        // Split all & split first
+        let split_out = crate::split_pages::split_pages_bytes(&bytes, &split_all).unwrap();
+        let split_doc = Document::load_mem(&split_out.data).unwrap();
+        assert_eq!(page_label_texts(&split_doc), expected_all, "{name} split all");
+        if let Ok(pl) = split_doc.catalog().unwrap().get(b"PageLabels") {
+            let pl_dict = split_doc.resolved(pl).unwrap().as_dict().unwrap();
+            for pair in pl_dict.get(b"Nums").unwrap().as_array().unwrap().chunks_exact(2) {
+                let key = pair[0].as_i64().unwrap();
+                assert!((0..2).contains(&key), "{name} emitted out-of-range key {key}");
+            }
+        }
+
+        let split_one = crate::split_pages::split_pages_bytes(&bytes, &split_first).unwrap();
+        let split_one_doc = Document::load_mem(&split_one.data).unwrap();
+        assert_eq!(page_label_texts(&split_one_doc), expected_p1, "{name} split first");
+    }
+}
+
+#[test]
+fn ws09c_l32_damaged_outlines_null_short_cycle_succeed_and_preserve_siblings() {
+    let split_all = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+
+    // 1. outline-null-dest and 2. outline-short-dest
+    for (name, bad_dest) in [
+        ("outline-null-dest", Object::Null),
+        ("outline-short-dest", Object::Array(vec!["PLACEHOLDER".into()])),
+    ] {
+        let (mut doc, catalog_id, p1, _) = ws09_two_page_doc();
+        let bad = if name == "outline-short-dest" {
+            Object::Array(vec![Object::Reference(p1), "XYZ".into()])
+        } else {
+            bad_dest
+        };
+        let outlines_id = doc.new_object_id();
+        let damaged = doc.add_object(dictionary! {
+            "Title" => Object::string_literal("Damaged"),
+            "Parent" => outlines_id,
+            "Dest" => bad,
+        });
+        let valid = doc.add_object(dictionary! {
+            "Title" => Object::string_literal("Valid"),
+            "Parent" => outlines_id,
+            "Prev" => damaged,
+            "Dest" => vec![Object::Reference(p1), "Fit".into()],
+        });
+        doc.get_dictionary_mut(damaged).unwrap().set("Next", valid);
+        doc.set_object(
+            outlines_id,
+            dictionary! {
+                "Type" => "Outlines",
+                "First" => damaged,
+                "Last" => valid,
+                "Count" => 2,
+            },
+        );
+        doc.get_dictionary_mut(catalog_id)
+            .unwrap()
+            .set("Outlines", outlines_id);
+        let bytes = ws09_save(&mut doc);
+
+        for (op, out_bytes) in [
+            ("split", crate::split_pages::split_pages_bytes(&bytes, &split_all).unwrap().data),
+            ("extract", extract_browser_pdf_pages(&bytes, &[1, 2]).unwrap().data),
+        ] {
+            let out = Document::load_mem(&out_bytes).unwrap();
+            ws09_assert_no_null_dest_arrays(&out);
+            let out_p1 = out.get_pages()[&1];
+            let root_id = out.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+            let root = out.get_dictionary(root_id).unwrap();
+            assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), 2, "{name} {op}");
+            let first_id = root.get(b"First").unwrap().as_reference().unwrap();
+            let first = out.get_dictionary(first_id).unwrap();
+            assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Damaged", "{name} {op}");
+            assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
+            let second_id = first.get(b"Next").unwrap().as_reference().unwrap();
+            let second = out.get_dictionary(second_id).unwrap();
+            assert_eq!(second.get(b"Title").unwrap().as_str().unwrap(), b"Valid", "{name} {op}");
+            assert_eq!(
+                second.get(b"Dest").unwrap().as_array().unwrap()[0],
+                Object::Reference(out_p1),
+                "{name} {op} valid sibling must target output page 1"
+            );
+        }
+    }
+
+    // 3. outline-cycle (self-cycle on Next plus closed child count check)
+    let (mut doc, catalog_id, p1, _) = ws09_two_page_doc();
+    let outlines_id = doc.new_object_id();
+    let item1 = doc.new_object_id();
+    doc.set_object(
+        item1,
+        dictionary! {
+            "Title" => Object::string_literal("Valid item"),
+            "Parent" => outlines_id,
+            "Next" => item1, // cycle!
+            "Dest" => vec![Object::Reference(p1), "Fit".into()],
+        },
+    );
+    doc.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => item1,
+            "Last" => item1,
+            "Count" => 1,
+        },
+    );
+    doc.get_dictionary_mut(catalog_id)
+        .unwrap()
+        .set("Outlines", outlines_id);
+    let bytes = ws09_save(&mut doc);
+
+    for (op, out_bytes) in [
+        ("split", crate::split_pages::split_pages_bytes(&bytes, &split_all).unwrap().data),
+        ("extract", extract_browser_pdf_pages(&bytes, &[1]).unwrap().data),
+    ] {
+        let out = Document::load_mem(&out_bytes).unwrap();
+        let root_id = out.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+        let root = out.get_dictionary(root_id).unwrap();
+        let first_id = root.get(b"First").unwrap().as_reference().unwrap();
+        let last_id = root.get(b"Last").unwrap().as_reference().unwrap();
+        assert_eq!(first_id, last_id, "cycle {op}");
+        assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), 1, "cycle {op}");
+        let item = out.get_dictionary(first_id).unwrap();
+        assert!(item.get(b"Next").is_err(), "cycle edge must be cut in {op}");
+        assert_eq!(
+            item.get(b"Dest").unwrap().as_array().unwrap()[0],
+            Object::Reference(out.get_pages()[&1]),
+            "cycle {op}"
+        );
+    }
+}
+
+#[test]
+fn ws09c_l33_local_integer_ordinals_remap_while_gotor_ordinals_stay_byte_identical() {
+    let (mut doc, catalog_id, p1, _) = ws09_two_page_doc();
+    let outlines_id = doc.new_object_id();
+    let local_ord = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Local ordinal"),
+        "Parent" => outlines_id,
+        "Dest" => vec![Object::Integer(0), "Fit".into()],
+    });
+    let oob_ord = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Out of bounds ordinal"),
+        "Parent" => outlines_id,
+        "Prev" => local_ord,
+        "Dest" => vec![Object::Integer(99), "Fit".into()],
+    });
+    let remote = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Remote GoToR"),
+        "Parent" => outlines_id,
+        "Prev" => oob_ord,
+        "A" => dictionary! {
+            "S" => "GoToR",
+            "F" => Object::string_literal("other.pdf"),
+            "D" => vec![Object::Integer(0), "Fit".into()],
+            "NewWindow" => true,
+        },
+    });
+    doc.get_dictionary_mut(local_ord).unwrap().set("Next", oob_ord);
+    doc.get_dictionary_mut(oob_ord).unwrap().set("Next", remote);
+    doc.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => local_ord,
+            "Last" => remote,
+            "Count" => 3,
+        },
+    );
+    let link = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![5.into(), 5.into(), 30.into(), 25.into()],
+        "Dest" => vec![Object::Integer(0), "Fit".into()],
+    });
+    doc.get_dictionary_mut(p1)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(link)]);
+    let cat = doc.get_dictionary_mut(catalog_id).unwrap();
+    cat.set("Outlines", outlines_id);
+    cat.set("OpenAction", vec![Object::Integer(0), "Fit".into()]);
+    let bytes = ws09_save(&mut doc);
+
+    let split_all = ws09_split_instructions(&[(0, 200.0, 100.0), (1, 300.0, 120.0)]);
+    let (mut other, _, _, _) = ws09_two_page_doc();
+    let other_bytes = ws09_save(&mut other);
+
+    for (op, out_bytes, expected_target_page) in [
+        ("split", crate::split_pages::split_pages_bytes(&bytes, &split_all).unwrap().data, 1u32),
+        ("extract", extract_browser_pdf_pages(&bytes, &[1, 2]).unwrap().data, 1u32),
+        ("merge-second", page_structure_bytes(PageStructureEdit::Merge, &[&other_bytes, &bytes]).unwrap().data, 3u32),
+    ] {
+        let out = Document::load_mem(&out_bytes).unwrap();
+        let expected_page_id = out.get_pages()[&expected_target_page];
+
+        if op != "merge-second" {
+            let open_action = out.catalog().unwrap().get(b"OpenAction").unwrap().as_array().unwrap();
+            assert_eq!(open_action[0], Object::Reference(expected_page_id), "{op} OpenAction");
+        }
+
+        // Link annotation on the target page must resolve ordinal 0 -> expected_page_id.
+        let link_obj = get_page_annots(&out, expected_page_id).unwrap().remove(0);
+        let link_dict = out.resolved(&link_obj).unwrap().as_dict().unwrap();
+        assert_eq!(
+            link_dict.get(b"Dest").unwrap().as_array().unwrap()[0],
+            Object::Reference(expected_page_id),
+            "{op} Link"
+        );
+
+        let root_id = out.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+        let n1_id = out.get_dictionary(root_id).unwrap().get(b"First").unwrap().as_reference().unwrap();
+        let n1 = out.get_dictionary(n1_id).unwrap();
+        assert_eq!(
+            n1.get(b"Dest").unwrap().as_array().unwrap()[0],
+            Object::Reference(expected_page_id),
+            "{op} outline local ordinal"
+        );
+
+        let n2_id = n1.get(b"Next").unwrap().as_reference().unwrap();
+        let n2 = out.get_dictionary(n2_id).unwrap();
+        assert!(n2.get(b"Dest").is_err(), "{op} out-of-bounds local ordinal must drop");
+
+        let n3_id = n2.get(b"Next").unwrap().as_reference().unwrap();
+        let n3 = out.get_dictionary(n3_id).unwrap();
+        let gotor = n3.get(b"A").unwrap().as_dict().unwrap();
+        assert_eq!(gotor.get(b"S").unwrap().as_name().unwrap(), b"GoToR", "{op}");
+        assert_eq!(
+            gotor.get(b"D").unwrap().as_array().unwrap(),
+            &vec![Object::Integer(0), "Fit".into()],
+            "{op} GoToR remote ordinal must stay byte-identical"
+        );
+    }
+}
+
+#[test]
+fn ws09c_l34_l71_preserves_uri_named_actions_splices_next_and_drops_excluded_open_action_and_dests() {
+    let (mut doc, catalog_id, p1, p2) = ws09_two_page_doc();
+    let shared_named = doc.add_object(dictionary! {
+        "S" => "Named",
+        "N" => "FirstPage",
+    });
+    let outlines_id = doc.new_object_id();
+    let uri_item = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("URI with Next"),
+        "Parent" => outlines_id,
+        "A" => dictionary! {
+            "S" => "URI",
+            "URI" => Object::string_literal("https://example.invalid/"),
+            "Next" => vec![
+                dictionary! {
+                    "S" => "GoTo",
+                    "D" => vec![Object::Reference(p2), "Fit".into()],
+                    "Next" => Object::Reference(shared_named),
+                }.into(),
+                Object::Reference(shared_named),
+            ],
+        },
+    });
+    let named_item = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Named plus go-to"),
+        "Parent" => outlines_id,
+        "Prev" => uri_item,
+        "A" => dictionary! {
+            "S" => "Named",
+            "N" => "FirstPage",
+            "Next" => dictionary! {
+                "S" => "GoTo",
+                "D" => vec![Object::Reference(p1), "Fit".into()],
+            },
+        },
+    });
+    doc.get_dictionary_mut(uri_item).unwrap().set("Next", named_item);
+    doc.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => uri_item,
+            "Last" => named_item,
+            "Count" => 2,
+        },
+    );
+    let cat = doc.get_dictionary_mut(catalog_id).unwrap();
+    cat.set("Outlines", outlines_id);
+    cat.set(
+        "Dests",
+        dictionary! {
+            "Keep" => vec![Object::Reference(p1), "FitBH".into(), 50.into()],
+            "Drop" => vec![Object::Reference(p2), "Fit".into()],
+        },
+    );
+    cat.set(
+        "Names",
+        dictionary! {
+            "Dests" => dictionary! {
+                "Names" => vec![
+                    Object::string_literal("KeepName"),
+                    dictionary! { "D" => vec![Object::Reference(p1), "XYZ".into(), Object::Null, 55.into(), Object::Null] }.into(),
+                    Object::string_literal("DropName"),
+                    vec![Object::Reference(p2), "Fit".into()].into(),
+                ],
+            },
+        },
+    );
+    // OpenAction targeting p1 with a dormant external URI /Next.
+    cat.set(
+        "OpenAction",
+        dictionary! {
+            "S" => "GoTo",
+            "D" => vec![Object::Reference(p1), "FitR".into(), 10.into(), 10.into(), 100.into(), 70.into()],
+            "Next" => dictionary! {
+                "S" => "URI",
+                "URI" => Object::string_literal("https://dormant.invalid/"),
+            },
+        },
+    );
+    let bytes = ws09_save(&mut doc);
+
+    // 1. Extract page 2 (excludes p1): OpenAction must be REMOVED (no [null /FitR ...], dormant URI NOT promoted!).
+    let ext_p2 = extract_browser_pdf_pages(&bytes, &[2]).unwrap();
+    let ext_p2_doc = Document::load_mem(&ext_p2.data).unwrap();
+    ws09_assert_no_null_dest_arrays(&ext_p2_doc);
+    assert!(
+        ext_p2_doc.catalog().unwrap().get(b"OpenAction").is_err(),
+        "failed OpenAction root must be removed without promoting dormant /Next"
+    );
+
+    // 2. Split page 2 only: same guarantee!
+    let split_p2 = crate::split_pages::split_pages_bytes(
+        &bytes,
+        &ws09_split_instructions(&[(1, 300.0, 120.0)]),
+    )
+    .unwrap();
+    let split_p2_doc = Document::load_mem(&split_p2.data).unwrap();
+    ws09_assert_no_null_dest_arrays(&split_p2_doc);
+    assert!(
+        split_p2_doc.catalog().unwrap().get(b"OpenAction").is_err(),
+        "split must also remove failed OpenAction root without promoting dormant /Next"
+    );
+
+    // 3. Extract page 1 (keeps p1, excludes p2):
+    //    - Dests keeps Keep and drops Drop; Names/Dests keeps KeepName and drops DropName.
+    //    - URI root survives; broken GoTo(p2) in /Next is omitted while its valid successor
+    //      shared_named is spliced AND the second shared_named sibling also survives!
+    let ext_p1 = extract_browser_pdf_pages(&bytes, &[1]).unwrap();
+    let ext_p1_doc = Document::load_mem(&ext_p1.data).unwrap();
+    ws09_assert_no_null_dest_arrays(&ext_p1_doc);
+    let dests = ext_p1_doc.catalog().unwrap().get(b"Dests").unwrap().as_dict().unwrap();
+    assert!(dests.has(b"Keep") && !dests.has(b"Drop"));
+    let names_dests = ext_p1_doc
+        .catalog()
+        .unwrap()
+        .get(b"Names")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Dests")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Names")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(names_dests.len(), 2);
+    assert_eq!(names_dests[0].as_str().unwrap(), b"KeepName");
+
+    let root_id = ext_p1_doc.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+    let u_id = ext_p1_doc.get_dictionary(root_id).unwrap().get(b"First").unwrap().as_reference().unwrap();
+    let u_action = ext_p1_doc.get_dictionary(u_id).unwrap().get(b"A").unwrap().as_dict().unwrap();
+    assert_eq!(u_action.get(b"S").unwrap().as_name().unwrap(), b"URI");
+    let next_arr = u_action.get(b"Next").unwrap().as_array().unwrap();
+    assert_eq!(next_arr.len(), 2, "spliced successor + shared acyclic sibling must both survive");
+    assert_eq!(next_arr[0].as_dict().unwrap().get(b"S").unwrap().as_name().unwrap(), b"Named");
+    assert_eq!(next_arr[1].as_dict().unwrap().get(b"S").unwrap().as_name().unwrap(), b"Named");
+
+    // 4. Merge with control PDF: URI and Named roots AND their remapped GoTo /Next targets survive!
+    let (mut control, _, _, _) = ws09_two_page_doc();
+    let control_bytes = ws09_save(&mut control);
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&control_bytes, &bytes]).unwrap();
+    let merge_doc = Document::load_mem(&merged.data).unwrap();
+    ws09_assert_no_null_dest_arrays(&merge_doc);
+    let m_root_id = merge_doc.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+    let m_u_id = merge_doc.get_dictionary(m_root_id).unwrap().get(b"First").unwrap().as_reference().unwrap();
+    let m_u_action = merge_doc.get_dictionary(m_u_id).unwrap().get(b"A").unwrap().as_dict().unwrap();
+    assert_eq!(m_u_action.get(b"S").unwrap().as_name().unwrap(), b"URI");
+    let m_next = m_u_action.get(b"Next").unwrap().as_array().unwrap();
+    let m_goto_p4 = m_next[0].as_dict().unwrap();
+    assert_eq!(m_goto_p4.get(b"S").unwrap().as_name().unwrap(), b"GoTo");
+    assert_eq!(
+        m_goto_p4.get(b"D").unwrap().as_array().unwrap()[0],
+        Object::Reference(merge_doc.get_pages()[&4])
+    );
+    let m_n_id = merge_doc.get_dictionary(m_u_id).unwrap().get(b"Next").unwrap().as_reference().unwrap();
+    let m_n_action = merge_doc.get_dictionary(m_n_id).unwrap().get(b"A").unwrap().as_dict().unwrap();
+    assert_eq!(m_n_action.get(b"S").unwrap().as_name().unwrap(), b"Named");
+    let m_n_next = m_n_action.get(b"Next").unwrap().as_dict().unwrap();
+    assert_eq!(
+        m_n_next.get(b"D").unwrap().as_array().unwrap()[0],
+        Object::Reference(merge_doc.get_pages()[&3])
+    );
+}
+
+#[test]
+fn ws09c_l69_merges_dr_renames_colliding_fonts_rewrites_da_and_sets_need_appearances_conditionally() {
+    // Unit-check /DA parser directly on escaped names, string literals, comments, and non-Tf ops.
+    let renames = HashMap::from([
+        (b"Custom".to_vec(), b"Custom_1".to_vec()),
+        (b"My Font".to_vec(), b"My Font_1".to_vec()),
+    ]);
+    let da = b"% /Custom 12 Tf\n(/Custom 12 Tf) Tj /My#20Font 10.5 Tf 0 0 1 rg /Custom 12 Tf";
+    let rewritten = crate::page_structure_edit::rewrite_da_font_names(da, &renames).unwrap();
+    assert_eq!(
+        String::from_utf8(rewritten).unwrap(),
+        "% /Custom 12 Tf\n(/Custom 12 Tf) Tj /My#20Font_1 10.5 Tf 0 0 1 rg /Custom_1 12 Tf"
+    );
+
+    // Build Primary PDF with /DR /Font { /Custom -> Helvetica }, /DA (/Custom 10 Tf 0 g), NO NeedAppearances.
+    let (mut primary, p_cat, p_p1, _) = ws09_two_page_doc();
+    let p_font = primary.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let p_ap_stream = primary.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 95.into(), 30.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "Custom" => p_font } },
+        },
+        b"BT /Custom 10 Tf 2 8 Td (Primary) Tj ET".to_vec(),
+    ));
+    let p_widget = primary.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("PrimaryField"),
+        "V" => Object::string_literal("Primary"),
+        "P" => p_p1,
+        "Rect" => vec![5.into(), 5.into(), 100.into(), 35.into()],
+        "AP" => dictionary! { "N" => p_ap_stream },
+    });
+    primary
+        .get_dictionary_mut(p_p1)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(p_widget)]);
+    primary.get_dictionary_mut(p_cat).unwrap().set(
+        "AcroForm",
+        dictionary! {
+            "Fields" => vec![Object::Reference(p_widget)],
+            "DA" => Object::string_literal("/Custom 10 Tf 0 g"),
+            "DR" => dictionary! { "Font" => dictionary! { "Custom" => p_font } },
+        },
+    );
+    let primary_bytes = ws09_save(&mut primary);
+
+    // Case 1: Imported PDF with colliding /Custom (Courier) + reserved /Custom_1 (Times-Roman),
+    // one field inheriting doc /DA, one child with explicit /DA, and NO /AP -> sets NeedAppearances true.
+    let (mut imp_no_ap, i_cat, i_p1, i_p2) = ws09_two_page_doc();
+    let i_courier = imp_no_ap.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Courier",
+    });
+    let i_times = imp_no_ap.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Times-Roman",
+    });
+    let i_f1 = imp_no_ap.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("ImportedNoAP"),
+        "V" => Object::string_literal("Merged Value"),
+        "P" => i_p1,
+        "Rect" => vec![5.into(), 5.into(), 120.into(), 35.into()],
+    });
+    let i_parent = imp_no_ap.new_object_id();
+    let i_child = imp_no_ap.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "Parent" => i_parent,
+        "P" => i_p2,
+        "Rect" => vec![15.into(), 45.into(), 120.into(), 75.into()],
+        "DA" => Object::string_literal("/Custom 9 Tf 1 0 0 rg"),
+    });
+    imp_no_ap.set_object(
+        i_parent,
+        dictionary! {
+            "FT" => "Tx",
+            "T" => Object::string_literal("InheritedField"),
+            "V" => Object::string_literal("Inherited Value"),
+            "Kids" => vec![Object::Reference(i_child)],
+        },
+    );
+    imp_no_ap
+        .get_dictionary_mut(i_p1)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(i_f1)]);
+    imp_no_ap
+        .get_dictionary_mut(i_p2)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(i_child)]);
+    imp_no_ap.get_dictionary_mut(i_cat).unwrap().set(
+        "AcroForm",
+        dictionary! {
+            "Fields" => vec![Object::Reference(i_f1), Object::Reference(i_parent)],
+            "DA" => Object::string_literal("/Custom 12 Tf 0 g"),
+            "DR" => dictionary! {
+                "Font" => dictionary! {
+                    "Custom" => i_courier,
+                    "Custom_1" => i_times,
+                },
+            },
+            "NeedAppearances" => true,
+        },
+    );
+    let imp_no_ap_bytes = ws09_save(&mut imp_no_ap);
+
+    let merged =
+        page_structure_bytes(PageStructureEdit::Merge, &[&primary_bytes, &imp_no_ap_bytes]).unwrap();
+    let out = Document::load_mem(&merged.data).unwrap();
+    let acro = out.catalog().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap();
+    // Primary /DA is preserved.
+    assert_eq!(acro.get(b"DA").unwrap().as_str().unwrap(), b"/Custom 10 Tf 0 g");
+    // /NeedAppearances is set true because imported widgets lack /AP.
+    assert!(acro.get(b"NeedAppearances").unwrap().as_bool().unwrap());
+    // /DR /Font keeps primary /Custom (Helvetica), keeps incoming /Custom_1 (Times-Roman),
+    // and allocates /Custom_2 (Courier) for the colliding imported /Custom!
+    let fonts = acro
+        .get(b"DR")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Font")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let base_font = |name: &[u8]| {
+        let id = fonts.get(name).unwrap().as_reference().unwrap();
+        out.get_dictionary(id)
+            .unwrap()
+            .get(b"BaseFont")
+            .unwrap()
+            .as_name()
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(base_font(b"Custom"), b"Helvetica");
+    assert_eq!(base_font(b"Custom_1"), b"Times-Roman");
+    assert_eq!(base_font(b"Custom_2"), b"Courier");
+
+    // Imported root without explicit /DA inherited remapped doc /DA (/Custom_2 12 Tf 0 g);
+    // descendant widget kept its own remapped explicit override (/Custom_2 9 Tf 1 0 0 rg).
+    let fields = acro.get(b"Fields").unwrap().as_array().unwrap();
+    let imp_root = out.get_dictionary(fields[1].as_reference().unwrap()).unwrap();
+    assert_eq!(imp_root.get(b"DA").unwrap().as_str().unwrap(), b"/Custom_2 12 Tf 0 g");
+    let inh_parent = out.get_dictionary(fields[2].as_reference().unwrap()).unwrap();
+    assert_eq!(inh_parent.get(b"DA").unwrap().as_str().unwrap(), b"/Custom_2 12 Tf 0 g");
+    let inh_child_id = inh_parent.get(b"Kids").unwrap().as_array().unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let inh_child = out.get_dictionary(inh_child_id).unwrap();
+    assert_eq!(
+        inh_child.get(b"DA").unwrap().as_str().unwrap(),
+        b"/Custom_2 9 Tf 1 0 0 rg"
+    );
+
+    // Case 2: Imported PDF whose ONLY terminal widget has a valid stored /AP (even though
+    // imported catalog sets /NeedAppearances true) must NOT set /NeedAppearances on output!
+    let (mut imp_with_ap, w_cat, w_p1, _) = ws09_two_page_doc();
+    let w_font = imp_with_ap.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Courier",
+    });
+    let w_ap = imp_with_ap.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 95.into(), 30.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "Custom" => w_font } },
+        },
+        b"BT /Custom 12 Tf 2 8 Td (StoredAP) Tj ET".to_vec(),
+    ));
+    let w_parent = imp_with_ap.new_object_id();
+    let w_widget = imp_with_ap.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "Parent" => w_parent,
+        "P" => w_p1,
+        "Rect" => vec![5.into(), 5.into(), 100.into(), 35.into()],
+        "AP" => dictionary! { "N" => w_ap },
+    });
+    imp_with_ap.set_object(
+        w_parent,
+        dictionary! {
+            "FT" => "Tx",
+            "T" => Object::string_literal("StoredField"),
+            "V" => Object::string_literal("StoredAP"),
+            "Kids" => vec![Object::Reference(w_widget)],
+        },
+    );
+    imp_with_ap
+        .get_dictionary_mut(w_p1)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(w_widget)]);
+    imp_with_ap.get_dictionary_mut(w_cat).unwrap().set(
+        "AcroForm",
+        dictionary! {
+            "Fields" => vec![Object::Reference(w_parent)],
+            "DA" => Object::string_literal("/Custom 12 Tf 0 g"),
+            "DR" => dictionary! { "Font" => dictionary! { "Custom" => w_font } },
+            "NeedAppearances" => true,
+        },
+    );
+    let imp_with_ap_bytes = ws09_save(&mut imp_with_ap);
+
+    let (mut plain, _, _, _) = ws09_two_page_doc();
+    let plain_bytes = ws09_save(&mut plain);
+
+    let merged_ap =
+        page_structure_bytes(PageStructureEdit::Merge, &[&plain_bytes, &imp_with_ap_bytes]).unwrap();
+    let out_ap = Document::load_mem(&merged_ap.data).unwrap();
+    let acro_ap = out_ap.catalog().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap();
+    // Primary had no /DA -> adopts imported doc /DA.
+    assert_eq!(acro_ap.get(b"DA").unwrap().as_str().unwrap(), b"/Custom 12 Tf 0 g");
+    // Terminal widget has valid stored /AP (even though parent has no /AP and source had
+    // NeedAppearances true) -> output must NOT set NeedAppearances!
+    assert!(
+        acro_ap.get(b"NeedAppearances").is_err(),
+        "stored-AP-only import must not blanket-OR NeedAppearances"
+    );
 }

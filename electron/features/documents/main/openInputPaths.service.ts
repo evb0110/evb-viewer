@@ -283,6 +283,7 @@ async function openSinglePdfInputPath(
                 workingPath: requireDocumentRef(entry.ref),
                 originalPath: requireDocumentRef(originalPath),
                 ...(isGenerated ? {isGenerated: true} : {}),
+                ...(opened.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
                 ...(opened.wasEncrypted ? {wasEncrypted: true as const} : {}),
                 ...(keptOriginalPath ? {keptOriginalPath: requireDocumentRef(keptOriginalPath)} : {}),
             };

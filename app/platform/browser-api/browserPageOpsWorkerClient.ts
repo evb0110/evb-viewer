@@ -400,6 +400,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'printLayout' ||
         type === 'readPageSizes' ||
         type === 'appendAdmission' ||
+        type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
         type === 'inspectScanCleanupPdf' ||
         type === 'splitPages' ||

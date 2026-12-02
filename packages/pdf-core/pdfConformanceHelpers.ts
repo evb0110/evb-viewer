@@ -6,13 +6,13 @@ const PDF_ENCRYPT_PATTERN = /\/Encrypt\b/u;
 export const PDF_ENCRYPT_SCAN_REGION_BYTES = 32 * 1024;
 const pdfBinaryDecoder = new TextDecoder('latin1');
 
-type TPdfStructuralConformanceFacts = Pick<TPdfConformanceProfileBase, 'isSigned' | 'isEncrypted' | 'isTagged' | 'hasAcroForm' | 'hasXfa'>;
-type TPdfConformanceMarkerEvidence = Pick<TPdfConformanceProfileBase, 'isEncrypted' | 'pdfaLevel'>;
-
-const NO_PDF_CONFORMANCE_MARKER_EVIDENCE: TPdfConformanceMarkerEvidence = {
-    isEncrypted: false,
-    pdfaLevel: null,
+type TPdfStructuralConformanceFacts = Pick<
+    TPdfConformanceProfileBase,
+    'isSigned' | 'isEncrypted' | 'isTagged' | 'hasAcroForm' | 'hasXfa'
+> & {
+    pdfaLevel?: TPdfaLevel | null;
 };
+type TPdfConformanceMarkerEvidence = Pick<TPdfConformanceProfileBase, 'isEncrypted' | 'pdfaLevel'>;
 
 export function detectPdfaLevelFromPdfText(text: string): TPdfaLevel | null {
     const partMatch = text.match(PDFA_PART_PATTERN);
@@ -48,25 +48,20 @@ export function createDefaultPdfConformanceProfile(): IPdfConformanceProfile {
 
 /**
  * The conformance policy for a document whose structure pdf-page-ops read.
- * The structure decides signing, tagging, forms and XFA: a document is signed
- * when a signature field holds a signature value, never for an empty field.
- * Byte markers can only add encryption the structure did not show, and only
- * they carry the PDF/A claim; a caller that wants the structural answer alone
- * omits them.
+ * Structural facts are authoritative whenever the structural read succeeded:
+ * trailer `/Encrypt`, catalog `/Metadata` XMP `pdfaLevel`, signing, tagging,
+ * AcroForm, and XFA are taken directly from structure without raw marker
+ * OR-ing.
  */
-export function createPdfConformanceProfile(
-    structuralFacts: TPdfStructuralConformanceFacts,
-    markerEvidence: TPdfConformanceMarkerEvidence = NO_PDF_CONFORMANCE_MARKER_EVIDENCE,
-): IPdfConformanceProfile {
-    const isEncrypted = structuralFacts.isEncrypted || markerEvidence.isEncrypted;
+export function createPdfConformanceProfile(structuralFacts: TPdfStructuralConformanceFacts): IPdfConformanceProfile {
     const profileBase = {
         isSigned: structuralFacts.isSigned,
-        isEncrypted,
+        isEncrypted: structuralFacts.isEncrypted,
         isTagged: structuralFacts.isTagged,
-        pdfaLevel: markerEvidence.pdfaLevel,
+        pdfaLevel: structuralFacts.pdfaLevel ?? null,
         hasAcroForm: structuralFacts.hasAcroForm,
         hasXfa: structuralFacts.hasXfa,
-        canIncrementalSave: !(isEncrypted || structuralFacts.hasXfa),
+        canIncrementalSave: !(structuralFacts.isEncrypted || structuralFacts.hasXfa),
     };
 
     return {

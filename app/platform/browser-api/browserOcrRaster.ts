@@ -6,6 +6,7 @@ import {
     BROWSER_OCR_MAX_RASTER_DIMENSION_PX,
     type TBrowserOcrEngineRequest,
 } from '@contracts/browserOcrEngine';
+import {normalizePdfUserUnit} from '@pdf-core/popplerPageGeometry';
 
 // Poppler paints every annotation's appearance into an OCR raster.
 export const BROWSER_OCR_ANNOTATION_MODE: number = AnnotationMode.ENABLE;
@@ -31,6 +32,8 @@ export class BrowserOcrRasterTooLargeError extends Error {
     }
 }
 
+const IDENTITY_MATRIX: TMatrix = [1, 0, 0, 1, 0, 0];
+
 function multiply(left: TMatrix, right: TMatrix): TMatrix {
     return [
         left[0] * right[0] + left[2] * right[1],
@@ -42,8 +45,23 @@ function multiply(left: TMatrix, right: TMatrix): TMatrix {
     ];
 }
 
-function isMatrix(value: unknown): value is TMatrix {
-    return Array.isArray(value) && value.length === 6 && value.every((entry) => typeof entry === 'number' && Number.isFinite(entry));
+function isTypedArray(value: unknown): value is ArrayLike<unknown> {
+    return ArrayBuffer.isView(value) && !(value instanceof DataView);
+}
+
+function readMatrix(value: unknown): TMatrix | null {
+    const entries = Array.isArray(value) ? value : isTypedArray(value) ? Array.from(value) : null;
+    if (!entries || entries.length !== 6) {
+        return null;
+    }
+    const matrix: number[] = [];
+    for (const entry of entries) {
+        if (typeof entry !== 'number' || !Number.isFinite(entry)) {
+            return null;
+        }
+        matrix.push(entry);
+    }
+    return matrix as TMatrix;
 }
 
 function imageSize(value: unknown) {
@@ -63,14 +81,16 @@ function imageSize(value: unknown) {
 }
 
 /**
- * The images a page paints, with the resolution each is drawn at: pixels per
- * inch along the image's own axes, as `pdfimages -list` reports them.
+ * The images a page paints, with the physical resolution each is drawn at:
+ * pixels per physical inch along the image's own axes, accounting for `/UserUnit`.
  */
-function readPageImages(operatorList: IPdfOperatorList) {
+function readPageImages(operatorList: IPdfOperatorList, userUnit = 1) {
     const {OPS} = pdfjsRuntime;
+    const unit = normalizePdfUserUnit(userUnit);
     const images: IPageImage[] = [];
-    const stack: TMatrix[] = [];
-    let ctm: TMatrix = [1, 0, 0, 1, 0, 0];
+    const stack: Array<TMatrix | null> = [];
+    const annotationStack: number[] = [];
+    let ctm: TMatrix | null = IDENTITY_MATRIX;
     const record = (
         size: {
             width: number;
@@ -78,15 +98,19 @@ function readPageImages(operatorList: IPdfOperatorList) {
         } | null,
         mask: boolean,
     ) => {
+        if (!ctm) {
+            return;
+        }
         const scaleX = Math.hypot(ctm[0], ctm[1]);
         const scaleY = Math.hypot(ctm[2], ctm[3]);
         if (!size || size.width <= 0 || size.height <= 0 || scaleX <= 0 || scaleY <= 0) {
             return;
         }
+        const rawDpi = Math.max((size.width * 72) / (scaleX * unit), (size.height * 72) / (scaleY * unit));
         images.push({
             width: size.width,
             height: size.height,
-            dpi: Math.round(Math.max((size.width * 72) / scaleX, (size.height * 72) / scaleY)),
+            dpi: unit === 1 ? Math.round(rawDpi) : Math.max(1, Math.round(rawDpi)),
             mask,
         });
     };
@@ -97,22 +121,48 @@ function readPageImages(operatorList: IPdfOperatorList) {
                 stack.push(ctm);
                 break;
             case OPS.restore:
-                ctm = stack.pop() ?? ctm;
-                break;
-            case OPS.transform:
-                if (isMatrix(args)) {
-                    ctm = multiply(ctm, args);
+                if (stack.length > (annotationStack.at(-1) ?? -1) + 1) {
+                    ctm = stack.pop() ?? ctm;
                 }
                 break;
-            case OPS.paintFormXObjectBegin:
+            case OPS.transform: {
+                const matrix = readMatrix(args);
+                if (ctm && matrix) {
+                    ctm = multiply(ctm, matrix);
+                }
+                break;
+            }
+            case OPS.paintFormXObjectBegin: {
                 stack.push(ctm);
-                if (isMatrix(args[0])) {
-                    ctm = multiply(ctm, args[0]);
+                const matrix = readMatrix(args[0]);
+                if (ctm && matrix) {
+                    ctm = multiply(ctm, matrix);
                 }
                 break;
+            }
             case OPS.paintFormXObjectEnd:
-                ctm = stack.pop() ?? ctm;
+                if (stack.length > (annotationStack.at(-1) ?? -1) + 1) {
+                    ctm = stack.pop() ?? ctm;
+                }
                 break;
+            case OPS.beginAnnotation: {
+                annotationStack.push(stack.length);
+                stack.push(ctm);
+                const placement = readMatrix(args[2]);
+                const appearance = args[3] === undefined || args[3] === null ? IDENTITY_MATRIX : readMatrix(args[3]);
+                ctm = placement && appearance ? multiply(placement, appearance) : null;
+                break;
+            }
+            case OPS.endAnnotation: {
+                const depth = annotationStack.pop();
+                if (depth !== undefined) {
+                    if (stack.length > depth + 1) {
+                        stack.length = depth + 1;
+                    }
+                    ctm = stack.pop() ?? ctm;
+                }
+                break;
+            }
             case OPS.paintImageXObject:
                 record(
                     typeof args[1] === 'number' && typeof args[2] === 'number'
@@ -140,8 +190,8 @@ function readPageImages(operatorList: IPdfOperatorList) {
  * drawn over it when the mask covers it and is finer, the rule desktop
  * applies to `pdfimages` output. Undefined for a page without an image.
  */
-export function readPageSourceDpi(operatorList: IPdfOperatorList) {
-    const images = readPageImages(operatorList);
+export function readPageSourceDpi(operatorList: IPdfOperatorList, userUnit = 1) {
+    const images = readPageImages(operatorList, userUnit);
     const area = (image: IPageImage) => image.width * image.height;
     const dominant = images.filter((image) => !image.mask).sort((left, right) => area(right) - area(left) || right.dpi - left.dpi)[0];
     if (!dominant) {
@@ -151,33 +201,39 @@ export function readPageSourceDpi(operatorList: IPdfOperatorList) {
     return mask && area(mask) >= area(dominant) * 0.95 && mask.dpi > dominant.dpi ? mask.dpi : dominant.dpi;
 }
 
-/**
- * Renders the page view (crop box, rotation) at `dpi` the way desktop's
- * Poppler renders it for OCR: RGB on white, annotations included, and in
- * user-space units, as Poppler ignores UserUnit and the source DPI measures.
- * Large pages render in tiles and are assembled into one raster, since
- * recognizing tiles separately would change Tesseract's layout analysis.
- */
-function getBrowserOcrViewport(page: IPdfPage, dpi: number) {
-    const userUnit = page.getViewport({scale: 1}).userUnit || 1;
-    return page.getViewport({scale: dpi / 72 / userUnit});
+export async function readBrowserOcrPageSourceDpi(page: IPdfPage, userUnit?: number) {
+    return readPageSourceDpi(await page.getOperatorList({annotationMode: BROWSER_OCR_ANNOTATION_MODE}), userUnit);
 }
 
-/** The pixel size of the raster OCR reads at `dpi`, which its word rectangles are measured in. */
-export function getBrowserOcrRasterSize(page: IPdfPage, dpi: number) {
-    const viewport = getBrowserOcrViewport(page, dpi);
+/**
+ * Renders the page view (crop box, rotation, and `/UserUnit`) at physical `dpi`
+ * the way desktop's Poppler renders it for OCR: RGB on white, annotations included.
+ * Large pages render in tiles and are assembled into one raster, since recognizing
+ * tiles separately would change Tesseract's layout analysis.
+ */
+function getBrowserOcrViewport(page: IPdfPage, dpi: number) {
+    return page.getViewport({scale: dpi / 72});
+}
+
+function getViewportRasterSize(viewport: {width: number; height: number}) {
     return {
         width: Math.max(1, Math.ceil(viewport.width)),
         height: Math.max(1, Math.ceil(viewport.height)),
     };
 }
 
+/** The pixel size of the raster OCR reads at `dpi`, which its word rectangles are measured in. */
+export function getBrowserOcrRasterSize(page: IPdfPage, dpi: number) {
+    return getViewportRasterSize(getBrowserOcrViewport(page, dpi));
+}
+
 export function renderBrowserOcrRaster(page: IPdfPage, dpi: number, signal: AbortSignal): Promise<IBrowserOcrRaster> {
-    return renderBrowserPdfRaster(page, getBrowserOcrViewport(page, dpi), signal, {
+    const viewport = getBrowserOcrViewport(page, dpi);
+    return renderBrowserPdfRaster(page, viewport, signal, {
         region: {
             x: 0,
             y: 0,
-            ...getBrowserOcrRasterSize(page, dpi),
+            ...getViewportRasterSize(viewport),
         },
         annotationMode: BROWSER_OCR_ANNOTATION_MODE,
         maxPixels: BROWSER_OCR_MAX_RASTER_PIXELS,

@@ -183,10 +183,13 @@ function createNativeStructuralFacts(
         acroForm?: boolean;
         xfa?: boolean;
         pdfaLevel?: string | null;
+        pdfaMetadataReason?: 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';
         includePdfaLevel?: boolean;
     } = {},
 ) {
-    const includePdfaLevel = options.includePdfaLevel ?? options.pdfaLevel !== undefined;
+    const includePdfaLevel = options.includePdfaLevel ?? true;
+    const pdfaLevel = options.pdfaLevel ?? null;
+    const pdfaMetadataReason = options.pdfaMetadataReason ?? (pdfaLevel ? 'present' : 'absent');
     return Buffer.from(
         JSON.stringify({
             isSigned: options.signed ?? false,
@@ -194,7 +197,7 @@ function createNativeStructuralFacts(
             isTagged: options.tagged ?? false,
             hasAcroForm: options.acroForm ?? false,
             hasXfa: options.xfa ?? false,
-            ...(includePdfaLevel ? {pdfaLevel: options.pdfaLevel ?? null} : {}),
+            ...(includePdfaLevel ? {pdfaLevel, pdfaMetadataReason} : {}),
         }),
         'utf8',
     );
@@ -231,7 +234,7 @@ describe('analyzePdfConformanceFile', () => {
         });
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/input.pdf', '--with-markers'],
+            ['pdf-conformance', '--input', '/tmp/input.pdf'],
             expect.objectContaining({
                 brokerRun: expect.objectContaining({
                     lease: expect.objectContaining({token: expect.any(String)}),
@@ -317,7 +320,7 @@ describe('analyzePdfConformanceFileDirect', () => {
         });
     });
 
-    it('delegates full-marker scanning to Rust evb-pdf-page-ops without main-process file reads', async () => {
+    it('reads authoritative structural facts including catalog XMP without main-process file reads', async () => {
         mocks.setFactsBytes(createNativeStructuralFacts({encrypted: true, pdfaLevel: 'PDF/A-2B'}));
 
         const result = await analyzePdfConformanceFileDirect('/tmp/partial.pdf');
@@ -330,7 +333,7 @@ describe('analyzePdfConformanceFileDirect', () => {
         });
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/partial.pdf', '--with-markers'],
+            ['pdf-conformance', '--input', '/tmp/partial.pdf'],
             expect.objectContaining({
                 maxStdoutBytes: 64 * 1024,
                 rejectOnStdoutTruncation: true,
@@ -409,7 +412,7 @@ describe('analyzePdfConformanceFileDirect', () => {
         expect(mocks.rangeRead).not.toHaveBeenCalled();
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/sparse-2gib.pdf', '--with-markers'],
+            ['pdf-conformance', '--input', '/tmp/sparse-2gib.pdf'],
             expect.objectContaining({
                 maxStdoutBytes: 64 * 1024,
                 rejectOnStdoutTruncation: true,
@@ -452,31 +455,23 @@ describe('analyzePdfConformanceFileDirect', () => {
         );
     });
 
-    it('scans marker evidence from the original file via --markers-only after qpdf corrupt-xref repair', async () => {
+    it('consumes authoritative structural facts from repaired output after qpdf corrupt-xref repair without merging raw markers', async () => {
         const corruptXrefError = Object.assign(new Error('corrupt xref table'), {code: 'corrupt-xref'});
         mocks.runNativeToolCommand
             .mockRejectedValueOnce(corruptXrefError)
             .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0})
-            .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0})
             .mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0});
-        // The mock wrapper returns `mocks.readFacts()` for every `pdf-conformance` call;
-        // provide full-shape JSON that satisfies both structural and markers-only schemas.
-        mocks.setFactsBytes(createNativeStructuralFacts({signed: false, encrypted: true, pdfaLevel: 'PDF/A-2B'}));
+        mocks.setFactsBytes(createNativeStructuralFacts({signed: false, encrypted: false, pdfaLevel: 'PDF/A-2B'}));
 
         const result = await analyzePdfConformanceFileDirect('/tmp/corrupt-with-comment-markers.pdf');
 
-        expect(result.isEncrypted).toBe(true);
+        expect(result.isEncrypted).toBe(false);
         expect(result.pdfaLevel).toBe('PDF/A-2B');
+        expect(mocks.runNativeToolCommand).toHaveBeenCalledTimes(3);
         expect(mocks.runNativeToolCommand).toHaveBeenNthCalledWith(
             3,
             '/mock/page-ops',
             ['pdf-conformance', '--input', expect.stringContaining('repaired.pdf')],
-            expect.any(Object),
-        );
-        expect(mocks.runNativeToolCommand).toHaveBeenNthCalledWith(
-            4,
-            '/mock/page-ops',
-            ['pdf-conformance', '--input', '/tmp/corrupt-with-comment-markers.pdf', '--markers-only'],
             expect.any(Object),
         );
         expect(mocks.open).not.toHaveBeenCalled();
@@ -625,6 +620,19 @@ describe('validatePdfFileForOpening', () => {
         expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith('/mock/qpdf', expect.arrayContaining(['--check']), expect.anything());
     });
 
+    it('rejects a zero-page PDF with a typed no-pages refusal on opening', async () => {
+        mocks.runNativeToolCommand.mockResolvedValueOnce({
+            stdout: '0\n',
+            stderr: '',
+            exitCode: 0,
+        });
+
+        await expect(validatePdfFileForOpening('/tmp/zero-pages.pdf')).rejects.toMatchObject({
+            code: 'no-pages',
+            message: expect.stringContaining('"code":"no-pages"'),
+        });
+    });
+
     it('rejects a malformed page count', async () => {
         mocks.runNativeToolCommand.mockResolvedValueOnce({
             stdout: 'not-a-page-count\n',
@@ -674,6 +682,21 @@ describe('validatePdfFileForSave', () => {
             stdout: '882\n',
             stderr: '',
             exitCode: 0,
+        });
+    });
+
+    it('reports a distinct zero-page error for save validation', async () => {
+        mocks.runNativeToolCommand.mockResolvedValueOnce({
+            stdout: '0\n',
+            stderr: '',
+            exitCode: 0,
+        });
+
+        await expect(validatePdfFileForSave('/tmp/zero-pages.pdf')).resolves.toEqual({
+            isValid: false,
+            tool: 'qpdf',
+            errors: ['PDF has no pages'],
+            warnings: [],
         });
     });
 
@@ -865,6 +888,7 @@ describe('conformance admission through the main handler', () => {
             hasAcroForm: false,
             hasXfa: false,
             pdfaLevel: null,
+            pdfaMetadataReason: 'absent',
         });
         return {
             broker,

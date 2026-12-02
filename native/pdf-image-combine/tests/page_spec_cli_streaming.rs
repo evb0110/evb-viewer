@@ -1070,6 +1070,83 @@ fn compact_manifest_streams_padded_single_frame_tiff_past_max_input_mb() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn image_combine_emits_pdf_15_header_for_jp2_and_pdf_14_for_jpeg_and_png() {
+    let jp2_bytes = valid_rgb_jp2();
+    let jpeg_bytes = valid_rgb_jpeg();
+    let png_bytes = evb_raster_io::write_png(
+        Vec::new(),
+        evb_raster_io::PixelBuffer::Rgb {
+            width: 1,
+            height: 1,
+            stride: 3,
+            data: &[0x10, 0x20, 0x30],
+        },
+    )
+    .unwrap();
+
+    let options = PdfBuildOptions::default();
+    let jp2_pdf = write_pdf(
+        Vec::new(),
+        [image_bytes("sample.jp2", &jp2_bytes)],
+        &options,
+        |_| {},
+    )
+    .unwrap();
+    assert!(jp2_pdf.starts_with(b"%PDF-1.5\n"));
+    assert!(String::from_utf8_lossy(&jp2_pdf).contains("/Filter /JPXDecode"));
+
+    let jpeg_pdf = write_pdf(
+        Vec::new(),
+        [image_bytes("sample.jpg", &jpeg_bytes)],
+        &options,
+        |_| {},
+    )
+    .unwrap();
+    assert!(jpeg_pdf.starts_with(b"%PDF-1.4\n"));
+    assert!(String::from_utf8_lossy(&jpeg_pdf).contains("/Filter /DCTDecode"));
+
+    let png_pdf = write_pdf(
+        Vec::new(),
+        [image_bytes("sample.png", &png_bytes)],
+        &options,
+        |_| {},
+    )
+    .unwrap();
+    assert!(png_pdf.starts_with(b"%PDF-1.4\n"));
+    assert!(String::from_utf8_lossy(&png_pdf).contains("/Filter /FlateDecode"));
+
+    // Verify the CLI path emits matching PDF headers for .jp2, .jpg, and .png inputs.
+    for (label, extension, bytes, expected_header) in [
+        ("jp2-header", "jp2", jp2_bytes, b"%PDF-1.5\n".as_slice()),
+        ("jpg-header", "jpg", jpeg_bytes, b"%PDF-1.4\n".as_slice()),
+        ("png-header", "png", png_bytes, b"%PDF-1.4\n".as_slice()),
+    ] {
+        let input_path = temp_path(label).with_extension(extension);
+        let output_path = temp_path(&format!("{label}-out")).with_extension("pdf");
+        fs::write(&input_path, bytes).unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-image-combine"))
+            .args(["--output", output_path.to_str().unwrap(), "--"])
+            .arg(&input_path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{label} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let pdf = fs::read(&output_path).unwrap();
+        assert!(
+            pdf.starts_with(expected_header),
+            "{label} expected header {:?}, got {:?}",
+            String::from_utf8_lossy(expected_header),
+            String::from_utf8_lossy(&pdf[..pdf.len().min(16)])
+        );
+        remove_files([&input_path, &output_path]);
+    }
+}
+
 fn temp_path(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

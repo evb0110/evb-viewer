@@ -112,16 +112,28 @@ export function estimateRetainedAnnotationBytes(records: readonly unknown[]): nu
     );
 }
 
-/** A foreign record is displayed and preserved by the writer, never edited here. */
-export interface IPdfForeignAnnotationRecord {
+interface IPdfForeignAnnotationBase {
     readonly kind?: 'foreign';
     readonly pageIndex: number;
     readonly subtype: string;
     readonly name: string | null;
-    readonly objectNumber: number;
-    readonly generationNumber: number;
     readonly reason?: string;
 }
+
+export interface IPdfIndirectForeignAnnotationRecord extends IPdfForeignAnnotationBase {
+    readonly objectNumber: number;
+    readonly generationNumber: number;
+    readonly inlineKey?: never;
+}
+
+export interface IPdfInlineForeignAnnotationRecord extends IPdfForeignAnnotationBase {
+    readonly inlineKey: string;
+    readonly objectNumber?: never;
+    readonly generationNumber?: never;
+}
+
+/** A foreign record is displayed and preserved by the writer, never edited here. */
+export type IPdfForeignAnnotationRecord = IPdfIndirectForeignAnnotationRecord | IPdfInlineForeignAnnotationRecord;
 
 export interface IAnnotationStoreState {
     readonly entities: ReadonlyMap<AnnotationId, AnnotationEntity>;
@@ -881,8 +893,13 @@ export class AnnotationStore {
         };
         // The bytes still hold these objects, but the editor can no longer own
         // them, e.g. a FreeText after its page rotated. The writer preserves them.
+        // Inline foreign records have display identity only and never participate in ref reconciliation.
         const nowForeign = new Set(
-            foreign.map((record) => this.#identities.resolve({pdfRef: `${record.objectNumber} ${record.generationNumber} R`})),
+            foreign
+                .filter(
+                    (record): record is IPdfIndirectForeignAnnotationRecord => record.objectNumber !== undefined && record.objectNumber > 0,
+                )
+                .map((record) => this.#identities.resolve({pdfRef: `${record.objectNumber} ${record.generationNumber} R`})),
         );
         const saved = this.#entities.saved;
         // A tombstone on any page reaches the read: the parse holds no deletion.

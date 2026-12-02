@@ -14,7 +14,7 @@ export const BROWSER_QPDF_MAX_DIAGNOSTIC_CHARACTERS = 262_144;
  * The qpdf commands the browser may run, by name: the worker builds each
  * command line from `@pdf-core/qpdfCommands`, so no argv crosses the boundary.
  */
-export const BROWSER_QPDF_COMMANDS = ['check', 'page-count', 'rewrite', 'lossless-rewrite'] as const;
+export const BROWSER_QPDF_COMMANDS = ['check', 'page-count', 'rewrite', 'lossless-rewrite', 'conformance-repair'] as const;
 export type TBrowserQpdfCommand = (typeof BROWSER_QPDF_COMMANDS)[number];
 
 /**
@@ -66,8 +66,8 @@ export const BROWSER_QPDF_RUN_RESULT_SCHEMA = v.object({
 
 export const BROWSER_QPDF_NORMALIZE_RESULT_SCHEMA = v.object({
     verdict: v.picklist(BROWSER_APPEND_ADMISSION_VERDICTS),
-    /** The rewritten base when the verdict was repairable; null when the input stands. */
-    output: v.nullable(v.custom<Uint8Array>((value) => value instanceof Uint8Array)),
+    /** The repaired base when the verdict was repairable; null when the input stands. */
+    output: v.nullable(v.instance(Blob)),
     stderr: diagnosticSchema,
 });
 

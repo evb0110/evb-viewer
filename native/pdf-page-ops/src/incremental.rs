@@ -369,6 +369,11 @@ pub(crate) fn open_mutation_base<S: ByteSource>(
         Some(streams),
         &mutations.placed_image_geometry_updates,
     )?;
+    materialize_stamp_appearance_forms(
+        &mut incremental,
+        streams,
+        &mutations.placed_image_geometry_updates,
+    )?;
     crate::free_text_frame::materialize_free_text_appearances(
         &mut incremental,
         streams,
@@ -737,6 +742,15 @@ struct SerializedIncrementalObjects {
 
 /// A change that writes no object makes no revision: the PDF keeps its bytes.
 pub(crate) fn build_incremental_revision(incremental: &mut IncrementalDocument) -> Result<Vec<u8>> {
+    build_incremental_revision_with_spelling(incremental, |_, _, _| None)
+}
+
+/// Like `build_incremental_revision`, preserving source real-number spellings
+/// for unchanged direct reals in reserialized dictionaries.
+pub(crate) fn build_incremental_revision_with_spelling<'a>(
+    incremental: &mut IncrementalDocument,
+    spelling: impl Fn(ObjectId, &[u8], f32) -> Option<&'a str>,
+) -> Result<Vec<u8>> {
     if collect_incremental_append_object_ids(incremental).is_empty() {
         return Ok(Vec::new());
     }
@@ -747,16 +761,12 @@ pub(crate) fn build_incremental_revision(incremental: &mut IncrementalDocument) 
             .cross_reference_type,
         lopdf::xref::XrefType::CrossReferenceStream
     );
-    let mut serialized = serialize_incremental_objects(incremental)?;
-    let xref_start = incremental
-        .previous_len()
-        .checked_add(u64::try_from(serialized.bytes.len())?)
-        .ok_or("Incremental PDF offset overflow")?;
+    let mut serialized = serialize_incremental_objects(incremental, &spelling)?;
+    let xref_start = incremental.offset_after(serialized.bytes.len())?;
 
     if use_xref_stream || xref_start > MAX_CLASSIC_XREF_OFFSET {
-        if !use_xref_stream {
-            ensure_pdf_15_catalog_version(incremental)?;
-            serialized = serialize_incremental_objects(incremental)?;
+        if !use_xref_stream && ensure_pdf_15_catalog_version(incremental)? {
+            serialized = serialize_incremental_objects(incremental, &spelling)?;
         }
         write_xref_stream_revision(incremental, serialized)
     } else {
@@ -764,18 +774,25 @@ pub(crate) fn build_incremental_revision(incremental: &mut IncrementalDocument) 
     }
 }
 
-fn ensure_pdf_15_catalog_version(incremental: &mut IncrementalDocument) -> Result<()> {
+fn ensure_pdf_15_catalog_version(incremental: &mut IncrementalDocument) -> Result<bool> {
+    if incremental
+        .effective_pdf_version()
+        .is_some_and(|version| version >= (1, 5))
+    {
+        return Ok(false);
+    }
     let catalog_id = incremental.get_prev_documents().root_id()?;
     incremental.opt_clone_object_to_new_document(catalog_id)?;
     incremental
         .new_document
         .get_dictionary_mut(catalog_id)?
         .set("Version", Object::Name(b"1.5".to_vec()));
-    Ok(())
+    Ok(true)
 }
 
-fn serialize_incremental_objects(
-    incremental: &IncrementalDocument,
+fn serialize_incremental_objects<'i, 's: 'i>(
+    incremental: &'i IncrementalDocument,
+    spelling: &impl Fn(ObjectId, &[u8], f32) -> Option<&'s str>,
 ) -> Result<SerializedIncrementalObjects> {
     let objects = &incremental.new_document.objects;
     let estimated_bytes = objects
@@ -801,12 +818,18 @@ fn serialize_incremental_objects(
         if !should_write_incremental_object(object) {
             continue;
         }
-        let offset = incremental
-            .previous_len()
-            .checked_add(u64::try_from(revision.len())?)
-            .ok_or("Incremental PDF offset overflow")?;
+        let offset = incremental.offset_after(revision.len())?;
         entries.push((object_id, offset));
-        crate::pdf_writer::write_indirect_object(&mut revision, object_id, object)?;
+        crate::pdf_writer::write_indirect_object_with_spelling(
+            &mut revision,
+            object_id,
+            object,
+            |path, value| {
+                incremental
+                    .real_spelling(object_id, path, value)
+                    .or_else(|| spelling(object_id, path, value))
+            },
+        )?;
     }
     Ok(SerializedIncrementalObjects {
         bytes: revision,
@@ -819,10 +842,7 @@ fn write_classic_xref_revision(
     serialized: SerializedIncrementalObjects,
 ) -> Result<Vec<u8>> {
     let SerializedIncrementalObjects { mut bytes, entries } = serialized;
-    let xref_start = incremental
-        .previous_len()
-        .checked_add(u64::try_from(bytes.len())?)
-        .ok_or("Incremental PDF offset overflow")?;
+    let xref_start = incremental.offset_after(bytes.len())?;
     if xref_start > MAX_CLASSIC_XREF_OFFSET
         || entries
             .iter()
@@ -870,10 +890,7 @@ fn write_xref_stream_revision(
         .max(incremental.get_prev_documents().max_id)
         .checked_add(1)
         .ok_or("PDF object number overflow")?;
-    let xref_offset = incremental
-        .previous_len()
-        .checked_add(u64::try_from(bytes.len())?)
-        .ok_or("Incremental PDF offset overflow")?;
+    let xref_offset = incremental.offset_after(bytes.len())?;
     entries.push(((xref_object_id, 0), xref_offset));
     entries.sort_unstable_by_key(|(object_id, _)| *object_id);
 
@@ -1035,6 +1052,46 @@ mod writer_boundary_tests {
             assert_eq!(entries.get(&catalog_id), Some(&previous_len));
             assert!(find_bytes(&revision, b"/Version/1.5").is_some());
         }
+    }
+
+    #[test]
+    fn ten_digit_boundary_preserves_pdf_2_0_when_promoting_classic_xref() {
+        for (header, catalog_version) in [("2.0", None), ("1.4", Some("2.0"))] {
+            let mut previous = Document::with_version(header);
+            let catalog_id = previous.new_object_id();
+            let mut catalog = dictionary! { "Type" => "Catalog" };
+            if let Some(version) = catalog_version {
+                catalog.set("Version", Object::Name(version.as_bytes().to_vec()));
+            }
+            previous.set_object(catalog_id, Object::Dictionary(catalog.clone()));
+            previous.trailer.set("Root", catalog_id);
+            previous.xref_start = 37;
+            previous.reference_table = lopdf::xref::Xref::new(
+                previous.max_id.saturating_add(1),
+                lopdf::xref::XrefType::CrossReferenceTable,
+            );
+            let mut incremental =
+                IncrementalDocument::from_document(previous, MAX_CLASSIC_XREF_OFFSET, Some(b'\n'));
+            let page_id = incremental.add_object(dictionary! { "Type" => "Page" });
+            assert_eq!(incremental.effective_pdf_version(), Some((2, 0)));
+
+            let revision = build_incremental_revision(&mut incremental).unwrap();
+            let (classic, entries) = revision_xref_entries(&revision, MAX_CLASSIC_XREF_OFFSET);
+            assert!(
+                !classic,
+                "classic xref past 10 digits must promote to stream"
+            );
+            assert!(entries.contains_key(&page_id));
+            assert!(
+                find_bytes(&revision, b"/Version/1.5").is_none(),
+                "promoting classic xref must not downgrade PDF 2.0 to /Version /1.5"
+            );
+            assert_eq!(incremental.effective_pdf_version(), Some((2, 0)));
+        }
+        assert_eq!(parse_pdf_version_tuple("2.0"), Some((2, 0)));
+        assert_eq!(parse_pdf_version_tuple("1.10"), Some((1, 10)));
+        assert_eq!(parse_pdf_version_tuple("+2.0"), None);
+        assert_eq!(parse_pdf_version_tuple("2"), None);
     }
 
     #[test]
@@ -2092,6 +2149,11 @@ mod targeted_incremental_tests {
         materialize_stamp_recovery_sources(
             &mut incremental,
             Some(streams),
+            &mutations.placed_image_geometry_updates,
+        )?;
+        materialize_stamp_appearance_forms(
+            &mut incremental,
+            streams,
             &mutations.placed_image_geometry_updates,
         )?;
         crate::free_text_frame::materialize_free_text_appearances(

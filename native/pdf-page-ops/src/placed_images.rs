@@ -716,28 +716,9 @@ pub(crate) fn placed_image_appearance_refs(
     document: &impl PdfObjectSource,
     stamp_ref: ObjectId,
 ) -> Option<(ObjectId, ObjectId)> {
-    fn object_dictionary(object: &Object) -> Option<&Dictionary> {
-        match object {
-            Object::Dictionary(dict) => Some(dict),
-            Object::Stream(stream) => Some(&stream.dict),
-            _ => None,
-        }
-    }
-
     let stamp = document.dictionary(stamp_ref).ok()?;
-    let appearance = object_dictionary(document.resolved(stamp.get(b"AP").ok()?).ok()?)?;
-    let appearance_ref = appearance.get(b"N").ok()?.as_reference().ok()?;
-    let appearance_stream = object_dictionary(document.object(appearance_ref).ok()?)?;
-    let resources = object_dictionary(
-        document
-            .resolved(appearance_stream.get(b"Resources").ok()?)
-            .ok()?,
-    )?;
-    let xobjects = object_dictionary(document.resolved(resources.get(b"XObject").ok()?).ok()?)?;
-    let image_ref = xobjects
-        .iter()
-        .find_map(|(_, object)| object.as_reference().ok())?;
-    Some((appearance_ref, image_ref))
+    let graph = discover_stamp_image_graph(document, stamp).ok()?;
+    Some((graph.appearance_id(), graph.image_id))
 }
 
 /// Resources remain private only if the live catalog cannot reach them without
@@ -1007,6 +988,70 @@ pub(crate) fn materialize_stamp_recovery_sources(
     Ok(())
 }
 
+/// Loads the existing appearance Form stream bytes of target stamps addressed
+/// by geometry updates from `streams` separately from restore-only image
+/// materialization, so rebuildability checks never mistake unread structural
+/// placeholders for empty Forms.
+pub(crate) fn materialize_stamp_appearance_forms(
+    incremental: &mut IncrementalDocument,
+    streams: StructuralSource<'_>,
+    updates: &[PlacedImageGeometryUpdate],
+) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let mut form_ids = Vec::new();
+    {
+        let document = &*incremental;
+        let pages = PageLookup::new(document, document.located_pages())?;
+        for update in updates {
+            let Ok(page_number) = mutation_page_number(update.page_index) else {
+                continue;
+            };
+            let Ok(page_id) = pages.page_id(document, page_number) else {
+                continue;
+            };
+            let probe = placed_image_geometry_probe(update);
+            let expected_name = update.stable_key.as_deref().unwrap_or_default();
+            let Ok(Some(stamp_ref)) =
+                resolve_placed_image_target(document, page_id, &probe, expected_name)
+            else {
+                continue;
+            };
+            let Ok(stamp_dict) = document.dictionary(stamp_ref) else {
+                continue;
+            };
+            if let Ok(graph) = discover_stamp_image_graph(document, stamp_dict) {
+                form_ids.extend(graph.forms.iter().map(|form| form.id));
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut remaining = MAX_PLACED_IMAGE_AGGREGATE_BYTES as usize;
+    for form_id in form_ids {
+        if !seen.insert(form_id) {
+            continue;
+        }
+        if remaining == 0 {
+            return Err("Stamp appearance forms exceed the aggregate byte ceiling".into());
+        }
+        let limit = remaining.min(MAX_STAMP_APPEARANCE_STREAM_BYTES);
+        if incremental
+            .materialize_base_stream(streams, form_id, limit)
+            .is_ok()
+        {
+            if let Ok(stream) = incremental
+                .get_prev_documents()
+                .get_object(form_id)
+                .and_then(Object::as_stream)
+            {
+                remaining = remaining.saturating_sub(stream.content.len());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_recovery_image(
     document: &impl PdfObjectSource,
     source: &PdfAnnotationParseStampImage,
@@ -1104,8 +1149,20 @@ pub(crate) fn apply_placed_image_geometry_updates(
                 continue;
             }
         };
-        let (appearance_ref, image_ref) = placed_image_appearance_refs(document, stamp_ref)
-            .ok_or("Placed image appearance resources are unavailable")?;
+        let stamp_dict = document.dictionary(stamp_ref)?;
+        if annotation_is_restricted(document, stamp_dict)? {
+            return Err("Placed image target has visibility or edit restrictions".into());
+        }
+        let validated = validate_stamp_image_graph(document, stamp_dict, page_view, page_rotation)
+            .map_err(|error| {
+                format!("Placed image appearance cannot be safely rebuilt: {error}")
+            })?;
+        let (appearance_ref, image_ref) = (validated.appearance_id, validated.image_id);
+        if let Some(source) = &update.source_image {
+            if validate_recovery_image(document, source)? != image_ref {
+                return Err("Placed image geometry source identity does not match".into());
+            }
+        }
         let appearance = build_placed_image_appearance_stream(
             image_ref,
             &geometry,

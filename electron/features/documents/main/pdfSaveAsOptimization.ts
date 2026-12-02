@@ -55,7 +55,7 @@ export function normalizePdfSaveAsOptions(value: unknown): IPdfSaveAsOptions | u
     }
 
     const decoded = v.parse(PDF_SAVE_AS_OPTIONS_SCHEMA, value, {abortEarly: true});
-    return decoded?.optimizeLossless === true || decoded?.stagedOutput ? decoded : undefined;
+    return decoded?.optimizeLossless === true || decoded?.stagedOutput || decoded?.forbidOverwriteOriginal === true ? decoded : undefined;
 }
 
 function normalizeMinBytes(value: number | undefined) {

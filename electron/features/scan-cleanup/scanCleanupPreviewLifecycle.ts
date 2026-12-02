@@ -89,6 +89,9 @@ export const defaultDependencies: IScanCleanupPreviewDependencies = {
     resolvePageOpsBinary: resolveNativePageOpsPath,
     getTempDir: getAppTempDir,
     getPdftoppmBinary: () => getPdfNativeToolPaths().pdftoppm,
+    getPdfinfoBinary: () => getPdfNativeToolPaths().pdfinfo,
+    getQpdfBinary: resolveDesktopQpdfPath,
+    runCommand: runNativeToolCommand,
     detectSourceDpi: async (sourcePdfPath, pageNumber, signal, brokerRun) => {
         const paths = getPdfNativeToolPaths();
         const result = await detectSourceDpiDetails(

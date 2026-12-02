@@ -1,5 +1,5 @@
 import {collectDocuments} from '@document-store/collectDocuments';
-import {decodeJson, decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME} from '@document-store/documentDirectory';
+import {decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME} from '@document-store/documentDirectory';
 import {
     type IWorkspaceCheckpoint as ICoreWorkspaceCheckpoint,
     readWorkspaceCheckpoints,
@@ -7,21 +7,22 @@ import {
     writeWorkspaceCheckpoint,
 } from '@document-store/workspaceCheckpoint';
 import {browserDocumentLockName, browserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName} from '@app/platform/browser/browserDocumentRefs';
+import {browserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
 import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
-import {destinationFileName, handleKeyOf} from '@app/platform/browser/browserPublication';
+import {handleKeyOf} from '@app/platform/browser/browserPublication';
 import {tryReadRecentFilesFromStorage} from '@app/platform/browser/browserRecentFilesStore';
+import {
+    browserRecoveryDirectoryOf as directoryOf,
+    buildOrphanBrowserRecoveryTab,
+    restoreUnsavedBrowserRecoveryTab,
+} from '@app/platform/browser/browserWorkspaceRecoveryTab';
 import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
-import type {TDocumentRef} from '@contracts/documentRef';
 import {createPaneId} from '@contracts/editorPanes';
 import {createEpochMs} from '@contracts/timestamps';
-import {createTabId} from '@contracts/windowTabs';
 import {
-    createBlankWorkspaceCheckpointTab,
     decodeStoredWorkspaceCheckpoint,
     decodeWorkspaceAnnotationRecovery,
     decodeWorkspaceCheckpoint,
-    decodeWorkspaceTabDrafts,
     type IWorkspaceCheckpoint,
     type IWorkspaceCheckpointAnnotationRecovery,
     type IWorkspaceCheckpointTab,
@@ -121,105 +122,22 @@ function collectOnce() {
 }
 
 /**
- * The tab an unsaved directory its window's checkpoint names, but whose layout never showed, comes back in, named
- * after its destination, else the name it was created under, with the working reference its drafts were captured
- * with so they replay. One whose manifest cannot be read comes back as a notice that its work was not found.
- */
-async function orphanTab(id: string, paneId: IWorkspaceCheckpointTab['paneId']): Promise<IWorkspaceCheckpointTab | null> {
-    const durable = await durableStore();
-    const path = `${DOCUMENTS_DIR}/${id}/${MANIFEST_NAME}`;
-    const manifest =
-        durable &&
-        (await durable.port
-            .read(path)
-            .then(decodeManifest)
-            .catch((error: unknown) => {
-                if (isAbsent(error)) {
-                    return null;
-                }
-                BrowserLogger.warn(LOG_SECTION, 'Unsaved work no workspace shows cannot be read', {path, error});
-                return undefined;
-            }));
-    const base = createBlankWorkspaceCheckpointTab(createTabId(), paneId);
-    if (manifest === undefined) {
-        return {...base, fileName: 'Recovered document.pdf', workingCopyLost: true};
-    }
-    if (!durable || manifest?.ext !== 'pdf') {
-        return null;
-    }
-    const draftsRef =
-        manifest.drafts === undefined
-            ? null
-            : await durable.port
-                  .read(`${DOCUMENTS_DIR}/${id}/${manifest.drafts}`)
-                  .then((bytes) => {
-                      const drafts = decodeWorkspaceAnnotationRecovery(decodeJson(bytes));
-                      return drafts.success && directoryOf(drafts.output.workingCopyRef) === id ? drafts.output.workingCopyRef : null;
-                  })
-                  .catch(() => null);
-    const destination = manifest.destination ?? null;
-    const key = handleKeyOf(destination);
-    const stored = key === null ? undefined : await fileHandleStore.get(key).catch(() => undefined);
-    const fileName =
-        stored?.name ??
-        destinationFileName(destination) ??
-        (draftsRef && getBrowserDocumentFileName(draftsRef)) ??
-        manifest.name ??
-        'Recovered document.pdf';
-    const workingCopyRef = draftsRef ?? createBrowserDocumentRef(fileName, id);
-    return {
-        ...base,
-        fileName,
-        sourceRef: stored ? createBrowserDocumentRef(stored.name, key!) : workingCopyRef,
-        workingCopyRef,
-        requiresSaveAsOnFirstSave: key === null,
-        isDirty: true,
-    };
-}
-
-function directoryOf(ref: string | null) {
-    try {
-        return ref ? browserDocumentRefId(ref) : null;
-    } catch {
-        return null;
-    }
-}
-
-/** Opens a tab's unsaved directory here and puts its drafts back on the tab; `workingCopyLost` when it would not open. */
-async function restoreUnsavedTab(
-    {annotationRecovery: _, annotationRecoveryInvalid: _i, ...tab}: IWorkspaceCheckpointTab,
-    ref: TDocumentRef,
-): Promise<IWorkspaceCheckpointTab> {
-    browserDocumentStore.nameSource(ref, tab.sourceRef ?? ref);
-    const doc = await browserDocumentStore.documentOf(ref);
-    if (!doc) {
-        return {...tab, workingCopyLost: true};
-    }
-    return {
-        ...tab,
-        isDirty: true,
-        ...decodeWorkspaceTabDrafts(doc.state().drafts, (issue) =>
-            BrowserLogger.warn(LOG_SECTION, 'Ignored malformed drafts', {directory: doc.id, ref, issue}),
-        ),
-    };
-}
-
-/**
  * Restores a tab's unsaved directory, and the unsaved directories the checkpoint names that its layout does
  * not show. Whether a directory is unsaved comes from its manifest, so an edit the layout recorded no tab
  * change for yet comes back too.
  */
 async function completeCheckpoint(checkpoint: IWorkspaceCheckpoint | null, orphans: string[], unsaved: Set<string>) {
+    const durable = await durableStore();
     const paneId = checkpoint?.activePaneId ?? checkpoint?.panes[0]?.paneId ?? createPaneId();
     const tabs: IWorkspaceCheckpointTab[] = [];
     for (const tab of checkpoint?.tabs ?? []) {
         const ref = tab.workingCopyRef;
         const directory = directoryOf(ref);
-        tabs.push(ref && directory !== null && unsaved.has(directory) ? await restoreUnsavedTab(tab, ref) : tab);
+        tabs.push(ref && directory !== null && unsaved.has(directory) ? await restoreUnsavedBrowserRecoveryTab(tab, ref, durable) : tab);
     }
     for (const id of orphans) {
-        const tab = await orphanTab(id, paneId);
-        const restored = tab?.workingCopyRef ? await restoreUnsavedTab(tab, tab.workingCopyRef) : tab;
+        const tab = await buildOrphanBrowserRecoveryTab(durable, id, paneId);
+        const restored = tab?.workingCopyRef ? await restoreUnsavedBrowserRecoveryTab(tab, tab.workingCopyRef, durable) : tab;
         // One another window opened first stays there; one that cannot be read is reported.
         if (restored && (tab?.workingCopyLost || !restored.workingCopyLost)) {
             tabs.push(restored);

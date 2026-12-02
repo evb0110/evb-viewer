@@ -155,7 +155,11 @@ import PdfOutlineContextMenu from '@app/modules/pdf-viewer/components/PdfOutline
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
 import DocumentBookmarkTree from '@app/components/document-viewer/DocumentBookmarkTree.vue';
-import {navigateToBookmarkDestination} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/navigateToBookmarkDestination';
+import {
+    navigateToBookmarkDestination,
+    resolveBookmarkExternalAction,
+} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/navigateToBookmarkDestination';
+import {getShellCapability} from '@app/utils/getShellCapability';
 import {createBookmarkIdentityFactory} from '@app/modules/pdf-viewer/engine/pdf-outline-identity/createBookmarkIdentityFactory';
 import {areBookmarkEntriesEqual} from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
 import {requirePageIndex} from '@contracts/pageNumbers';
@@ -356,17 +360,38 @@ function isBookmarkGrowthRefused() {
     return true;
 }
 
+function resolveBookmarkTooltip(item: IBookmarkItem): string | null {
+    if (item.dest || (typeof item.pageIndex === 'number' && Number.isFinite(item.pageIndex))) {
+        return null;
+    }
+    const action = resolveBookmarkExternalAction(item.originalAction);
+    if (!action) {
+        return null;
+    }
+    if (action.kind === 'uri') {
+        return action.url;
+    }
+    if (action.kind === 'gotor') {
+        return action.target ? t('bookmarks.remoteDocumentTarget', {target: action.target}) : null;
+    }
+    return action.target ? t('bookmarks.launchTarget', {target: action.target}) : null;
+}
+
 const sharedBookmarkItems = computed<IDocumentBookmarkTreeItem[]>(() => {
     function mapItems(items: readonly IBookmarkItem[]): IDocumentBookmarkTreeItem[] {
-        return items.map((item) => ({
-            id: item.id,
-            title: item.title,
-            pageNumber: item.pageIndex === null ? null : item.pageIndex + 1,
-            children: mapItems(item.items),
-            bold: item.bold,
-            italic: item.italic,
-            color: item.color,
-        }));
+        return items.map((item) => {
+            const tooltip = resolveBookmarkTooltip(item);
+            return {
+                id: item.id,
+                title: item.title,
+                pageNumber: item.pageIndex === null ? null : item.pageIndex + 1,
+                children: mapItems(item.items),
+                bold: item.bold,
+                italic: item.italic,
+                color: item.color,
+                ...(tooltip ? {tooltip} : {}),
+            };
+        });
     }
 
     return mapItems(bookmarks.value);
@@ -785,6 +810,24 @@ function setDisplayMode(mode: TBookmarkDisplayMode) {
     }
 }
 
+function isBookmarkUserActivationEvent(event?: MouseEvent | KeyboardEvent) {
+    if (event instanceof MouseEvent) {
+        return event.type === 'click' && event.button === 0;
+    }
+    if (event instanceof KeyboardEvent) {
+        return event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar';
+    }
+    return false;
+}
+
+function openBookmarkExternalUrl(url: string) {
+    void getShellCapability()
+        .openExternal(url)
+        .catch((error: unknown) => {
+            BrowserLogger.warn('pdfOutline', `Failed to open bookmark link: ${url}`, error);
+        });
+}
+
 function activateSharedBookmark(id: string, event?: MouseEvent | KeyboardEvent) {
     const item = flatBookmarks.value.find((candidate) => candidate.id === id);
     if (!item) {
@@ -820,6 +863,8 @@ function activateSharedBookmark(id: string, event?: MouseEvent | KeyboardEvent) 
     void navigateToBookmarkDestination({
         item,
         emitGoToPage: (page, options) => emit('goToPage', page, options),
+        isUserActivation: !isEditMode.value && isBookmarkUserActivationEvent(event),
+        openExternalUrl: openBookmarkExternalUrl,
     });
 }
 

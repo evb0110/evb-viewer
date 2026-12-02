@@ -3,7 +3,7 @@ import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimit
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
 import * as v from 'valibot';
-import {decodePdfPageSizeRecord} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import {decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {reduceScanCleanupRasterRows, type IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError} from '@app/platform/browser/browserDocumentReadError';
@@ -104,18 +104,7 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
         if (facts.hasAnnotations) {
             annotatedPages.add(pageNumber);
         }
-        for (const use of facts.rasterUses) {
-            rasterRows.push({
-                pageNumber,
-                type: use.kind,
-                width: use.widthPx,
-                height: use.heightPx,
-                bitsPerComponent: use.bitsPerComponent,
-                objectId: use.objectNumber,
-                xPpi: use.xPpi,
-                yPpi: use.yPpi,
-            });
-        }
+        rasterRows.push(...facts.rasterUses.map((use) => toPhysicalScanCleanupRasterRow(pageNumber, use, pageSizes[index]!.userUnit)));
     }
     signal.throwIfAborted();
     const pdf = await loadBrowserPdfjsDocument(ref);

@@ -4,12 +4,12 @@ use evb_native_support::{
 };
 use std::{cell::RefCell, slice};
 
-use crate::{build_print_layout, save_document_to_bytes, PrintOrientation, PrintViewMode};
 use crate::{
     decrypt_browser_pdf_bytes, get_browser_page_geometry_from_bytes, load_browser_pdf,
     validate_native_mutations, PageMutationBytes, Result, PAGE_OP_WASM_MAX_BUFFER_BYTES,
     PAGE_OP_WASM_MUTATION_HEADER_BYTES,
 };
+use crate::{print_layout_bytes, PrintOrientation, PrintViewMode};
 
 use crate::wasm_abi::*;
 
@@ -257,17 +257,15 @@ fn run_request(request: &[u8]) -> Result<Vec<u8>> {
             let (view_mode, orientation) = options
                 .split_once(' ')
                 .ok_or("Print layout options need a view mode and an orientation")?;
-            let mut document = load_browser_pdf(parsed.data)?;
-            build_print_layout(
-                &mut document,
-                Some(&parsed.pages),
-                PrintViewMode::parse(view_mode)?,
-                PrintOrientation::parse(orientation)?,
-            )?;
-            encode_mutation(PageMutationBytes {
-                page_count: crate::page_count(&document),
-                data: save_document_to_bytes(&mut document)?,
-            })
+            encode_reported(
+                RESPONSE_REPORTED_PDF,
+                print_layout_bytes(
+                    parsed.data,
+                    Some(&parsed.pages),
+                    PrintViewMode::parse(view_mode)?,
+                    PrintOrientation::parse(orientation)?,
+                )?,
+            )
         }
         OP_INSPECT_SCAN_CLEANUP_PDF => encode_bytes(
             RESPONSE_JSON,

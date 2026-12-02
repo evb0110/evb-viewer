@@ -221,23 +221,25 @@ fn reversed_and_inherited_media_boxes_preserve_visible_geometry_and_saved_crop()
 
 #[test]
 fn page_box_validation_covers_both_keys_inheritance_and_every_nonfinite_coordinate() {
-    let mut invalid = vec![
+    let mut malformed = vec![
         vec![Object::Integer(0); 3],
         vec![Object::Integer(0); 5],
         vec![Object::Null; 4],
-        [20.0_f32, 10.0, 20.0, 90.0].map(Object::Real).to_vec(),
-        [20.0_f32, 10.0, 180.0, 10.0].map(Object::Real).to_vec(),
     ];
     for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for coordinate in 0..4 {
             let mut corners = [20.0_f32, 10.0, 180.0, 90.0];
             corners[coordinate] = value;
-            invalid.push(corners.map(Object::Real).to_vec());
+            malformed.push(corners.map(Object::Real).to_vec());
         }
     }
+    let zero_area = vec![
+        [20.0_f32, 10.0, 20.0, 90.0].map(Object::Real).to_vec(),
+        [20.0_f32, 10.0, 180.0, 10.0].map(Object::Real).to_vec(),
+    ];
     for key in [b"CropBox".as_slice(), b"MediaBox"] {
         for inherited in [false, true] {
-            for corners in &invalid {
+            for corners in &malformed {
                 let (mut document, page_id) = create_test_document();
                 let parent_id = document
                     .get_dictionary(page_id)
@@ -256,6 +258,31 @@ fn page_box_validation_covers_both_keys_inheritance_and_every_nonfinite_coordina
                     assert!(get_page_geometry(&document, 1).unwrap().crop_box.is_none());
                 } else {
                     assert!(get_page_geometry(&document, 1).is_err());
+                }
+            }
+            for corners in &zero_area {
+                let (mut document, page_id) = create_test_document();
+                let parent_id = document
+                    .get_dictionary(page_id)
+                    .unwrap()
+                    .get(b"Parent")
+                    .unwrap()
+                    .as_reference()
+                    .unwrap();
+                document.get_dictionary_mut(page_id).unwrap().remove(key);
+                document
+                    .get_dictionary_mut(if inherited { parent_id } else { page_id })
+                    .unwrap()
+                    .set(key, corners.clone());
+                if key == b"CropBox" {
+                    assert!(resolve_inherited_box(&document, page_id, key).is_err());
+                    assert!(get_page_geometry(&document, 1).unwrap().crop_box.is_none());
+                } else {
+                    let media = resolve_inherited_box(&document, page_id, key).unwrap();
+                    assert_eq!(
+                        [media.x1, media.y1, media.x2, media.y2],
+                        [0.0, 0.0, 612.0, 792.0]
+                    );
                 }
             }
         }
@@ -465,6 +492,7 @@ fn remove_crop_preflights_every_selected_page_before_mutating_any_page() {
     let second_page_id = document.add_object(dictionary! {
         "Type" => "Page",
         "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 1.into()],
     });
     document.set_object(
         pages_id,
@@ -482,9 +510,9 @@ fn remove_crop_preflights_every_selected_page_before_mutating_any_page() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
 
     let error = remove_crop_from_pages_incremental(&mut incremental, &[1, 2])
-        .expect_err("a missing second-page media box must reject the operation");
+        .expect_err("a malformed second-page media box must reject the operation");
 
-    assert!(error.to_string().contains("Missing inherited MediaBox"));
+    assert!(error.to_string().contains("Invalid PDF rectangle dimensions"));
     assert!(!incremental.new_document.has_object(first_page_id));
     assert!(!incremental.new_document.has_object(second_page_id));
 }
@@ -510,18 +538,18 @@ fn crop_postcondition_failure_does_not_publish_staged_output() {
         },
     )
     .unwrap();
-    set_page_crop_box_on_dictionary(
-        incremental
-            .new_document
-            .get_dictionary_mut(page_id)
-            .unwrap(),
+    set_page_crop_box_on_store(
+        &mut incremental,
+        page_id,
         PdfRect {
             x1: 0.0,
             y1: 0.0,
             x2: 1.0,
             y2: 1.0,
         },
-    );
+        false,
+    )
+    .unwrap();
 
     let error = append_incremental_page_revision(
         &input,
@@ -594,7 +622,7 @@ fn a_large_base_whose_startxref_value_is_not_an_integer_takes_no_append() {
     let len = std::fs::metadata(&pdf).unwrap().len();
     assert!(matches!(
         append_admission(&pdf).unwrap(),
-        AppendAdmission::Repairable(_)
+        AppendAdmission::Repairable { .. }
     ));
     let error = mutate_pdf(Config {
         operation: Operation::RemoveCrop {
@@ -1137,7 +1165,7 @@ fn range_read_geometry_table_single_page_and_append_admission_skip_stream_payloa
             .unwrap();
     assert!(matches!(
         damaged_admission,
-        crate::terminal_xref::AppendAdmission::Repairable(_)
+        crate::terminal_xref::AppendAdmission::Repairable { .. }
     ));
 }
 
@@ -1385,4 +1413,770 @@ fn geometry_continuation_chunks_parse_and_validate() {
         br#"{"continuation":{"family":"pageCrops","chunkIndex":1,"chunkCount":2},"pageRotations":[{"pageIndex":0,"angle":90}]}"#
     )
     .is_err());
+}
+
+#[test]
+fn inherited_owner_handles_direct_indirect_null_dangling_empty_dict_and_errors() {
+    // 1. Direct and indirect ancestor dictionaries, direct/indirect null, and dangling refs.
+    for indirect_ancestor in [false, true] {
+        for page_res in [
+            None,
+            Some(Object::Null),
+            Some(Object::Reference((999, 0))), // dangling
+        ] {
+            let mut doc = Document::with_version("1.7");
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            });
+            let parent_res = if indirect_ancestor {
+                let res_id = doc.add_object(dictionary! {
+                    "Font" => dictionary! { "F1" => font_id },
+                });
+                Object::Reference(res_id)
+            } else {
+                Object::Dictionary(dictionary! {
+                    "Font" => dictionary! { "F1" => font_id },
+                })
+            };
+            let pages_id = doc.new_object_id();
+            let mut page_dict = dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            };
+            if let Some(res) = page_res.clone() {
+                page_dict.set("Resources", res);
+            }
+            let page_id = doc.add_object(page_dict);
+            doc.set_object(
+                pages_id,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![Object::Reference(page_id)],
+                    "Count" => 1,
+                    "Resources" => parent_res,
+                },
+            );
+            let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+
+            assert_eq!(
+                inherited_owner(&doc, page_id, b"Resources", None).unwrap(),
+                Some(pages_id)
+            );
+            let resolved = page_resources(&doc, page_id).unwrap();
+            assert!(resolved.has(b"Font"));
+            let materialized = materialized_page_dictionary(&doc, page_id).unwrap();
+            assert!(materialized.get(b"Resources").unwrap() != &Object::Null);
+            let mut incremental = IncrementalDocument::from_document(doc, 0, None);
+            prepare_incremental_overlay_page(&mut incremental, page_id).unwrap();
+            assert!(page_resources(&incremental.new_document, page_id)
+                .unwrap()
+                .has(b"Font"));
+        }
+    }
+
+    // 2. Indirect reference to `null` counts as NOT SET and inherits from ancestor.
+    {
+        let mut doc = Document::with_version("1.7");
+        let null_id = doc.add_object(Object::Null);
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => Object::Reference(null_id),
+            "Resources" => Object::Reference(null_id),
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 240.into(), 180.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! {} },
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        assert_eq!(
+            inherited_owner(&doc, page_id, b"MediaBox", None).unwrap(),
+            Some(pages_id)
+        );
+        assert_eq!(
+            inherited_owner(&doc, page_id, b"Resources", None).unwrap(),
+            Some(pages_id)
+        );
+        let media = resolve_inherited_box(&doc, page_id, b"MediaBox").unwrap();
+        assert_eq!([media.width(), media.height()], [240.0, 180.0]);
+    }
+
+    // 3. Explicit empty dictionary `<< >>` (direct and indirect) counts as SET and shadows ancestor.
+    for indirect_empty in [false, true] {
+        let mut doc = Document::with_version("1.7");
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let empty_res = if indirect_empty {
+            Object::Reference(doc.add_object(Dictionary::new()))
+        } else {
+            Object::Dictionary(Dictionary::new())
+        };
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => empty_res,
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        assert_eq!(
+            inherited_owner(&doc, page_id, b"Resources", None).unwrap(),
+            Some(page_id)
+        );
+        let resolved = page_resources(&doc, page_id).unwrap();
+        assert!(
+            !resolved.has(b"Font"),
+            "explicit empty /Resources << >> must shadow ancestor resources"
+        );
+    }
+
+    // 4. Malformed wrong-type value is SET (not skipped as absent) and fails type validation.
+    {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => Object::Integer(42),
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+                "Resources" => dictionary! {},
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        assert_eq!(
+            inherited_owner(&doc, page_id, b"Resources", None).unwrap(),
+            Some(page_id)
+        );
+        assert!(page_resources(&doc, page_id).is_err());
+    }
+
+    // 5. Reference cycle error propagates rather than folding into absent.
+    {
+        let mut doc = Document::with_version("1.7");
+        let cycle_id = doc.new_object_id();
+        doc.set_object(cycle_id, Object::Reference(cycle_id));
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => Object::Reference(cycle_id),
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+                "Resources" => dictionary! {},
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        assert!(inherited_owner(&doc, page_id, b"Resources", None).is_err());
+    }
+}
+
+fn build_two_page_compat_doc(
+    p1_parent: Option<ObjectId>,
+    p1_media: Option<Object>,
+    p1_resources: Option<Object>,
+    root_media: Option<Object>,
+    root_resources: Option<Object>,
+    detached_parent: Option<(ObjectId, Dictionary)>,
+) -> (Document, ObjectId, ObjectId, ObjectId) {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let c1 = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 11 Tf 10 20 Td (FIRST) Tj ET\n".to_vec(),
+    ));
+    let c2 = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 11 Tf 10 20 Td (SECOND) Tj ET\n".to_vec(),
+    ));
+    let mut p1 = dictionary! {
+        "Type" => "Page",
+        "Contents" => c1,
+    };
+    if let Some(parent) = p1_parent {
+        p1.set("Parent", parent);
+    }
+    if let Some(media) = p1_media {
+        p1.set("MediaBox", media);
+    }
+    if let Some(res) = p1_resources {
+        p1.set("Resources", res);
+    }
+    let p1_id = doc.add_object(p1);
+    let p2_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 300.into(), 120.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        "Contents" => c2,
+    });
+    let mut pages_dict = dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(p1_id), Object::Reference(p2_id)],
+        "Count" => 2,
+    };
+    if let Some(media) = root_media {
+        pages_dict.set("MediaBox", media);
+    }
+    if let Some(res) = root_resources {
+        pages_dict.set("Resources", res);
+    } else if p1_parent.is_none() {
+        // Allow caller to explicitly test absent /Resources too.
+    }
+    doc.set_object(pages_id, pages_dict);
+    if let Some((detached_id, detached_dict)) = detached_parent {
+        doc.set_object(detached_id, detached_dict);
+    }
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    (doc, pages_id, p1_id, p2_id)
+}
+
+#[test]
+fn missing_media_zero_media_and_missing_parent_support_read_crop_delete_reorder_and_notes() {
+    let font_res = |doc: &mut Document| {
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        Object::Dictionary(dictionary! { "Font" => dictionary! { "F1" => font_id } })
+    };
+
+    // Case 1: missing-media (no MediaBox anywhere, no Resources on p1 either -> Letter + empty Resources on write)
+    let (missing_media_doc, _, _, _) =
+        build_two_page_compat_doc(None, None, None, None, None, None);
+    // Attach proper /Parent to page 1 for missing-media (parent present, MediaBox absent everywhere)
+    let mut missing_media_doc = missing_media_doc;
+    let root_pages = missing_media_doc
+        .catalog()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let p1 = missing_media_doc.get_pages()[&1];
+    missing_media_doc
+        .get_dictionary_mut(p1)
+        .unwrap()
+        .set("Parent", root_pages);
+
+    // Case 2: zero-media (/MediaBox [0 0 0 0])
+    let (mut zero_media_doc, pages_id, p1_zero, _) = build_two_page_compat_doc(
+        None,
+        Some(Object::Array(vec![0.into(), 0.into(), 0.into(), 0.into()])),
+        None,
+        None,
+        None,
+        None,
+    );
+    let res = font_res(&mut zero_media_doc);
+    zero_media_doc
+        .get_dictionary_mut(p1_zero)
+        .unwrap()
+        .set("Parent", pages_id);
+    zero_media_doc
+        .get_dictionary_mut(p1_zero)
+        .unwrap()
+        .set("Resources", res);
+
+    // Case 3: missing-parent (no /Parent, no /MediaBox, no /Resources on p1; root /Pages sets 200x100 + Resources)
+    let (mut missing_parent_doc, root_mp, _, _) = build_two_page_compat_doc(
+        None,
+        None,
+        None,
+        Some(Object::Array(vec![0.into(), 0.into(), 200.into(), 100.into()])),
+        None,
+        None,
+    );
+    let mp_res = font_res(&mut missing_parent_doc);
+    missing_parent_doc
+        .get_dictionary_mut(root_mp)
+        .unwrap()
+        .set("Resources", mp_res);
+
+    for (label, doc, expected_w, expected_h) in [
+        ("missing-media", missing_media_doc, 612.0, 792.0),
+        ("zero-media", zero_media_doc, 612.0, 792.0),
+        ("missing-parent", missing_parent_doc, 200.0, 100.0),
+    ] {
+        let bytes = save_document_to_bytes(&mut doc.clone()).unwrap();
+
+        // Read: geometry, sizes, annotations
+        let geom = get_page_geometry(&doc, 1).unwrap();
+        assert_eq!(
+            (geom.media_box.width(), geom.media_box.height()),
+            (expected_w, expected_h),
+            "{label} geometry"
+        );
+        let sizes = serde_json::to_value(crate::page_sizes::collect_page_sizes(&doc).unwrap().pages)
+            .unwrap();
+        assert_eq!(
+            (
+                sizes[0]["widthPoints"].as_f64().unwrap(),
+                sizes[0]["heightPoints"].as_f64().unwrap(),
+            ),
+            (expected_w, expected_h),
+            "{label} sizes"
+        );
+
+        // Crop + postconditions (writes explicit MediaBox [0 0 612 792] when absent/zero)
+        let mut crop_doc = doc.clone();
+        crop_pages(
+            &mut crop_doc,
+            &[1],
+            CropMargins {
+                physical: false,
+                top: 10.0,
+                bottom: 10.0,
+                left: 10.0,
+                right: 10.0,
+            },
+        )
+        .unwrap();
+        let cropped_geom = get_page_geometry(&crop_doc, 1).unwrap();
+        let cropped = cropped_geom.crop_box.expect("crop box should be written");
+        assert_eq!(
+            (cropped.width(), cropped.height()),
+            (expected_w - 20.0, expected_h - 20.0),
+            "{label} crop"
+        );
+        if label != "missing-parent" {
+            let p1_after = crop_doc.get_pages()[&1];
+            assert!(
+                crop_doc.get_dictionary(p1_after).unwrap().has(b"MediaBox"),
+                "{label} crop must write explicit MediaBox"
+            );
+        }
+
+        // Delete page 2 (keeps page 1, runs strict verify_written)
+        let deleted = delete_browser_pdf_pages(&bytes, &[2]).unwrap();
+        assert_eq!(deleted.page_count, 1);
+        let deleted_doc = Document::load_mem(&deleted.data).unwrap();
+        let deleted_p1 = deleted_doc.get_pages()[&1];
+        let deleted_dict = deleted_doc.get_dictionary(deleted_p1).unwrap();
+        assert!(deleted_dict.has(b"MediaBox"), "{label} delete MediaBox");
+        assert!(deleted_dict.has(b"Resources"), "{label} delete Resources");
+        let deleted_geom = get_page_geometry(&deleted_doc, 1).unwrap();
+        assert_eq!(
+            (deleted_geom.media_box.width(), deleted_geom.media_box.height()),
+            (expected_w, expected_h),
+            "{label} deleted geometry"
+        );
+
+        // Reorder [2, 1] (runs strict verify_written)
+        let reordered = reorder_browser_pdf_pages(&bytes, &[2, 1]).unwrap();
+        assert_eq!(reordered.page_count, 2);
+        let reordered_doc = Document::load_mem(&reordered.data).unwrap();
+        let reordered_geom = get_page_geometry(&reordered_doc, 2).unwrap();
+        assert_eq!(
+            (
+                reordered_geom.media_box.width(),
+                reordered_geom.media_box.height()
+            ),
+            (expected_w, expected_h),
+            "{label} reordered geometry"
+        );
+
+        // Note save + reopen parse
+        let note_mutations = NativeMutationsFile {
+            notes: vec![TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: format!("ws02-{label}"),
+                text: format!("Note on {label}"),
+                marker_rect: MarkerRect {
+                    left: 0.25,
+                    top: 0.25,
+                    width: 0.05,
+                    height: 0.05,
+                },
+                author: Some("Tester".into()),
+                color: Some("#f59e0b".into()),
+                created_at: None,
+                open: false,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let saved =
+            append_native_mutations_to_bytes(&bytes, &note_mutations, "D:20261202100000Z")
+                .unwrap();
+        let parsed_bytes = annotation_parse_from_source(
+            saved.data.as_slice(),
+            saved.data.len() as u64,
+            1024 * 1024,
+        )
+        .unwrap();
+        let parsed_text = String::from_utf8(parsed_bytes).unwrap();
+        let expected_body = format!("Note on {label}");
+        assert!(
+            parsed_text.lines().any(|line| {
+                let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                row["entries"].as_array().is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|annot| annot["contents"].as_str() == Some(expected_body.as_str()))
+                })
+            }),
+            "{label} saved note must reopen: {parsed_text}"
+        );
+    }
+}
+
+#[test]
+fn precision_collapsed_f32_media_box_does_not_become_letter_while_large_integers_stay_exact() {
+    // f32-collapsed fractional box (L-24's case): must NOT silently become US Letter.
+    let (mut collapsed, page_id) = create_test_document();
+    collapsed.get_dictionary_mut(page_id).unwrap().set(
+        "MediaBox",
+        vec![
+            Object::Real(12_345_678.01_f32),
+            Object::Real(12_345_678.01_f32),
+            Object::Real(12_345_678.26_f32),
+            Object::Real(12_345_678.26_f32),
+        ],
+    );
+    assert!(resolve_inherited_box(&collapsed, page_id, b"MediaBox").is_err());
+    assert!(get_page_geometry(&collapsed, 1).is_err());
+
+    // Large integers past f32's 2^24 exact range stay exact in f64.
+    let (mut large_int, page_id) = create_test_document();
+    large_int.get_dictionary_mut(page_id).unwrap().set(
+        "MediaBox",
+        vec![
+            Object::Integer(16_777_216),
+            Object::Integer(16_777_216),
+            Object::Integer(16_777_217),
+            Object::Integer(16_777_217),
+        ],
+    );
+    let media = resolve_inherited_box(&large_int, page_id, b"MediaBox").unwrap();
+    assert_eq!((media.width(), media.height()), (1.0, 1.0));
+}
+
+#[test]
+fn wrong_parent_resolves_via_traversed_kids_across_geometry_sizes_crop_and_split() {
+    let mut doc = Document::with_version("1.7");
+    let detached_id = doc.new_object_id();
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let res = dictionary! { "Font" => dictionary! { "F1" => font_id } };
+    let c1 = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 11 Tf 10 20 Td (FIRST) Tj ET\n".to_vec(),
+    ));
+    let c2 = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 11 Tf 10 20 Td (SECOND) Tj ET\n".to_vec(),
+    ));
+    // Page 1 points /Parent at detached_id (500x220), while root /Pages lists it in /Kids (200x100).
+    let p1_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => detached_id,
+        "Contents" => c1,
+    });
+    let p2_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 300.into(), 120.into()],
+        "Resources" => res.clone(),
+        "Contents" => c2,
+    });
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(p1_id), Object::Reference(p2_id)],
+            "Count" => 2,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            "Resources" => res.clone(),
+        },
+    );
+    doc.set_object(
+        detached_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => Vec::<Object>::new(),
+            "Count" => 0,
+            "MediaBox" => vec![0.into(), 0.into(), 500.into(), 220.into()],
+            "Resources" => res,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+
+    // Explicit ancestor stack overrides /Parent directly.
+    assert_eq!(
+        inherited_owner(&doc, p1_id, b"MediaBox", Some(&[pages_id])).unwrap(),
+        Some(pages_id)
+    );
+    // Without explicit stack, traversed /Kids path wins over detached /Parent.
+    assert_eq!(
+        inherited_owner(&doc, p1_id, b"MediaBox", None).unwrap(),
+        Some(pages_id)
+    );
+
+    // Geometry: 200x100
+    let geom = get_page_geometry(&doc, 1).unwrap();
+    assert_eq!((geom.media_box.width(), geom.media_box.height()), (200.0, 100.0));
+
+    // Sizes: 200x100
+    let sizes =
+        serde_json::to_value(crate::page_sizes::collect_page_sizes(&doc).unwrap().pages).unwrap();
+    assert_eq!(
+        (
+            sizes[0]["widthPoints"].as_f64().unwrap(),
+            sizes[0]["heightPoints"].as_f64().unwrap(),
+        ),
+        (200.0, 100.0)
+    );
+
+    // Crop: margins apply to 200x100, not 500x220
+    let mut crop_doc = doc.clone();
+    crop_pages(
+        &mut crop_doc,
+        &[1],
+        CropMargins {
+            physical: false,
+            top: 10.0,
+            bottom: 10.0,
+            left: 10.0,
+            right: 10.0,
+        },
+    )
+    .unwrap();
+    assert_eq!(crop_box(&crop_doc, p1_id), vec![10.0, 10.0, 190.0, 90.0]);
+
+    // Split: materialized page dictionary inherits 200x100 and split_pages_bytes succeeds
+    let materialized = materialized_page_dictionary(&doc, p1_id).unwrap();
+    let mat_media = parse_rect(materialized.get(b"MediaBox").unwrap()).unwrap();
+    assert_eq!((mat_media.width(), mat_media.height()), (200.0, 100.0));
+
+    let bytes = save_document_to_bytes(&mut doc.clone()).unwrap();
+    let split_instructions = br#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":200,"height":100}}]}]}"#;
+    let split = split_pages_bytes(&bytes, split_instructions).unwrap();
+    let split_doc = Document::load_mem(&split.data).unwrap();
+    let split_geom = get_page_geometry(&split_doc, 1).unwrap();
+    assert_eq!(
+        (split_geom.media_box.width(), split_geom.media_box.height()),
+        (200.0, 100.0)
+    );
+
+    // Fallback to /Parent when there is no catalog tree context.
+    let mut no_catalog = Document::with_version("1.7");
+    let parent_only = no_catalog.add_object(dictionary! {
+        "Type" => "Pages",
+        "MediaBox" => vec![0.into(), 0.into(), 333.into(), 444.into()],
+    });
+    let leaf_only = no_catalog.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => parent_only,
+    });
+    assert_eq!(
+        inherited_owner(&no_catalog, leaf_only, b"MediaBox", None).unwrap(),
+        Some(parent_only)
+    );
+}
+
+#[test]
+fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_lifecycle() {
+    let mut raw = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let objects: &[(u32, &str)] = &[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [12345678.01 12345678.01 12345678.26 12345678.26] /Resources << >> >>",
+        ),
+    ];
+    let mut offsets = [0usize; 4];
+    for &(id, body) in objects {
+        offsets[id as usize] = raw.len();
+        raw.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref = raw.len();
+    raw.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+    for &off in offsets.iter().skip(1) {
+        raw.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    raw.extend_from_slice(
+        format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+
+    // Browser geometry + table + sidecar (metadata & full).
+    let geom = get_browser_page_geometry_from_bytes(&raw, 1).unwrap();
+    assert_eq!(geom.media_box.x1, 12345678.01_f64);
+    assert_eq!(geom.media_box.x2, 12345678.26_f64);
+    assert_eq!(geom.media_box.width(), 12345678.26_f64 - 12345678.01_f64);
+
+    let table: serde_json::Value =
+        serde_json::from_slice(&read_page_geometry_table(raw.as_slice(), raw.len() as u64).unwrap())
+            .unwrap();
+    assert_eq!(table["pages"][0]["xPoints"], 12345678.01_f64);
+    assert_eq!(
+        table["pages"][0]["widthPoints"],
+        12345678.26_f64 - 12345678.01_f64
+    );
+
+    for metadata_only in [true, false] {
+        let mut chunks = Vec::new();
+        crate::page_sizes::write_page_sizes_sidecar_to_sink(raw.as_slice(), raw.len() as u64, metadata_only, |chunk| {
+            chunks.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let text = String::from_utf8(chunks).unwrap();
+        let chunk: serde_json::Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(chunk["pages"][0]["xPoints"], 12345678.01_f64);
+        assert_eq!(
+            chunk["pages"][0]["widthPoints"],
+            12345678.26_f64 - 12345678.01_f64
+        );
+    }
+
+    // Browser crop_pages_to_source + remove_crop_from_pages_to_source.
+    let mut cropped = raw.clone();
+    crop_pages_to_source(
+        raw.as_slice(),
+        raw.len() as u64,
+        &[1],
+        CropMargins {
+            top: 0.05,
+            bottom: 0.04,
+            left: 0.02,
+            right: 0.03,
+            physical: false,
+        },
+        |rev| {
+            cropped.extend_from_slice(rev);
+            Ok(rev.to_vec())
+        },
+    )
+    .unwrap();
+    let cropped_geom = get_browser_page_geometry_from_bytes(&cropped, 1).unwrap();
+    let crop_box = cropped_geom.crop_box.expect("cropBox should be present");
+    assert_eq!(crop_box.x1, 12345678.01_f64 + 0.02_f64);
+    assert_eq!(crop_box.y1, 12345678.01_f64 + 0.04_f64);
+    assert_eq!(crop_box.x2, 12345678.26_f64 - 0.03_f64);
+    assert_eq!(crop_box.y2, 12345678.26_f64 - 0.05_f64);
+
+    let mut uncropped = cropped.clone();
+    remove_crop_from_pages_to_source(cropped.as_slice(), cropped.len() as u64, &[1], |rev| {
+        uncropped.extend_from_slice(rev);
+        Ok(rev.to_vec())
+    })
+    .unwrap();
+    let uncropped_geom = get_browser_page_geometry_from_bytes(&uncropped, 1).unwrap();
+    assert!(uncropped_geom.crop_box.is_none());
+    assert_eq!(uncropped_geom.media_box.x1, 12345678.01_f64);
+
+    // Browser split_pages_bytes + incremental split_pages_incremental.
+    let split_json = br#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":12345678.03,"y":12345678.05,"width":0.2,"height":0.16}}]}]}"#;
+    let split = split_pages_bytes(&raw, split_json).unwrap();
+    let split_geom = get_browser_page_geometry_from_bytes(&split.data, 1).unwrap();
+    assert_eq!(split_geom.media_box.x1, 12345678.03_f64);
+    assert_eq!(split_geom.media_box.x2, 12345678.03_f64 + 0.2_f64);
+
+    let (pdf, mut inc) = {
+        let mut s = SourcePdf::open_append_base(raw.as_slice(), raw.len() as u64).unwrap();
+        let b = s.take_append_base().unwrap();
+        (s, b)
+    };
+    let split_instructions: SplitPagesFile = serde_json::from_slice(split_json).unwrap();
+    split_pages_incremental(&mut inc, Some(&pdf as StructuralSource), &split_instructions).unwrap();
+    inc.new_document.version = inc.get_prev_documents().version.clone();
+    let inc_rev = build_incremental_revision(&mut inc).unwrap();
+    let mut inc_split = raw.clone();
+    inc_split.extend_from_slice(&inc_rev);
+    let inc_split_geom = get_browser_page_geometry_from_bytes(&inc_split, 1).unwrap();
+    assert_eq!(inc_split_geom.media_box.x1, 12345678.03_f64);
+    assert_eq!(inc_split_geom.media_box.x2, 12345678.03_f64 + 0.2_f64);
+
+    // IncrementalDocument spelling lifecycle: advance_verified_revision_bytes + reset_pending_revision
+    // when overwriting a real with another real sharing the exact same f32 bits.
+    let mut src = SourcePdf::open_append_base(raw.as_slice(), raw.len() as u64).unwrap();
+    let mut base = src.take_append_base().unwrap();
+    crop_pages_incremental(
+        &mut base,
+        &[1],
+        CropMargins {
+            top: 0.05,
+            bottom: 0.05,
+            left: 0.05,
+            right: 0.05,
+            physical: false,
+        },
+    )
+    .unwrap();
+    let rev1 = build_incremental_revision(&mut base).unwrap();
+    base.advance_verified_revision_bytes(&rev1).unwrap();
+    assert_eq!(
+        resolve_inherited_box(&base, (3, 0), b"CropBox").unwrap().x1,
+        12345678.01_f64 + 0.05_f64
+    );
+
+    // Second pending crop with different decimal sharing same f32 bits, then reset.
+    crop_pages_incremental(
+        &mut base,
+        &[1],
+        CropMargins {
+            top: 0.08,
+            bottom: 0.08,
+            left: 0.08,
+            right: 0.08,
+            physical: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_inherited_box(&base, (3, 0), b"CropBox").unwrap().x1,
+        12345678.01_f64 + 0.08_f64
+    );
+    base.reset_pending_revision().unwrap();
+    assert_eq!(
+        resolve_inherited_box(&base, (3, 0), b"CropBox").unwrap().x1,
+        12345678.01_f64 + 0.05_f64
+    );
 }

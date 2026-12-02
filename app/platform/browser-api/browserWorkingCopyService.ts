@@ -4,116 +4,17 @@ import {normalizeNonEmptyStringPaths} from '@contracts/shared';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {ensurePdfExtension, isDjvuFileName, isPdfFileName} from '@app/platform/browser-api/browserFileName';
 import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {containsPdfEncryptMarker, PDF_ENCRYPT_SCAN_REGION_BYTES} from '@pdf-core';
-import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
-import {
-    isBrowserQpdfEngineUnavailableError,
-    normalizeBrowserPdfAppendBase,
-    runBrowserQpdfCommand,
-} from '@app/platform/browser-api/browserQpdfEngineClient';
-import {BROWSER_QPDF_ENGINE_ERROR_CODES, BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {SerializableError} from '@contracts/serializableError';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import {decryptBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
+import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
+
+export {decryptBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 
 async function touchRecentFileForOpen(ref: TDocumentRef, request: IDocumentDirectOpenRequest) {
     if (request.recordRecent === false) {
         return;
     }
     await browserDocumentStore.touchRecentFile(ref);
-}
-
-/**
- * Unlocks the working copy with `password` when it is encrypted and commits the result. `open`: an open's bytes, not
- * an edit (see the store's `write`); its `fileName` also gives the PDF its append base in that revision, as on desktop.
- */
-export async function decryptBrowserWorkingCopy(workingPath: string, password?: string, open?: {fileName?: string}) {
-    if (password !== undefined && !isPdfDecryptPassword(password)) {
-        throw new Error(`PDF password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
-    }
-    const revision = await browserDocumentStore.getDocumentRevision(workingPath);
-    const {size} = await browserDocumentStore.stat(workingPath);
-    const head = await browserDocumentStore.readRange(workingPath, 0, Math.min(PDF_ENCRYPT_SCAN_REGION_BYTES, size));
-    let encrypted = containsPdfEncryptMarker(head);
-    if (!encrypted && size > head.byteLength) {
-        const tailStart = Math.max(head.byteLength, size - PDF_ENCRYPT_SCAN_REGION_BYTES);
-        const tail = await browserDocumentStore.readRange(workingPath, tailStart, size - tailStart);
-        encrypted = containsPdfEncryptMarker(tail);
-    }
-    let unlocked: Uint8Array | null = null;
-    if (encrypted) {
-        // Unlocking rewrites the whole file in memory, within the decrypting reader's budget; edits then append to
-        // the plaintext. A larger encrypted file is refused before it is read, with the desktop app as the way to it.
-        if (size > MAX_DOCUMENT_ALLOCATION_BYTES) {
-            throw buildBrowserByteLimitError(
-                'Unlocking an encrypted PDF',
-                MAX_DOCUMENT_ALLOCATION_BYTES,
-                'files',
-                '. Open it in the desktop app.',
-            );
-        }
-        const result = await runBrowserPageOpsWorkerRequest('decrypt', {
-            data: await browserDocumentStore.read(workingPath, {maxBytes: MAX_DOCUMENT_ALLOCATION_BYTES}),
-            password: password ?? '',
-        });
-        if (isBrowserPageOpsWasmFailure(result)) {
-            if (result.error.code === 'needs-password') {
-                return {outcome: 'needs-password', wasEncrypted: true} as const;
-            }
-            if (result.error.code === 'unsupported-filter' || result.error.code === 'encrypted') {
-                return {outcome: 'unsupported', wasEncrypted: true} as const;
-            }
-            throw new Error(result.error.message);
-        }
-        unlocked = new Uint8Array(result.data);
-    }
-    const bytes = open?.fileName === undefined ? unlocked : ((await normalizeAppendBase(workingPath, unlocked, open.fileName)) ?? unlocked);
-    if (bytes) {
-        await browserDocumentStore.write(workingPath, bytes, {expectedDocumentRevisionToken: revision.token, opened: open !== undefined});
-    }
-    return {outcome: encrypted ? 'decrypted' : 'plain', wasEncrypted: encrypted} as const;
-}
-
-/**
- * Desktop's `normalizePdfAppendBase` for a PDF being opened (`unlocked`, or the working copy's bytes): the qpdf rewrite
- * of one whose cross-reference chain an edit cannot extend, so the object numbers the viewer captures belong to the
- * file its edits are saved into; `null` when it stands, as without the engine. A rewrite qpdf refuses refuses the open.
- */
-async function normalizeAppendBase(workingPath: string, unlocked: Uint8Array | null, fileName: string) {
-    // The page tool, which writes every edit, takes no larger base; an empty PDF is refused later.
-    const input = unlocked?.slice() ?? (await browserDocumentStore.readableBlob(workingPath));
-    const size = input instanceof Blob ? input.size : input.byteLength;
-    if (size === 0 || size > BROWSER_QPDF_MAX_INPUT_BYTES) {
-        return null;
-    }
-    try {
-        // The engine takes bytes over, so a copy keeps the unlocked bytes. A document's own bytes reach the engine
-        // as the Blob of its file, which the engine's worker reads itself: the window never holds them whole.
-        const {output} = await normalizeBrowserPdfAppendBase(input);
-        if (output) {
-            BrowserLogger.warn('working-copy', 'Rewrote a PDF whose cross-reference chain cannot take an edit');
-        }
-        return output;
-    } catch (error) {
-        if (isBrowserQpdfEngineUnavailableError(error)) {
-            BrowserLogger.warn('working-copy', 'The qpdf engine is unavailable; the PDF opens without append admission', {
-                error: getErrorMessage(error),
-            });
-            return null;
-        }
-        if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed) {
-            throw new DocumentOpenRefusalError('invalid-pdf', `PDF rewrite failed: ${getErrorMessage(error)}`, {
-                cause: error,
-                fileName,
-            });
-        }
-        throw error;
-    }
 }
 
 /**
@@ -256,6 +157,7 @@ export async function openDocumentPaths(
                 workingPath,
                 originalPath: sourcePath,
                 ...(isGenerated ? {isGenerated: true as const} : {}),
+                ...(decryption.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
                 ...(decryption.wasEncrypted ? {wasEncrypted: true as const} : {}),
             } satisfies TOpenFileResult;
         } finally {

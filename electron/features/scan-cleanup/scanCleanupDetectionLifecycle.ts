@@ -448,6 +448,11 @@ export function scanCleanupDetectionOwner(
                                             : {getAvailableScratchBytes: dependencies.getAvailableScratchBytes}),
                                         getTempDir: dependencies.getTempDir,
                                         getPdftoppmBinary: dependencies.getPdftoppmBinary,
+                                        ...(dependencies.getPdfinfoBinary === undefined
+                                            ? {}
+                                            : {getPdfinfoBinary: dependencies.getPdfinfoBinary}),
+                                        ...(dependencies.getQpdfBinary === undefined ? {} : {getQpdfBinary: dependencies.getQpdfBinary}),
+                                        ...(dependencies.runCommand === undefined ? {} : {runCommand: dependencies.runCommand}),
                                         resolveBinary: dependencies.resolveBinary,
                                         renderPage: dependencies.renderPage,
                                         renderPagePpm: dependencies.renderPagePpm,

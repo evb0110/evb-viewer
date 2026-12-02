@@ -912,6 +912,7 @@ export default {
         openNote: 'Ouvrir la note',
         delete: 'Supprimer',
         inventoryIncompleteTitle: "Liste d'annotations incomplète",
+        inventoryIncompleteDocumentParseFailure: "Les annotations existantes n'ont pas pu être lues dans ce PDF.",
         inventoryIncompleteUnreadablePages: "Certaines pages n'ont pas pu être lues, leurs annotations sont donc absentes de cette liste.",
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
@@ -1228,6 +1229,11 @@ export default {
         reducedResolutionTitle: 'Résolution d’impression réduite pour préserver la mémoire',
         reducedResolutionDescription:
             'Impression de {pages} pages à résolution réduite afin de respecter les limites mémoire du navigateur. Pour une résolution maximale, imprimez des plages de pages plus petites.',
+        omittedAnnotationsTitle: 'Certaines annotations n’ont pas pu être imprimées',
+        omittedAnnotationsDescription: plural({
+            one: '{count} annotation sans apparence imprimable a été omise de cette impression composée.',
+            other: '{count} annotations sans apparence imprimable ont été omises de cette impression composée.',
+        }),
     },
     menu: {
         noRecentFiles: 'Aucun fichier récent',
@@ -1676,6 +1682,8 @@ export default {
         collapse: 'Réduire le signet',
         expand: 'Développer le signet',
         untitled: 'Signet sans titre',
+        remoteDocumentTarget: 'Document distant\u00a0: {target}',
+        launchTarget: 'Fichier externe\u00a0: {target}',
         actions: 'Actions sur le signet',
         topLevelOnly: 'Niveau principal uniquement',
         expandAll: 'Développer tous les signets',
@@ -1980,6 +1988,7 @@ export default {
             changedWhileOpening: 'Le fichier a été modifié pendant son ouverture. Ouvrez-le à nouveau.',
             invalid: 'Le fichier est endommagé ou n’est pas un document pris en charge.',
             emptyPdf: 'Le fichier PDF est vide (0 octet)',
+            noPages: 'Ce PDF ne contient aucune page.',
             save: 'Échec de l’enregistrement du fichier',
             originalSavedOtherKept:
                 'Le PDF a été modifié ailleurs pendant l’enregistrement. La version qui se trouvait sur le disque juste avant votre enregistrement a été conservée à côté sous le nom {path}. Vos modifications sont toujours ouvertes ici ; utilisez « Enregistrer sous » pour les conserver.',
@@ -1988,6 +1997,11 @@ export default {
                 'Un autre programme a modifié ce PDF après qu’EVB Viewer a commencé à l’enregistrer, pendant l’enregistrement ou plus tard ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous fermiez cet avis.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
+            xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
+            xfaFormUnsupportedDescription:
+                'Ce PDF utilise un formulaire XFA dynamique qu’EVB Viewer ne peut pas afficher. Seules ses pages statiques de secours sont affichées.',
+            xfaHybridFormUnsupportedDescription:
+                'Ce PDF inclut des fonctionnalités de formulaire XFA dynamique qu’EVB Viewer ne peut pas afficher. Les champs de formulaire standard restent visibles, mais le comportement XFA dynamique est indisponible.',
         },
         save: {
             validation: 'Le document n’a pas passé le contrôle de validité, rien n’a été écrit.',
@@ -2018,7 +2032,7 @@ export default {
                 'Ce PDF est trop volumineux pour qu’EVB Viewer y ajoute cette modification. Vos modifications restent ouvertes ici, mais « Enregistrer sous » et « Réparer le PDF et enregistrer » atteignent la même limite : aucun enregistrement ne peut les écrire dans ce fichier.',
             unencryptedTitle: 'Enregistrer sans protection par mot de passe ?',
             unencryptedDescription:
-                'Ce PDF a été ouvert avec un mot de passe. Son enregistrement créera une copie sans protection par mot de passe.',
+                'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
             unencryptedDontShowAgain: 'Ne plus afficher cet avertissement',
             unencryptedContinue: 'Continuer',
         },

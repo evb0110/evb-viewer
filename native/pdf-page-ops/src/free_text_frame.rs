@@ -56,6 +56,8 @@ pub(crate) struct TextBoxFrame {
 /// The text fits inside the stroke, on whichever sides the box is turned to.
 pub(crate) struct FreeTextFrame {
     pub(crate) content: String,
+    pub(crate) callout_content: String,
+    callout_bounds: Option<PdfRect>,
     pub(crate) border: Option<Vec<f64>>,
     /// /C is no fill: the text colour EVB once wrote on a box it saved, or a
     /// colour its producer's own appearance does not paint. Save drops it.
@@ -78,12 +80,10 @@ impl FreeTextFrame {
     /// text changes colour: a DA without a stroking colour gains the one the
     /// border is drawn in. A stale /C goes.
     pub(crate) fn keep_in(&self, annotation: &mut Dictionary, da: &mut Vec<u8>) {
-        let tokens = tokenize_default_appearance(da);
-        let stroked = tokens
-            .iter()
-            .any(|&(start, end)| matches!(&da[start..end], b"G" | b"RG" | b"K"));
+        let stroked = crate::text_box_appearance::parse_default_appearance_bytes(da)
+            .is_some_and(|parsed| parsed.da.stroke.is_some());
         if let Some(border) = self.border.as_ref().filter(|_| !stroked) {
-            da.extend(format!(" {}", colour(border, false)).into_bytes());
+            crate::text_box_appearance::append_da_instruction(da, &colour(border, false));
         }
         if self.stale_fill {
             annotation.remove(b"C");
@@ -134,6 +134,20 @@ impl FreeTextFrame {
             border_color: self.border.as_ref().map(hex),
             background: self.background.as_ref().map(hex),
         })
+    }
+
+    /// The union of `rect` and any painted callout bounds (including stroke and
+    /// line endings) in page coordinates, for print appearance BBox/Rect sizing.
+    pub(crate) fn print_bounds(&self, rect: PdfRect) -> PdfRect {
+        match self.callout_bounds {
+            Some(callout) => PdfRect {
+                x1: rect.x1.min(callout.x1),
+                y1: rect.y1.min(callout.y1),
+                x2: rect.x2.max(callout.x2),
+                y2: rect.y2.max(callout.y2),
+            },
+            None => rect,
+        }
     }
 }
 
@@ -241,6 +255,54 @@ pub(crate) fn materialize_free_text_appearances(
     Ok(())
 }
 
+fn free_text_callout(
+    document: &impl PdfObjectSource,
+    annotation: &Dictionary,
+    stroke_colour: &[f64],
+) -> Option<(String, PdfRect)> {
+    let cl_object = annotation.get(b"CL").ok()?;
+    let coords = annotation_numbers(document, cl_object)?;
+    if !matches!(coords.len(), 4 | 6) || !coords.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let width = shape_stroke_width(document, annotation)
+        .filter(|w| w.is_finite() && *w >= 0.0)
+        .unwrap_or(1.0);
+    if width <= 0.0 {
+        return None;
+    }
+    let ending = entry(document, annotation, b"LE")
+        .and_then(|value| value.as_name().ok())
+        .unwrap_or(b"None");
+    let mut callout = annotation.clone();
+    callout.set(
+        "Vertices",
+        coords.iter().map(|v| number_object(*v)).collect::<Vec<_>>(),
+    );
+    callout.set(
+        "LE",
+        vec![
+            Object::Name(ending.to_vec()),
+            Object::Name(b"None".to_vec()),
+        ],
+    );
+    callout.set(
+        "C",
+        stroke_colour
+            .iter()
+            .map(|c| number_object(*c))
+            .collect::<Vec<_>>(),
+    );
+    callout.remove(b"IC");
+    let content = synthesized_shape_content(document, &callout, b"PolyLine")?;
+    let points: Vec<(f64, f64)> = coords
+        .chunks_exact(2)
+        .map(|pair| (pair[0], pair[1]))
+        .collect();
+    let bounds = crate::synthesized_appearance::callout_bounds(&points, width, Some(ending))?;
+    Some((content, bounds))
+}
+
 pub(crate) fn free_text_frame(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
@@ -270,16 +332,24 @@ pub(crate) fn free_text_frame(
     let area = format_operands(&[x, y, w, h]);
     let fill = |background: &Vec<f64>| format!("q {} {area} re f Q\n", colour(background, true));
     let mut content = background.as_ref().map(fill).unwrap_or_default();
+    let stroke_colour = da.stroke.or(da.fill).unwrap_or_else(|| vec![0.0]);
     let width = shape_stroke_width(document, annotation).filter(|w| w.is_finite() && *w > 0.0);
-    let border = width.map(|_| da.stroke.or(da.fill).unwrap_or_else(|| vec![0.0]));
+    let border = width.map(|_| stroke_colour.clone());
     if let Some(colour) = &border {
         let components: Vec<_> = colour.iter().map(|c| number_object(*c)).collect();
         frame.set("C", components);
         frame.remove(b"IC");
         content.extend(synthesized_shape_content(document, &frame, b"Square"));
     }
+    let (callout_content, callout_bounds) =
+        match free_text_callout(document, annotation, &stroke_colour) {
+            Some((callout_content, bounds)) => (callout_content, Some(bounds)),
+            None => (String::new(), None),
+        };
     FreeTextFrame {
         content,
+        callout_content,
+        callout_bounds,
         border,
         stale_fill,
         rd: [
@@ -290,5 +360,43 @@ pub(crate) fn free_text_frame(
         ],
         width: width.unwrap_or(0.0),
         background,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_non_finite_and_wrong_length_callout_coordinates() {
+        let doc = Document::with_version("1.7");
+        let rect = PdfRect {
+            x1: 40.0,
+            y1: 60.0,
+            x2: 200.0,
+            y2: 105.0,
+        };
+        for cl in [
+            vec![Object::Real(f32::NAN), 35.into(), 40.into(), 60.into()],
+            vec![Object::Real(f32::INFINITY), 35.into(), 40.into(), 60.into()],
+            vec![27.into(), 35.into()],
+            vec![27.into(), 35.into(), 40.into(), 60.into(), 70.into()],
+        ] {
+            let annot = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "FreeText",
+                "Rect" => rect_object(rect),
+                "DA" => Object::string_literal("/Helv 16 Tf 0 g"),
+                "CL" => cl,
+                "LE" => "OpenArrow",
+            };
+            let frame = free_text_frame(&doc, &annot, rect);
+            assert!(frame.callout_content.is_empty());
+            let bounds = frame.print_bounds(rect);
+            assert_eq!(
+                (bounds.x1, bounds.y1, bounds.x2, bounds.y2),
+                (rect.x1, rect.y1, rect.x2, rect.y2)
+            );
+        }
     }
 }

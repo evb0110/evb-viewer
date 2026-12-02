@@ -88,7 +88,9 @@ pub(crate) use text_layout::{layout, layout_simple, layout_with_fonts, Line};
 
 #[path = "text_font_program.rs"]
 mod text_font_program;
-pub(crate) use text_font_program::simple_font_advances;
+#[cfg(test)]
+pub(crate) use text_font_program::SimpleFontEncoding;
+pub(crate) use text_font_program::{simple_font_metrics, SimpleFont};
 
 /// Fonts shared by the text boxes of one save or the labels of one print job.
 /// Each appearance names the subsets it draws with; `embed` then writes one
@@ -286,16 +288,17 @@ pub(crate) fn transform_editor_geometry(
             .resolved(annotation.get(b"DA")?)?
             .as_str()?
             .to_vec();
-        let tokens = crate::annotations::tokenize_default_appearance(&bytes);
-        for (index, &(start, end)) in tokens.iter().enumerate().rev() {
-            if &bytes[start..end] == b"Tf" {
-                let &(start, end) = tokens[..index].last().ok_or("Missing text-box font size")?;
-                let size = std::str::from_utf8(&bytes[start..end])?.parse::<f64>()? * scale;
-                if !size.is_finite() || size <= 0.0 || size > 512.0 {
-                    return Err("Transformed text-box font size is unsupported".into());
-                }
-                bytes.splice(start..end, number_to_content(size).into_bytes());
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&bytes)
+            .ok_or("Unsupported text-box default appearance")?;
+        if parsed.has_malformed_tf {
+            return Err("Missing text-box font size".into());
+        }
+        for tf in parsed.tf_size_spans.iter().rev() {
+            let size = tf.numeric.ok_or("Missing text-box font size")? * scale;
+            if !size.is_finite() || size <= 0.0 || size > 512.0 {
+                return Err("Transformed text-box font size is unsupported".into());
             }
+            bytes.splice(tf.span.clone(), number_to_content(size).into_bytes());
         }
         annotation.set("DA", Object::string_literal(bytes));
     }

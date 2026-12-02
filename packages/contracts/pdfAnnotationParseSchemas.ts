@@ -14,6 +14,7 @@ import {PDF_NATIVE_TEXT_BOX_SOURCE_DESCRIPTOR_SCHEMA} from '@contracts/nativePdf
 import * as v from 'valibot';
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/iu;
+const INLINE_ANNOTATION_KEY_PATTERN = /^inline:(?:0|[1-9]\d*):(?:0|[1-9]\d*)$/u;
 
 function finiteNumber(fieldName: string, min?: number, max?: number) {
     const message = `${fieldName} must be a finite number${min === undefined ? '' : ` >= ${min}`}${max === undefined ? '' : ` <= ${max}`}`;
@@ -26,6 +27,10 @@ function finiteNumber(fieldName: string, min?: number, max?: number) {
 
 function nonNegativeInteger(fieldName: string, message = `${fieldName} must be a non-negative safe integer`) {
     return v.pipe(v.number(message), v.safeInteger(message), v.minValue(0, message));
+}
+
+function positiveInteger(fieldName: string, message = `${fieldName} must be a positive safe integer`) {
+    return v.pipe(v.number(message), v.safeInteger(message), v.minValue(1, message));
 }
 
 function nonEmptyString(fieldName: string, allowEmpty = false) {
@@ -93,7 +98,7 @@ const repliesSchema = v.pipe(
 );
 const parseIdentity = {
     pageIndex: pageIndexSchema,
-    objectNumber: nonNegativeInteger('objectNumber'),
+    objectNumber: positiveInteger('objectNumber'),
     generationNumber: nonNegativeInteger('generationNumber'),
     name: nonEmptyString('name'),
     author: nullableString('author'),
@@ -281,7 +286,7 @@ const shapeSchema = v.strictObject(
         height: finiteNumber('annotation parse shape.height', 0),
         x2: v.optional(v.nullable(finiteNumber('annotation parse shape.x2')), null),
         y2: v.optional(v.nullable(finiteNumber('annotation parse shape.y2')), null),
-        color: rgbColorSchema('annotation parse shape.color'),
+        color: v.union([rgbColorSchema('annotation parse shape.color'), v.literal('transparent')]),
         fillColor: v.optional(v.nullable(rgbColorSchema('annotation parse shape.fillColor')), null),
         opacity: finiteNumber('annotation parse shape.opacity', 0, 1),
         strokeWidth: finiteNumber('annotation parse shape.strokeWidth', 0),
@@ -301,29 +306,48 @@ const shapeSchema = v.strictObject(
     },
     'contains unsupported field',
 );
-const foreignSchema = v.strictObject(
+const foreignCommon = {
+    kind: v.literal('foreign'),
+    pageIndex: pageIndexSchema,
+    name: nonEmptyString('annotation parse foreign.name'),
+    subtype: nonEmptyString('annotation parse foreign.subtype'),
+    reason: nonEmptyString('annotation parse foreign.reason'),
+};
+const indirectForeignSchema = v.strictObject(
     {
-        kind: v.literal('foreign'),
-        pageIndex: pageIndexSchema,
-        objectNumber: nonNegativeInteger('annotation parse foreign.objectNumber'),
+        ...foreignCommon,
+        objectNumber: positiveInteger('annotation parse foreign.objectNumber'),
         generationNumber: nonNegativeInteger('annotation parse foreign.generationNumber'),
-        name: nonEmptyString('annotation parse foreign.name'),
-        subtype: nonEmptyString('annotation parse foreign.subtype'),
-        reason: nonEmptyString('annotation parse foreign.reason'),
     },
     'contains unsupported field',
 );
+const inlineForeignSchema = v.pipe(
+    v.strictObject(
+        {
+            ...foreignCommon,
+            inlineKey: v.pipe(
+                nonEmptyString('annotation parse foreign.inlineKey'),
+                v.check(
+                    (value) => INLINE_ANNOTATION_KEY_PATTERN.test(value),
+                    'annotation parse foreign.inlineKey must match inline:<pageIndex>:<slot>',
+                ),
+            ),
+        },
+        'contains unsupported field',
+    ),
+    v.check(
+        (entry) => entry.inlineKey.startsWith(`inline:${entry.pageIndex}:`),
+        'annotation parse foreign.inlineKey pageIndex must match pageIndex',
+    ),
+);
+const foreignSchema = v.union([indirectForeignSchema, inlineForeignSchema], (issue) => {
+    const unsupportedField = issue.issues?.find((nested) => nested.message.includes('unsupported field'));
+    return unsupportedField?.message ?? 'invalid foreign annotation entry';
+});
 
-export const PDF_ANNOTATION_PARSE_ENTRY_SCHEMA = v.variant('kind', [
-    textBoxSchema,
-    noteSchema,
-    highlightSchema,
-    stampSchema,
-    shapeSchema,
-    foreignSchema,
-]);
 export const PDF_ANNOTATION_PARSE_ENTITY_SCHEMA = v.variant('kind', [textBoxSchema, noteSchema, highlightSchema, stampSchema, shapeSchema]);
 export const PDF_ANNOTATION_PARSE_FOREIGN_SCHEMA = foreignSchema;
+export const PDF_ANNOTATION_PARSE_ENTRY_SCHEMA = v.union([PDF_ANNOTATION_PARSE_ENTITY_SCHEMA, PDF_ANNOTATION_PARSE_FOREIGN_SCHEMA]);
 export const PDF_ANNOTATION_PARSE_MAX_PAGE_INDICES = 4_096;
 const pageIndicesSchema = v.pipe(
     v.array(nonNegativeInteger('annotation parse pageIndices')),

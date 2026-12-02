@@ -80,11 +80,16 @@ function createConformanceCancellationGate() {
     const ready = resolve(directory, 'ready');
     writeFileSync(
         hook,
-        `const fs=require('node:fs'),wt=require('node:worker_threads'),origPost=wt.Worker.prototype.postMessage;
+        `const fs=require('node:fs'),path=require('node:path'),wt=require('node:worker_threads'),origPost=wt.Worker.prototype.postMessage;
 wt.Worker.prototype.postMessage=function(value,transferList){
  if(value&&typeof value==='object'&&Array.isArray(value.args)&&value.args[0]==='pdf-conformance'&&fs.existsSync(${JSON.stringify(armed)})){
-  fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));
-  return;
+  const input=value.args[2];
+  const manifestPath=typeof input==='string'?path.join(path.dirname(input),'manifest.json'):'';
+  const committed=manifestPath&&fs.existsSync(manifestPath)&&fs.readFileSync(manifestPath,'utf8').includes(path.basename(input));
+  if(committed){
+   fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));
+   return;
+  }
  }
  return origPost.call(this,value,transferList);
 };

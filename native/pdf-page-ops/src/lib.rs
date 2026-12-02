@@ -61,6 +61,7 @@ mod page_locator;
 mod page_structure_edit;
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod page_tree_ops;
+mod page_tree_repair;
 mod pdf_source;
 mod pdf_writer;
 mod placed_image_raster;
@@ -70,6 +71,7 @@ mod postconditions;
 mod print_layout;
 mod recompress_images;
 mod replace_page_images;
+mod rich_text;
 mod shape_index;
 mod shapes;
 mod split_catalog;
@@ -148,6 +150,7 @@ pub(crate) use page_locator::*;
 pub(crate) use page_structure_edit::*;
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) use page_tree_ops::*;
+pub(crate) use page_tree_repair::*;
 pub(crate) use pdf_source::*;
 pub(crate) use pdf_writer::*;
 pub(crate) use placed_image_raster::*;

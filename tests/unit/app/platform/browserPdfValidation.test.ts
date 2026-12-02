@@ -6,12 +6,7 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
 import {BROWSER_MAX_FULL_READ_BYTES} from '@app/platform/browser/browserDocumentConstants';
-import {
-    getPdfLosslessOptimizationSkipReason,
-    PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES,
-    PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES,
-    scanPdfMarkerEvidence,
-} from '@pdf-core/pdfConformanceHelpers';
+import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
 import {createPdfConformanceFixture, type TPdfConformanceFixtureKind} from '@tests/helpers/createPdfConformanceFixture';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
@@ -222,38 +217,119 @@ describe('browserPdfValidation', () => {
         }
     });
 
-    it('finds a PDF/A claim in the middle of a large document', async () => {
+    it('reads authoritative catalog XMP (plain, RDF attributes, Flate, alt prefix), rejects orphan/oversized XMP, and tolerates bad-acroform/unreachable-bad-object', async () => {
         await stubPageOpsWasmFetch();
-        const claim = new TextEncoder().encode('<pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>');
-        const padding = new Uint8Array(2 * BROWSER_MAX_FULL_READ_BYTES);
-        padding.set(claim, BROWSER_MAX_FULL_READ_BYTES);
-        storeDocument(await createPdfConformanceFixture('plain', {padding}));
+        const {deflateSync} = await import('node:zlib');
+        const buildPdf = (objects: Array<[number, Uint8Array]>) => {
+            const enc = (text: string) => new TextEncoder().encode(text);
+            const chunks: Uint8Array[] = [enc('%PDF-1.7\n%\xf0\xf1\xf2\xf3\n')];
+            let pos = chunks[0]!.byteLength;
+            const maxId = Math.max(...objects.map(([id]) => id));
+            const offsets = new Map<number, number>();
+            for (const [id, body] of objects) {
+                offsets.set(id, pos);
+                const head = enc(`${id} 0 obj\n`);
+                const tail = enc('\nendobj\n');
+                chunks.push(head, body, tail);
+                pos += head.byteLength + body.byteLength + tail.byteLength;
+            }
+            const xrefPos = pos;
+            let xref = `xref\n0 ${maxId + 1}\n0000000000 65535 f \n`;
+            for (let i = 1; i <= maxId; i += 1) {
+                const off = offsets.get(i);
+                xref += off === undefined ? '0000000000 65535 f \n' : `${String(off).padStart(10, '0')} 00000 n \n`;
+            }
+            xref += `trailer\n<< /Size ${maxId + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+            chunks.push(enc(xref));
+            const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+            let at = 0;
+            for (const chunk of chunks) {
+                out.set(chunk, at);
+                at += chunk.byteLength;
+            }
+            return out;
+        };
+        const base = (catalogExtra: string): Array<[number, Uint8Array]> => {
+            const enc = (text: string) => new TextEncoder().encode(text);
+            return [
+                [1, enc(`<< /Type /Catalog /Pages 2 0 R ${catalogExtra} >>`)],
+                [2, enc('<< /Type /Pages /Count 1 /Kids [3 0 R] >>')],
+                [3, enc('<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 200 200] /Contents 4 0 R >>')],
+                [4, enc('<< /Length 25 >>\nstream\n0 0 0 rg 10 10 30 40 re f\nendstream')],
+            ];
+        };
+        const metaObj = (extra: string, body: Uint8Array) => {
+            const enc = (text: string) => new TextEncoder().encode(text);
+            const head = enc(`<< /Type /Metadata /Subtype /XML /Length ${body.byteLength} ${extra} >>\nstream\n`);
+            const tail = enc('\nendstream');
+            const out = new Uint8Array(head.byteLength + body.byteLength + tail.byteLength);
+            out.set(head, 0);
+            out.set(body, head.byteLength);
+            out.set(tail, head.byteLength + body.byteLength);
+            return out;
+        };
 
-        const {analyzeBrowserPdfConformance} = await import('@app/platform/browser-api/browserPdfValidation');
-        await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf')).resolves.toMatchObject({pdfaLevel: 'PDF/A-2B'});
-    });
+        const plainXmp = new TextEncoder().encode(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta>',
+        );
+        const attrXmp = new TextEncoder().encode(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta>',
+        );
+        const altPrefixXmp = new TextEncoder().encode(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pa="http://www.aiim.org/pdfa/ns/id/"><pa:part>3</pa:part><pa:conformance>u</pa:conformance></rdf:Description></rdf:RDF></x:xmpmeta>',
+        );
+        const overCapXmp = new Uint8Array(2 * 1024 * 1024 + 64);
+        overCapXmp.fill(0x20);
+        overCapXmp.set(plainXmp, 0);
 
-    it("reads marker evidence across a slice boundary as desktop's whole-file scan does", async () => {
-        await stubPageOpsWasmFetch();
-        // The analysis scans 16 of the shared scanner's windows per slice.
-        const slice = 16 * (PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES - PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES);
-        const claim = new TextEncoder().encode('<pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>');
-        const paddingBytes = slice + 4096;
-        // The padding stream is the first stream written; place the claim so
-        // the file's first slice boundary falls inside it.
-        const probe = await createPdfConformanceFixture('plain', {padding: new Uint8Array(paddingBytes)});
-        const paddingStart = Buffer.from(probe).indexOf('stream\n') + 'stream\n'.length;
-        const padding = new Uint8Array(paddingBytes);
-        padding.set(claim, slice - paddingStart - claim.byteLength / 2);
-        const bytes = await createPdfConformanceFixture('plain', {padding});
-        const claimStart = Buffer.from(bytes).indexOf(Buffer.from(claim));
-        expect(claimStart).toBeLessThan(slice);
-        expect(claimStart + claim.byteLength).toBeGreaterThan(slice);
-        storeDocument(bytes);
+        const {analyzeBrowserPdfConformance, analyzeBrowserPdfConformanceData} =
+            await import('@app/platform/browser-api/browserPdfValidation');
 
-        const {analyzeBrowserPdfConformance} = await import('@app/platform/browser-api/browserPdfValidation');
-        expect(scanPdfMarkerEvidence(bytes).pdfaLevel).toBe('PDF/A-2B');
-        await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf')).resolves.toMatchObject({pdfaLevel: 'PDF/A-2B'});
+        const cases: Array<[string, Uint8Array, Record<string, unknown>]> = [
+            ['xmp-plain', buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', plainXmp)]]), {pdfaLevel: 'PDF/A-2B', isEncrypted: false}],
+            [
+                'xmp-rdf-attributes',
+                buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', attrXmp)]]),
+                {pdfaLevel: 'PDF/A-2B', isEncrypted: false},
+            ],
+            [
+                'xmp-flate',
+                buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('/Filter /FlateDecode', new Uint8Array(deflateSync(plainXmp)))]]),
+                {pdfaLevel: 'PDF/A-2B', isEncrypted: false},
+            ],
+            [
+                'xmp-alt-prefix',
+                buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', altPrefixXmp)]]),
+                {pdfaLevel: 'PDF/A-3U', isEncrypted: false},
+            ],
+            ['xmp-orphan', buildPdf([...base(''), [5, metaObj('', plainXmp)]]), {pdfaLevel: null, isEncrypted: false}],
+            ['xmp-over-2mib', buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', overCapXmp)]]), {pdfaLevel: null, isEncrypted: false}],
+            ['bad-acroform', buildPdf(base('/AcroForm 17')), {hasAcroForm: false, isEncrypted: false, pdfaLevel: null}],
+            [
+                'unreachable-bad-object',
+                buildPdf([...base(''), [5, new TextEncoder().encode('<< /Broken')]]),
+                {isSigned: false, isEncrypted: false, pdfaLevel: null},
+            ],
+            [
+                'encrypt-comment',
+                buildPdf([
+                    ...base('').slice(0, 3),
+                    [4, new TextEncoder().encode('<< /Length 36 >>\nstream\n% /Encrypt\n0 0 0 rg 10 10 30 40 re f\nendstream')],
+                ]),
+                {isEncrypted: false, canIncrementalSave: true, pdfaLevel: null},
+            ],
+        ];
+
+        for (const [label, bytes, expected] of cases) {
+            storeDocument(bytes);
+            await expect(analyzeBrowserPdfConformance(`/tmp/${label}.pdf`), label).resolves.toMatchObject(expected);
+            await expect(analyzeBrowserPdfConformanceData(bytes), `${label} data`).resolves.toMatchObject(expected);
+        }
+
+        // Reachable bad object must still fail closed.
+        const reachableBad = buildPdf([...base('/ViewerPreferences 5 0 R'), [5, new TextEncoder().encode('<< /Broken')]]);
+        storeDocument(reachableBad);
+        await expect(analyzeBrowserPdfConformance('/tmp/reachable-bad.pdf')).rejects.toThrow();
     });
 
     it('refuses a profile for a document that changed while it was read', async () => {
@@ -286,7 +362,26 @@ describe('browserPdfValidation', () => {
         expect(data).toEqual(Uint8Array.of(1, 2, 3));
     });
 
-    it.each(['0', '-1', '1.2', '9007199254740992', '1\nwarning'])('refuses invalid page counts: %s', async (stdout) => {
+    it('refuses a 0-page PDF with a typed no-pages open refusal and distinct save error', async () => {
+        storeDocument(Uint8Array.of(1));
+        qpdfRun.mockResolvedValue({
+            exitCode: 0,
+            stdout: '0\n',
+            stderr: '',
+            output: null,
+        });
+        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'opening'})).rejects.toMatchObject({
+            code: 'no-pages',
+        });
+        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'save'})).resolves.toMatchObject({
+            isValid: false,
+            errors: ['PDF has no pages'],
+            warnings: [],
+        });
+    });
+
+    it.each(['-1', '1.2', '9007199254740992', '1\nwarning'])('refuses invalid page counts: %s', async (stdout) => {
         storeDocument(Uint8Array.of(1));
         qpdfRun.mockResolvedValue({
             exitCode: 3,
@@ -578,7 +673,7 @@ describe('browser qpdf engine worker', () => {
         const admittedBlob = await judgeAdmission(blob);
         expect(arrayBufferSpy).not.toHaveBeenCalled();
         expect(admittedBlob.ok).toBe(true);
-        expect(admittedBlob.data).toEqual({verdict: 'appendable'});
+        expect(admittedBlob.data).toEqual({verdict: 'appendable', reason: null});
         expect(fetchedUrls.some((url) => url.includes('evb-qpdf.wasm'))).toBe(false);
         expect(reads.length).toBeGreaterThan(0);
         expect(Math.max(...reads)).toBeLessThanOrEqual(64 * 1024);
@@ -591,7 +686,11 @@ describe('browser qpdf engine worker', () => {
         vi.spyOn(damagedBlob, 'arrayBuffer').mockImplementation(() => {
             throw new Error('appendAdmission must not copy a damaged Blob whole via arrayBuffer()');
         });
-        expect((await judgeAdmission(damagedBlob)).data).toEqual({verdict: 'repairable'});
+        expect((await judgeAdmission(damagedBlob)).data).toEqual({
+            verdict: 'repairable',
+            repairKind: 'xref',
+            reason: expect.any(String),
+        });
         // qpdf derives a repaired file's identifier from the clock; both repairs read one instant.
         vi.useFakeTimers({
             toFake: ['Date'],
@@ -609,5 +708,12 @@ describe('browser qpdf engine worker', () => {
         // qpdf exits 3 (succeeded with warnings) when repairing a damaged xref table.
         expect(repairedBlob.data.exitCode).toBe(3);
         expect(repairedBlob.data.output).toEqual(repairedBytes.data.output);
+
+        // conformance-repair passes --warning-exit-0 --preserve-unreferenced --stream-data=preserve.
+        const conformanceRepaired = await run('conformance-repair', damagedBlob);
+        expect(conformanceRepaired.ok).toBe(true);
+        expect(conformanceRepaired.data.exitCode).toBe(0);
+        expect(conformanceRepaired.data.output).toBeInstanceOf(Uint8Array);
+        expect(conformanceRepaired.data.output!.byteLength).toBeGreaterThan(0);
     });
 });

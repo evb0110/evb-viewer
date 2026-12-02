@@ -27,8 +27,8 @@ const PDF_TEXT_WORKER_FILENAME = WORKER_BUNDLES_BY_ID['pdf-text'].fileName;
 const POPPLER_TEXT_PAGE_WINDOW_SIZE = 256;
 // One native visibility load inspects the pages of this many windows. Loading
 // a large scan takes most of a second and up to twice its size in memory, and
-// the report of 2,048 densely recognized pages stays within its byte limit.
-const VISIBILITY_WINDOWS_PER_LOAD = 8;
+// the report of 1,024 densely recognized pages stays within its byte limit.
+const VISIBILITY_WINDOWS_PER_LOAD = 4;
 // One pdfinfo reads the page boxes of this many contiguous windows. Each run
 // opens the whole PDF, a third of a second for a 760 MB report, and the boxes
 // of 2,048 pages stay under a megabyte of output.

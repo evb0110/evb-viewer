@@ -10,7 +10,9 @@ import {
     QPDF_VALIDATE_MAX_TIMEOUT_MS,
     QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
 } from '@pdf-core/qpdfCommands';
+import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
+import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
@@ -89,7 +91,7 @@ export async function analyzePdfConformanceFile(
 }
 
 function throwIfValidationMustRefuse(error: unknown, signal?: AbortSignal) {
-    if (getUnprovenNativeTerminationDetail(error) !== undefined || isAbortError(error)) {
+    if (error instanceof DocumentOpenRefusalError || getUnprovenNativeTerminationDetail(error) !== undefined || isAbortError(error)) {
         throw error;
     }
     if (signal?.aborted) {
@@ -179,7 +181,25 @@ async function validatePdfFileWithPageCount(
             ...(options.signal ? {signal: options.signal} : {}),
             ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
         });
-        if (parseQpdfPageCount(result.stdout) === null) {
+        const pageCount = parseQpdfPageCount(result.stdout);
+        if (pageCount === 0) {
+            if (commandLabel === QPDF_OPENING_VALIDATE_COMMAND_LABEL) {
+                throw new DocumentOpenRefusalError(
+                    'no-pages',
+                    encodeSerializableErrorEnvelope({
+                        code: 'no-pages',
+                        message: 'This PDF has no pages',
+                    }),
+                );
+            }
+            return {
+                isValid: false,
+                tool: 'qpdf',
+                errors: ['PDF has no pages'],
+                warnings: [],
+            };
+        }
+        if (pageCount === null) {
             return {
                 isValid: false,
                 tool: 'qpdf',

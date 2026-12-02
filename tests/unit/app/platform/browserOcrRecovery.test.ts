@@ -69,17 +69,23 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
         ensureBrowserOcrModel: ensureModel,
         readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
     }));
-    vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-        BROWSER_OCR_ANNOTATION_MODE: 1,
-        getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-        // Every page that lists its operators holds a 200 DPI scan, unless it says otherwise.
-        readPageSourceDpi: (operators: {sourceDpi?: number}) => operators.sourceDpi ?? 200,
-        renderBrowserOcrRaster: vi.fn(async (page: IFakePage, dpi: number) => {
-            const image = renderImage?.() ?? new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]);
-            rendered.push({pageNumber: page.pageNumber, dpi, image});
-            return {image};
-        }),
-    }));
+    vi.doMock('@app/platform/browser-api/browserOcrRaster', () => {
+        const readPageSourceDpi = (operators: {sourceDpi?: number}, userUnit = 1) =>
+            (operators.sourceDpi ?? 200) / (userUnit > 0 ? userUnit : 1);
+        return {
+            BROWSER_OCR_ANNOTATION_MODE: 1,
+            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+            // Every page that lists its operators holds a 200 DPI scan, unless it says otherwise.
+            readPageSourceDpi,
+            readBrowserOcrPageSourceDpi: async (page: IFakePage, userUnit?: number) =>
+                readPageSourceDpi(await page.getOperatorList(), userUnit),
+            renderBrowserOcrRaster: vi.fn(async (page: IFakePage, dpi: number) => {
+                const image = renderImage?.() ?? new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]);
+                rendered.push({pageNumber: page.pageNumber, dpi, image});
+                return {image};
+            }),
+        };
+    });
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
         runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 3, pages: []})),
     }));

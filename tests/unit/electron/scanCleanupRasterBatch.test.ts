@@ -831,4 +831,44 @@ describe('scan cleanup raster batch renderer', () => {
             vi.useRealTimers();
         }
     });
+
+    it('passes MediaBox pixel slice flags without -cropbox when crop is specified', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-raster-batch-crop-'));
+        roots.push(root);
+        let observedArgs: string[] = [];
+        const runCommand = vi.fn(async (_binary: string, args: string[]) => {
+            observedArgs = args;
+            const prefix = args.at(-1)!;
+            await writeFile(`${prefix}-1.ppm`, PPM);
+            return {exitCode: 0, stderr: '', stdout: ''};
+        });
+        const renderBatch = createScanCleanupRasterBatchRenderer(runCommand, createFileSystem());
+
+        await renderBatch({
+            dpi: 144,
+            renderBox: 'mediabox',
+            crop: {x: 0, y: 70, width: 160, height: 330},
+            log: vi.fn(),
+            pdftoppmBinary: '/pdftoppm',
+            signal: new AbortController().signal,
+            sourcePdfPath: join(root, 'rotated-intersection.pdf'),
+            targets: [
+                {
+                    pageNumber: 1,
+                    outputPath: join(root, 'page-1.ppm'),
+                    limits: {
+                        expectedWidthPx: 160,
+                        expectedHeightPx: 330,
+                        maxDimensionPx: 10_000,
+                        maxPixels: 10_000_000,
+                    },
+                },
+            ],
+        });
+
+        expect(observedArgs).not.toContain('-cropbox');
+        expect(observedArgs).toEqual(
+            expect.arrayContaining(['-r', '144', '-f', '1', '-l', '1', '-x', '0', '-y', '70', '-W', '160', '-H', '330']),
+        );
+    });
 });

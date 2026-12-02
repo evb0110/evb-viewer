@@ -348,7 +348,7 @@ export type MarginsMm = { leftMm: number, topMm: number, rightMm: number, bottom
 
 export type MatchedCanvasPolicy = "intrinsic" | "strict-maximum";
 
-export type NativeErrorCode = "encrypted" | "needs-password" | "too-large" | "corrupt-xref" | "unsupported-filter" | "invalid-request" | "io" | "timeout" | "panic" | "native-failure";
+export type NativeErrorCode = "encrypted" | "needs-password" | "too-large" | "corrupt-xref" | "unsupported-filter" | "no-pages" | "invalid-request" | "io" | "timeout" | "panic" | "native-failure";
 
 export type NormalizedRect = { xNormalized: number, yNormalized: number, widthNormalized: number, heightNormalized: number, rotationDegrees: OrthogonalRotation, };
 

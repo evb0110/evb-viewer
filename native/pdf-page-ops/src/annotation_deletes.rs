@@ -1,62 +1,184 @@
 //! Annotation ownership and the shared deletion writer.
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PopupOwner {
+    Indirect {
+        listed_id: ObjectId,
+        canonical_id: ObjectId,
+        page_id: ObjectId,
+    },
+    Inline {
+        page_id: ObjectId,
+        slot_index: usize,
+    },
+}
+
+/// Resolves an annotation's `/Popup` indirect reference to its canonical target
+/// object ID while tolerating an unloaded popup object (for inline owners) and
+/// treating `null` as absent.
+fn resolve_popup_ref_canonical(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Option<ObjectId> {
+    let raw_id = annotation_related_ref(dict, b"Popup")?;
+    if raw_id.0 == 0 {
+        return None;
+    }
+    let mut current = raw_id;
+    for _ in 0..128 {
+        match document.stored_object(current) {
+            Some(Object::Null) => return None,
+            Some(Object::Reference(next_id)) => {
+                if next_id.0 == 0 {
+                    return None;
+                }
+                current = *next_id;
+            }
+            Some(_) | None => return Some(current),
+        }
+    }
+    None
+}
+
 /// The annotations the pages list, as the parse and Undo admit them: the pages
-/// listing each, and the listed annotations that answer each one. Only pages
+/// listing each, the ordinary `/RT /R` replies answering each one, group and
+/// relationship metadata, and document-wide inbound `/Popup` owners. Only pages
 /// of the catalog page tree, or of `located` within it, own annotations: a
 /// /Page dictionary reachable some other way is outside the document.
 #[derive(Default)]
 pub(crate) struct AnnotationListing {
     pub(crate) pages: HashMap<ObjectId, Vec<ObjectId>>,
+    pub(crate) listed_by_canonical: HashMap<ObjectId, Vec<ObjectId>>,
+    pub(crate) canonical_listed: HashSet<ObjectId>,
     pub(crate) replies: HashMap<ObjectId, Vec<ObjectId>>,
+    pub(crate) group_primaries: HashSet<ObjectId>,
+    pub(crate) relationships: HashMap<ObjectId, crate::annotation_parse::AnnotationRelationship>,
+    pub(crate) popup_owners: HashMap<ObjectId, Vec<PopupOwner>>,
 }
 
 impl AnnotationListing {
-    pub(crate) fn new(document: &impl PdfObjectStore) -> Self {
+    pub(crate) fn new(document: &impl PdfObjectSource) -> Self {
         Self::new_for_pages(document, document.located_pages())
     }
 
     pub(crate) fn new_for_pages(
-        document: &impl PdfObjectStore,
+        document: &impl PdfObjectSource,
         located: Option<&LocatedPages>,
     ) -> Self {
-        let owners = match located {
-            Some(pages) => pages.ids.values().copied().collect::<HashSet<_>>(),
+        let owner_pages: Vec<ObjectId> = match located {
+            Some(pages) => pages.ids.values().copied().collect(),
             None => document.page_ids().into_values().collect(),
         };
         let mut listing = Self::default();
-        for (page, object) in document.stored_objects() {
-            if !owners.contains(&page) {
+        let mut seen_pages = HashSet::new();
+        let mut listed_order = Vec::new();
+        for page in owner_pages {
+            if !seen_pages.insert(page) {
                 continue;
             }
-            let Ok(dict) = object.as_dict() else {
+            let Ok(dict) = document.dictionary(page) else {
                 continue;
             };
-            // One pass over a dictionary's few entries: hashing two keys of
-            // every object costs a dense file several times more.
-            let (mut page_type, mut annots) = (None, None);
-            for (key, value) in dict.iter() {
-                match key.as_slice() {
-                    b"Type" => page_type = value.as_name().ok(),
-                    b"Annots" => annots = document.resolved(value).ok(),
+            let is_page = dict
+                .get(b"Type")
+                .ok()
+                .and_then(|value| document.resolved(value).ok())
+                .and_then(|value| value.as_name().ok())
+                == Some(b"Page");
+            if !is_page {
+                continue;
+            }
+            let annots = dict
+                .get(b"Annots")
+                .ok()
+                .and_then(|value| document.resolved(value).ok())
+                .and_then(|value| value.as_array().ok());
+            let Some(annots) = annots else {
+                continue;
+            };
+            for (slot_index, item) in annots.iter().enumerate() {
+                match item {
+                    Object::Reference(listed_id) if listed_id.0 > 0 => {
+                        let page_list = listing.pages.entry(*listed_id).or_default();
+                        if page_list.is_empty() {
+                            listed_order.push(*listed_id);
+                        }
+                        if !page_list.contains(&page) {
+                            page_list.push(page);
+                        }
+                        let canonical_id =
+                            crate::annotation_parse::canonical_indirect_id(document, *listed_id)
+                                .unwrap_or(*listed_id);
+                        listing.canonical_listed.insert(canonical_id);
+                        let aliases = listing.listed_by_canonical.entry(canonical_id).or_default();
+                        if !aliases.contains(listed_id) {
+                            aliases.push(*listed_id);
+                        }
+                        if let Ok(annot_dict) = document.dictionary(*listed_id) {
+                            if let Some(popup_id) =
+                                resolve_popup_ref_canonical(document, annot_dict)
+                            {
+                                let owners = listing.popup_owners.entry(popup_id).or_default();
+                                let owner = PopupOwner::Indirect {
+                                    listed_id: *listed_id,
+                                    canonical_id,
+                                    page_id: page,
+                                };
+                                if !owners.contains(&owner) {
+                                    owners.push(owner);
+                                }
+                            }
+                        }
+                    }
+                    Object::Dictionary(inline_dict) => {
+                        if let Some(popup_id) = resolve_popup_ref_canonical(document, inline_dict) {
+                            let owners = listing.popup_owners.entry(popup_id).or_default();
+                            let owner = PopupOwner::Inline {
+                                page_id: page,
+                                slot_index,
+                            };
+                            if !owners.contains(&owner) {
+                                owners.push(owner);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
-            let annots = annots.filter(|_| page_type == Some(b"Page"));
-            let annots = annots.and_then(|annots| annots.as_array().ok());
-            for id in annots
-                .into_iter()
-                .flatten()
-                .filter_map(|a| a.as_reference().ok())
-            {
-                listing.pages.entry(id).or_default().push(page);
-            }
         }
-        for id in listing.pages.keys() {
-            let dict = document.dictionary(*id).ok();
-            if let Some(parent) = dict.and_then(|dict| annotation_related_ref(dict, b"IRT")) {
-                listing.replies.entry(parent).or_default().push(*id);
+
+        let mut seen_rel = HashSet::new();
+        for listed_id in listed_order {
+            let canonical_id = crate::annotation_parse::canonical_indirect_id(document, listed_id)
+                .unwrap_or(listed_id);
+            if !seen_rel.insert(canonical_id) {
+                continue;
             }
+            let Ok(dict) = document.dictionary(listed_id) else {
+                continue;
+            };
+            if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
+                continue;
+            }
+            let Ok(Some(relationship)) =
+                crate::annotation_parse::classify_annotation_relationship(document, dict)
+            else {
+                continue;
+            };
+            match &relationship {
+                crate::annotation_parse::AnnotationRelationship::Reply(parent_id) => {
+                    let children = listing.replies.entry(*parent_id).or_default();
+                    if !children.contains(&listed_id) {
+                        children.push(listed_id);
+                    }
+                }
+                crate::annotation_parse::AnnotationRelationship::Group(primary_id) => {
+                    listing.group_primaries.insert(*primary_id);
+                }
+                crate::annotation_parse::AnnotationRelationship::Unsupported { .. } => {}
+            }
+            listing.relationships.insert(canonical_id, relationship);
         }
         listing
     }
@@ -69,57 +191,341 @@ impl AnnotationListing {
             .copied()
             .collect()
     }
+
+    /// Rejects annotations restricted by PDF flags or by `/RT /Group`,
+    /// `/IRT` cycles, unsupported relationships, or unreachable `/IRT` parents.
+    pub(crate) fn ensure_annotation_editable(
+        &self,
+        document: &impl PdfObjectSource,
+        object_id: ObjectId,
+    ) -> Result<()> {
+        ensure_nonzero_annotation_object_id(object_id, "Annotation target")?;
+        ensure_annotation_editable_flags(document, object_id)?;
+        self.ensure_annotation_relationship_editable(document, object_id)
+    }
+
+    /// Rejects annotations participating in `/RT /Group`, `/IRT` cycles,
+    /// unsupported relationships, or unreachable `/IRT` parents.
+    pub(crate) fn ensure_annotation_relationship_editable(
+        &self,
+        document: &impl PdfObjectSource,
+        object_id: ObjectId,
+    ) -> Result<()> {
+        ensure_nonzero_annotation_object_id(object_id, "Annotation target")?;
+        let canonical_id = crate::annotation_parse::canonical_indirect_id(document, object_id)
+            .unwrap_or(object_id);
+        if self.group_primaries.contains(&canonical_id) {
+            return Err(format!(
+                "Annotation {}R{} is the primary of an annotation group",
+                object_id.0, object_id.1
+            )
+            .into());
+        }
+        let relationship = self.relationships.get(&canonical_id).cloned().or_else(|| {
+            document.dictionary(object_id).ok().and_then(|dict| {
+                crate::annotation_parse::classify_annotation_relationship(document, dict)
+                    .ok()
+                    .flatten()
+            })
+        });
+        let Some(relationship) = relationship else {
+            return Ok(());
+        };
+        let mut parent_id = match relationship {
+            crate::annotation_parse::AnnotationRelationship::Reply(parent_id) => parent_id,
+            crate::annotation_parse::AnnotationRelationship::Group(_) => {
+                return Err(format!(
+                    "Annotation {}R{} belongs to an annotation group",
+                    object_id.0, object_id.1
+                )
+                .into());
+            }
+            crate::annotation_parse::AnnotationRelationship::Unsupported { reason, .. } => {
+                return Err(format!(
+                    "Annotation {}R{} has an unsupported relationship: {reason}",
+                    object_id.0, object_id.1
+                )
+                .into());
+            }
+        };
+        let mut visited = HashSet::from([canonical_id]);
+        loop {
+            if !visited.insert(parent_id) {
+                return Err(format!(
+                    "Annotation {}R{} is part of an /IRT cycle",
+                    object_id.0, object_id.1
+                )
+                .into());
+            }
+            if self.group_primaries.contains(&parent_id) {
+                return Err(format!(
+                    "Annotation {}R{} replies to an annotation group",
+                    object_id.0, object_id.1
+                )
+                .into());
+            }
+            if !self.canonical_listed.contains(&parent_id) {
+                return Err(format!(
+                    "Annotation {}R{} has an unreachable /IRT parent",
+                    object_id.0, object_id.1
+                )
+                .into());
+            }
+            match self.relationships.get(&parent_id) {
+                None => return Ok(()),
+                Some(crate::annotation_parse::AnnotationRelationship::Reply(next_parent)) => {
+                    parent_id = *next_parent;
+                }
+                Some(crate::annotation_parse::AnnotationRelationship::Group(_)) => {
+                    return Err(format!(
+                        "Annotation {}R{} replies to an annotation group",
+                        object_id.0, object_id.1
+                    )
+                    .into());
+                }
+                Some(crate::annotation_parse::AnnotationRelationship::Unsupported {
+                    reason,
+                    ..
+                }) => {
+                    return Err(format!(
+                        "Annotation {}R{} replies to an unsupported relationship: {reason}",
+                        object_id.0, object_id.1
+                    )
+                    .into());
+                }
+            }
+        }
+    }
 }
 
-pub(crate) fn collect_annotation_refs_to_delete(
+/// Accumulated non-popup annotations to delete and candidate popups to resolve
+/// against document-wide inbound ownership once the full delete batch is known.
+#[derive(Default)]
+pub(crate) struct DeleteBatch {
+    pub(crate) annotation_refs: HashSet<ObjectId>,
+    pub(crate) deleted_canonical_ids: HashSet<ObjectId>,
+    pub(crate) popup_candidates: HashSet<ObjectId>,
+    pub(crate) popup_alias_refs: HashMap<ObjectId, Vec<ObjectId>>,
+}
+
+pub(crate) struct FinalizedDeleteBatch {
+    pub(crate) refs_to_delete: HashSet<ObjectId>,
+    pub(crate) popup_parent_updates: Vec<(ObjectId, Option<ObjectId>)>,
+}
+
+impl FinalizedDeleteBatch {
+    pub(crate) fn apply_popup_updates(&self, document: &mut impl PdfObjectStore) -> Result<bool> {
+        let mut modified = false;
+        for &(popup_id, new_parent) in &self.popup_parent_updates {
+            if let Ok(popup_dict) = document.dictionary_mut(popup_id) {
+                match new_parent {
+                    Some(parent_id) => popup_dict.set("Parent", Object::Reference(parent_id)),
+                    None => {
+                        popup_dict.remove(b"Parent");
+                    }
+                }
+                modified = true;
+            }
+        }
+        Ok(modified)
+    }
+}
+
+pub(crate) fn collect_annotation_delete_batch(
     document: &impl PdfObjectSource,
+    listing: &AnnotationListing,
     target_id: ObjectId,
-    replies_by_parent: &HashMap<ObjectId, Vec<ObjectId>>,
-) -> Result<Vec<ObjectId>> {
-    if document.dictionary(target_id).is_err() {
+    batch: &mut DeleteBatch,
+) -> Result<()> {
+    ensure_nonzero_annotation_object_id(target_id, "Annotation delete target")?;
+    let Ok(target_dict) = document.dictionary(target_id) else {
         return Err(format!(
             "Annotation delete target {}R{} was not found",
             target_id.0, target_id.1
         )
         .into());
-    }
+    };
+    let target_subtype = annotation_subtype(target_dict);
+    let logical_root_id = if target_subtype == "popup" {
+        let parent_id = annotation_related_ref(target_dict, b"Parent").ok_or_else(|| {
+            format!(
+                "Popup delete target {}R{} is missing its Parent reference",
+                target_id.0, target_id.1
+            )
+        })?;
+        ensure_nonzero_annotation_object_id(parent_id, "Popup delete target parent")?;
+        let parent_dict = document.dictionary(parent_id)?;
+        let parent_subtype = annotation_subtype_name(document, parent_dict);
+        if crate::annotation_parse::parsed_annotation_subtype(&parent_subtype).is_empty() {
+            return Err(format!(
+                "Annotation delete target {}R{} references unsupported subtype /{parent_subtype}",
+                target_id.0, target_id.1
+            )
+            .into());
+        }
+        listing.ensure_annotation_editable(document, parent_id)?;
+        let popup_canonical = crate::annotation_parse::canonical_indirect_id(document, target_id)
+            .unwrap_or(target_id);
+        batch.popup_candidates.insert(popup_canonical);
+        if target_id != popup_canonical {
+            let aliases = batch.popup_alias_refs.entry(popup_canonical).or_default();
+            if !aliases.contains(&target_id) {
+                aliases.push(target_id);
+            }
+        }
+        parent_id
+    } else {
+        let subtype = annotation_subtype_name(document, target_dict);
+        if crate::annotation_parse::parsed_annotation_subtype(&subtype).is_empty() {
+            return Err(format!(
+                "Annotation delete target {}R{} has unsupported subtype /{subtype}",
+                target_id.0, target_id.1
+            )
+            .into());
+        }
+        listing.ensure_annotation_editable(document, target_id)?;
+        target_id
+    };
 
-    let mut refs = Vec::new();
-    let mut seen = HashSet::new();
-    let mut pending = vec![target_id];
+    let mut seen_canonical = HashSet::new();
+    let mut pending = vec![logical_root_id];
     while let Some(object_id) = pending.pop() {
-        if !seen.insert(object_id) {
+        let canonical_id = crate::annotation_parse::canonical_indirect_id(document, object_id)
+            .unwrap_or(object_id);
+        if !seen_canonical.insert(canonical_id) {
             continue;
         }
-        refs.push(object_id);
+        if object_id != logical_root_id {
+            if let Ok(dict) = document.dictionary(object_id) {
+                if annotation_subtype(dict) != "popup" {
+                    listing.ensure_annotation_editable(document, object_id)?;
+                }
+            }
+        }
+        batch.annotation_refs.insert(object_id);
+        batch.annotation_refs.insert(canonical_id);
+        if let Some(aliases) = listing.listed_by_canonical.get(&canonical_id) {
+            batch.annotation_refs.extend(aliases.iter().copied());
+        }
+        batch.deleted_canonical_ids.insert(canonical_id);
 
-        let dict = match document.dictionary(object_id) {
-            Ok(dict) => dict,
-            Err(_) => continue,
+        let Ok(dict) = document.dictionary(object_id) else {
+            continue;
         };
-        // AP and image streams are reusable resources. Another annotation
-        // can share either object, and saved-deletion undo retains the image
-        // identity. Delete only annotation ownership, not those resources.
-        if let Some(popup_id) = annotation_related_ref(dict, b"Popup") {
-            pending.push(popup_id);
+        // Record popup dependencies without traversing their /Parent back into
+        // another surviving owner; shared popup ownership is resolved once the
+        // complete delete batch has been collected.
+        if let Some(raw_popup_id) = annotation_related_ref(dict, b"Popup") {
+            if let Some(canonical_popup_id) = resolve_popup_ref_canonical(document, dict) {
+                batch.popup_candidates.insert(canonical_popup_id);
+                if raw_popup_id != canonical_popup_id {
+                    let aliases = batch
+                        .popup_alias_refs
+                        .entry(canonical_popup_id)
+                        .or_default();
+                    if !aliases.contains(&raw_popup_id) {
+                        aliases.push(raw_popup_id);
+                    }
+                }
+            }
         }
         if let Some(parent_id) = annotation_related_ref(dict, b"Parent") {
             if let Ok(parent_dict) = document.dictionary(parent_id) {
                 let parent_subtype = annotation_subtype(parent_dict);
-                if parent_subtype == "text"
-                    || parent_subtype == "freetext"
-                    || parent_subtype == "popup"
-                {
+                if parent_subtype == "popup" {
+                    let canonical_popup_id =
+                        crate::annotation_parse::canonical_indirect_id(document, parent_id)
+                            .unwrap_or(parent_id);
+                    batch.popup_candidates.insert(canonical_popup_id);
+                } else if parent_subtype == "text" || parent_subtype == "freetext" {
                     pending.push(parent_id);
                 }
             }
         }
-        if let Some(reply_ids) = replies_by_parent.get(&object_id) {
+        if let Some(reply_ids) = listing.replies.get(&canonical_id) {
             pending.extend(reply_ids.iter().copied());
         }
     }
 
-    Ok(refs)
+    Ok(())
+}
+
+/// Evaluates inbound `/Popup` owners across the whole document against the
+/// complete delete batch. Unowned popups are removed and freed; shared popups
+/// remain listed with a valid surviving `/Parent` (smallest surviving indirect
+/// ID when repointing, or `/Parent` removed when only inline owners survive).
+pub(crate) fn finalize_delete_batch(
+    document: &impl PdfObjectSource,
+    listing: &AnnotationListing,
+    batch: DeleteBatch,
+) -> FinalizedDeleteBatch {
+    let mut refs_to_delete = batch.annotation_refs;
+    let mut popup_parent_updates = Vec::new();
+    let mut popup_candidates = batch.popup_candidates.into_iter().collect::<Vec<_>>();
+    popup_candidates.sort_unstable();
+
+    for popup_canonical_id in popup_candidates {
+        let mut surviving_indirect: Vec<ObjectId> = Vec::new();
+        let mut has_surviving_inline = false;
+        if let Some(owners) = listing.popup_owners.get(&popup_canonical_id) {
+            for owner in owners {
+                match *owner {
+                    PopupOwner::Indirect {
+                        listed_id,
+                        canonical_id,
+                        ..
+                    } => {
+                        if !batch.deleted_canonical_ids.contains(&canonical_id)
+                            && !refs_to_delete.contains(&listed_id)
+                            && !surviving_indirect.contains(&canonical_id)
+                        {
+                            surviving_indirect.push(canonical_id);
+                        }
+                    }
+                    PopupOwner::Inline { .. } => {
+                        has_surviving_inline = true;
+                    }
+                }
+            }
+        }
+
+        if surviving_indirect.is_empty() && !has_surviving_inline {
+            refs_to_delete.insert(popup_canonical_id);
+            if let Some(listed) = listing.listed_by_canonical.get(&popup_canonical_id) {
+                refs_to_delete.extend(listed.iter().copied());
+            }
+            if let Some(aliases) = batch.popup_alias_refs.get(&popup_canonical_id) {
+                refs_to_delete.extend(aliases.iter().copied());
+            }
+            continue;
+        }
+
+        // At least one surviving owner still references this popup: preserve it
+        // and keep or repair its /Parent link.
+        let current_parent_raw = document
+            .dictionary(popup_canonical_id)
+            .ok()
+            .and_then(|dict| annotation_related_ref(dict, b"Parent"));
+        let current_parent_canonical = current_parent_raw.map(|parent_id| {
+            crate::annotation_parse::canonical_indirect_id(document, parent_id).unwrap_or(parent_id)
+        });
+        if let Some(existing_parent) = current_parent_canonical {
+            if surviving_indirect.contains(&existing_parent) {
+                continue;
+            }
+        }
+        if let Some(next_parent) = surviving_indirect.into_iter().min() {
+            popup_parent_updates.push((popup_canonical_id, Some(next_parent)));
+        } else if current_parent_raw.is_some() {
+            // All surviving owners are inline dictionaries with no indirect ID.
+            popup_parent_updates.push((popup_canonical_id, None));
+        }
+    }
+
+    FinalizedDeleteBatch {
+        refs_to_delete,
+        popup_parent_updates,
+    }
 }
 
 /// The page an annotation's optional `/P` names, when the file holds it.
@@ -203,14 +609,14 @@ fn resolve_annotation_delete_target_refs_from_index(
     }
 }
 
-pub(crate) fn collect_delete_refs(
+pub(crate) fn collect_delete_batch(
     document: &impl PdfObjectSource,
     deletes: &[AnnotationDelete],
-    replies: &HashMap<ObjectId, Vec<ObjectId>>,
+    listing: &AnnotationListing,
     located: Option<&LocatedPages>,
-) -> Result<HashSet<ObjectId>> {
+) -> Result<DeleteBatch> {
     let page_resolver = PageLookup::new(document, located)?;
-    let mut refs_to_delete = HashSet::new();
+    let mut batch = DeleteBatch::default();
     let mut annotation_indexes = HashMap::new();
     for delete in deletes {
         let page_number = mutation_page_number(delete.page_index)?;
@@ -223,12 +629,10 @@ pub(crate) fn collect_delete_refs(
             .expect("Annotation-delete pages are indexed before lookup");
         let target_refs = annotation_delete_targets(index, delete)?;
         for target_id in target_refs {
-            refs_to_delete.extend(collect_annotation_refs_to_delete(
-                document, target_id, replies,
-            )?);
+            collect_annotation_delete_batch(document, listing, target_id, &mut batch)?;
         }
     }
-    Ok(refs_to_delete)
+    Ok(batch)
 }
 
 pub(crate) fn filter_annots_without_refs(
@@ -252,8 +656,9 @@ pub(crate) fn filter_annots_without_refs(
     (filtered, removed)
 }
 
-/// Removes the listed annotations, with their replies and popups, from every
-/// page that lists them, then drops the objects.
+/// Removes the listed annotations, with their ordinary replies and unowned
+/// popups, from every page that lists them, repairs shared popups, then drops
+/// the unowned objects.
 pub(crate) fn delete_annotations(
     document: &mut impl PdfObjectStore,
     deletes: &[AnnotationDelete],
@@ -263,16 +668,13 @@ pub(crate) fn delete_annotations(
     }
 
     let listing = AnnotationListing::new(document);
-    let refs_to_delete = collect_delete_refs(
-        document,
-        deletes,
-        &listing.replies,
-        document.located_pages(),
-    )?;
+    let batch = collect_delete_batch(document, deletes, &listing, document.located_pages())?;
+    let finalized = finalize_delete_batch(document, &listing, batch);
     let mut removed_any = false;
-    for page_id in listing.pages_of(&refs_to_delete) {
+    for page_id in listing.pages_of(&finalized.refs_to_delete) {
         let annots = get_page_annots(document, page_id)?;
-        let (filtered_annots, removed) = filter_annots_without_refs(annots, &refs_to_delete);
+        let (filtered_annots, removed) =
+            filter_annots_without_refs(annots, &finalized.refs_to_delete);
         if !removed {
             continue;
         }
@@ -285,7 +687,8 @@ pub(crate) fn delete_annotations(
     if !removed_any {
         return Err("No requested annotation delete target was referenced from page Annots".into());
     }
-    for object_id in refs_to_delete {
+    finalized.apply_popup_updates(document)?;
+    for object_id in finalized.refs_to_delete {
         document.delete_object(object_id);
     }
     Ok(())
@@ -295,12 +698,21 @@ pub(crate) fn annotation_delete_targets(
     index: &PageAnnotationIndex,
     delete: &AnnotationDelete,
 ) -> Result<Vec<ObjectId>> {
-    if let (Some(number), Some(generation)) = (delete.object_number, delete.generation_number) {
-        Ok(vec![(number, generation)])
-    } else {
-        resolve_annotation_delete_target_refs_from_index(index, delete)
+    match (delete.object_number, delete.generation_number) {
+        (Some(number), Some(generation)) => {
+            ensure_nonzero_annotation_object_id((number, generation), "Annotation delete target")?;
+            Ok(vec![(number, generation)])
+        }
+        (Some(0), None) => {
+            Err("Annotation delete target must have a positive PDF object number".into())
+        }
+        (Some(_), None) | (None, Some(_)) => Err(
+            "Annotation delete target must provide both objectNumber and generationNumber".into(),
+        ),
+        (None, None) => resolve_annotation_delete_target_refs_from_index(index, delete),
     }
 }
+
 pub(crate) fn validate_annotation_delete_document_postconditions(
     document: &impl PdfObjectSource,
     deletes: &[AnnotationDelete],
@@ -338,10 +750,31 @@ pub(crate) fn validate_annotation_delete_document_postconditions(
         .iter()
         .filter_map(StableDeleteName::new)
         .collect::<Vec<_>>();
+    let post_listing = std::cell::OnceCell::new();
+    let is_retained_shared_popup = |object_id: ObjectId| -> bool {
+        let Ok(dict) = document.dictionary(object_id) else {
+            return false;
+        };
+        if annotation_subtype(dict) != "popup" {
+            return false;
+        }
+        if let Some(parent_id) = annotation_related_ref(dict, b"Parent") {
+            if document.dictionary(parent_id).is_err() {
+                return false;
+            }
+        }
+        let canonical_popup = crate::annotation_parse::canonical_indirect_id(document, object_id)
+            .unwrap_or(object_id);
+        let listing = post_listing.get_or_init(|| AnnotationListing::new(document));
+        listing
+            .popup_owners
+            .get(&canonical_popup)
+            .is_some_and(|owners| !owners.is_empty())
+    };
     let mut validate_page = |page_id| {
         for object in get_page_annots(document, page_id)? {
             if let Ok(object_id) = object.as_reference() {
-                if refs_to_delete.contains(&object_id) {
+                if refs_to_delete.contains(&object_id) && !is_retained_shared_popup(object_id) {
                     return Err("Deleted annotation is still referenced from page Annots".into());
                 }
                 let matches_stable_delete = !stable_names.is_empty()

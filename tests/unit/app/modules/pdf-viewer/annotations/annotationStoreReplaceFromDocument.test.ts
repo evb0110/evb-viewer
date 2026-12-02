@@ -1,5 +1,10 @@
 import {describe, expect, it, vi} from 'vitest';
-import {AnnotationStore, type IPdfForeignAnnotationRecord} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import {AnnotationStore, type IPdfIndirectForeignAnnotationRecord} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import {
+    mapPdfAnnotationParseEntity,
+    mapPdfAnnotationParseForeign,
+} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
+import {isNativeShapeEligible, toNativeShapeAnnotation} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
 import {
     asAnnotationId,
     type AnnotationEntity,
@@ -81,7 +86,7 @@ function textMarkup(id: string, overrides: Partial<ITextMarkupEntity> = {}): ITe
     };
 }
 
-function foreign(): IPdfForeignAnnotationRecord {
+function foreign(): IPdfIndirectForeignAnnotationRecord {
     return {
         pageIndex: requirePageIndex(2),
         subtype: 'Widget',
@@ -1315,5 +1320,132 @@ describe('scoped committed additive upserts', () => {
         ]);
         expect(store.get(asAnnotationId('ink-0-0'))?.deleted).toBe(true);
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);
+    });
+
+    it('preserves inline foreign records across scoped reloads without participating in ref reconciliation or save projection', () => {
+        const store = new AnnotationStore();
+        const existingNote = note('note-1', {
+            identity: {
+                id: asAnnotationId('note-1'),
+                pdfRef: '8 1 R',
+            },
+            persistedRevision: 0,
+        });
+        const inlineForeign = mapPdfAnnotationParseForeign({
+            kind: 'foreign',
+            pageIndex: requirePageIndex(0),
+            inlineKey: 'inline:0:1',
+            name: 'inline-note',
+            subtype: 'Text',
+            reason: 'Inline annotation dictionary is read-only',
+        });
+        const pageOneForeign = mapPdfAnnotationParseForeign({
+            kind: 'foreign',
+            pageIndex: requirePageIndex(1),
+            objectNumber: 21,
+            generationNumber: 0,
+            name: 'page-one-group',
+            subtype: 'Text',
+            reason: 'Annotation belongs to an annotation group (/RT /Group)',
+        });
+
+        expect(inlineForeign).toEqual({
+            kind: 'foreign',
+            pageIndex: 0,
+            subtype: 'Text',
+            name: 'inline-note',
+            inlineKey: 'inline:0:1',
+            reason: 'Inline annotation dictionary is read-only',
+        });
+        expect('objectNumber' in inlineForeign).toBe(false);
+        expect('generationNumber' in inlineForeign).toBe(false);
+
+        store.replaceFromDocument([existingNote], [inlineForeign, pageOneForeign]);
+        expect(store.foreign).toEqual([inlineForeign, pageOneForeign]);
+        expect(store.list()).toHaveLength(1);
+        expect(store.hasChangesSinceSavedBaseline()).toBe(false);
+
+        // A scoped reload of page 1 preserves the page 0 inline foreign record untouched.
+        expect(store.replaceFromDocument([], [pageOneForeign], [1])).toBe(true);
+        expect(store.foreign).toEqual([inlineForeign, pageOneForeign]);
+        expect(store.get(existingNote.identity.id)).not.toBeNull();
+        expect(store.hasChangesSinceSavedBaseline()).toBe(false);
+
+        // Save planning sees only real entities, never inline foreign records.
+        expect(store.pendingChanges()).toEqual([]);
+    });
+
+    it('retains transparent shape stroke color from parse mapper through store and save projection', () => {
+        const mapped = mapPdfAnnotationParseEntity({
+            kind: 'shape',
+            pageIndex: requirePageIndex(0),
+            objectNumber: 15,
+            generationNumber: 0,
+            name: 'transparent-square',
+            author: null,
+            createdAt: null,
+            modifiedAt: null,
+            stableKey: null,
+            pdfSubtype: 'Square',
+            type: 'rectangle',
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.2,
+            x2: null,
+            y2: null,
+            color: 'transparent',
+            fillColor: '#00ff00',
+            opacity: 1,
+            strokeWidth: 4,
+            points: null,
+            strokes: null,
+            lineStartStyle: null,
+            lineEndStyle: null,
+        });
+        expect(mapped).toMatchObject({
+            kind: 'shape',
+            strokeColor: 'transparent',
+            fill: '#00ff00',
+        });
+
+        const store = new AnnotationStore();
+        store.replaceFromDocument([mapped], []);
+        store.updateShape(mapped.identity.id, {
+            rect: {
+                left: 0.25,
+                top: 0.3,
+                width: 0.3,
+                height: 0.2,
+            },
+        });
+        const pending = store.pendingChanges();
+        expect(pending).toHaveLength(1);
+        const updated = pending[0]!.entity;
+        expect(updated.kind).toBe('shape');
+        if (updated.kind !== 'shape') {
+            throw new Error('expected shape');
+        }
+        expect(updated.strokeColor).toBe('transparent');
+        expect(updated.fill).toBe('#00ff00');
+        const legacyShape = {
+            id: updated.identity.id,
+            type: 'rectangle' as const,
+            pageIndex: updated.pageIndex,
+            x: updated.rect.left,
+            y: updated.rect.top,
+            width: updated.rect.width,
+            height: updated.rect.height,
+            color: updated.strokeColor,
+            ...(updated.fill === null ? {} : {fillColor: updated.fill}),
+            opacity: updated.opacity,
+            strokeWidth: updated.strokeWidth,
+            ...(updated.identity.pdfRef === undefined ? {} : {annotationId: updated.identity.pdfRef}),
+            ...(updated.pdfSubtype === undefined ? {} : {pdfSubtype: updated.pdfSubtype}),
+        };
+        expect(isNativeShapeEligible(legacyShape, 1)).toBe(true);
+        const nativeShape = toNativeShapeAnnotation(legacyShape);
+        expect(nativeShape.color).toBe('transparent');
+        expect(nativeShape.fillColor).toBe('#00ff00');
     });
 });

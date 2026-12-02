@@ -342,4 +342,93 @@ describe('restoreWorkspaceCheckpoint', () => {
             Reflect.deleteProperty(globalThis, 'window');
         }
     });
+
+    it('restores a dirty signed-and-repaired tab with its original path and requiresSaveAsOnFirstSave without setting isGenerated', async () => {
+        const tabs = ref<ITab[]>([]);
+        const documentSessions = useWorkspaceDocumentSessions({
+            activeTabId: ref(null),
+            tabs,
+        });
+        const signedOriginal = requireDocumentRef('/documents/signed-repaired.pdf');
+        const signedWorking = requireDocumentRef('/managed/signed-repaired-working.pdf');
+        const checkpoint = cast<IWorkspaceCheckpoint>({
+            version: 1,
+            capturedAt: requireEpochMs(1),
+            activePaneId: requirePaneId('pane-1'),
+            activeTabId: requireTabId('tab-1'),
+            layout: null,
+            panes: [
+                {
+                    paneId: requirePaneId('pane-1'),
+                    tabIds: [requireTabId('tab-1')],
+                    activeTabId: requireTabId('tab-1'),
+                },
+            ],
+            tabs: [
+                {
+                    ...checkpointTab('tab-1', 'pane-1', {
+                        currentPage: 1,
+                        zoom: 1,
+                        zoomMode: 'fit-width',
+                    }),
+                    fileName: 'signed-repaired.pdf',
+                    sourceRef: signedOriginal,
+                    workingCopyRef: signedWorking,
+                    isDirty: true,
+                    requiresSaveAsOnFirstSave: true,
+                },
+            ],
+        });
+
+        const openResults: unknown[] = [];
+        const restoring = restoreWorkspaceCheckpoint(checkpoint, {
+            activeTabId: ref(null),
+            documentSessions,
+            restoreGraph: () => {
+                tabs.value = [{id: 'tab-1'}];
+            },
+            activateTab: () => {},
+        });
+        await nextTick();
+        const document = documentSessions.getSession('tab-1')!;
+        document.attachWorkspace(
+            'tab-1',
+            createWorkspaceExposeFixture({
+                handleOpenFileWithResult: async (result) => {
+                    openResults.push(result);
+                    await document.runOpen(
+                        {
+                            kind: 'restore',
+                            target: {
+                                fileName: 'signed-repaired.pdf',
+                                originalPath: signedOriginal,
+                            },
+                        },
+                        async () => {
+                            document.commitFile({
+                                originalPath: signedOriginal,
+                                workingCopyPath: signedWorking,
+                                isDjvu: false,
+                                revisionInfo: null,
+                            });
+                            return {presentation: Promise.resolve({status: 'presented' as const})};
+                        },
+                    ).finished;
+                    return true;
+                },
+            }),
+        );
+
+        await expect(restoring).resolves.toEqual([]);
+        expect(openResults).toEqual([
+            {
+                kind: 'pdf',
+                workingPath: signedWorking,
+                originalPath: signedOriginal,
+                recoveryDirtyBaseline: true,
+                requiresSaveAsOnFirstSave: true,
+            },
+        ]);
+        expect(openResults[0]).not.toHaveProperty('isGenerated');
+    });
 });

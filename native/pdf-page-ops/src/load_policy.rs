@@ -93,31 +93,315 @@ pub(crate) fn predictor_rows_fit(
             .is_some_and(|accumulator| accumulator <= max_bytes)
 }
 
-/// Rejects a stream whose predictor rows cannot fit `max_bytes` with the
-/// error lopdf gives any other oversized stream, before lopdf allocates them.
-/// lopdf applies a direct /DecodeParms dictionary to Flate and LZW layers only.
-fn check_stream_predictor(stream: &Stream, max_bytes: usize) -> lopdf::Result<()> {
-    let Ok(params) = stream.dict.get(b"DecodeParms").and_then(Object::as_dict) else {
-        return Ok(());
-    };
-    let applies = stream.filters().is_ok_and(|filters| {
-        filters
-            .iter()
-            .any(|filter| *filter == b"FlateDecode" || *filter == b"LZWDecode")
-    });
+const DECODE_PARMS_SCALAR_KEYS: [&[u8]; 5] = [
+    b"Predictor",
+    b"Columns",
+    b"Colors",
+    b"BitsPerComponent",
+    b"EarlyChange",
+];
+
+fn is_predicted_filter(filter: &[u8]) -> bool {
+    filter == b"FlateDecode" || filter == b"LZWDecode"
+}
+
+fn check_predictor_dict(params: &Dictionary, max_bytes: usize) -> lopdf::Result<()> {
+    for key in DECODE_PARMS_SCALAR_KEYS {
+        if matches!(params.get(key), Ok(Object::Reference(_))) {
+            return Err(LopdfError::InvalidStream(
+                "cannot resolve indirect /DecodeParms entry".to_string(),
+            ));
+        }
+    }
     let value = |key: &[u8], default| params.get(key).and_then(Object::as_i64).unwrap_or(default);
-    if !applies
-        || predictor_rows_fit(
-            value(b"Predictor", 1),
-            value(b"Columns", 1),
-            value(b"Colors", 1),
-            value(b"BitsPerComponent", 8),
-            max_bytes,
-        )
-    {
+    if predictor_rows_fit(
+        value(b"Predictor", 1),
+        value(b"Columns", 1),
+        value(b"Colors", 1),
+        value(b"BitsPerComponent", 8),
+        max_bytes,
+    ) {
         return Ok(());
     }
     Err(DecompressError::MemoryLimitExceeded { limit: max_bytes }.into())
+}
+
+/// Rejects a stream whose predictor rows cannot fit `max_bytes` with the
+/// error lopdf gives any other oversized stream, before lopdf allocates them.
+/// lopdf 0.47 applies direct and per-slot array /DecodeParms dictionaries to
+/// Flate and LZW layers and silently skips indirect parameter references, so
+/// unresolved indirect parameters for a declared filter are refused here.
+fn check_stream_predictor(stream: &Stream, max_bytes: usize) -> lopdf::Result<()> {
+    let Ok(filters) = stream.filters() else {
+        return Ok(());
+    };
+    if filters.is_empty() {
+        return Ok(());
+    }
+    let Ok(decode_parms) = stream.dict.get(b"DecodeParms") else {
+        return Ok(());
+    };
+    match decode_parms {
+        Object::Null => Ok(()),
+        Object::Dictionary(params) => {
+            if filters.iter().any(|filter| is_predicted_filter(filter)) {
+                check_predictor_dict(params, max_bytes)?;
+            }
+            Ok(())
+        }
+        Object::Array(slots) => {
+            for (index, slot) in slots.iter().enumerate() {
+                match slot {
+                    Object::Null => {}
+                    Object::Dictionary(params) => {
+                        if filters
+                            .get(index)
+                            .is_some_and(|filter| is_predicted_filter(filter))
+                        {
+                            check_predictor_dict(params, max_bytes)?;
+                        }
+                    }
+                    Object::Reference(_) => {
+                        if index < filters.len() {
+                            return Err(LopdfError::InvalidStream(
+                                "cannot resolve indirect /DecodeParms array entry".to_string(),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        Object::Reference(_) => Err(LopdfError::InvalidStream(
+            "cannot resolve indirect /DecodeParms".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn resolve_decode_parms_dict(
+    document: &Document,
+    params: &Dictionary,
+) -> lopdf::Result<(Dictionary, bool)> {
+    let mut changed = false;
+    let mut resolved = params.clone();
+    for key in DECODE_PARMS_SCALAR_KEYS {
+        if let Ok(value @ Object::Reference(_)) = params.get(key) {
+            let (_, dereferenced) = document.dereference(value)?;
+            resolved.set(key, dereferenced.clone());
+            changed = true;
+        }
+    }
+    Ok((resolved, changed))
+}
+
+fn resolve_decode_parms_array(
+    document: &Document,
+    slots: &[Object],
+) -> lopdf::Result<(Vec<Object>, bool)> {
+    let mut changed = false;
+    let mut resolved = Vec::with_capacity(slots.len());
+    for slot in slots {
+        match slot {
+            Object::Reference(_) => {
+                changed = true;
+                match document.dereference(slot)?.1 {
+                    Object::Null => resolved.push(Object::Null),
+                    Object::Dictionary(dict) => {
+                        let (dict, _) = resolve_decode_parms_dict(document, dict)?;
+                        resolved.push(Object::Dictionary(dict));
+                    }
+                    other => {
+                        return Err(LopdfError::InvalidStream(format!(
+                            "indirect /DecodeParms array entry resolved to {}",
+                            other.enum_variant()
+                        )));
+                    }
+                }
+            }
+            Object::Dictionary(dict) => {
+                let (dict, dict_changed) = resolve_decode_parms_dict(document, dict)?;
+                changed |= dict_changed;
+                resolved.push(Object::Dictionary(dict));
+            }
+            other => resolved.push(other.clone()),
+        }
+    }
+    Ok((resolved, changed))
+}
+
+fn resolve_stream_decode_parms<'a>(
+    document: &Document,
+    stream: &'a Stream,
+) -> lopdf::Result<std::borrow::Cow<'a, Stream>> {
+    let Ok(filters) = stream.filters() else {
+        return Ok(std::borrow::Cow::Borrowed(stream));
+    };
+    if filters.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(stream));
+    }
+    let Ok(decode_parms) = stream.dict.get(b"DecodeParms") else {
+        return Ok(std::borrow::Cow::Borrowed(stream));
+    };
+    let resolved_parms = match decode_parms {
+        Object::Reference(_) => match document.dereference(decode_parms)?.1 {
+            Object::Null => Some(Object::Null),
+            Object::Dictionary(dict) => {
+                let (dict, _) = resolve_decode_parms_dict(document, dict)?;
+                Some(Object::Dictionary(dict))
+            }
+            Object::Array(slots) => {
+                let (slots, _) = resolve_decode_parms_array(document, slots)?;
+                Some(Object::Array(slots))
+            }
+            other => {
+                return Err(LopdfError::InvalidStream(format!(
+                    "indirect /DecodeParms resolved to {}",
+                    other.enum_variant()
+                )));
+            }
+        },
+        Object::Dictionary(dict) => {
+            let (dict, changed) = resolve_decode_parms_dict(document, dict)?;
+            changed.then_some(Object::Dictionary(dict))
+        }
+        Object::Array(slots) => {
+            let (slots, changed) = resolve_decode_parms_array(document, slots)?;
+            changed.then_some(Object::Array(slots))
+        }
+        _ => None,
+    };
+    match resolved_parms {
+        Some(parms) => {
+            let mut owned = stream.clone();
+            owned.dict.set(b"DecodeParms", parms);
+            Ok(std::borrow::Cow::Owned(owned))
+        }
+        None => Ok(std::borrow::Cow::Borrowed(stream)),
+    }
+}
+
+fn decode_with_short_png_row_fallback(stream: &Stream, max_bytes: usize) -> lopdf::Result<Vec<u8>> {
+    let filters = stream.filters()?;
+    let decode_parms = stream.dict.get(b"DecodeParms").ok();
+    let mut data = stream.content.clone();
+    for (index, filter) in filters.iter().enumerate() {
+        let params = match decode_parms {
+            Some(Object::Array(slots)) => slots.get(index).and_then(|slot| slot.as_dict().ok()),
+            Some(Object::Dictionary(dict)) => Some(dict),
+            _ => None,
+        };
+        let png_predictor = is_predicted_filter(filter)
+            .then_some(params)
+            .flatten()
+            .and_then(|dict| {
+                let predictor = dict.get(b"Predictor").and_then(Object::as_i64).unwrap_or(1);
+                (10..=15).contains(&predictor).then_some(dict)
+            });
+        let Some(params) = png_predictor else {
+            let mut stage_dict = Dictionary::new();
+            stage_dict.set("Filter", Object::Name((*filter).to_vec()));
+            if let Some(params) = params {
+                stage_dict.set("DecodeParms", Object::Dictionary(params.clone()));
+            }
+            let stage = Stream::new(stage_dict, data);
+            data = stage.decompressed_content_with_limit(max_bytes)?;
+            continue;
+        };
+        let columns = params
+            .get(b"Columns")
+            .and_then(Object::as_i64)
+            .unwrap_or(1)
+            .max(1) as usize;
+        let colors = params
+            .get(b"Colors")
+            .and_then(Object::as_i64)
+            .unwrap_or(1)
+            .max(1) as usize;
+        let bpc = params
+            .get(b"BitsPerComponent")
+            .and_then(Object::as_i64)
+            .unwrap_or(8)
+            .max(1) as usize;
+        let bytes_per_row = columns
+            .checked_mul(colors)
+            .and_then(|samples| samples.checked_mul(bpc))
+            .map(|bits| bits.div_ceil(8))
+            .ok_or(DecompressError::MemoryLimitExceeded { limit: max_bytes })?;
+        if bytes_per_row > max_bytes {
+            return Err(DecompressError::MemoryLimitExceeded { limit: max_bytes }.into());
+        }
+        let bpp = colors.saturating_mul(bpc).div_ceil(8).max(1);
+        let row_stride = bytes_per_row
+            .checked_add(1)
+            .ok_or(DecompressError::MemoryLimitExceeded { limit: max_bytes })?;
+        let mut unpredicted_params = params.clone();
+        unpredicted_params.remove(b"Predictor");
+        let mut stage_dict = Dictionary::new();
+        stage_dict.set("Filter", Object::Name((*filter).to_vec()));
+        stage_dict.set("DecodeParms", Object::Dictionary(unpredicted_params));
+        let stage = Stream::new(stage_dict, data);
+        let max_rows = max_bytes / bytes_per_row;
+        let raw_limit = max_rows.saturating_mul(row_stride).max(row_stride);
+        let mut raw =
+            stage
+                .decompressed_content_with_limit(raw_limit)
+                .map_err(|error| match error {
+                    LopdfError::Decompress(DecompressError::MemoryLimitExceeded { .. }) => {
+                        DecompressError::MemoryLimitExceeded { limit: max_bytes }.into()
+                    }
+                    other => other,
+                })?;
+        if !raw.is_empty() {
+            let remainder = raw.len() % row_stride;
+            if remainder != 0 {
+                let pad = row_stride - remainder;
+                let padded_len = raw
+                    .len()
+                    .checked_add(pad)
+                    .ok_or(DecompressError::MemoryLimitExceeded { limit: max_bytes })?;
+                if (padded_len / row_stride).saturating_mul(bytes_per_row) > max_bytes {
+                    return Err(DecompressError::MemoryLimitExceeded { limit: max_bytes }.into());
+                }
+                raw.resize(padded_len, 0);
+            }
+            let decoded = lopdf::filters::png::decode_frame(&raw, bpp, bytes_per_row)
+                .map_err(LopdfError::IO)?;
+            if decoded.len() > max_bytes {
+                return Err(DecompressError::MemoryLimitExceeded { limit: max_bytes }.into());
+            }
+            data = decoded;
+        } else {
+            data = raw;
+        }
+    }
+    Ok(data)
+}
+
+fn has_png_predictor(stream: &Stream) -> bool {
+    let Ok(filters) = stream.filters() else {
+        return false;
+    };
+    let Ok(decode_parms) = stream.dict.get(b"DecodeParms") else {
+        return false;
+    };
+    let dict_is_png = |dict: &Dictionary| {
+        (10..=15).contains(&dict.get(b"Predictor").and_then(Object::as_i64).unwrap_or(1))
+    };
+    match decode_parms {
+        Object::Dictionary(dict) => {
+            filters.iter().any(|filter| is_predicted_filter(filter)) && dict_is_png(dict)
+        }
+        Object::Array(slots) => filters.iter().enumerate().any(|(index, filter)| {
+            is_predicted_filter(filter)
+                && slots
+                    .get(index)
+                    .and_then(|slot| slot.as_dict().ok())
+                    .is_some_and(dict_is_png)
+        }),
+        _ => false,
+    }
 }
 
 /// `Stream::decompressed_content_with_limit` with its predictor rows bounded too.
@@ -126,19 +410,171 @@ pub(crate) fn decompressed_stream_with_limit(
     max_bytes: usize,
 ) -> lopdf::Result<Vec<u8>> {
     check_stream_predictor(stream, max_bytes)?;
-    stream.decompressed_content_with_limit(max_bytes)
+    match stream.decompressed_content_with_limit(max_bytes) {
+        Err(LopdfError::IO(ref error))
+            if error.kind() == std::io::ErrorKind::UnexpectedEof && has_png_predictor(stream) =>
+        {
+            decode_with_short_png_row_fallback(stream, max_bytes)
+        }
+        result => result,
+    }
+}
+
+const MAX_STREAM_FILTER_NAME_BYTES: usize = 64;
+
+fn resolve_filter_array(
+    document: &Document,
+    items: &[Object],
+) -> lopdf::Result<(Vec<Object>, bool)> {
+    if items.len() > Stream::MAX_FILTERS {
+        return Err(LopdfError::InvalidStream(format!(
+            "/Filter array has {} entries, exceeding limit {}",
+            items.len(),
+            Stream::MAX_FILTERS
+        )));
+    }
+    let mut changed = false;
+    let mut resolved = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Object::Reference(_) => {
+                changed = true;
+                match resolve_filter_object(document, item) {
+                    Ok(Some(Object::Name(name))) => {
+                        if name.len() > MAX_STREAM_FILTER_NAME_BYTES {
+                            return Err(LopdfError::InvalidStream(
+                                "indirect /Filter name exceeds length limit".into(),
+                            ));
+                        }
+                        resolved.push(Object::Name(name.clone()));
+                    }
+                    Ok(Some(other)) => {
+                        return Err(LopdfError::InvalidStream(format!(
+                            "indirect /Filter array entry resolved to {}",
+                            other.enum_variant()
+                        )));
+                    }
+                    Ok(None) => {
+                        return Err(LopdfError::InvalidStream(
+                            "missing indirect /Filter array entry".into(),
+                        ));
+                    }
+                    Err(()) => {
+                        return Err(LopdfError::InvalidStream(
+                            "cyclic or overly deep indirect /Filter array entry".into(),
+                        ));
+                    }
+                }
+            }
+            Object::Name(name) if name.len() > MAX_STREAM_FILTER_NAME_BYTES => {
+                return Err(LopdfError::InvalidStream(
+                    "/Filter name exceeds length limit".into(),
+                ));
+            }
+            other => resolved.push(other.clone()),
+        }
+    }
+    Ok((resolved, changed))
+}
+
+fn resolve_stream_filters<'a>(
+    document: &Document,
+    stream: &'a Stream,
+) -> lopdf::Result<std::borrow::Cow<'a, Stream>> {
+    let Ok(filter_obj) = stream.dict.get(b"Filter") else {
+        return Ok(std::borrow::Cow::Borrowed(stream));
+    };
+    enum ResolvedFilter {
+        Unchanged,
+        Remove,
+        Replace(Object),
+    }
+    let action = match filter_obj {
+        Object::Reference(_) => match resolve_filter_object(document, filter_obj) {
+            Ok(Some(Object::Null)) => ResolvedFilter::Remove,
+            Ok(Some(Object::Name(name))) => {
+                if name.len() > MAX_STREAM_FILTER_NAME_BYTES {
+                    return Err(LopdfError::InvalidStream(
+                        "indirect /Filter name exceeds length limit".into(),
+                    ));
+                }
+                ResolvedFilter::Replace(Object::Name(name.clone()))
+            }
+            Ok(Some(Object::Array(items))) => {
+                let (items, _) = resolve_filter_array(document, items)?;
+                ResolvedFilter::Replace(Object::Array(items))
+            }
+            Ok(Some(other)) => {
+                return Err(LopdfError::InvalidStream(format!(
+                    "indirect /Filter resolved to {}",
+                    other.enum_variant()
+                )));
+            }
+            Ok(None) => {
+                return Err(LopdfError::InvalidStream(
+                    "missing indirect /Filter target".into(),
+                ));
+            }
+            Err(()) => {
+                return Err(LopdfError::InvalidStream(
+                    "cyclic or overly deep indirect /Filter".into(),
+                ));
+            }
+        },
+        Object::Array(items) => {
+            let (items, changed) = resolve_filter_array(document, items)?;
+            if changed {
+                ResolvedFilter::Replace(Object::Array(items))
+            } else {
+                ResolvedFilter::Unchanged
+            }
+        }
+        _ => ResolvedFilter::Unchanged,
+    };
+    match action {
+        ResolvedFilter::Unchanged => Ok(std::borrow::Cow::Borrowed(stream)),
+        ResolvedFilter::Remove => {
+            let mut owned = stream.clone();
+            owned.dict.remove(b"Filter");
+            Ok(std::borrow::Cow::Owned(owned))
+        }
+        ResolvedFilter::Replace(filter) => {
+            let mut owned = stream.clone();
+            owned.dict.set(b"Filter", filter);
+            Ok(std::borrow::Cow::Owned(owned))
+        }
+    }
+}
+
+/// [`decompressed_stream_with_limit`] with bounded resolution of indirect
+/// `/Filter` and `/DecodeParms` objects against `document`.
+pub(crate) fn decompressed_stream_with_limit_in_document(
+    document: &Document,
+    stream: &Stream,
+    max_bytes: usize,
+) -> lopdf::Result<Vec<u8>> {
+    let with_filters = resolve_stream_filters(document, stream)?;
+    let resolved = resolve_stream_decode_parms(document, &with_filters)?;
+    decompressed_stream_with_limit(&resolved, max_bytes)
 }
 
 /// `Stream::get_plain_content_with_limit` with its predictor rows bounded too.
 pub(crate) fn plain_stream_with_limit(stream: &Stream, max_bytes: usize) -> lopdf::Result<Vec<u8>> {
     check_stream_predictor(stream, max_bytes)?;
-    stream.get_plain_content_with_limit(max_bytes)
+    match stream.get_plain_content_with_limit(max_bytes) {
+        Err(LopdfError::IO(ref error))
+            if error.kind() == std::io::ErrorKind::UnexpectedEof && has_png_predictor(stream) =>
+        {
+            decode_with_short_png_row_fallback(stream, max_bytes)
+        }
+        result => result,
+    }
 }
 
 /// `Document::get_page_content_with_limit` decoding each content stream through
-/// [`decompressed_stream_with_limit`]: the remaining budget per stream, a raw
-/// fallback for a stream that fails for any reason but size, and one newline
-/// after each stream.
+/// [`decompressed_stream_with_limit_in_document`]: the remaining budget per
+/// stream, propagating declared-filter decode errors instead of falling back to
+/// raw encoded bytes, and one newline after each stream.
 pub(crate) fn page_content_with_limit(
     document: &Document,
     page_id: ObjectId,
@@ -167,12 +603,20 @@ pub(crate) fn page_content_read_with_limit<'d>(
         // The encoded bytes may exceed what decoding has left, as a small
         // Flate stream's overhead does; only the decoded output must fit.
         let stream = read(object_id, stream, max_bytes)?;
-        match decompressed_stream_with_limit(&stream, remaining) {
+        match decompressed_stream_with_limit_in_document(document, &stream, remaining) {
             Ok(data) => content.extend_from_slice(&data),
             Err(LopdfError::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
                 return Err(DecompressError::MemoryLimitExceeded { limit: max_bytes }.into());
             }
-            Err(_) => {
+            Err(error) => {
+                let has_declared_filter = stream
+                    .dict
+                    .get(b"Filter")
+                    .ok()
+                    .is_some_and(|filter| !matches!(filter, Object::Null));
+                if has_declared_filter {
+                    return Err(error);
+                }
                 if stream.content.len() > remaining {
                     return Err(DecompressError::MemoryLimitExceeded { limit: max_bytes }.into());
                 }
@@ -310,33 +754,113 @@ pub(crate) fn load_pdf_bytes_with_policy_and_password(
         )));
     }
     let mut document = loaded.map_err(|error| classify_lopdf_load_error(error, policy, bytes))?;
-    validate_loaded_document(&document, policy)?;
+    validate_object_count(&document, policy)?;
     if document.was_encrypted() {
+        preflight_declared_default_crypt_filters(&document)?;
         take_identity_crypt_streams(&mut document)?;
+        preflight_decrypted_crypt_filters(bytes, &document)?;
     }
+    validate_page_tree(&document, policy)?;
     Ok(document)
 }
 
-/// Takes each stream of a decrypted document whose own crypt filter is
-/// Identity as it is written, without that filter. lopdf leaves such data
-/// untouched only under a crypt-filter parameter dictionary, or as metadata
-/// the document does not encrypt; any other stream naming /Crypt is refused
-/// until per-stream crypt filters are decrypted.
+fn resolve_filter_object<'a>(
+    document: &'a Document,
+    mut object: &'a Object,
+) -> std::result::Result<Option<&'a Object>, ()> {
+    let mut seen = HashSet::new();
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Object::Reference(id) = object else {
+            return Ok(Some(object));
+        };
+        if !seen.insert(*id) {
+            return Err(());
+        }
+        let Some(next) = document.objects.get(id) else {
+            return Ok(None);
+        };
+        object = next;
+    }
+    Err(())
+}
+
+/// Reports whether a stream whose direct `Stream::filters()` failed nonetheless
+/// declares `/Crypt` through an indirect `/Filter` name, indirect array, or
+/// indirect array element (or hides its filter behind a cyclic/overly deep
+/// reference chain). `lopdf` does not dereference indirect `/Filter` entries
+/// during decryption and instead transforms the stream with the document
+/// default `/StmF`, so any such `/Crypt` override must be refused.
+fn stream_has_unresolved_crypt_filter(document: &Document, stream: &Stream) -> bool {
+    let Ok(filter_obj) = stream.dict.get(b"Filter") else {
+        return false;
+    };
+    let resolved = match resolve_filter_object(document, filter_obj) {
+        Ok(Some(object)) => object,
+        Ok(None) => return false,
+        Err(()) => return true,
+    };
+    match resolved {
+        Object::Name(name) => name == b"Crypt",
+        Object::Array(items) => {
+            items
+                .iter()
+                .any(|item| match resolve_filter_object(document, item) {
+                    Ok(Some(Object::Name(name))) => name == b"Crypt",
+                    Ok(_) => false,
+                    Err(()) => true,
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Removes the `/Crypt` stage from streams of a decrypted document that lopdf
+/// already handled accurately: streams with a direct `/DecodeParms` dictionary
+/// selecting `/Identity` (or omitting `/Name`) or a filter declared in `/CF`,
+/// and unencrypted `/Type /Metadata` streams under `/EncryptMetadata false`.
+/// Array-form `/DecodeParms` on other streams, `/Filter /Crypt` without
+/// `/DecodeParms`, and indirect `/Filter` entries resolving to `/Crypt` are
+/// refused because lopdf applies the document default `/StmF` to them instead
+/// of the per-stream override.
 fn take_identity_crypt_streams(document: &mut Document) -> Result<()> {
     let encrypt_metadata = document
         .encryption_state
         .as_ref()
         .is_none_or(|state| state.encrypt_metadata());
-    for object in document.objects.values_mut() {
-        let Ok(stream) = object.as_stream_mut() else {
+    let declared_filters: HashSet<Vec<u8>> = document
+        .encryption_state
+        .as_ref()
+        .map(|state| state.crypt_filters().keys().cloned().collect())
+        .unwrap_or_default();
+    let mut to_strip: Vec<(ObjectId, usize)> = Vec::new();
+    for (&object_id, object) in &document.objects {
+        let Ok(stream) = object.as_stream() else {
             continue;
         };
-        let Some(index) = stream
-            .filters()
-            .ok()
-            .and_then(|filters| filters.iter().position(|filter| *filter == b"Crypt"))
-        else {
-            continue;
+        let (index, crypt_count) = match stream.filters() {
+            Ok(filters) => {
+                let mut first = None;
+                let mut count = 0_usize;
+                for (position, filter) in filters.iter().enumerate() {
+                    if *filter == b"Crypt" {
+                        first.get_or_insert(position);
+                        count += 1;
+                    }
+                }
+                match first {
+                    Some(position) => (position, count),
+                    None => continue,
+                }
+            }
+            Err(_) => {
+                if stream_has_unresolved_crypt_filter(document, stream) {
+                    return Err(domain_error(
+                        NativeErrorCode::UnsupportedFilter,
+                        "The encrypted PDF has streams with their own /Crypt filter, which cannot be decrypted yet",
+                    ));
+                }
+                continue;
+            }
         };
         // Parameters without a /Name select the Identity filter.
         let names_identity = |parameters: Option<&Object>| {
@@ -345,24 +869,42 @@ fn take_identity_crypt_streams(document: &mut Document) -> Result<()> {
                 .and_then(|parameters| parameters.get(b"Name").ok())
                 .is_none_or(|name| name.as_name().ok() == Some(b"Identity"))
         };
-        let identity = match stream.dict.get(b"DecodeParms") {
-            Ok(parameters @ Object::Dictionary(_)) => names_identity(Some(parameters)),
-            parameters => {
-                let parameters = match parameters {
-                    Ok(Object::Array(parameters)) => parameters.get(index),
-                    _ => None,
-                };
-                names_identity(parameters)
-                    && !encrypt_metadata
-                    && stream.dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Metadata")
-            }
-        };
-        if !identity {
+        let handled = crypt_count == 1
+            && match stream.dict.get(b"DecodeParms") {
+                Ok(Object::Dictionary(dict)) => match dict.get(b"Name") {
+                    Err(_) => true,
+                    Ok(name) => name
+                        .as_name()
+                        .ok()
+                        .is_some_and(|name| name == b"Identity" || declared_filters.contains(name)),
+                },
+                parameters => {
+                    let parameters = match parameters {
+                        Ok(Object::Array(parameters)) => parameters.get(index),
+                        _ => None,
+                    };
+                    names_identity(parameters)
+                        && !encrypt_metadata
+                        && stream.dict.get(b"Type").and_then(Object::as_name).ok()
+                            == Some(b"Metadata")
+                }
+            };
+        if !handled {
             return Err(domain_error(
                 NativeErrorCode::UnsupportedFilter,
                 "The encrypted PDF has streams with their own /Crypt filter, which cannot be decrypted yet",
             ));
         }
+        to_strip.push((object_id, index));
+    }
+    for (object_id, index) in to_strip {
+        let Some(Ok(stream)) = document
+            .objects
+            .get_mut(&object_id)
+            .map(Object::as_stream_mut)
+        else {
+            continue;
+        };
         match stream.dict.get_mut(b"Filter") {
             Ok(Object::Array(filters)) if filters.len() > 1 => {
                 filters.remove(index);
@@ -470,10 +1012,11 @@ struct AdmissionPredictorParms {
 #[derive(Default)]
 struct AdmissionDictionary {
     dictionary_type: Option<AdmissionDictionaryType>,
-    /// This dictionary is the direct /DecodeParms value of its parent.
+    /// This dictionary is a direct /DecodeParms dictionary (or array slot) of its parent.
     is_decode_parms: bool,
     predictor_parms: AdmissionPredictorParms,
-    decode_parms: Option<AdmissionPredictorParms>,
+    decode_parms: Vec<AdmissionPredictorParms>,
+    decode_parms_array_depth: Option<usize>,
     has_encrypt: bool,
     pending_key: Option<AdmissionKey>,
     count: Option<u64>,
@@ -771,6 +1314,99 @@ fn decoded_name_matches(mut encoded: &[u8], expected: &[u8]) -> bool {
     expected_index == expected.len()
 }
 
+fn decode_pdf_name(mut encoded: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(encoded.len());
+    while !encoded.is_empty() {
+        if encoded.len() >= 3 && encoded[0] == b'#' {
+            if let (Some(high), Some(low)) = (hex_value(encoded[1]), hex_value(encoded[2])) {
+                out.push((high << 4) | low);
+                encoded = &encoded[3..];
+                continue;
+            }
+        }
+        out.push(encoded[0]);
+        encoded = &encoded[1..];
+    }
+    out
+}
+
+/// Reads the raw `/EFF` name from the original `/Encrypt` dictionary in `bytes`
+/// after lopdf has decrypted and dropped that object from `document.objects`.
+pub(crate) fn read_encrypt_eff_filter(bytes: &[u8], document: &Document) -> Option<Vec<u8>> {
+    let encrypt_id = document.encryption_state.as_ref()?.encrypt_object_id()?;
+    let offset = match document.reference_table.get(encrypt_id.0) {
+        Some(lopdf::xref::XrefEntry::Normal { offset, .. }) => *offset as usize,
+        _ => return None,
+    };
+    let base = bytes
+        .windows(5)
+        .position(|window| window == b"%PDF-")
+        .unwrap_or(0);
+    let slice = bytes.get(base.saturating_add(offset)..)?;
+    let mut lexer = AdmissionLexer::new(slice);
+    loop {
+        match lexer.next_token()? {
+            AdmissionToken::DictionaryStart => break,
+            AdmissionToken::Keyword(b"endobj") => return None,
+            _ => {}
+        }
+    }
+    let mut dict_depth = 1_usize;
+    let mut array_depth = 0_usize;
+    let mut expect_eff = false;
+    while let Some(token) = lexer.next_token() {
+        match token {
+            AdmissionToken::DictionaryStart => {
+                dict_depth = dict_depth.saturating_add(1);
+                expect_eff = false;
+            }
+            AdmissionToken::DictionaryEnd => {
+                dict_depth = dict_depth.saturating_sub(1);
+                expect_eff = false;
+                if dict_depth == 0 {
+                    return None;
+                }
+            }
+            AdmissionToken::ArrayStart => {
+                array_depth = array_depth.saturating_add(1);
+                expect_eff = false;
+            }
+            AdmissionToken::ArrayEnd => {
+                array_depth = array_depth.saturating_sub(1);
+                expect_eff = false;
+            }
+            AdmissionToken::Name(name) if dict_depth == 1 && array_depth == 0 => {
+                if expect_eff {
+                    return Some(decode_pdf_name(name));
+                }
+                expect_eff = decoded_name_matches(name, b"EFF");
+            }
+            AdmissionToken::Integer(obj_num)
+                if dict_depth == 1 && array_depth == 0 && expect_eff =>
+            {
+                if let Some(generation) = lexer.next_reference_generation() {
+                    if let (Ok(num), Ok(gen_num)) =
+                        (u32::try_from(obj_num), u16::try_from(generation))
+                    {
+                        if let Ok(name) = document
+                            .get_object((num, gen_num))
+                            .and_then(Object::as_name)
+                        {
+                            return Some(name.to_vec());
+                        }
+                    }
+                }
+                expect_eff = false;
+            }
+            _ if dict_depth == 1 && array_depth == 0 => {
+                expect_eff = false;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -838,6 +1474,7 @@ fn preflight_pdf_structure(bytes: &[u8], policy: PdfLoadPolicy) -> Result<()> {
                         .pending_key
                         .take_if(|key| *key == AdmissionKey::DecodeParms)
                         .is_some()
+                        || parent.decode_parms_array_depth == Some(array_depth)
                 });
                 dictionaries.push(AdmissionDictionary {
                     is_decode_parms,
@@ -858,7 +1495,7 @@ fn preflight_pdf_structure(bytes: &[u8], policy: PdfLoadPolicy) -> Result<()> {
                 )?;
                 if dictionary.is_decode_parms {
                     if let Some(parent) = dictionaries.last_mut() {
-                        parent.decode_parms = Some(dictionary.predictor_parms);
+                        parent.decode_parms.push(dictionary.predictor_parms);
                     }
                 }
                 if dictionaries.is_empty() {
@@ -882,19 +1519,23 @@ fn preflight_pdf_structure(bytes: &[u8], policy: PdfLoadPolicy) -> Result<()> {
                 array_depth = array_depth.saturating_add(1);
                 enforce_structural_nesting(dictionaries.len(), array_depth, policy)?;
                 if let Some(dictionary) = dictionaries.last_mut() {
-                    if let Some(key) = dictionary
-                        .pending_key
-                        .take()
-                        .and_then(AdmissionArrayKey::from_key)
-                    {
-                        dictionary.array = Some(AdmissionArray {
-                            depth: array_depth,
-                            key,
-                            item_count: 0,
-                            range_total: 0,
-                            pending_range_start: 0,
-                            largest_range_end: 0,
-                        });
+                    match dictionary.pending_key.take() {
+                        Some(AdmissionKey::DecodeParms) => {
+                            dictionary.decode_parms_array_depth = Some(array_depth);
+                        }
+                        Some(key) => {
+                            if let Some(key) = AdmissionArrayKey::from_key(key) {
+                                dictionary.array = Some(AdmissionArray {
+                                    depth: array_depth,
+                                    key,
+                                    item_count: 0,
+                                    range_total: 0,
+                                    pending_range_start: 0,
+                                    largest_range_end: 0,
+                                });
+                            }
+                        }
+                        None => {}
                     }
                 }
                 previous_integers = [None, None];
@@ -916,6 +1557,9 @@ fn preflight_pdf_structure(bytes: &[u8], policy: PdfLoadPolicy) -> Result<()> {
                                 dictionary.largest_width = Some(array.largest_range_end);
                             }
                         }
+                    }
+                    if dictionary.decode_parms_array_depth == Some(array_depth) {
+                        dictionary.decode_parms_array_depth = None;
                     }
                 }
                 array_depth = array_depth.saturating_sub(1);
@@ -1128,27 +1772,27 @@ fn validate_admission_dictionary(
     declared_object_stream_objects: &mut u64,
 ) -> Result<()> {
     // lopdf decodes cross-reference and object streams itself while loading,
-    // so their predictor rows are bounded here, before the load.
-    if let Some(parms) = dictionary.decode_parms.filter(|_| {
-        matches!(
-            dictionary.dictionary_type,
-            Some(AdmissionDictionaryType::ObjectStream | AdmissionDictionaryType::Xref)
-        )
-    }) {
+    // so their predictor rows (direct or array slots) are bounded here first.
+    if matches!(
+        dictionary.dictionary_type,
+        Some(AdmissionDictionaryType::ObjectStream | AdmissionDictionaryType::Xref)
+    ) {
         let value = |value: Option<u64>, default: i64| {
             value.map_or(default, |value| i64::try_from(value).unwrap_or(i64::MAX))
         };
-        if !predictor_rows_fit(
-            value(parms.predictor, 1),
-            value(parms.columns, 1),
-            value(parms.colors, 1),
-            value(parms.bits_per_component, 8),
-            policy.max_decompressed_stream_bytes,
-        ) {
-            return Err(limit_error(format!(
-                "PDF stream predictor rows exceed the {}-byte decompression ceiling",
-                policy.max_decompressed_stream_bytes
-            )));
+        for parms in &dictionary.decode_parms {
+            if !predictor_rows_fit(
+                value(parms.predictor, 1),
+                value(parms.columns, 1),
+                value(parms.colors, 1),
+                value(parms.bits_per_component, 8),
+                policy.max_decompressed_stream_bytes,
+            ) {
+                return Err(limit_error(format!(
+                    "PDF stream predictor rows exceed the {}-byte decompression ceiling",
+                    policy.max_decompressed_stream_bytes
+                )));
+            }
         }
     }
     match dictionary.dictionary_type {
@@ -1196,7 +1840,8 @@ fn validate_admission_dictionary(
             if dictionary.width_count.is_some_and(|count| count != 3)
                 || dictionary.largest_width.is_some_and(|width| width > 8)
             {
-                return Err(limit_error(
+                return Err(domain_error(
+                    NativeErrorCode::CorruptXref,
                     "PDF cross-reference stream has an unsafe field-width declaration",
                 ));
             }
@@ -1206,7 +1851,7 @@ fn validate_admission_dictionary(
     Ok(())
 }
 
-fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
+fn validate_object_count(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
     let object_count = document
         .objects
         .len()
@@ -1217,7 +1862,10 @@ fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Resul
             policy.max_objects
         )));
     }
+    Ok(())
+}
 
+fn validate_page_tree(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
     // A tree an encrypted file hides is unread, not damaged.
     let page_count = PageTreeResolver::with_both_ends(document)
         .map_err(|error| match document.is_encrypted() {
@@ -1226,6 +1874,12 @@ fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Resul
         })?
         .page_count();
     validate_page_count(u64::from(page_count), policy)
+}
+
+#[cfg(test)]
+fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
+    validate_object_count(document, policy)?;
+    validate_page_tree(document, policy)
 }
 
 fn validate_page_count(page_count: u64, policy: PdfLoadPolicy) -> Result<()> {
@@ -1728,7 +2382,7 @@ mod tests {
             unsafe_width..unsafe_width + b"/W [1 1 1]".len(),
             b"/W [1 9 1]".iter().copied(),
         );
-        assert_too_large(
+        assert_corrupt_xref(
             preflight_pdf_structure(&unsafe_bytes, policy(unsafe_bytes.len(), 1_024, 10, 10))
                 .unwrap_err(),
         );
@@ -2183,12 +2837,15 @@ mod tests {
                 preflight_pdf_structure(bytes, policy(bytes.len(), 1024, 100, 10)).unwrap_err(),
             );
 
-            // lopdf ignores the array form of /DecodeParms, and so does the check.
+            // lopdf 0.47 decodes array-form /DecodeParms too, so preflight
+            // rejects oversized predictor rows in every array slot.
             let array_form = oversized
                 .replace("/DecodeParms<<", "/DecodeParms[<<")
                 .replace(">>>>", ">>]>>");
             let bytes = array_form.as_bytes();
-            assert!(preflight_pdf_structure(bytes, policy(bytes.len(), 1024, 100, 10)).is_ok());
+            assert_too_large(
+                preflight_pdf_structure(bytes, policy(bytes.len(), 1024, 100, 10)).unwrap_err(),
+            );
         }
     }
 
@@ -2246,5 +2903,498 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("stream length is wrong"), "{error}");
+
+        // Array-form /DecodeParms in an xref stream is bounded in the chain
+        // walk too, before lopdf decodes it.
+        let array_oversized = String::from_utf8_lossy(&predicted_xref_pdf(1025, "ab", 2))
+            .replace("/Filter/FlateDecode", "/Filter[/FlateDecode]")
+            .replace("/DecodeParms<<", "/DecodeParms[<<")
+            .replace(">>>>", ">>]>>")
+            .into_bytes();
+        assert_too_large(
+            load_pdf_bytes_with_policy(
+                &array_oversized,
+                policy(array_oversized.len(), 1024, 100, 10),
+            )
+            .unwrap_err(),
+        );
+    }
+
+    fn encode_lzw_early_change_stream(data: &[u8], early_change: i64) -> Vec<u8> {
+        // Emit a valid MSB-first LZW stream that crosses the 511/512 code-width
+        // boundary so EarlyChange=0 (switch at 512) and EarlyChange=1 (switch at
+        // 511) produce distinct bitstreams that only decode with the right flag.
+        let mut bits: Vec<u8> = Vec::new();
+        let mut push_code = |code: u16, width: u8| {
+            for shift in (0..width).rev() {
+                bits.push(((code >> shift) & 1) as u8);
+            }
+        };
+        let mut width: u8 = 9;
+        let mut next_code: u16 = 258;
+        let mut table: HashMap<Vec<u8>, u16> = (0..=255u8)
+            .map(|byte| (vec![byte], u16::from(byte)))
+            .collect();
+        push_code(256, width);
+        let mut prefix = Vec::new();
+        for &byte in data {
+            let mut candidate = prefix.clone();
+            candidate.push(byte);
+            if table.contains_key(&candidate) {
+                prefix = candidate;
+            } else {
+                push_code(table[&prefix], width);
+                table.insert(candidate, next_code);
+                next_code += 1;
+                let threshold = if early_change != 0 {
+                    1u16 << width
+                } else {
+                    (1u16 << width) + 1
+                };
+                if next_code == threshold && width < 12 {
+                    width += 1;
+                }
+                prefix = vec![byte];
+            }
+        }
+        if !prefix.is_empty() {
+            push_code(table[&prefix], width);
+        }
+        push_code(257, width);
+        while bits.len() % 8 != 0 {
+            bits.push(0);
+        }
+        bits.chunks_exact(8)
+            .map(|chunk| chunk.iter().fold(0u8, |acc, &bit| (acc << 1) | bit))
+            .collect()
+    }
+
+    #[test]
+    fn decode_parms_supports_direct_array_indirect_predictors_lzw_and_bounds_array_slots() {
+        const LIMIT: usize = 1024;
+        // Direct and array PNG predictor (Predictor 12, Columns 2).
+        let direct_png = predicted_stream(
+            dictionary! {"Predictor" => 12, "Columns" => 2},
+            &VALID_ROWS_ZLIB,
+        );
+        assert_eq!(
+            decompressed_stream_with_limit(&direct_png, LIMIT).unwrap(),
+            [1, 2, 2, 3]
+        );
+        let array_png = Stream::new(
+            dictionary! {
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec())],
+                "DecodeParms" => vec![Object::Dictionary(dictionary! {"Predictor" => 12, "Columns" => 2})],
+            },
+            VALID_ROWS_ZLIB.to_vec(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit(&array_png, LIMIT).unwrap(),
+            [1, 2, 2, 3]
+        );
+        // Multi-filter chain with null + PNG predictor in slot 1.
+        let mut hex_encoded = VALID_ROWS_ZLIB
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            .into_bytes();
+        hex_encoded.push(b'>');
+        let chained_png = Stream::new(
+            dictionary! {
+                "Filter" => vec![
+                    Object::Name(b"ASCIIHexDecode".to_vec()),
+                    Object::Name(b"FlateDecode".to_vec()),
+                ],
+                "DecodeParms" => vec![
+                    Object::Null,
+                    Object::Dictionary(dictionary! {"Predictor" => 12, "Columns" => 2}),
+                ],
+            },
+            hex_encoded.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit(&chained_png, LIMIT).unwrap(),
+            [1, 2, 2, 3]
+        );
+
+        // TIFF predictor 2 (Columns 3, Colors 1, BPC 8): row [10, 5, 2] -> [10, 15, 17].
+        let tiff_zlib = crate::page_sizes::tests::stored_zlib(&[10, 5, 2]);
+        let tiff_stream = Stream::new(
+            dictionary! {
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec())],
+                "DecodeParms" => vec![Object::Dictionary(dictionary! {
+                    "Predictor" => 2,
+                    "Columns" => 3,
+                    "Colors" => 1,
+                    "BitsPerComponent" => 8,
+                })],
+            },
+            tiff_zlib,
+        );
+        assert_eq!(
+            decompressed_stream_with_limit(&tiff_stream, LIMIT).unwrap(),
+            [10, 15, 17]
+        );
+
+        // LZW EarlyChange 0 and 1 across the 9->10 bit width switch boundary.
+        let payload: Vec<u8> = (0..600u32)
+            .map(|index| ((index.wrapping_mul(31) ^ (index >> 3)) & 0x7f) as u8)
+            .collect();
+        for early_change in [0_i64, 1_i64] {
+            let encoded = encode_lzw_early_change_stream(&payload, early_change);
+            let direct_lzw = Stream::new(
+                dictionary! {
+                    "Filter" => "LZWDecode",
+                    "DecodeParms" => dictionary! {"EarlyChange" => early_change},
+                },
+                encoded.clone(),
+            );
+            assert_eq!(
+                decompressed_stream_with_limit(&direct_lzw, LIMIT).unwrap(),
+                payload,
+                "direct LZW EarlyChange={early_change}"
+            );
+            let array_lzw = Stream::new(
+                dictionary! {
+                    "Filter" => vec![Object::Name(b"LZWDecode".to_vec())],
+                    "DecodeParms" => vec![Object::Dictionary(dictionary! {"EarlyChange" => early_change})],
+                },
+                encoded,
+            );
+            assert_eq!(
+                decompressed_stream_with_limit(&array_lzw, LIMIT).unwrap(),
+                payload,
+                "array LZW EarlyChange={early_change}"
+            );
+        }
+
+        // Oversized predictor row in array slots (both slot 0 and chained slot 1)
+        // is refused with the existing MemoryLimitExceeded error.
+        let array_bomb = Stream::new(
+            dictionary! {
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec())],
+                "DecodeParms" => vec![Object::Dictionary(dictionary! {"Predictor" => 12, "Columns" => 1025})],
+            },
+            OVERSIZED_ROW_ZLIB.to_vec(),
+        );
+        assert!(is_limit_error(
+            decompressed_stream_with_limit(&array_bomb, LIMIT),
+            LIMIT
+        ));
+        assert!(is_limit_error(
+            plain_stream_with_limit(&array_bomb, LIMIT),
+            LIMIT
+        ));
+        let chained_bomb = Stream::new(
+            dictionary! {
+                "Filter" => vec![
+                    Object::Name(b"ASCIIHexDecode".to_vec()),
+                    Object::Name(b"FlateDecode".to_vec()),
+                ],
+                "DecodeParms" => vec![
+                    Object::Null,
+                    Object::Dictionary(dictionary! {"Predictor" => 12, "Columns" => 1025}),
+                ],
+            },
+            hex_encoded.clone(),
+        );
+        assert!(is_limit_error(
+            decompressed_stream_with_limit(&chained_bomb, LIMIT),
+            LIMIT
+        ));
+
+        // Indirect /DecodeParms (top-level and array slot): resolved when a
+        // Document is available, and refused rather than silently skipped when not.
+        let mut document = Document::with_version("1.7");
+        let parms_id = document.add_object(dictionary! {"Predictor" => 12, "Columns" => 2});
+        let indirect_top = Stream::new(
+            dictionary! {
+                "Filter" => "FlateDecode",
+                "DecodeParms" => parms_id,
+            },
+            VALID_ROWS_ZLIB.to_vec(),
+        );
+        assert!(decompressed_stream_with_limit(&indirect_top, LIMIT).is_err());
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_top, LIMIT).unwrap(),
+            [1, 2, 2, 3]
+        );
+        let indirect_slot = Stream::new(
+            dictionary! {
+                "Filter" => vec![
+                    Object::Name(b"ASCIIHexDecode".to_vec()),
+                    Object::Name(b"FlateDecode".to_vec()),
+                ],
+                "DecodeParms" => vec![Object::Null, Object::Reference(parms_id)],
+            },
+            hex_encoded,
+        );
+        assert!(decompressed_stream_with_limit(&indirect_slot, LIMIT).is_err());
+        let content_id = document.add_object(indirect_slot);
+        let page_id = document.add_object(dictionary! {"Type" => "Page", "Contents" => content_id});
+        assert_eq!(
+            page_content_with_limit(&document, page_id, LIMIT).unwrap(),
+            [1, 2, 2, 3, b'\n']
+        );
+
+        // Indirect predictor bomb in an array slot is also bounded after resolution.
+        let bomb_parms_id = document.add_object(dictionary! {"Predictor" => 12, "Columns" => 1025});
+        let indirect_bomb_id = document.add_object(Stream::new(
+            dictionary! {
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec())],
+                "DecodeParms" => vec![Object::Reference(bomb_parms_id)],
+            },
+            OVERSIZED_ROW_ZLIB.to_vec(),
+        ));
+        let bomb_page_id =
+            document.add_object(dictionary! {"Type" => "Page", "Contents" => indirect_bomb_id});
+        assert!(is_limit_error(
+            page_content_with_limit(&document, bomb_page_id, LIMIT),
+            LIMIT
+        ));
+    }
+
+    #[test]
+    fn page_content_propagates_declared_filter_decode_errors_without_raw_fallback() {
+        let mut document = Document::with_version("1.7");
+        // Corrupt ASCII85 bytes under a declared /Filter must fail, never return raw bytes.
+        let corrupt_id = document.add_object(Stream::new(
+            dictionary! {"Filter" => "ASCII85Decode"},
+            b"az~>".to_vec(),
+        ));
+        let page_id = document.add_object(dictionary! {"Type" => "Page", "Contents" => corrupt_id});
+        assert!(page_content_with_limit(&document, page_id, 1024).is_err());
+
+        // Unsupported filter must fail, never return raw bytes.
+        let unsupported_id = document.add_object(Stream::new(
+            dictionary! {"Filter" => "JBIG2Decode"},
+            b"raw-jbig2-bytes".to_vec(),
+        ));
+        let unsupported_page_id =
+            document.add_object(dictionary! {"Type" => "Page", "Contents" => unsupported_id});
+        assert!(page_content_with_limit(&document, unsupported_page_id, 1024).is_err());
+
+        // Dangling indirect /DecodeParms under a declared filter must fail.
+        let dangling_id = document.add_object(Stream::new(
+            dictionary! {
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec())],
+                "DecodeParms" => vec![Object::Reference((999, 0))],
+            },
+            VALID_ROWS_ZLIB.to_vec(),
+        ));
+        let dangling_page_id =
+            document.add_object(dictionary! {"Type" => "Page", "Contents" => dangling_id});
+        assert!(page_content_with_limit(&document, dangling_page_id, 1024).is_err());
+
+        // An unfiltered stream still returns its plain bytes.
+        let plain_id = document.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
+        let plain_page_id =
+            document.add_object(dictionary! {"Type" => "Page", "Contents" => plain_id});
+        assert_eq!(
+            page_content_with_limit(&document, plain_page_id, 1024).unwrap(),
+            b"q Q\n"
+        );
+    }
+
+    #[test]
+    fn indirect_stream_filter_is_resolved_with_cycle_and_depth_bounds() {
+        let mut document = Document::with_version("1.7");
+        let flate_name_id = document.add_object(Object::Name(b"FlateDecode".to_vec()));
+        let flate_array_id =
+            document.add_object(Object::Array(vec![Object::Reference(flate_name_id)]));
+        let null_id = document.add_object(Object::Null);
+
+        let payload = b"hello indirect filter! hello indirect filter! hello indirect filter! hello indirect filter!";
+        let mut compressed = Stream::new(Dictionary::new(), payload.to_vec());
+        compressed.compress().unwrap();
+        assert!(
+            compressed.dict.has(b"Filter"),
+            "test fixture must actually be Flate-compressed"
+        );
+        let compressed_bytes = compressed.content.clone();
+
+        // Direct indirect name: `/Filter 1 0 R` -> `/FlateDecode`.
+        let indirect_name = Stream::new(
+            dictionary! { "Filter" => Object::Reference(flate_name_id) },
+            compressed_bytes.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_name, 1024).unwrap(),
+            payload
+        );
+
+        // Indirect array containing indirect name: `/Filter 2 0 R` -> `[1 0 R]`.
+        let indirect_array = Stream::new(
+            dictionary! { "Filter" => Object::Reference(flate_array_id) },
+            compressed_bytes.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_array, 1024).unwrap(),
+            payload
+        );
+
+        // Direct array containing indirect name: `/Filter [1 0 R]`.
+        let array_with_ref = Stream::new(
+            dictionary! { "Filter" => vec![Object::Reference(flate_name_id)] },
+            compressed_bytes.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &array_with_ref, 1024).unwrap(),
+            payload
+        );
+
+        // Indirect null filter behaves as unfiltered.
+        let indirect_null = Stream::new(
+            dictionary! { "Filter" => Object::Reference(null_id) },
+            b"plain text".to_vec(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_null, 1024).unwrap(),
+            b"plain text"
+        );
+
+        // Cyclic indirect `/Filter` is refused rather than looping or returning raw bytes.
+        let cycle_id = document.new_object_id();
+        document.set_object(cycle_id, Object::Reference(cycle_id));
+        let cyclic = Stream::new(
+            dictionary! { "Filter" => Object::Reference(cycle_id) },
+            compressed_bytes,
+        );
+        assert!(decompressed_stream_with_limit_in_document(&document, &cyclic, 1024).is_err());
+    }
+
+    #[test]
+    fn indirect_crypt_filter_on_page_tree_objstm_returns_unsupported_filter() {
+        use lopdf::encryption::crypt_filters::{CryptFilter, Rc4CryptFilter};
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+
+        // Build a minimal encrypted V4 RC4 document first so we get a valid `/Encrypt` dict
+        // matching the trailer `/ID` and password `"user-secret"`.
+        let mut seed = Document::with_version("1.5");
+        let file_id = vec![
+            Object::String((1u8..=16).collect(), StringFormat::Literal),
+            Object::String((1u8..=16).rev().collect(), StringFormat::Literal),
+        ];
+        seed.trailer.set("ID", Object::Array(file_id.clone()));
+        let mut crypt_filters = BTreeMap::new();
+        crypt_filters.insert(
+            b"StdCF".to_vec(),
+            std::sync::Arc::new(Rc4CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+        );
+        let state = EncryptionState::try_from(EncryptionVersion::V4 {
+            document: &seed,
+            encrypt_metadata: true,
+            crypt_filters,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner-secret",
+            user_password: "user-secret",
+            permissions: Permissions::all(),
+        })
+        .unwrap();
+        seed.encrypt(&state).unwrap();
+        let encrypt_ref = seed
+            .trailer
+            .get(b"Encrypt")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let encrypt_dict = seed.get_object(encrypt_ref).unwrap().clone();
+
+        // Build a PDF 1.5 with an XRef stream where:
+        //   1 0 obj: Catalog pointing to /Pages 2 0 R
+        //   2 0 obj (in ObjStm 5): Pages
+        //   3 0 obj (in ObjStm 5): Page
+        //   4 0 obj: /Crypt (indirect /Filter target)
+        //   5 0 obj: ObjStm holding objects 2 and 3, with `/Filter 4 0 R` and
+        //            `/DecodeParms << /Name /Identity >>` (plaintext body, unencrypted)
+        //   6 0 obj: Encrypt dictionary
+        //   7 0 obj: XRef stream
+        let body_pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n";
+        let body_page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\n";
+        let header = format!("2 0 3 {} ", body_pages.len());
+        let objstm_payload = format!("{header}{body_pages}{body_page}");
+
+        let mut encrypt_buf = Vec::new();
+        lopdf::Writer::write_object(&mut encrypt_buf, &encrypt_dict).unwrap();
+        let mut id_buf = Vec::new();
+        lopdf::Writer::write_object(&mut id_buf, &Object::Array(file_id)).unwrap();
+
+        let mut pdf = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let off1 = pdf.len() as u32;
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let off4 = pdf.len() as u32;
+        pdf.extend_from_slice(b"4 0 obj\n/Crypt\nendobj\n");
+        let off5 = pdf.len() as u32;
+        pdf.extend_from_slice(
+            format!(
+                "5 0 obj\n<< /Type /ObjStm /N 2 /First {} /Filter 4 0 R /DecodeParms << /Name /Identity >> /Length {} >>\nstream\n{objstm_payload}\nendstream\nendobj\n",
+                header.len(),
+                objstm_payload.len(),
+            )
+            .as_bytes(),
+        );
+        let off6 = pdf.len() as u32;
+        pdf.extend_from_slice(b"6 0 obj\n");
+        pdf.extend_from_slice(&encrypt_buf);
+        pdf.extend_from_slice(b"\nendobj\n");
+        let off7 = pdf.len() as u32;
+
+        // XRef stream rows for objects 0..=7, W = [1 4 2]
+        let mut rows = Vec::new();
+        // 0: free
+        rows.extend([0u8, 0, 0, 0, 0, 0xff, 0xff]);
+        // 1: Catalog (offset off1)
+        rows.push(1);
+        rows.extend(off1.to_be_bytes());
+        rows.extend([0, 0]);
+        // 2: Pages (compressed in ObjStm 5, index 0)
+        rows.push(2);
+        rows.extend(5u32.to_be_bytes());
+        rows.extend(0u16.to_be_bytes());
+        // 3: Page (compressed in ObjStm 5, index 1)
+        rows.push(2);
+        rows.extend(5u32.to_be_bytes());
+        rows.extend(1u16.to_be_bytes());
+        // 4: /Crypt
+        rows.push(1);
+        rows.extend(off4.to_be_bytes());
+        rows.extend([0, 0]);
+        // 5: ObjStm
+        rows.push(1);
+        rows.extend(off5.to_be_bytes());
+        rows.extend([0, 0]);
+        // 6: Encrypt
+        rows.push(1);
+        rows.extend(off6.to_be_bytes());
+        rows.extend([0, 0]);
+        // 7: XRef
+        rows.push(1);
+        rows.extend(off7.to_be_bytes());
+        rows.extend([0, 0]);
+
+        pdf.extend_from_slice(
+            format!(
+                "7 0 obj\n<< /Type /XRef /Size 8 /W [1 4 2] /Root 1 0 R /Encrypt 6 0 R /ID {} /Length {} >>\nstream\n",
+                String::from_utf8_lossy(&id_buf),
+                rows.len(),
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&rows);
+        pdf.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{off7}\n%%EOF\n").as_bytes(),
+        );
+
+        let err =
+            load_pdf_bytes_with_policy_and_password(&pdf, PDF_LOAD_POLICY, Some("user-secret"))
+                .expect_err(
+                    "indirect /Crypt on ObjStm holding page tree must return UnsupportedFilter",
+                );
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::UnsupportedFilter),
+            "unexpected error instead of UnsupportedFilter: {err}"
+        );
     }
 }

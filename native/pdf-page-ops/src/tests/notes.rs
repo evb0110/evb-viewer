@@ -2295,7 +2295,13 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     assert!(da.contains("0.0667 0.0941 0.1529 rg"));
     // Its 7 pt border keeps the colour it was drawn in, the old text colour,
     // and the text fits inside it at the size the DA records.
-    assert!(da.ends_with(" 0.2 0.3 0.4 RG"), "{da}");
+    assert!(da.trim_end().ends_with("0.2 0.3 0.4 RG"), "{da}");
+    assert_eq!(
+        crate::text_box_appearance::default_appearance(&loaded, after)
+            .and_then(|parsed| parsed.stroke),
+        Some(vec![0.2, 0.3, 0.4]),
+        "{da}"
+    );
     let normal = loaded.get_object(after_ap.get(b"N").unwrap().as_reference().unwrap()).unwrap();
     let content = String::from_utf8(normal.as_stream().unwrap().decompressed_content().unwrap()).unwrap();
     assert!(content.starts_with("q 0.2 0.3 0.4 rg 20 25 140 55 re f Q\nq\n0.2 0.3 0.4 RG 7 w"), "{content}");
@@ -3181,7 +3187,13 @@ fn narrow_text_box_keeps_its_size_when_lines_end_in_spaces() {
     let geometry = crate::text_box_font::geometry(PdfRect { x1, y1, x2, y2 }, 0, 0).unwrap();
     let text = |width, size| crate::text_box_font::layout(&editor.text, width, size);
     let fonts = &crate::text_box_font::FONTS;
-    let (size, lines) = crate::annotations::fit_text_box(editor.font_size, &geometry, fonts, text);
+    let (size, lines) = crate::annotations::fit_text_box(
+        crate::annotations::TextSizePolicy::Fixed(editor.font_size),
+        &geometry,
+        fonts,
+        text,
+        crate::annotations::TextAlignment::Direction,
+    );
     assert_eq!((size, lines.len()), (22.0, 15));
 }
 
@@ -3748,4 +3760,936 @@ fn a_delete_leaves_a_page_dictionary_outside_the_page_tree_alone() {
     assert!(get_page_annots(&saved, orphan)
         .unwrap()
         .contains(&Object::Reference(note)));
+}
+
+#[test]
+fn targeted_and_full_append_match_for_cross_page_and_inline_shared_popup_deletes() {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let page1_id = doc.new_object_id();
+    let page2_id = doc.new_object_id();
+    let page3_id = doc.new_object_id();
+
+    let shared_popup_id = doc.new_object_id();
+    let inline_popup_id = doc.new_object_id();
+    let note_a = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "F" => 4, "P" => page1_id,
+        "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
+        "Contents" => Object::string_literal("Owner A on page 1"),
+        "Popup" => shared_popup_id,
+    });
+    let note_b = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "F" => 4, "P" => page2_id,
+        "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
+        "Contents" => Object::string_literal("Surviving owner B on page 2"),
+        "Popup" => shared_popup_id,
+    });
+    doc.set_object(
+        shared_popup_id,
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Popup", "P" => page3_id,
+            "Rect" => vec![40.into(), 40.into(), 120.into(), 90.into()],
+            "Parent" => note_a,
+        },
+    );
+    let note_c = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "F" => 4, "P" => page1_id,
+        "Rect" => vec![60.into(), 20.into(), 80.into(), 40.into()],
+        "Contents" => Object::string_literal("Owner C sharing with inline"),
+        "Popup" => inline_popup_id,
+    });
+    doc.set_object(
+        inline_popup_id,
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Popup", "P" => page3_id,
+            "Rect" => vec![40.into(), 100.into(), 120.into(), 150.into()],
+            "Parent" => note_c,
+        },
+    );
+    let inline_survivor = Object::Dictionary(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text",
+        "Rect" => vec![60.into(), 20.into(), 80.into(), 40.into()],
+        "Contents" => Object::string_literal("Inline survivor on page 2"),
+        "Popup" => inline_popup_id,
+    });
+
+    doc.set_object(
+        page1_id,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(note_a), Object::Reference(note_c)],
+        },
+    );
+    doc.set_object(
+        page2_id,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(note_b), inline_survivor],
+        },
+    );
+    doc.set_object(
+        page3_id,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(shared_popup_id), Object::Reference(inline_popup_id)],
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![
+                Object::Reference(page1_id),
+                Object::Reference(page2_id),
+                Object::Reference(page3_id),
+            ],
+            "Count" => 3,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let base_bytes = saved_bytes(&mut doc);
+
+    let delete_both_page1_owners = read_native_mutations_bytes(
+        serde_json::json!({
+            "deletes": [
+                { "pageIndex": 0, "objectNumber": note_a.0, "generationNumber": note_a.1 },
+                { "pageIndex": 0, "objectNumber": note_c.0, "generationNumber": note_c.1 }
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+
+    let mut full_source =
+        SourcePdf::open_append_base_naming(base_bytes.as_slice(), base_bytes.len() as u64, &[])
+            .unwrap();
+    let mut full_incremental = full_source.take_append_base().unwrap();
+    let mut full_bindings = Vec::new();
+    apply_native_mutations_with_bindings(
+        &mut full_incremental,
+        &delete_both_page1_owners,
+        "D:20261202000000Z",
+        &mut full_bindings,
+    )
+    .unwrap();
+    let full_revision = build_incremental_revision(&mut full_incremental).unwrap();
+    let mut full_bytes = base_bytes.clone();
+    full_bytes.extend_from_slice(&full_revision);
+    let full_effects = annotation_delete_effects(&full_incremental)
+        .unwrap()
+        .map(|value| serde_json::to_value(value).unwrap());
+
+    let mut targeted_bytes = base_bytes.clone();
+    let targeted = append_native_mutations_to_source(
+        base_bytes.as_slice(),
+        base_bytes.len() as u64,
+        &delete_both_page1_owners,
+        "D:20261202000000Z",
+        |revision| {
+            targeted_bytes.extend_from_slice(revision);
+            Ok(revision.to_vec())
+        },
+    )
+    .unwrap();
+    assert_eq!(targeted_bytes, full_bytes);
+    let targeted_effects = targeted
+        .annotation_delete_effects
+        .as_ref()
+        .map(|value| serde_json::to_value(value).unwrap());
+    assert_eq!(targeted_effects, full_effects);
+    let effects = targeted.annotation_delete_effects.unwrap();
+    assert_eq!(effects.affected_page_indices, vec![0, 1, 2]);
+
+    let reloaded = Document::load_mem(&targeted_bytes).unwrap();
+    assert_eq!(
+        reloaded
+            .get_dictionary(shared_popup_id)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap(),
+        note_b
+    );
+    assert!(
+        reloaded
+            .get_dictionary(inline_popup_id)
+            .unwrap()
+            .get(b"Parent")
+            .is_err(),
+        "inline survivor keeps popup and strips stale /Parent"
+    );
+}
+
+fn create_versioned_note_test_doc(
+    header_version: &str,
+    catalog_version: Option<&str>,
+) -> (Document, ObjectId) {
+    let mut doc = Document::with_version(header_version);
+    let catalog_id = doc.new_object_id();
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let contents_id = doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+    let mut catalog = dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    };
+    if let Some(version) = catalog_version {
+        catalog.set("Version", Object::Name(version.as_bytes().to_vec()));
+    }
+    doc.set_object(catalog_id, catalog);
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+            "MediaBox" => vec![0.into(), 0.into(), 240.into(), 180.into()],
+            "Resources" => dictionary! {},
+        },
+    );
+    doc.set_object(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => contents_id,
+        },
+    );
+    doc.trailer.set("Root", catalog_id);
+    (doc, page_id)
+}
+
+fn add_legacy_note_marker(
+    doc: &mut Document,
+    page_id: ObjectId,
+    name: &str,
+    contents: &str,
+    x: f32,
+    y: f32,
+) -> (ObjectId, ObjectId) {
+    let blank_ap = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+            "Resources" => dictionary! {},
+        },
+        Vec::new(),
+    ));
+    let marker_id = doc.new_object_id();
+    let popup_id = doc.new_object_id();
+    let rect = vec![
+        Object::Real(x),
+        Object::Real(y),
+        Object::Real(x + 1.0),
+        Object::Real(y + 1.0),
+    ];
+    doc.set_object(
+        marker_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "F" => 4,
+            "Rect" => rect.clone(),
+            "Contents" => text_object(contents),
+            "T" => text_object("Legacy author"),
+            "NM" => text_object(name),
+            "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+            "AP" => dictionary! { "N" => blank_ap },
+            "P" => page_id,
+            "Popup" => popup_id,
+        },
+    );
+    doc.set_object(
+        popup_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Popup",
+            "F" => 28,
+            "Rect" => rect,
+            "Contents" => text_object(contents),
+            "T" => text_object("Legacy author"),
+            "P" => page_id,
+            "Parent" => marker_id,
+        },
+    );
+    let mut annots = get_page_annots(doc, page_id).unwrap();
+    annots.extend([Object::Reference(marker_id), Object::Reference(popup_id)]);
+    doc.get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Annots", annots);
+    (marker_id, popup_id)
+}
+
+fn assert_note_icon_appearance(doc: &Document, annot_id: ObjectId, expected_fill_op: &str) {
+    let dict = doc.get_dictionary(annot_id).unwrap();
+    assert_eq!(annotation_subtype(dict), "text");
+    assert_eq!(
+        dict.get(b"Name").unwrap().as_name().unwrap(),
+        b"Note"
+    );
+    let ap_dict = doc.resolved(dict.get(b"AP").unwrap()).unwrap().as_dict().unwrap();
+    let normal_ref = ap_dict.get(b"N").unwrap().as_reference().unwrap();
+    let stream = doc.get_object(normal_ref).unwrap().as_stream().unwrap();
+    assert_eq!(stream.dict.get(b"Type").unwrap().as_name().unwrap(), b"XObject");
+    assert_eq!(stream.dict.get(b"Subtype").unwrap().as_name().unwrap(), b"Form");
+    assert_eq!(
+        annotation_numbers(doc, stream.dict.get(b"BBox").unwrap()).unwrap(),
+        vec![0.0, 0.0, 20.0, 20.0]
+    );
+    assert!(stream.dict.get(b"Resources").unwrap().as_dict().unwrap().is_empty());
+    let content = String::from_utf8(stream.content.clone()).unwrap();
+    assert!(
+        content.contains(expected_fill_op),
+        "expected Note-icon appearance fill `{expected_fill_op}`, got `{content}`"
+    );
+    let expected = synthesized_note_icon_stream(doc, dict).unwrap();
+    assert_eq!(stream.content, expected.content);
+    let popup_id = annotation_related_ref(dict, b"Popup").unwrap();
+    assert!(
+        doc.get_dictionary(popup_id).unwrap().get(b"AP").is_err(),
+        "Popup annotation must not carry /AP"
+    );
+}
+
+#[test]
+fn pdf_2_0_new_notes_write_note_icon_appearance_for_header_and_catalog_version() {
+    let modified = "D:20261202000000Z";
+    for (label, header, catalog_ver) in [
+        ("header-only-2.0", "2.0", None),
+        ("catalog-only-2.0", "1.7", Some("2.0")),
+    ] {
+        for (color, expected_fill) in [(None, "1 1 0 rg"), (Some("#ff8000"), "1 0.502 0 rg")] {
+            let (mut doc, page_id) = create_versioned_note_test_doc(header, catalog_ver);
+            let base_bytes = saved_bytes(&mut doc);
+            let note = TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: "pdf2-note".to_string(),
+                text: "New PDF 2.0 note".to_string(),
+                marker_rect: MarkerRect {
+                    left: 0.1,
+                    top: 0.2,
+                    width: 0.08,
+                    height: 0.1,
+                },
+                author: Some("Alice".to_string()),
+                color: color.map(str::to_string),
+                created_at: None,
+                open: false,
+            };
+            let mutations = NativeMutationsFile {
+                notes: vec![note],
+                ..NativeMutationsFile::default()
+            };
+
+            // Incremental append (also runs validate_appended_revision_postconditions_with_page_ids).
+            let appended = append_native_mutations_to_bytes(&base_bytes, &mutations, modified)
+                .unwrap_or_else(|e| panic!("{label} append failed: {e}"));
+            let reloaded = Document::load_mem(&appended.data).unwrap();
+            let note_id = get_page_annots(&reloaded, page_id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|o| o.as_reference().ok())
+                .find(|id| annotation_subtype(reloaded.get_dictionary(*id).unwrap()) == "text")
+                .unwrap();
+            assert_note_icon_appearance(&reloaded, note_id, expected_fill);
+            let parsed = collect_parsed_annotations(&reloaded, "").unwrap();
+            assert!(parsed.iter().any(|entry| matches!(
+                entry,
+                PdfAnnotationParseEntry::Note(n) if n.contents == "New PDF 2.0 note"
+            )));
+
+            // Postcondition must reject a PDF 2.0 Text note missing /AP.
+            let mut broken = reloaded.clone();
+            broken.get_dictionary_mut(note_id).unwrap().remove(b"AP");
+            let err = validate_appended_revision_postconditions(&broken, &mutations, modified)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("missing a valid normal AP"), "got: {err}");
+
+            // Full rewrite path.
+            let mut full = Document::load_mem(&base_bytes).unwrap();
+            apply_native_mutations(&mut full, &mutations, modified).unwrap();
+            validate_appended_revision_postconditions(&full, &mutations, modified).unwrap();
+            let full_note_id = get_page_annots(&full, page_id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|o| o.as_reference().ok())
+                .find(|id| annotation_subtype(full.get_dictionary(*id).unwrap()) == "text")
+                .unwrap();
+            assert_note_icon_appearance(&full, full_note_id, expected_fill);
+        }
+    }
+}
+
+fn non_xref_object_count(doc: &Document) -> usize {
+    doc.objects
+        .values()
+        .filter(|object| object.type_name().ok() != Some(b"XRef"))
+        .count()
+}
+
+fn minimal_classic_xref_pdf(header_version: &str) -> Vec<u8> {
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(format!("%PDF-{header_version}\n").as_bytes());
+    pdf.extend_from_slice(b"%\xFF\xFF\xFF\xFF\n");
+    let off1 = pdf.len();
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R  >>\nendobj\n");
+    let off2 = pdf.len();
+    pdf.extend_from_slice(
+        b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 240 180] /Resources << >>  >>\nendobj\n",
+    );
+    let off3 = pdf.len();
+    pdf.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots []  >>\nendobj\n");
+    let off4 = pdf.len();
+    pdf.extend_from_slice(b"4 0 obj\n<< /Length 0  >>\nstream\n\nendstream\nendobj\n");
+    let xref_off = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref\n0 5\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \n{off3:010} 00000 n \n{off4:010} 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
+    let modified = "D:20261202000000Z";
+    // 1. Exact byte-for-byte identity on a classic-xref %PDF-1.7 control matching
+    //    the pre-L-53 incremental append layout (zero /AP, zero extra object IDs).
+    let classic_base = minimal_classic_xref_pdf("1.7");
+    assert_eq!(classic_base.len(), 452);
+    let classic_mutations = NativeMutationsFile {
+        notes: vec![TextNote {
+            recovery_data: None,
+            page_index: 0,
+            stable_key: "pdf2-note".to_string(),
+            text: "New PDF 2.0 note".to_string(),
+            marker_rect: MarkerRect {
+                left: 0.1,
+                top: 0.2,
+                width: 0.08,
+                height: 0.1,
+            },
+            author: None,
+            color: None,
+            created_at: None,
+            open: false,
+        }],
+        ..NativeMutationsFile::default()
+    };
+    let classic_appended =
+        append_native_mutations_to_bytes(&classic_base, &classic_mutations, modified).unwrap();
+    let expected_pre_l53_revision = concat!(
+        "3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots[5 0 R 6 0 R]>>\nendobj\n",
+        "5 0 obj\n<</Type/Annot/Subtype/Text/Name/Note/F 4/Rect[23.6 125 43.6 145]/Contents<FEFF004E00650077002000500044004600200032002E00300020006E006F00740065>/T<FEFF>/M(D:20261202000000Z)/CreationDate(D:20261202000000Z)/NM<FEFF0070006400660032002D006E006F00740065>/Open false/P 3 0 R/Popup 6 0 R>>\nendobj\n",
+        "6 0 obj\n<</Type/Annot/Subtype/Popup/F 28/Parent 5 0 R/Rect[23.6 125 43.6 145]/Contents<FEFF004E00650077002000500044004600200032002E00300020006E006F00740065>/M(D:20261202000000Z)/T<FEFF>/P 3 0 R>>\nendobj\n",
+        "xref\n3 1\n0000000452 00000 n \n5 2\n0000000530 00000 n \n0000000828 00000 n \n",
+        "trailer\n<</Root 1 0 R/Prev 289/Size 7>>\nstartxref\n1031\n%%EOF"
+    );
+    assert_eq!(
+        std::str::from_utf8(&classic_appended.data[classic_base.len()..]).unwrap(),
+        expected_pre_l53_revision,
+        "PDF 1.7 classic-xref append must be 100% byte-identical to pre-L-53 output"
+    );
+
+    // 2. Xref-stream %PDF-1.7 and %PDF-1.4 + catalog /Version /1.7 omit /AP and
+    //    allocate only the Text note + Popup (+2 non-XRef objects).
+    for (header, catalog_ver) in [("1.7", None), ("1.4", Some("1.7"))] {
+        let (mut doc, page_id) = create_versioned_note_test_doc(header, catalog_ver);
+        let base_bytes = saved_bytes(&mut doc);
+        let base_count = non_xref_object_count(&Document::load_mem(&base_bytes).unwrap());
+        let mutations = NativeMutationsFile {
+            notes: vec![TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: "pdf17-note".to_string(),
+                text: "PDF 1.7 note".to_string(),
+                marker_rect: MarkerRect {
+                    left: 0.1,
+                    top: 0.2,
+                    width: 0.08,
+                    height: 0.1,
+                },
+                author: None,
+                color: None,
+                created_at: None,
+                open: false,
+            }],
+            ..NativeMutationsFile::default()
+        };
+
+        let appended = append_native_mutations_to_bytes(&base_bytes, &mutations, modified).unwrap();
+        let revision = &appended.data[base_bytes.len()..];
+        assert!(
+            !String::from_utf8_lossy(revision).contains("/AP"),
+            "pre-2.0 append must not write /AP: {}",
+            String::from_utf8_lossy(revision)
+        );
+        let reloaded = Document::load_mem(&appended.data).unwrap();
+        assert_eq!(non_xref_object_count(&reloaded), base_count + 2);
+        let note_id = get_page_annots(&reloaded, page_id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|o| o.as_reference().ok())
+            .find(|id| annotation_subtype(reloaded.get_dictionary(*id).unwrap()) == "text")
+            .unwrap();
+        assert!(reloaded.get_dictionary(note_id).unwrap().get(b"AP").is_err());
+
+        let second = append_native_mutations_to_bytes(&base_bytes, &mutations, modified).unwrap();
+        assert_eq!(appended.data, second.data);
+    }
+
+    // 3. Legacy marker conversion on PDF 1.7 must allocate no AP object.
+    let (mut doc, page_id) = create_versioned_note_test_doc("1.7", None);
+    let (marker_id, _) = add_legacy_note_marker(&mut doc, page_id, "legacy-17", "old", 40.0, 50.0);
+    let base_bytes = saved_bytes(&mut doc);
+    let base_count = non_xref_object_count(&Document::load_mem(&base_bytes).unwrap());
+    let mutations = NativeMutationsFile {
+        updates: vec![NoteTextUpdate {
+            object_number: marker_id.0,
+            generation_number: marker_id.1,
+            text: "converted on 1.7".to_string(),
+        }],
+        ..NativeMutationsFile::default()
+    };
+    let appended = append_native_mutations_to_bytes(&base_bytes, &mutations, modified).unwrap();
+    let reloaded = Document::load_mem(&appended.data).unwrap();
+    assert_eq!(non_xref_object_count(&reloaded), base_count);
+    assert_eq!(
+        annotation_subtype(reloaded.get_dictionary(marker_id).unwrap()),
+        "text"
+    );
+    assert!(reloaded.get_dictionary(marker_id).unwrap().get(b"AP").is_err());
+}
+
+#[test]
+fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
+    let modified = "D:20261202000000Z";
+    let (mut doc, page_id) = create_versioned_note_test_doc("2.0", None);
+    let custom_ap_content = b"q 0 0 1 rg 0 0 16 16 re f Q\n".to_vec();
+    let custom_ap_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 16.into(), 16.into()],
+            "Resources" => dictionary! {},
+        },
+        custom_ap_content.clone(),
+    ));
+    let note_id = doc.new_object_id();
+    let popup_id = doc.new_object_id();
+    let rect = vec![20.into(), 120.into(), 40.into(), 140.into()];
+    doc.set_object(
+        note_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Name" => "Comment",
+            "F" => 4,
+            "Rect" => rect.clone(),
+            "Contents" => text_object("Imported PDF 2.0 note"),
+            "T" => text_object("Producer"),
+            "NM" => text_object("imported-ap-note"),
+            "AP" => dictionary! { "N" => custom_ap_id },
+            "P" => page_id,
+            "Popup" => popup_id,
+        },
+    );
+    doc.set_object(
+        popup_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Popup",
+            "F" => 28,
+            "Rect" => rect,
+            "Contents" => text_object("Imported PDF 2.0 note"),
+            "T" => text_object("Producer"),
+            "P" => page_id,
+            "Parent" => note_id,
+        },
+    );
+    doc.get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(note_id), Object::Reference(popup_id)]);
+    let base_bytes = saved_bytes(&mut doc);
+    let base_count = non_xref_object_count(&Document::load_mem(&base_bytes).unwrap());
+
+    // 1. Text-only edit preserves producer /AP reference and allocates no object.
+    let text_edit = NativeMutationsFile {
+        updates: vec![NoteTextUpdate {
+            object_number: note_id.0,
+            generation_number: note_id.1,
+            text: "Edited text".to_string(),
+        }],
+        ..NativeMutationsFile::default()
+    };
+    let after_text = append_native_mutations_to_bytes(&base_bytes, &text_edit, modified).unwrap();
+    let reloaded_text = Document::load_mem(&after_text.data).unwrap();
+    assert_eq!(non_xref_object_count(&reloaded_text), base_count);
+    let ap_ref = reloaded_text
+        .get_dictionary(note_id)
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    assert_eq!(ap_ref, custom_ap_id);
+    assert_eq!(
+        reloaded_text
+            .get_object(ap_ref)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content,
+        custom_ap_content
+    );
+
+    // 2. Geometry edit on imported /Text preserves producer /AP reference.
+    let geom_edit = NativeMutationsFile {
+        geometry_updates: vec![NoteGeometryUpdate {
+            object_number: note_id.0,
+            generation_number: note_id.1,
+            page_index: 0,
+            marker_rect: MarkerRect {
+                left: 0.4,
+                top: 0.3,
+                width: 0.08,
+                height: 0.1,
+            },
+            color: Some(Some("#00ff00".to_string())),
+            open: Some(true),
+        }],
+        ..NativeMutationsFile::default()
+    };
+    let after_geom =
+        append_native_mutations_to_bytes(&after_text.data, &geom_edit, modified).unwrap();
+    let reloaded_geom = Document::load_mem(&after_geom.data).unwrap();
+    assert_eq!(non_xref_object_count(&reloaded_geom), base_count);
+    let geom_ap_ref = reloaded_geom
+        .get_dictionary(note_id)
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    assert_eq!(geom_ap_ref, custom_ap_id);
+
+    // 3. Recovery of deleted imported /Text note preserves producer /AP stream.
+    let parsed = collect_parsed_annotations(&reloaded_geom, "").unwrap();
+    let saved_note = parsed
+        .into_iter()
+        .find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Note(value) => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    let delete = NativeMutationsFile {
+        deletes: vec![AnnotationDelete {
+            page_index: 0,
+            object_number: Some(note_id.0),
+            generation_number: Some(note_id.1),
+            stable_key: None,
+            created_at: None,
+        }],
+        ..NativeMutationsFile::default()
+    };
+    let after_delete =
+        append_native_mutations_to_bytes(&after_geom.data, &delete, modified).unwrap();
+    let restore = NativeMutationsFile {
+        notes: vec![TextNote {
+            recovery_data: saved_note.recovery_data,
+            page_index: 0,
+            stable_key: "imported-ap-note".to_string(),
+            text: "Restored text".to_string(),
+            marker_rect: MarkerRect {
+                left: 0.4,
+                top: 0.3,
+                width: 0.08,
+                height: 0.1,
+            },
+            author: Some("Producer".to_string()),
+            color: None,
+            created_at: None,
+            open: false,
+        }],
+        ..NativeMutationsFile::default()
+    };
+    let after_restore =
+        append_native_mutations_to_bytes(&after_delete.data, &restore, modified).unwrap();
+    let reloaded_restore = Document::load_mem(&after_restore.data).unwrap();
+    let restored_id = get_page_annots(&reloaded_restore, page_id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|o| o.as_reference().ok())
+        .find(|id| annotation_subtype(reloaded_restore.get_dictionary(*id).unwrap()) == "text")
+        .unwrap();
+    let restored_ap_ref = reloaded_restore
+        .get_dictionary(restored_id)
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    assert_eq!(
+        reloaded_restore
+            .get_object(restored_ap_ref)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content,
+        custom_ap_content,
+        "recovered PDF 2.0 /Text note must preserve producer /AP"
+    );
+}
+
+#[test]
+fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stays_unchanged() {
+    let modified = "D:20261202000000Z";
+    for (header, catalog_ver) in [("2.0", None), ("1.7", Some("2.0"))] {
+        // 1. Text-only edit converts targeted marker and leaves sibling marker untouched.
+        let (mut doc, page_id) = create_versioned_note_test_doc(header, catalog_ver);
+        let (marker_a, _) = add_legacy_note_marker(&mut doc, page_id, "marker-a", "A", 40.0, 50.0);
+        let (marker_b, _) = add_legacy_note_marker(&mut doc, page_id, "marker-b", "B", 120.0, 50.0);
+        let base_bytes = saved_bytes(&mut doc);
+        let edit_a = NativeMutationsFile {
+            updates: vec![NoteTextUpdate {
+                object_number: marker_a.0,
+                generation_number: marker_a.1,
+                text: "A updated".to_string(),
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let after_text = append_native_mutations_to_bytes(&base_bytes, &edit_a, modified).unwrap();
+        let reloaded = Document::load_mem(&after_text.data).unwrap();
+        assert_note_icon_appearance(&reloaded, marker_a, "1 1 0 rg");
+        let untouched = reloaded.get_dictionary(marker_b).unwrap();
+        assert_eq!(annotation_subtype(untouched), "freetext");
+        let untouched_ap_ref = untouched
+            .get(b"AP")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"N")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        assert!(
+            reloaded
+                .get_object(untouched_ap_ref)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content
+                .is_empty(),
+            "untouched legacy marker must retain its original blank AP"
+        );
+
+        // 2. Geometry + color edit on the remaining legacy marker converts it with updated fill.
+        let edit_b = NativeMutationsFile {
+            geometry_updates: vec![NoteGeometryUpdate {
+                object_number: marker_b.0,
+                generation_number: marker_b.1,
+                page_index: 0,
+                marker_rect: MarkerRect {
+                    left: 0.5,
+                    top: 0.4,
+                    width: 0.08,
+                    height: 0.1,
+                },
+                color: Some(Some("#00aa55".to_string())),
+                open: Some(false),
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let after_geom =
+            append_native_mutations_to_bytes(&after_text.data, &edit_b, modified).unwrap();
+        let reloaded_geom = Document::load_mem(&after_geom.data).unwrap();
+        assert_note_icon_appearance(&reloaded_geom, marker_b, "0 0.6667 0.3333 rg");
+
+        // 3. Stable-name upsert converts a legacy marker and is idempotent on replay.
+        let (mut upsert_doc, upsert_page) = create_versioned_note_test_doc(header, catalog_ver);
+        let (upsert_marker, _) =
+            add_legacy_note_marker(&mut upsert_doc, upsert_page, "stable-marker", "old", 60.0, 80.0);
+        let upsert_base = saved_bytes(&mut upsert_doc);
+        let upsert = NativeMutationsFile {
+            notes: vec![TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: "stable-marker".to_string(),
+                text: "upserted".to_string(),
+                marker_rect: MarkerRect {
+                    left: 0.25,
+                    top: 0.35,
+                    width: 0.08,
+                    height: 0.1,
+                },
+                author: Some("Alice".to_string()),
+                color: None,
+                created_at: None,
+                open: false,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let after_upsert = append_native_mutations_to_bytes(&upsert_base, &upsert, modified).unwrap();
+        let reloaded_upsert = Document::load_mem(&after_upsert.data).unwrap();
+        assert_note_icon_appearance(&reloaded_upsert, upsert_marker, "1 1 0 rg");
+        let count_after_first = non_xref_object_count(&reloaded_upsert);
+        let ap_ref_after_first = reloaded_upsert
+            .get_dictionary(upsert_marker)
+            .unwrap()
+            .get(b"AP")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"N")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let after_replay =
+            append_native_mutations_to_bytes(&after_upsert.data, &upsert, modified).unwrap();
+        let reloaded_replay = Document::load_mem(&after_replay.data).unwrap();
+        assert_eq!(
+            non_xref_object_count(&reloaded_replay),
+            count_after_first,
+            "replaying stable-name upsert must reuse valid existing AP without extra allocation"
+        );
+        assert_eq!(
+            reloaded_replay
+                .get_dictionary(upsert_marker)
+                .unwrap()
+                .get(b"AP")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"N")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+            ap_ref_after_first
+        );
+        assert_note_icon_appearance(&reloaded_replay, upsert_marker, "1 1 0 rg");
+
+        // 4. Recovered legacy marker converts to /Text and receives Note-icon /AP /N.
+        let (mut rec_doc, rec_page) = create_versioned_note_test_doc(header, catalog_ver);
+        let (rec_marker, _) =
+            add_legacy_note_marker(&mut rec_doc, rec_page, "rec-marker", "recover me", 70.0, 90.0);
+        let rec_base = saved_bytes(&mut rec_doc);
+        let rec_loaded = Document::load_mem(&rec_base).unwrap();
+        let parsed = collect_parsed_annotations(&rec_loaded, "").unwrap();
+        let saved_legacy = parsed
+            .into_iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(value) => Some(value),
+                _ => None,
+            })
+            .unwrap();
+        let del_legacy = NativeMutationsFile {
+            deletes: vec![AnnotationDelete {
+                page_index: 0,
+                object_number: Some(rec_marker.0),
+                generation_number: Some(rec_marker.1),
+                stable_key: None,
+                created_at: None,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let after_del = append_native_mutations_to_bytes(&rec_base, &del_legacy, modified).unwrap();
+        let restore_legacy = NativeMutationsFile {
+            notes: vec![TextNote {
+                recovery_data: saved_legacy.recovery_data,
+                page_index: 0,
+                stable_key: "rec-marker".to_string(),
+                text: "recovered marker".to_string(),
+                marker_rect: MarkerRect {
+                    left: 0.3,
+                    top: 0.4,
+                    width: 0.08,
+                    height: 0.1,
+                },
+                author: Some("Legacy author".to_string()),
+                color: None,
+                created_at: None,
+                open: false,
+            }],
+            ..NativeMutationsFile::default()
+        };
+        let after_rec =
+            append_native_mutations_to_bytes(&after_del.data, &restore_legacy, modified).unwrap();
+        let reloaded_rec = Document::load_mem(&after_rec.data).unwrap();
+        let restored_id = get_page_annots(&reloaded_rec, rec_page)
+            .unwrap()
+            .into_iter()
+            .filter_map(|o| o.as_reference().ok())
+            .find(|id| annotation_subtype(reloaded_rec.get_dictionary(*id).unwrap()) == "text")
+            .unwrap();
+        assert_note_icon_appearance(&reloaded_rec, restored_id, "1 1 0 rg");
+    }
+}
+
+#[test]
+fn pdf_rect_to_marker_rect_snaps_f32_edge_overshoot_on_exact_f64_a4_page_view() {
+    let a4_view = PdfRect {
+        x1: 0.0,
+        y1: 0.0,
+        x2: 595.28,
+        y2: 841.89,
+    };
+    let f32_right_top = PdfRect {
+        x1: 535.752_f32 as f64,
+        y1: 650.0,
+        x2: 595.28_f32 as f64,
+        y2: 841.89_f32 as f64,
+    };
+    assert!(f32_right_top.x2 > a4_view.x2);
+    assert!(f32_right_top.y2 > a4_view.y2);
+
+    for rotation in [0, 90, 180, 270] {
+        let marker = pdf_rect_to_marker_rect(f32_right_top, a4_view, rotation).unwrap();
+        assert!(marker.left >= 0.0 && marker.top >= 0.0);
+        assert!(marker.left + marker.width <= 1.0);
+        assert!(marker.top + marker.height <= 1.0);
+    }
+
+    let genuinely_outside = PdfRect {
+        x1: 535.752,
+        y1: 650.0,
+        x2: 595.29,
+        y2: 841.89,
+    };
+    assert!(pdf_rect_to_marker_rect(genuinely_outside, a4_view, 0).is_err());
+
+    let high_precision_view = PdfRect {
+        x1: 12_345_678.01,
+        y1: 0.0,
+        x2: 12_345_678.26,
+        y2: 100.0,
+    };
+    let outside_high_precision = PdfRect {
+        x1: 12_345_678.01,
+        y1: 10.0,
+        x2: 12_345_678.30,
+        y2: 50.0,
+    };
+    assert!(pdf_rect_to_marker_rect(outside_high_precision, high_precision_view, 0).is_err());
 }

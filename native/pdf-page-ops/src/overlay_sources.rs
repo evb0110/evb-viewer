@@ -219,18 +219,15 @@ fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectI
     if let Some(parent) = parent {
         page.set("Parent", parent);
     }
-    if let Some(resources) = page.get(b"Resources").ok().cloned() {
-        let (_, resources) = base.dereference(&resources)?;
-        let mut resources = resources.as_dict()?.clone();
-        if let Some(fonts) = resources.get(b"Font").ok().cloned() {
-            if let Ok((_, fonts)) = base.dereference(&fonts) {
-                if let Ok(fonts) = fonts.as_dict() {
-                    resources.set("Font", Object::Dictionary(fonts.clone()));
-                }
+    let mut resources = page_resources(base, page_id)?;
+    if let Some(fonts) = resources.get(b"Font").ok().cloned() {
+        if let Ok((_, fonts)) = base.dereference(&fonts) {
+            if let Ok(fonts) = fonts.as_dict() {
+                resources.set("Font", Object::Dictionary(fonts.clone()));
             }
         }
-        page.set("Resources", Object::Dictionary(resources));
     }
+    page.set("Resources", Object::Dictionary(resources));
 
     if let Ok(annotations) = page.get(b"Annots") {
         page.set(

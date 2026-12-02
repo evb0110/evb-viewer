@@ -752,6 +752,8 @@ struct CommonShapeFields {
     modified_at: Option<i64>,
 }
 
+pub(crate) const TRANSPARENT_SHAPE_COLOR: &str = "transparent";
+
 fn read_common_shape_fields(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
@@ -771,7 +773,7 @@ fn read_common_shape_fields(
     };
     let (created_at, modified_at) = read_shape_dates(dict);
     CommonShapeFields {
-        color: pdf_color_to_hex(read_shape_color(document, dict, b"C").as_deref(), "#ff0000"),
+        color: read_shape_stroke_color(document, dict),
         fill_color,
         opacity: read_shape_opacity(document, dict),
         stroke_width: read_shape_stroke_width(document, dict),
@@ -780,6 +782,16 @@ fn read_common_shape_fields(
         created_at,
         modified_at,
     }
+}
+
+fn read_shape_stroke_color(document: &impl PdfObjectSource, dict: &Dictionary) -> String {
+    let Some(values) = resolved_array_for_key(document, dict, b"C") else {
+        return "#ff0000".to_string();
+    };
+    if values.is_empty() {
+        return TRANSPARENT_SHAPE_COLOR.to_string();
+    }
+    pdf_color_to_hex(resolved_numbers(document, values).as_deref(), "#ff0000")
 }
 
 fn read_shape_rect(document: &impl PdfObjectSource, dict: &Dictionary) -> Option<PdfRect> {

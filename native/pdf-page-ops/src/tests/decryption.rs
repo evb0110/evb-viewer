@@ -476,3 +476,232 @@ fn page_geometry_refuses_a_password_protected_file_as_encrypted() {
         NativeErrorCode::Encrypted
     );
 }
+
+#[test]
+fn decrypt_preserves_stream_bytes_under_stmf_identity_and_strings_under_strf_identity() {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
+    let expected_stream = b"BT /F1 12 Tf (clear-stream) Tj ET".to_vec();
+    let mut document = decryption_fixture_document();
+    let content_id = document.add_object(Stream::new(dictionary! {}, expected_stream.clone()));
+    let page_id = *document.get_pages().get(&1).unwrap();
+    document
+        .get_object_mut(page_id)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("Contents", content_id);
+    let catalog_id = document.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    document
+        .get_object_mut(catalog_id)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("Lang", Object::string_literal("en-US"));
+
+    let mut crypt_filters = BTreeMap::new();
+    crypt_filters.insert(
+        b"StdCF".to_vec(),
+        std::sync::Arc::new(Aes128CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+    );
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 {
+        document: &document,
+        encrypt_metadata: true,
+        crypt_filters,
+        stream_filter: b"Identity".to_vec(),
+        string_filter: b"StdCF".to_vec(),
+        owner_password: "owner-secret",
+        user_password: "user-secret",
+        permissions: lopdf::Permissions::all(),
+    })
+    .unwrap();
+    document.encrypt(&state).unwrap();
+    let mut encrypted = Vec::new();
+    document.save_to(&mut encrypted).unwrap();
+
+    let input_path = temp_pdf_path("decrypt-stmf-identity-input");
+    let output_path = temp_pdf_path("decrypt-stmf-identity-output");
+    write_fixture(&input_path, &encrypted);
+
+    write_decrypted_pdf_with_password(&input_path, &output_path, Some("user-secret"))
+        .expect("/StmF /Identity must decrypt cleanly");
+
+    let decrypted = Document::load_mem(&std::fs::read(&output_path).unwrap()).unwrap();
+    let stream = decrypted
+        .get_object(content_id)
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(stream.content, expected_stream);
+    let lang = decrypted.catalog().unwrap().get(b"Lang").unwrap().as_str().unwrap();
+    assert_eq!(lang, b"en-US");
+
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&output_path);
+    let _ = std::fs::remove_file(decrypt_outcome_sidecar_path(&output_path));
+}
+
+#[test]
+fn decrypt_refuses_undefined_stmf_or_strf_filter_without_writing_output() {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
+    for (label, stream_filter, string_filter) in [
+        ("undefined-stmf", b"MissingCF".as_slice(), b"StdCF".as_slice()),
+        ("undefined-strf", b"StdCF".as_slice(), b"MissingCF".as_slice()),
+    ] {
+        let mut document = decryption_fixture_document();
+        let mut crypt_filters = BTreeMap::new();
+        crypt_filters.insert(
+            b"StdCF".to_vec(),
+            std::sync::Arc::new(Aes128CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+        );
+        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 {
+            document: &document,
+            encrypt_metadata: true,
+            crypt_filters,
+            stream_filter: stream_filter.to_vec(),
+            string_filter: string_filter.to_vec(),
+            owner_password: "owner-secret",
+            user_password: "user-secret",
+            permissions: lopdf::Permissions::all(),
+        })
+        .unwrap();
+        document.encrypt(&state).unwrap();
+        let mut encrypted = Vec::new();
+        document.save_to(&mut encrypted).unwrap();
+
+        let input_path = temp_pdf_path(&format!("decrypt-{label}-input"));
+        let output_path = temp_pdf_path(&format!("decrypt-{label}-output"));
+        write_fixture(&input_path, &encrypted);
+
+        let error = write_decrypted_pdf_with_password(&input_path, &output_path, Some("user-secret"))
+            .expect_err("undefined /CF filter must be refused");
+        assert_eq!(
+            error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::UnsupportedFilter,
+            "{label}"
+        );
+        assert!(!output_path.exists(), "{label} must not write an output file");
+        assert!(
+            !decrypt_outcome_sidecar_path(&output_path).exists(),
+            "{label} must not write a sidecar"
+        );
+
+        let _ = std::fs::remove_file(&input_path);
+    }
+}
+
+#[test]
+fn decrypt_refuses_differing_eff_only_when_embedded_files_exist() {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
+    for has_embedded in [true, false] {
+        let mut document = decryption_fixture_document();
+        if has_embedded {
+            let ef_stream_id = document.add_object(Stream::new(
+                dictionary! { "Type" => "EmbeddedFile" },
+                b"CLEAR EMBEDDED FILE".to_vec(),
+            ));
+            let filespec_id = document.add_object(dictionary! {
+                "Type" => "Filespec",
+                "F" => "sample.txt",
+                "EF" => dictionary! { "F" => ef_stream_id },
+            });
+            let catalog_id = document.trailer.get(b"Root").unwrap().as_reference().unwrap();
+            document
+                .get_object_mut(catalog_id)
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set("AF", vec![Object::Reference(filespec_id)]);
+        }
+        let mut crypt_filters = BTreeMap::new();
+        crypt_filters.insert(
+            b"StdCF".to_vec(),
+            std::sync::Arc::new(Aes128CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+        );
+        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 {
+            document: &document,
+            encrypt_metadata: true,
+            crypt_filters,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner-secret",
+            user_password: "user-secret",
+            permissions: lopdf::Permissions::all(),
+        })
+        .unwrap();
+        document.encrypt(&state).unwrap();
+        let encrypt_id = document
+            .trailer
+            .get(b"Encrypt")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        document
+            .get_object_mut(encrypt_id)
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("EFF", Object::Name(b"Identity".to_vec()));
+        let mut encrypted = Vec::new();
+        document.save_to(&mut encrypted).unwrap();
+
+        let label = if has_embedded { "with-ef" } else { "without-ef" };
+        let input_path = temp_pdf_path(&format!("decrypt-eff-{label}-input"));
+        let output_path = temp_pdf_path(&format!("decrypt-eff-{label}-output"));
+        write_fixture(&input_path, &encrypted);
+
+        let result = write_decrypted_pdf_with_password(&input_path, &output_path, Some("user-secret"));
+        if has_embedded {
+            let error = result.expect_err("differing /EFF with embedded files must fail");
+            assert_eq!(
+                error.downcast_ref::<NativeError>().unwrap().code,
+                NativeErrorCode::UnsupportedFilter
+            );
+            assert!(!output_path.exists());
+            assert!(!decrypt_outcome_sidecar_path(&output_path).exists());
+        } else {
+            result.expect("differing /EFF without embedded files is safe to decrypt");
+            assert!(output_path.exists());
+            let _ = std::fs::remove_file(&output_path);
+            let _ = std::fs::remove_file(decrypt_outcome_sidecar_path(&output_path));
+        }
+
+        let _ = std::fs::remove_file(&input_path);
+    }
+}
+
+#[test]
+fn decrypt_recomputes_trailer_size_for_classic_and_xref_stream_outputs() {
+    for (label, xref_type) in [
+        ("classic", lopdf::xref::XrefType::CrossReferenceTable),
+        ("xref-stream", lopdf::xref::XrefType::CrossReferenceStream),
+    ] {
+        let mut document = decryption_fixture_document();
+        document.reference_table.cross_reference_type = xref_type;
+        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+            document: &document,
+            owner_password: "owner-secret",
+            user_password: "user-secret",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        })
+        .unwrap();
+        document.encrypt(&state).unwrap();
+        let mut encrypted = Vec::new();
+        document.save_to(&mut encrypted).unwrap();
+
+        let input_path = temp_pdf_path(&format!("decrypt-size-{label}-input"));
+        let output_path = temp_pdf_path(&format!("decrypt-size-{label}-output"));
+        write_fixture(&input_path, &encrypted);
+
+        write_decrypted_pdf_with_password(&input_path, &output_path, Some("user-secret")).unwrap();
+
+        let decrypted = Document::load_mem(&std::fs::read(&output_path).unwrap()).unwrap();
+        let size = decrypted.trailer.get(b"Size").unwrap().as_i64().unwrap() as u32;
+        let highest_id = decrypted.objects.keys().map(|&(id, _)| id).max().unwrap();
+        assert_eq!(size, highest_id + 1, "{label} trailer /Size must be exact");
+
+        let _ = std::fs::remove_file(&input_path);
+        let _ = std::fs::remove_file(&output_path);
+        let _ = std::fs::remove_file(decrypt_outcome_sidecar_path(&output_path));
+    }
+}
