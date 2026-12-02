@@ -35,7 +35,7 @@ export const UNICODE_INDIRECT_NAVM_CHUNK = Buffer.from(
 );
 
 export const OVERSIZED_OUTLINE_NAVM_CHUNK = Buffer.from(
-    'TkFWTQAAAEf7HfN/O03AWRJxX+eeb/97QnMy8gfpYJR/Xp8EwQD3Ul1FwvwdXiLqQGz4/L1AveI7C02pfzfk2YA3uCBbxL31ug+9UUJStQA=',
+    'TkFWTQAAAKbv//8/s8oEiblhPpQTKqTCwRJA7d/jLRZkJehESuA05hDeegO7sJCCrD/hmiMJgUvbT9kqDsNxEM5C+0j1TdR0CWMf5SpuWtteoffqzDS87n/HWYWLIGs2RyDb2r9ht+m59yzOVTyTSAACdD7MnoqcjzpeWiogM7MgcyuUiYcgHBkxpcHGzQ+iSX6vOlmt7TfRaJZ4fAeheo/vPEaAYkF4CuMXQyKD',
     'base64',
 );
 
