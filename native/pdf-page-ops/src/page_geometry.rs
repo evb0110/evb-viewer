@@ -267,15 +267,20 @@ fn validate_crop_revision_postconditions(
 }
 
 pub(crate) fn normalize_page_rotation(value: i64) -> i64 {
-    // Reduce before converting to floating point so malformed extreme PDF
-    // integers cannot saturate the cast and overflow when multiplied by 90.
-    let remainder = value % 360;
-    let snapped = ((remainder as f64) / 90.0).round() as i64 * 90;
-    let normalized = snapped.rem_euclid(360);
-    match normalized {
-        90 | 180 | 270 => normalized,
+    match value.rem_euclid(360) {
+        rotation @ (90 | 180 | 270) => rotation,
         _ => 0,
     }
+}
+
+fn normalize_page_rotation_real(value: f32) -> i64 {
+    let value = f64::from(value);
+    if !value.is_finite() || value.fract() != 0.0 {
+        return 0;
+    }
+    // Compute the remainder before narrowing so finite integral reals outside
+    // `i64` cannot saturate into a bogus quarter turn.
+    normalize_page_rotation(value.rem_euclid(360.0) as i64)
 }
 
 pub(crate) fn resolve_page_rotation(
@@ -285,9 +290,11 @@ pub(crate) fn resolve_page_rotation(
     let Some(rotate) = resolve_inherited_object(document, page_id, b"Rotate")? else {
         return Ok(0);
     };
-    Ok(normalize_page_rotation(
-        document.resolved(rotate)?.as_i64()?,
-    ))
+    Ok(match document.resolved(rotate)? {
+        Object::Integer(value) => normalize_page_rotation(*value),
+        Object::Real(value) => normalize_page_rotation_real(*value),
+        _ => 0,
+    })
 }
 
 /// Finds a page by number: among the pages a page-local load located (that
@@ -1230,7 +1237,8 @@ pub(crate) fn parse_rect(object: &Object) -> Result<PdfRect> {
 pub(crate) fn object_to_f64(object: &Object) -> Result<f64> {
     let value = match object {
         Object::Integer(value) => *value as f64,
-        _ => object.as_float()? as f64,
+        Object::Real(value) => f64::from(*value),
+        _ => f64::from(object.as_float()?),
     };
     if !value.is_finite() {
         return Err("PDF rectangle contains a non-finite value".into());
