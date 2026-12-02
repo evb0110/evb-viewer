@@ -511,4 +511,43 @@ describe('prepareOcrCanonicalRotationPdf', () => {
             expect.objectContaining({commandLabel: 'qpdf(ocr-canonical-rotation)'}),
         );
     });
+
+    it('rethrows when qpdf canonicalization fails after pdfinfo confirms a rotation mismatch', async () => {
+        mocks.runOcrCommand.mockResolvedValueOnce({stdout: 'Page    1 rot:  0\n', stderr: '', exitCode: 0});
+        mocks.runQpdfWasm.mockRejectedValueOnce(new Error('qpdf failed: disk full'));
+        const pageSizes = new Map([
+            [
+                1,
+                {
+                    width: 170 / 72,
+                    height: 80 / 72,
+                    geometry: {
+                        pageNumber: 1,
+                        xPoints: 10,
+                        yPoints: 10,
+                        widthPoints: 170,
+                        heightPoints: 80,
+                        rotation: 90,
+                        mediaXPoints: 0,
+                        mediaYPoints: 0,
+                        mediaWidthPoints: 200,
+                        mediaHeightPoints: 100,
+                    },
+                },
+            ],
+        ]);
+
+        await expect(
+            prepareOcrCanonicalRotationPdf({
+                paths: {...workerPaths, pdfinfoBinary: '/bin/pdfinfo'},
+                sourcePdfPath: '/tmp/ocr/real90.pdf',
+                sessionId: 'ocr-session',
+                pageSizes,
+                pageNumbers: [1],
+                popplerEnv: undefined,
+                log: vi.fn(),
+                signal: new AbortController().signal,
+            }),
+        ).rejects.toThrow('qpdf failed: disk full');
+    });
 });

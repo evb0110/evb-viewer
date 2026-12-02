@@ -21,6 +21,8 @@ import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits
 const BOX_EQUALITY_EPSILON = 1e-4;
 const INTEGER_PIXEL_OFFSET_EPSILON = 1e-3;
 const QPDF_OUTPUT_SUCCESS_EXIT_CODES = [0, 3] as const;
+/** Max page-number span per `pdfinfo` probe so stdout stays under the native runner cap. */
+const SCAN_CLEANUP_ROTATION_PROBE_MAX_SPAN = 1_000;
 
 type TQuarterRotation = 0 | 90 | 180 | 270;
 
@@ -165,22 +167,50 @@ export async function prepareScanCleanupPopplerRotationPdf(input: {
         return input.sourcePdfPath;
     }
     const pdfinfoBinary = input.pdfinfoBinary ?? resolveSiblingPopplerPdfinfoBinary(input.pdftoppmBinary);
-    const stagedPdfPath = join(input.scratchDir, `canonical-rotation-${randomUUID()}.pdf`);
-    try {
-        const normalizedPages = input.pages.map((page) => ({
+    const normalizedPages = input.pages
+        .map((page) => ({
             pageNumber: page.pageNumber,
             rotation: normalizeQuarterRotation(page.rotation),
-        }));
-        const firstPage = Math.min(...normalizedPages.map((page) => page.pageNumber));
-        const lastPage = Math.max(...normalizedPages.map((page) => page.pageNumber));
-        const {stdout} = await input.runCommand(pdfinfoBinary, ['-f', String(firstPage), '-l', String(lastPage), input.sourcePdfPath], {
-            signal: input.signal,
-            commandLabel: 'pdfinfo(scan-cleanup-rotation-probe)',
-        });
-        const rotationArgs = buildCanonicalRotationArgs(normalizedPages, parsePdfInfoRotations(stdout));
-        if (rotationArgs.length === 0) {
-            return input.sourcePdfPath;
+        }))
+        .sort((left, right) => left.pageNumber - right.pageNumber);
+    const chunks: Array<typeof normalizedPages> = [];
+    for (const page of normalizedPages) {
+        const current = chunks.at(-1);
+        if (current !== undefined && page.pageNumber - current[0]!.pageNumber < SCAN_CLEANUP_ROTATION_PROBE_MAX_SPAN) {
+            current.push(page);
+        } else {
+            chunks.push([page]);
         }
+    }
+    let rotationArgs: string[];
+    try {
+        const popplerRotations = new Map<number, TQuarterRotation>();
+        for (const chunk of chunks) {
+            const {stdout} = await input.runCommand(
+                pdfinfoBinary,
+                ['-f', String(chunk[0]!.pageNumber), '-l', String(chunk.at(-1)!.pageNumber), input.sourcePdfPath],
+                {
+                    signal: input.signal,
+                    commandLabel: 'pdfinfo(scan-cleanup-rotation-probe)',
+                },
+            );
+            for (const [pageNumber, rotation] of parsePdfInfoRotations(stdout)) {
+                popplerRotations.set(pageNumber, rotation);
+            }
+        }
+        rotationArgs = buildCanonicalRotationArgs(normalizedPages, popplerRotations);
+    } catch (error) {
+        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        input.log('debug', `Scan cleanup skipped Poppler rotation canonicalization: ${getErrorMessage(error)}`);
+        return input.sourcePdfPath;
+    }
+    if (rotationArgs.length === 0) {
+        return input.sourcePdfPath;
+    }
+    const stagedPdfPath = join(input.scratchDir, `canonical-rotation-${randomUUID()}.pdf`);
+    try {
         await input.runCommand(input.qpdfBinary, [input.sourcePdfPath, ...rotationArgs, stagedPdfPath], {
             signal: input.signal,
             allowedExitCodes: [...QPDF_OUTPUT_SUCCESS_EXIT_CODES],
@@ -188,12 +218,10 @@ export async function prepareScanCleanupPopplerRotationPdf(input: {
         });
         return stagedPdfPath;
     } catch (error) {
-        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
+        if (getUnprovenNativeTerminationDetail(error) === undefined) {
+            await rm(stagedPdfPath, {force: true}).catch(() => undefined);
         }
-        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
-        input.log('debug', `Scan cleanup skipped Poppler rotation canonicalization: ${getErrorMessage(error)}`);
-        return input.sourcePdfPath;
+        throw error;
     }
 }
 

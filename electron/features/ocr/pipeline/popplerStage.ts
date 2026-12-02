@@ -317,15 +317,9 @@ export async function preparePdfForPoppler(
     }
 }
 
-/** Max page-number span per `pdfinfo` probe so stdout stays well under the 256 KiB native runner cap. */
 const OCR_ROTATION_PROBE_MAX_SPAN = 1_000;
 
-/**
- * Probes Poppler's `pdfinfo` rotation against native page geometry in bounded
- * page-span chunks and stages one `qpdf --rotate` copy when Poppler disagrees
- * (e.g. Real `/Rotate 90.0`). Returns the staged path, or `null` when no
- * rewrite was needed or canonicalization was skipped.
- */
+/** Probes Poppler's rotation in bounded spans and stages a `qpdf --rotate` copy on mismatch. */
 export async function prepareOcrCanonicalRotationPdf(input: {
     paths: Pick<IOcrPipelinePaths, 'pdfinfoBinary' | 'tempDir'>;
     sourcePdfPath: string;
@@ -358,15 +352,13 @@ export async function prepareOcrCanonicalRotationPdf(input: {
             chunks.push([page]);
         }
     }
-    const stagedPdfPath = join(input.paths.tempDir, `${input.sessionId}-canonical-rotation-${randomUUID()}.pdf`);
+    let rotationArgs: string[];
     try {
         const mismatches: IPopplerRotationMismatch[] = [];
         for (const chunk of chunks) {
-            const firstPage = chunk[0]!.pageNumber;
-            const lastPage = chunk.at(-1)!.pageNumber;
             const {stdout} = await runNativeToolCommand(
                 pdfinfoBinary,
-                ['-f', String(firstPage), '-l', String(lastPage), input.sourcePdfPath],
+                ['-f', String(chunk[0]!.pageNumber), '-l', String(chunk.at(-1)!.pageNumber), input.sourcePdfPath],
                 {
                     commandLabel: 'pdfinfo(ocr-rotation-probe)',
                     signal: input.signal,
@@ -375,10 +367,19 @@ export async function prepareOcrCanonicalRotationPdf(input: {
             );
             mismatches.push(...findPopplerRotationMismatches(chunk, parsePopplerPdfInfoRotations(stdout)));
         }
-        const rotationArgs = buildQpdfCanonicalRotationArgs(mismatches);
-        if (rotationArgs.length === 0) {
-            return null;
+        rotationArgs = buildQpdfCanonicalRotationArgs(mismatches);
+    } catch (error) {
+        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
         }
+        input.log('debug', `OCR skipped Poppler rotation canonicalization: ${getErrorMessage(error)}`);
+        return null;
+    }
+    if (rotationArgs.length === 0) {
+        return null;
+    }
+    const stagedPdfPath = join(input.paths.tempDir, `${input.sessionId}-canonical-rotation-${randomUUID()}.pdf`);
+    try {
         await runDesktopQpdfWasm([input.sourcePdfPath, ...rotationArgs, stagedPdfPath], {
             commandLabel: 'qpdf(ocr-canonical-rotation)',
             allowedExitCodes: [0, 3],
@@ -387,11 +388,9 @@ export async function prepareOcrCanonicalRotationPdf(input: {
         });
         return stagedPdfPath;
     } catch (error) {
-        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
+        if (getUnprovenNativeTerminationDetail(error) === undefined) {
+            await rm(stagedPdfPath, {force: true}).catch(() => undefined);
         }
-        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
-        input.log('debug', `OCR skipped Poppler rotation canonicalization: ${getErrorMessage(error)}`);
-        return null;
+        throw error;
     }
 }
