@@ -98,6 +98,8 @@ const EVB_SHAPE_SUBTYPES: [&[u8]; 7] = [
 const FONT_PROGRAM_BYTES: usize = 16 * 1024 * 1024;
 /// The font program bytes one print job reads in all.
 const FONT_PROGRAMS_BYTES: usize = 64 * 1024 * 1024;
+/// The stream-backed `/RC` bytes one Auto print job hydrates in all.
+const RICH_TEXT_STREAMS_BYTES: usize = 16 * 1024 * 1024;
 
 /// The font dictionaries a FreeText's text may use, in order: its own /DR, its
 /// page's inherited resources and the AcroForm /DR. A page needs no MediaBox.
@@ -218,6 +220,67 @@ fn read_font_programs_within<S: ByteSource>(
             continue;
         }
         let ceiling = FONT_PROGRAM_BYTES.min(left);
+        if incremental
+            .materialize_base_stream(source as StructuralSource, id, ceiling)
+            .is_ok()
+        {
+            let read = incremental
+                .previous_document
+                .get_object(id)
+                .and_then(Object::as_stream)
+                .map_or(0, |stream| stream.content.len());
+            left = left.saturating_sub(read);
+        }
+    }
+}
+
+/// Hydrates unread indirect `/RC` streams on printable FreeText annotations
+/// lacking `/AP` and `/Contents`, each bounded by `MAX_RICH_TEXT_BYTES`.
+fn read_free_text_rc_streams<S: ByteSource>(
+    incremental: &mut IncrementalDocument,
+    source: &SourcePdf<S>,
+    page_ids: &BTreeMap<u32, ObjectId>,
+) {
+    let mut rc_streams = std::collections::BTreeSet::new();
+    for &page_id in page_ids.values() {
+        let Ok(page) = incremental.previous_document.get_dictionary(page_id) else {
+            continue;
+        };
+        let Ok(Some((_, annots))) = read_optional_page_annots(&incremental.previous_document, page)
+        else {
+            continue;
+        };
+        for item in annots {
+            let Ok(annotation) = incremental
+                .previous_document
+                .dereference(item)
+                .and_then(|(_, v)| v.as_dict())
+            else {
+                continue;
+            };
+            if resolved_subtype(&incremental.previous_document, annotation) == Some(b"FreeText")
+                && is_printed(&incremental.previous_document, annotation)
+                && annotation_normal_appearance(&incremental.previous_document, annotation)
+                    .is_none()
+            {
+                if let Some(id) = crate::rich_text::free_text_rc_stream_id(
+                    &incremental.previous_document,
+                    annotation,
+                ) {
+                    rc_streams.insert(id);
+                }
+            }
+        }
+    }
+    let mut left = RICH_TEXT_STREAMS_BYTES;
+    for id in rc_streams {
+        if !incremental.unavailable_base_streams.contains(&id) {
+            continue;
+        }
+        let ceiling = crate::rich_text::MAX_RICH_TEXT_BYTES.min(left);
+        if ceiling == 0 {
+            break;
+        }
         if incremental
             .materialize_base_stream(source as StructuralSource, id, ceiling)
             .is_ok()
@@ -436,7 +499,11 @@ fn value_as_opt_text(value: &Object) -> Option<String> {
     }
 }
 
-fn sibling_has_normal_state(document: &Document, sibling_id: ObjectId, state: &[u8]) -> bool {
+fn sibling_has_usable_normal_state(
+    document: &Document,
+    sibling_id: ObjectId,
+    state: &[u8],
+) -> bool {
     let Ok(dict) = document.get_dictionary(sibling_id) else {
         return false;
     };
@@ -454,7 +521,11 @@ fn sibling_has_normal_state(document: &Document, sibling_id: ObjectId, state: &[
     else {
         return false;
     };
-    normal.get(state).is_ok()
+    normal
+        .get(state)
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
+        .is_some_and(|stream| is_valid_appearance_stream(document, stream))
 }
 
 /// For a widget whose `AP/N` is a state dictionary and whose `/AS` is missing
@@ -495,8 +566,39 @@ fn resolve_widget_state_from_ap_dict(
     let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
     let in_unison = (field.ff & FIELD_FLAG_RADIOS_IN_UNISON) != 0;
     let has_multiple_kids = field.sibling_ids.len() > 1;
+    let has_opt_binding = field
+        .opt
+        .as_ref()
+        .zip(field.kid_index)
+        .is_some_and(|(opt, idx)| idx < opt.len());
 
-    // 1. If `/Opt` + `/Kids` identity binds this widget to an explicit export value:
+    // 1. Give an unambiguous direct `/V` state name priority across the radio
+    //    group so direct matching on one kid and `/Opt` fallback on another
+    //    cannot select two widgets at once.
+    if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
+        if v_name != b"Off" {
+            if is_radio && has_multiple_kids {
+                let direct_matches = field
+                    .sibling_ids
+                    .iter()
+                    .filter(|&&sid| sibling_has_usable_normal_state(document, sid, &v_name))
+                    .count();
+                if direct_matches == 1 || (direct_matches > 1 && in_unison) {
+                    if usable_state(&v_name) {
+                        return Ok(Some(v_name));
+                    }
+                    return Ok(usable_state(b"Off").then(|| b"Off".to_vec()));
+                }
+                if direct_matches > 1 && !has_opt_binding {
+                    return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+                }
+            } else if usable_state(&v_name) {
+                return Ok(Some(v_name));
+            }
+        }
+    }
+
+    // 2. Fall back to `/Opt` + `/Kids` identity for export-value and index recovery.
     if let (Some(opt), Some(kid_index)) = (&field.opt, field.kid_index) {
         if let Some(export_value) = opt.get(kid_index) {
             let matches = field
@@ -505,6 +607,13 @@ fn resolve_widget_state_from_ap_dict(
                 .and_then(value_as_opt_text)
                 .is_some_and(|v_text| v_text == *export_value && v_text != "Off");
             if matches {
+                if is_radio
+                    && has_multiple_kids
+                    && !in_unison
+                    && opt.iter().filter(|entry| *entry == export_value).count() > 1
+                {
+                    return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+                }
                 if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
                     if usable_state(&v_name) {
                         return Ok(Some(v_name));
@@ -525,23 +634,6 @@ fn resolve_widget_state_from_ap_dict(
                 return Ok(None);
             }
             return Ok(usable_state(b"Off").then(|| b"Off".to_vec()));
-        }
-    }
-
-    // 2. Try inherited `/V` directly as a local state name.
-    if let Some(v_name) = field.v.as_ref().and_then(value_as_state_name) {
-        if v_name != b"Off" && usable_state(&v_name) {
-            if is_radio && has_multiple_kids && !in_unison {
-                let matching_siblings = field
-                    .sibling_ids
-                    .iter()
-                    .filter(|&&sid| sibling_has_normal_state(document, sid, &v_name))
-                    .count();
-                if matching_siblings > 1 {
-                    return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
-                }
-            }
-            return Ok(Some(v_name));
         }
     }
 
@@ -572,7 +664,22 @@ fn resolve_button_checked_state(
         return Ok(false);
     }
     let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
+    let in_unison = (field.ff & FIELD_FLAG_RADIOS_IN_UNISON) != 0;
     let has_multiple_kids = field.sibling_ids.len() > 1;
+    if is_radio && has_multiple_kids {
+        if let Some(v_name) = value_as_state_name(v) {
+            if v_name != b"Off" {
+                let direct_matches = field
+                    .sibling_ids
+                    .iter()
+                    .filter(|&&sid| sibling_has_usable_normal_state(document, sid, &v_name))
+                    .count();
+                if direct_matches == 1 || (direct_matches > 1 && in_unison) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
     if let (Some(opt), Some(kid_index)) = (&field.opt, field.kid_index) {
         if let Some(export_value) = opt.get(kid_index) {
             return Ok(v_text == *export_value);
@@ -905,6 +1012,7 @@ fn wrap_synthesized_graphics_state(
 /// normal appearances (FreeText, text markups, basic Tx/Btn widgets, and EVB
 /// shapes), skips OC-gated/non-printed annotations, and records typed omission
 /// warnings for printable annotations that still cannot be synthesized.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn materialize_print_appearances_for_layout(
     document: &mut Document,
     page_id: ObjectId,
@@ -913,6 +1021,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
     fonts: &mut PrintFonts,
     report: &mut PrintLayoutReport,
     omitted_in_pass1: &mut HashSet<(u32, u32)>,
+    no_rotate_anchor_rects: &mut HashMap<(u32, u32), PdfRect>,
 ) -> Result<Vec<ObjectId>> {
     let (array_id, mut items) = {
         let page = document.get_dictionary(page_id)?;
@@ -1008,12 +1117,17 @@ pub(crate) fn materialize_print_appearances_for_layout(
                     }
                 }
             } else if subtype_slice == Some(b"FreeText") {
+                let original_rect = read_annotation_rect(document, &annotation);
                 match missing_free_text_appearance(document, &annotation, page_id, fonts, true) {
                     Ok(FreeTextAppearance::Synthesized {
                         appearance,
                         print_rect,
                     }) => {
                         if let Some(print_rect) = print_rect {
+                            if let Some(anchor_rect) = original_rect {
+                                no_rotate_anchor_rects
+                                    .insert((page_number, annotation_index), anchor_rect);
+                            }
                             annotation.set("Rect", rect_object(print_rect));
                         }
                         wrap_synthesized_graphics_state(document, &annotation, appearance)?;
@@ -1188,6 +1302,7 @@ pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path
     let mut changed = Vec::new();
     let page_ids = incremental.previous_document.get_pages();
     read_font_programs(&mut incremental, &source, &page_ids);
+    read_free_text_rc_streams(&mut incremental, &source, &page_ids);
     let mut fonts = PrintFonts::default();
     for page_id in page_ids.into_values() {
         changed.extend(materialize_print_appearances(
@@ -1244,6 +1359,7 @@ pub(crate) fn write_print_appearances_to_source<S: ByteSource>(
     let page_ids = incremental.previous_document.get_pages();
     let pages = u32::try_from(page_ids.len())?;
     read_font_programs(&mut incremental, &pdf, &page_ids);
+    read_free_text_rc_streams(&mut incremental, &pdf, &page_ids);
     let mut fonts = PrintFonts::default();
     for page_id in page_ids.into_values() {
         changed.extend(materialize_print_appearances(
@@ -1362,5 +1478,238 @@ mod tests {
             PROGRAM,
             "{partial:?}"
         );
+    }
+
+    #[test]
+    fn radio_button_with_opt_prefers_unambiguous_local_v_state_and_keeps_opt_fallback() {
+        let make_stream = |document: &mut Document, marker: &[u8]| {
+            document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 12.into(), 12.into()],
+                },
+                marker.to_vec(),
+            ))
+        };
+
+        let resolve_group_with_opt =
+            |v_obj: Object, kid0_on: &str, kid1_on: &str, opt: Option<(&str, &str)>| {
+                let mut document = Document::with_version("1.7");
+                let pages = document.new_object_id();
+                let parent_id = document.new_object_id();
+                let k0_on = make_stream(&mut document, b"0 0 1 rg 0 0 12 12 re f");
+                let k0_off = make_stream(&mut document, b"0.5 g 0 0 12 12 re S");
+                let k1_on = make_stream(&mut document, b"1 0 0 rg 0 0 12 12 re f");
+                let k1_off = make_stream(&mut document, b"0.5 g 0 0 12 12 re S");
+                let kid0_id = document.add_object(dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Widget",
+                    "F" => 4,
+                    "Parent" => parent_id,
+                    "Rect" => vec![10.into(), 10.into(), 22.into(), 22.into()],
+                    "AP" => dictionary! { "N" => dictionary! { kid0_on => k0_on, "Off" => k0_off } },
+                });
+                let kid1_id = document.add_object(dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Widget",
+                    "F" => 4,
+                    "Parent" => parent_id,
+                    "Rect" => vec![30.into(), 10.into(), 42.into(), 22.into()],
+                    "AP" => dictionary! { "N" => dictionary! { kid1_on => k1_on, "Off" => k1_off } },
+                });
+                let mut parent = dictionary! {
+                    "FT" => "Btn",
+                    "Ff" => FIELD_FLAG_RADIO,
+                    "V" => v_obj,
+                    "Kids" => vec![kid0_id.into(), kid1_id.into()],
+                };
+                if let Some((o0, o1)) = opt {
+                    parent.set(
+                        "Opt",
+                        vec![Object::string_literal(o0), Object::string_literal(o1)],
+                    );
+                }
+                document.set_object(parent_id, parent);
+                let page_id = document.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages,
+                    "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Annots" => vec![kid0_id.into(), kid1_id.into()],
+                });
+                document.set_object(
+                    pages,
+                    dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+                );
+                let catalog =
+                    document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+                document.trailer.set("Root", catalog);
+
+                let res0 = {
+                    let ann = document.get_dictionary(kid0_id).unwrap();
+                    let field =
+                        collect_inherited_widget_field(&document, ann, Some(kid0_id), page_id);
+                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                };
+                let res1 = {
+                    let ann = document.get_dictionary(kid1_id).unwrap();
+                    let field =
+                        collect_inherited_widget_field(&document, ann, Some(kid1_id), page_id);
+                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                };
+                (res0, res1)
+            };
+        let resolve_group = |v_obj: Object, kid0_on: &str, kid1_on: &str, with_opt: bool| {
+            resolve_group_with_opt(
+                v_obj,
+                kid0_on,
+                kid1_on,
+                with_opt.then_some(("Retail", "Wholesale")),
+            )
+        };
+
+        // B4: `/V /1` with `/Opt [(Retail) (Wholesale)]` selects `/1` on kid 1 and `/Off` on kid 0.
+        let (k0, k1) = resolve_group(Object::Name(b"1".to_vec()), "0", "1", true);
+        assert_eq!(k0.unwrap(), Some(b"Off".to_vec()));
+        assert_eq!(k1.unwrap(), Some(b"1".to_vec()));
+
+        // B4 round-2: `/V /Retail` with `/Opt [(Wholesale) (Retail)]`, kid 0 having `/Retail`
+        // and kid 1 having `/1` (no `/AS` on either) must select ONLY ONE widget, never both.
+        let (k0, k1) = resolve_group_with_opt(
+            Object::Name(b"Retail".to_vec()),
+            "Retail",
+            "1",
+            Some(("Wholesale", "Retail")),
+        );
+        assert_eq!(k0.unwrap(), Some(b"Retail".to_vec()));
+        assert_eq!(k1.unwrap(), Some(b"Off".to_vec()));
+
+        // Export-value `/Opt` matching continues to work when `/V` is the export string.
+        let (k0, k1) = resolve_group(Object::string_literal("Wholesale"), "0", "1", true);
+        assert_eq!(k0.unwrap(), Some(b"Off".to_vec()));
+        assert_eq!(k1.unwrap(), Some(b"1".to_vec()));
+
+        // Duplicate on-state keys disambiguated by `/Opt` still resolve via `/Opt`.
+        let (k0, k1) = resolve_group(Object::string_literal("Wholesale"), "Yes", "Yes", true);
+        assert_eq!(k0.unwrap(), Some(b"Off".to_vec()));
+        assert_eq!(k1.unwrap(), Some(b"Yes".to_vec()));
+
+        // Duplicate on-state keys without `/Opt` stay ambiguous.
+        let (k0, k1) = resolve_group(Object::Name(b"Yes".to_vec()), "Yes", "Yes", false);
+        assert_eq!(k0, Err(PrintAnnotationOmissionReason::AmbiguousWidgetState));
+        assert_eq!(k1, Err(PrintAnnotationOmissionReason::AmbiguousWidgetState));
+    }
+
+    #[test]
+    fn auto_print_hydrates_uncompressed_and_flate_stream_backed_rc() {
+        #[derive(Clone, Copy, Debug)]
+        enum RcFilterMode {
+            Plain,
+            DirectFlate,
+            IndirectFlateName,
+            ArrayWithIndirectFlate,
+        }
+        for mode in [
+            RcFilterMode::Plain,
+            RcFilterMode::DirectFlate,
+            RcFilterMode::IndirectFlateName,
+            RcFilterMode::ArrayWithIndirectFlate,
+        ] {
+            let mut document = Document::with_version("1.7");
+            let pages = document.new_object_id();
+            let text = match mode {
+                RcFilterMode::Plain => "Plain RC note",
+                RcFilterMode::DirectFlate => "Compressed RC note",
+                RcFilterMode::IndirectFlateName => "Indirect Filter RC note",
+                RcFilterMode::ArrayWithIndirectFlate => "Indirect Filter Array RC note",
+            };
+            let xml = format!(
+                "<body><p>{text}</p><!-- padding padding padding padding padding padding padding --></body>"
+            )
+            .into_bytes();
+            let mut rc_stream = Stream::new(Dictionary::new(), xml);
+            match mode {
+                RcFilterMode::Plain => {}
+                RcFilterMode::DirectFlate => {
+                    rc_stream.compress().unwrap();
+                    assert!(rc_stream.dict.has(b"Filter"), "stream must be compressed");
+                }
+                RcFilterMode::IndirectFlateName => {
+                    rc_stream.compress().unwrap();
+                    assert!(rc_stream.dict.has(b"Filter"), "stream must be compressed");
+                    let flate_id = document.add_object(Object::Name(b"FlateDecode".to_vec()));
+                    rc_stream.dict.set("Filter", Object::Reference(flate_id));
+                }
+                RcFilterMode::ArrayWithIndirectFlate => {
+                    rc_stream.compress().unwrap();
+                    assert!(rc_stream.dict.has(b"Filter"), "stream must be compressed");
+                    let flate_id = document.add_object(Object::Name(b"FlateDecode".to_vec()));
+                    rc_stream
+                        .dict
+                        .set("Filter", vec![Object::Reference(flate_id)]);
+                }
+            }
+            let rc_id = document.add_object(rc_stream);
+            let annot_id = document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "FreeText",
+                "F" => 4,
+                "Rect" => vec![10.into(), 10.into(), 180.into(), 40.into()],
+                "RC" => rc_id,
+                "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+            });
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                "Annots" => vec![annot_id.into()],
+            });
+            document.set_object(
+                pages,
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            );
+            let catalog =
+                document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            document.trailer.set("Root", catalog);
+
+            let dir = std::env::temp_dir().join(format!(
+                "evb-print-s2-{mode:?}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let in_path = dir.join("in.pdf");
+            let out_path = dir.join("out.pdf");
+            document.save(&in_path).unwrap();
+
+            write_print_appearances_path(&in_path, &out_path).unwrap();
+            assert!(
+                out_path.exists(),
+                "Auto print must write an incremental revision for stream-backed /RC ({mode:?})"
+            );
+
+            let saved = Document::load(&out_path).unwrap();
+            let saved_annot = saved.get_dictionary(annot_id).unwrap();
+            let ap_stream = annotation_normal_appearance(&saved, saved_annot)
+                .expect("synthesized /AP /N must be present for stream-backed /RC");
+            let ap_content = String::from_utf8(
+                crate::decompressed_stream_with_limit(ap_stream, 64 * 1024).unwrap(),
+            )
+            .unwrap();
+            let expected_hex: String = text
+                .encode_utf16()
+                .map(|unit| format!("{unit:04X}"))
+                .collect();
+            assert!(
+                ap_content.contains(&format!("/ActualText <FEFF{expected_hex}>"))
+                    || ap_content.contains(&format!("({text})")),
+                "synthesized appearance missing extracted rich text ({mode:?}): {ap_content}"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

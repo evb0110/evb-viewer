@@ -420,14 +420,141 @@ pub(crate) fn decompressed_stream_with_limit(
     }
 }
 
+const MAX_STREAM_FILTER_NAME_BYTES: usize = 64;
+
+fn resolve_filter_array(
+    document: &Document,
+    items: &[Object],
+) -> lopdf::Result<(Vec<Object>, bool)> {
+    if items.len() > Stream::MAX_FILTERS {
+        return Err(LopdfError::InvalidStream(format!(
+            "/Filter array has {} entries, exceeding limit {}",
+            items.len(),
+            Stream::MAX_FILTERS
+        )));
+    }
+    let mut changed = false;
+    let mut resolved = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Object::Reference(_) => {
+                changed = true;
+                match resolve_filter_object(document, item) {
+                    Ok(Some(Object::Name(name))) => {
+                        if name.len() > MAX_STREAM_FILTER_NAME_BYTES {
+                            return Err(LopdfError::InvalidStream(
+                                "indirect /Filter name exceeds length limit".into(),
+                            ));
+                        }
+                        resolved.push(Object::Name(name.clone()));
+                    }
+                    Ok(Some(other)) => {
+                        return Err(LopdfError::InvalidStream(format!(
+                            "indirect /Filter array entry resolved to {}",
+                            other.enum_variant()
+                        )));
+                    }
+                    Ok(None) => {
+                        return Err(LopdfError::InvalidStream(
+                            "missing indirect /Filter array entry".into(),
+                        ));
+                    }
+                    Err(()) => {
+                        return Err(LopdfError::InvalidStream(
+                            "cyclic or overly deep indirect /Filter array entry".into(),
+                        ));
+                    }
+                }
+            }
+            Object::Name(name) if name.len() > MAX_STREAM_FILTER_NAME_BYTES => {
+                return Err(LopdfError::InvalidStream(
+                    "/Filter name exceeds length limit".into(),
+                ));
+            }
+            other => resolved.push(other.clone()),
+        }
+    }
+    Ok((resolved, changed))
+}
+
+fn resolve_stream_filters<'a>(
+    document: &Document,
+    stream: &'a Stream,
+) -> lopdf::Result<std::borrow::Cow<'a, Stream>> {
+    let Ok(filter_obj) = stream.dict.get(b"Filter") else {
+        return Ok(std::borrow::Cow::Borrowed(stream));
+    };
+    enum ResolvedFilter {
+        Unchanged,
+        Remove,
+        Replace(Object),
+    }
+    let action = match filter_obj {
+        Object::Reference(_) => match resolve_filter_object(document, filter_obj) {
+            Ok(Some(Object::Null)) => ResolvedFilter::Remove,
+            Ok(Some(Object::Name(name))) => {
+                if name.len() > MAX_STREAM_FILTER_NAME_BYTES {
+                    return Err(LopdfError::InvalidStream(
+                        "indirect /Filter name exceeds length limit".into(),
+                    ));
+                }
+                ResolvedFilter::Replace(Object::Name(name.clone()))
+            }
+            Ok(Some(Object::Array(items))) => {
+                let (items, _) = resolve_filter_array(document, items)?;
+                ResolvedFilter::Replace(Object::Array(items))
+            }
+            Ok(Some(other)) => {
+                return Err(LopdfError::InvalidStream(format!(
+                    "indirect /Filter resolved to {}",
+                    other.enum_variant()
+                )));
+            }
+            Ok(None) => {
+                return Err(LopdfError::InvalidStream(
+                    "missing indirect /Filter target".into(),
+                ));
+            }
+            Err(()) => {
+                return Err(LopdfError::InvalidStream(
+                    "cyclic or overly deep indirect /Filter".into(),
+                ));
+            }
+        },
+        Object::Array(items) => {
+            let (items, changed) = resolve_filter_array(document, items)?;
+            if changed {
+                ResolvedFilter::Replace(Object::Array(items))
+            } else {
+                ResolvedFilter::Unchanged
+            }
+        }
+        _ => ResolvedFilter::Unchanged,
+    };
+    match action {
+        ResolvedFilter::Unchanged => Ok(std::borrow::Cow::Borrowed(stream)),
+        ResolvedFilter::Remove => {
+            let mut owned = stream.clone();
+            owned.dict.remove(b"Filter");
+            Ok(std::borrow::Cow::Owned(owned))
+        }
+        ResolvedFilter::Replace(filter) => {
+            let mut owned = stream.clone();
+            owned.dict.set(b"Filter", filter);
+            Ok(std::borrow::Cow::Owned(owned))
+        }
+    }
+}
+
 /// [`decompressed_stream_with_limit`] with bounded resolution of indirect
-/// `/DecodeParms` objects against `document`.
+/// `/Filter` and `/DecodeParms` objects against `document`.
 pub(crate) fn decompressed_stream_with_limit_in_document(
     document: &Document,
     stream: &Stream,
     max_bytes: usize,
 ) -> lopdf::Result<Vec<u8>> {
-    let resolved = resolve_stream_decode_parms(document, stream)?;
+    let with_filters = resolve_stream_filters(document, stream)?;
+    let resolved = resolve_stream_decode_parms(document, &with_filters)?;
     decompressed_stream_with_limit(&resolved, max_bytes)
 }
 
@@ -627,24 +754,74 @@ pub(crate) fn load_pdf_bytes_with_policy_and_password(
         )));
     }
     let mut document = loaded.map_err(|error| classify_lopdf_load_error(error, policy, bytes))?;
+    validate_object_count(&document, policy)?;
     if document.was_encrypted() {
         preflight_declared_default_crypt_filters(&document)?;
-    }
-    validate_loaded_document(&document, policy)?;
-    if document.was_encrypted() {
         take_identity_crypt_streams(&mut document)?;
         preflight_decrypted_crypt_filters(bytes, &document)?;
     }
+    validate_page_tree(&document, policy)?;
     Ok(document)
+}
+
+fn resolve_filter_object<'a>(
+    document: &'a Document,
+    mut object: &'a Object,
+) -> std::result::Result<Option<&'a Object>, ()> {
+    let mut seen = HashSet::new();
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Object::Reference(id) = object else {
+            return Ok(Some(object));
+        };
+        if !seen.insert(*id) {
+            return Err(());
+        }
+        let Some(next) = document.objects.get(id) else {
+            return Ok(None);
+        };
+        object = next;
+    }
+    Err(())
+}
+
+/// Reports whether a stream whose direct `Stream::filters()` failed nonetheless
+/// declares `/Crypt` through an indirect `/Filter` name, indirect array, or
+/// indirect array element (or hides its filter behind a cyclic/overly deep
+/// reference chain). `lopdf` does not dereference indirect `/Filter` entries
+/// during decryption and instead transforms the stream with the document
+/// default `/StmF`, so any such `/Crypt` override must be refused.
+fn stream_has_unresolved_crypt_filter(document: &Document, stream: &Stream) -> bool {
+    let Ok(filter_obj) = stream.dict.get(b"Filter") else {
+        return false;
+    };
+    let resolved = match resolve_filter_object(document, filter_obj) {
+        Ok(Some(object)) => object,
+        Ok(None) => return false,
+        Err(()) => return true,
+    };
+    match resolved {
+        Object::Name(name) => name == b"Crypt",
+        Object::Array(items) => {
+            items
+                .iter()
+                .any(|item| match resolve_filter_object(document, item) {
+                    Ok(Some(Object::Name(name))) => name == b"Crypt",
+                    Ok(_) => false,
+                    Err(()) => true,
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Removes the `/Crypt` stage from streams of a decrypted document that lopdf
 /// already handled accurately: streams with a direct `/DecodeParms` dictionary
 /// selecting `/Identity` (or omitting `/Name`) or a filter declared in `/CF`,
 /// and unencrypted `/Type /Metadata` streams under `/EncryptMetadata false`.
-/// Array-form `/DecodeParms` on other streams and `/Filter /Crypt` without
-/// `/DecodeParms` are refused because lopdf applies the document default
-/// `/StmF` to them instead of the per-stream override.
+/// Array-form `/DecodeParms` on other streams, `/Filter /Crypt` without
+/// `/DecodeParms`, and indirect `/Filter` entries resolving to `/Crypt` are
+/// refused because lopdf applies the document default `/StmF` to them instead
+/// of the per-stream override.
 fn take_identity_crypt_streams(document: &mut Document) -> Result<()> {
     let encrypt_metadata = document
         .encryption_state
@@ -655,8 +832,9 @@ fn take_identity_crypt_streams(document: &mut Document) -> Result<()> {
         .as_ref()
         .map(|state| state.crypt_filters().keys().cloned().collect())
         .unwrap_or_default();
-    for object in document.objects.values_mut() {
-        let Ok(stream) = object.as_stream_mut() else {
+    let mut to_strip: Vec<(ObjectId, usize)> = Vec::new();
+    for (&object_id, object) in &document.objects {
+        let Ok(stream) = object.as_stream() else {
             continue;
         };
         let (index, crypt_count) = match stream.filters() {
@@ -674,7 +852,15 @@ fn take_identity_crypt_streams(document: &mut Document) -> Result<()> {
                     None => continue,
                 }
             }
-            Err(_) => continue,
+            Err(_) => {
+                if stream_has_unresolved_crypt_filter(document, stream) {
+                    return Err(domain_error(
+                        NativeErrorCode::UnsupportedFilter,
+                        "The encrypted PDF has streams with their own /Crypt filter, which cannot be decrypted yet",
+                    ));
+                }
+                continue;
+            }
         };
         // Parameters without a /Name select the Identity filter.
         let names_identity = |parameters: Option<&Object>| {
@@ -709,6 +895,16 @@ fn take_identity_crypt_streams(document: &mut Document) -> Result<()> {
                 "The encrypted PDF has streams with their own /Crypt filter, which cannot be decrypted yet",
             ));
         }
+        to_strip.push((object_id, index));
+    }
+    for (object_id, index) in to_strip {
+        let Some(Ok(stream)) = document
+            .objects
+            .get_mut(&object_id)
+            .map(Object::as_stream_mut)
+        else {
+            continue;
+        };
         match stream.dict.get_mut(b"Filter") {
             Ok(Object::Array(filters)) if filters.len() > 1 => {
                 filters.remove(index);
@@ -1655,7 +1851,7 @@ fn validate_admission_dictionary(
     Ok(())
 }
 
-fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
+fn validate_object_count(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
     let object_count = document
         .objects
         .len()
@@ -1666,7 +1862,10 @@ fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Resul
             policy.max_objects
         )));
     }
+    Ok(())
+}
 
+fn validate_page_tree(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
     // A tree an encrypted file hides is unread, not damaged.
     let page_count = PageTreeResolver::with_both_ends(document)
         .map_err(|error| match document.is_encrypted() {
@@ -1675,6 +1874,12 @@ fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Resul
         })?
         .page_count();
     validate_page_count(u64::from(page_count), policy)
+}
+
+#[cfg(test)]
+fn validate_loaded_document(document: &Document, policy: PdfLoadPolicy) -> Result<()> {
+    validate_object_count(document, policy)?;
+    validate_page_tree(document, policy)
 }
 
 fn validate_page_count(page_count: u64, policy: PdfLoadPolicy) -> Result<()> {
@@ -2988,6 +3193,208 @@ mod tests {
         assert_eq!(
             page_content_with_limit(&document, plain_page_id, 1024).unwrap(),
             b"q Q\n"
+        );
+    }
+
+    #[test]
+    fn indirect_stream_filter_is_resolved_with_cycle_and_depth_bounds() {
+        let mut document = Document::with_version("1.7");
+        let flate_name_id = document.add_object(Object::Name(b"FlateDecode".to_vec()));
+        let flate_array_id =
+            document.add_object(Object::Array(vec![Object::Reference(flate_name_id)]));
+        let null_id = document.add_object(Object::Null);
+
+        let payload = b"hello indirect filter! hello indirect filter! hello indirect filter! hello indirect filter!";
+        let mut compressed = Stream::new(Dictionary::new(), payload.to_vec());
+        compressed.compress().unwrap();
+        assert!(
+            compressed.dict.has(b"Filter"),
+            "test fixture must actually be Flate-compressed"
+        );
+        let compressed_bytes = compressed.content.clone();
+
+        // Direct indirect name: `/Filter 1 0 R` -> `/FlateDecode`.
+        let indirect_name = Stream::new(
+            dictionary! { "Filter" => Object::Reference(flate_name_id) },
+            compressed_bytes.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_name, 1024).unwrap(),
+            payload
+        );
+
+        // Indirect array containing indirect name: `/Filter 2 0 R` -> `[1 0 R]`.
+        let indirect_array = Stream::new(
+            dictionary! { "Filter" => Object::Reference(flate_array_id) },
+            compressed_bytes.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_array, 1024).unwrap(),
+            payload
+        );
+
+        // Direct array containing indirect name: `/Filter [1 0 R]`.
+        let array_with_ref = Stream::new(
+            dictionary! { "Filter" => vec![Object::Reference(flate_name_id)] },
+            compressed_bytes.clone(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &array_with_ref, 1024).unwrap(),
+            payload
+        );
+
+        // Indirect null filter behaves as unfiltered.
+        let indirect_null = Stream::new(
+            dictionary! { "Filter" => Object::Reference(null_id) },
+            b"plain text".to_vec(),
+        );
+        assert_eq!(
+            decompressed_stream_with_limit_in_document(&document, &indirect_null, 1024).unwrap(),
+            b"plain text"
+        );
+
+        // Cyclic indirect `/Filter` is refused rather than looping or returning raw bytes.
+        let cycle_id = document.new_object_id();
+        document.set_object(cycle_id, Object::Reference(cycle_id));
+        let cyclic = Stream::new(
+            dictionary! { "Filter" => Object::Reference(cycle_id) },
+            compressed_bytes,
+        );
+        assert!(decompressed_stream_with_limit_in_document(&document, &cyclic, 1024).is_err());
+    }
+
+    #[test]
+    fn indirect_crypt_filter_on_page_tree_objstm_returns_unsupported_filter() {
+        use lopdf::encryption::crypt_filters::{CryptFilter, Rc4CryptFilter};
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+
+        // Build a minimal encrypted V4 RC4 document first so we get a valid `/Encrypt` dict
+        // matching the trailer `/ID` and password `"user-secret"`.
+        let mut seed = Document::with_version("1.5");
+        let file_id = vec![
+            Object::String((1u8..=16).collect(), StringFormat::Literal),
+            Object::String((1u8..=16).rev().collect(), StringFormat::Literal),
+        ];
+        seed.trailer.set("ID", Object::Array(file_id.clone()));
+        let mut crypt_filters = BTreeMap::new();
+        crypt_filters.insert(
+            b"StdCF".to_vec(),
+            std::sync::Arc::new(Rc4CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+        );
+        let state = EncryptionState::try_from(EncryptionVersion::V4 {
+            document: &seed,
+            encrypt_metadata: true,
+            crypt_filters,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner-secret",
+            user_password: "user-secret",
+            permissions: Permissions::all(),
+        })
+        .unwrap();
+        seed.encrypt(&state).unwrap();
+        let encrypt_ref = seed
+            .trailer
+            .get(b"Encrypt")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let encrypt_dict = seed.get_object(encrypt_ref).unwrap().clone();
+
+        // Build a PDF 1.5 with an XRef stream where:
+        //   1 0 obj: Catalog pointing to /Pages 2 0 R
+        //   2 0 obj (in ObjStm 5): Pages
+        //   3 0 obj (in ObjStm 5): Page
+        //   4 0 obj: /Crypt (indirect /Filter target)
+        //   5 0 obj: ObjStm holding objects 2 and 3, with `/Filter 4 0 R` and
+        //            `/DecodeParms << /Name /Identity >>` (plaintext body, unencrypted)
+        //   6 0 obj: Encrypt dictionary
+        //   7 0 obj: XRef stream
+        let body_pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n";
+        let body_page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\n";
+        let header = format!("2 0 3 {} ", body_pages.len());
+        let objstm_payload = format!("{header}{body_pages}{body_page}");
+
+        let mut encrypt_buf = Vec::new();
+        lopdf::Writer::write_object(&mut encrypt_buf, &encrypt_dict).unwrap();
+        let mut id_buf = Vec::new();
+        lopdf::Writer::write_object(&mut id_buf, &Object::Array(file_id)).unwrap();
+
+        let mut pdf = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let off1 = pdf.len() as u32;
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let off4 = pdf.len() as u32;
+        pdf.extend_from_slice(b"4 0 obj\n/Crypt\nendobj\n");
+        let off5 = pdf.len() as u32;
+        pdf.extend_from_slice(
+            format!(
+                "5 0 obj\n<< /Type /ObjStm /N 2 /First {} /Filter 4 0 R /DecodeParms << /Name /Identity >> /Length {} >>\nstream\n{objstm_payload}\nendstream\nendobj\n",
+                header.len(),
+                objstm_payload.len(),
+            )
+            .as_bytes(),
+        );
+        let off6 = pdf.len() as u32;
+        pdf.extend_from_slice(b"6 0 obj\n");
+        pdf.extend_from_slice(&encrypt_buf);
+        pdf.extend_from_slice(b"\nendobj\n");
+        let off7 = pdf.len() as u32;
+
+        // XRef stream rows for objects 0..=7, W = [1 4 2]
+        let mut rows = Vec::new();
+        // 0: free
+        rows.extend([0u8, 0, 0, 0, 0, 0xff, 0xff]);
+        // 1: Catalog (offset off1)
+        rows.push(1);
+        rows.extend(off1.to_be_bytes());
+        rows.extend([0, 0]);
+        // 2: Pages (compressed in ObjStm 5, index 0)
+        rows.push(2);
+        rows.extend(5u32.to_be_bytes());
+        rows.extend(0u16.to_be_bytes());
+        // 3: Page (compressed in ObjStm 5, index 1)
+        rows.push(2);
+        rows.extend(5u32.to_be_bytes());
+        rows.extend(1u16.to_be_bytes());
+        // 4: /Crypt
+        rows.push(1);
+        rows.extend(off4.to_be_bytes());
+        rows.extend([0, 0]);
+        // 5: ObjStm
+        rows.push(1);
+        rows.extend(off5.to_be_bytes());
+        rows.extend([0, 0]);
+        // 6: Encrypt
+        rows.push(1);
+        rows.extend(off6.to_be_bytes());
+        rows.extend([0, 0]);
+        // 7: XRef
+        rows.push(1);
+        rows.extend(off7.to_be_bytes());
+        rows.extend([0, 0]);
+
+        pdf.extend_from_slice(
+            format!(
+                "7 0 obj\n<< /Type /XRef /Size 8 /W [1 4 2] /Root 1 0 R /Encrypt 6 0 R /ID {} /Length {} >>\nstream\n",
+                String::from_utf8_lossy(&id_buf),
+                rows.len(),
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&rows);
+        pdf.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{off7}\n%%EOF\n").as_bytes(),
+        );
+
+        let err =
+            load_pdf_bytes_with_policy_and_password(&pdf, PDF_LOAD_POLICY, Some("user-secret"))
+                .expect_err(
+                    "indirect /Crypt on ObjStm holding page tree must return UnsupportedFilter",
+                );
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::UnsupportedFilter),
+            "unexpected error instead of UnsupportedFilter: {err}"
         );
     }
 }

@@ -53,6 +53,7 @@ impl CatalogWalkState {
 
 const MAX_OC_GRAPH_DEPTH: usize = 64;
 const MAX_OC_GRAPH_NODES: usize = 100_000;
+const MAX_OC_ORDER_LABEL_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub(crate) struct OptionalContentSource<'a> {
@@ -313,19 +314,50 @@ enum OcOrderSpec {
     Items(Vec<OcOrderNode>),
 }
 
+#[derive(Default)]
+struct OcOrderBudget {
+    nodes: usize,
+    label_bytes: usize,
+}
+
+impl OcOrderBudget {
+    fn charge_node(&mut self) -> Result<()> {
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_OC_GRAPH_NODES {
+            return Err(optional_content_limit(format!(
+                "PDF optional-content graph exceeds the {MAX_OC_GRAPH_NODES}-node traversal ceiling"
+            )));
+        }
+        Ok(())
+    }
+
+    fn charge_label_bytes(&mut self, len: usize) -> Result<()> {
+        self.label_bytes = self.label_bytes.saturating_add(len);
+        if self.label_bytes > MAX_OC_ORDER_LABEL_BYTES {
+            return Err(optional_content_limit(format!(
+                "PDF optional-content /Order labels exceed the {MAX_OC_ORDER_LABEL_BYTES}-byte ceiling"
+            )));
+        }
+        Ok(())
+    }
+}
+
 fn parse_oc_order_array(
     document: &Document,
     items: &[Object],
     depth: usize,
+    order_budget: &mut OcOrderBudget,
 ) -> Result<Vec<OcOrderNode>> {
     if depth > MAX_OC_GRAPH_DEPTH {
         return Err(optional_content_limit(format!(
             "PDF optional-content graph exceeds the {MAX_OC_GRAPH_DEPTH}-level traversal ceiling"
         )));
     }
+    order_budget.charge_node()?;
     let mut leading_label = None;
     let mut members = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        order_budget.charge_node()?;
         match resolve_oc(document, item) {
             ResolvedOc::TooDeep => {
                 return Err(optional_content_limit(format!(
@@ -338,12 +370,13 @@ fn parse_oc_order_array(
                 members.push(OcOrderNode::Group(id));
             }
             ResolvedOc::Value(_, Object::Array(sub_items)) => {
-                let sub = parse_oc_order_array(document, sub_items, depth + 1)?;
+                let sub = parse_oc_order_array(document, sub_items, depth + 1, order_budget)?;
                 if !sub.is_empty() {
                     members.push(OcOrderNode::SubArray(sub));
                 }
             }
             ResolvedOc::Value(_, Object::String(bytes, format)) if index == 0 => {
+                order_budget.charge_label_bytes(bytes.len())?;
                 leading_label = Some(Object::String(bytes.clone(), *format));
             }
             _ => {}
@@ -362,7 +395,11 @@ fn parse_oc_order_array(
     }
 }
 
-fn parse_oc_order(document: &Document, config: &Dictionary) -> Result<OcOrderSpec> {
+fn parse_oc_order(
+    document: &Document,
+    config: &Dictionary,
+    order_budget: &mut OcOrderBudget,
+) -> Result<OcOrderSpec> {
     let Ok(entry) = config.get(b"Order") else {
         return Ok(OcOrderSpec::Absent);
     };
@@ -380,9 +417,10 @@ fn parse_oc_order(document: &Document, config: &Dictionary) -> Result<OcOrderSpe
         _ => return Ok(OcOrderSpec::Absent),
     };
     if items.is_empty() {
+        order_budget.charge_node()?;
         return Ok(OcOrderSpec::ExplicitEmpty);
     }
-    let parsed = parse_oc_order_array(document, items, 0)?;
+    let parsed = parse_oc_order_array(document, items, 0, order_budget)?;
     if parsed.is_empty() {
         Ok(OcOrderSpec::Absent)
     } else {
@@ -788,6 +826,7 @@ fn collect_source_resource_ocgs(
 fn parse_oc_source(
     source: &OptionalContentSource<'_>,
     mode: OptionalContentMode,
+    order_budget: &mut OcOrderBudget,
 ) -> Result<Option<ParsedOcSource>> {
     let catalog = source
         .document
@@ -854,7 +893,7 @@ fn parse_oc_source(
     let d_on = parse_oc_group_array(source.document, d_dict, b"ON", true)?;
     let d_off = parse_oc_group_array(source.document, d_dict, b"OFF", true)?;
     let locked = parse_oc_group_array(source.document, d_dict, b"Locked", false)?;
-    let order = parse_oc_order(source.document, d_dict)?;
+    let order = parse_oc_order(source.document, d_dict, order_budget)?;
     let usage_apps = parse_oc_usage_applications(
         source.document,
         d_dict,
@@ -895,7 +934,7 @@ fn parse_oc_source(
                             ocgs.push(*id);
                         }
                     }
-                    let alt_order = parse_oc_order(source.document, dict)?;
+                    let alt_order = parse_oc_order(source.document, dict, order_budget)?;
                     let alt_usage_apps = parse_oc_usage_applications(source.document, dict, false)?;
                     let alt_rb_groups = parse_oc_rb_groups(source.document, dict)?;
                     let alt_locked = parse_oc_group_array(source.document, dict, b"Locked", false)?;
@@ -997,15 +1036,22 @@ fn parse_oc_source(
 fn remap_order_nodes(
     source_index: usize,
     nodes: &[OcOrderNode],
+    order_budget: &mut OcOrderBudget,
     map_id: &mut impl FnMut(usize, ObjectId) -> Result<ObjectId>,
 ) -> Result<Vec<Object>> {
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
+        order_budget.charge_node()?;
         match node {
             OcOrderNode::Group(id) => out.push(Object::Reference(map_id(source_index, *id)?)),
-            OcOrderNode::Label(label) => out.push(label.clone()),
+            OcOrderNode::Label(label) => {
+                if let Object::String(bytes, _) = label {
+                    order_budget.charge_label_bytes(bytes.len())?;
+                }
+                out.push(label.clone());
+            }
             OcOrderNode::SubArray(children) => {
-                let mapped = remap_order_nodes(source_index, children, map_id)?;
+                let mapped = remap_order_nodes(source_index, children, order_budget, map_id)?;
                 if !mapped.is_empty() {
                     out.push(Object::Array(mapped));
                 }
@@ -1103,9 +1149,10 @@ pub(crate) fn merge_optional_content(
 ) -> Result<Option<Dictionary>> {
     let mut parsed: Vec<ParsedOcSource> = Vec::new();
     let mut absent_indices: Vec<usize> = Vec::new();
+    let mut order_budget = OcOrderBudget::default();
 
     for (pos, source) in sources.iter().enumerate() {
-        if let Some(oc_source) = parse_oc_source(source, mode)? {
+        if let Some(oc_source) = parse_oc_source(source, mode, &mut order_budget)? {
             parsed.push(oc_source);
         } else {
             absent_indices.push(pos);
@@ -1204,6 +1251,7 @@ pub(crate) fn merge_optional_content(
     }
 
     // Remap /Order across sources.
+    let mut remap_budget = OcOrderBudget::default();
     let mut combined_order = Vec::new();
     let mut any_explicit_empty_order = false;
     let mut any_present_order = false;
@@ -1215,7 +1263,12 @@ pub(crate) fn merge_optional_content(
             }
             OcOrderSpec::Items(nodes) => {
                 any_present_order = true;
-                combined_order.extend(remap_order_nodes(entry.source_index, nodes, &mut map_id)?);
+                combined_order.extend(remap_order_nodes(
+                    entry.source_index,
+                    nodes,
+                    &mut remap_budget,
+                    &mut map_id,
+                )?);
             }
         }
     }
@@ -1282,7 +1335,12 @@ pub(crate) fn merge_optional_content(
                             cfg.set("Order", Object::Array(Vec::new()));
                         }
                         OcOrderSpec::Items(nodes) => {
-                            let mapped = remap_order_nodes(entry.source_index, nodes, &mut map_id)?;
+                            let mapped = remap_order_nodes(
+                                entry.source_index,
+                                nodes,
+                                &mut remap_budget,
+                                &mut map_id,
+                            )?;
                             if !mapped.is_empty() {
                                 cfg.set("Order", Object::Array(mapped));
                             }
@@ -1382,6 +1440,7 @@ pub(crate) fn merge_optional_content(
                                 alt_order_items.extend(remap_order_nodes(
                                     other.source_index,
                                     nodes,
+                                    &mut remap_budget,
                                     &mut map_id,
                                 )?);
                             }
@@ -2100,6 +2159,197 @@ mod optional_content_traversal_tests {
                 Object::Reference(suppressed),
                 Object::Reference(unscoped_on)
             ]
+        );
+    }
+
+    #[test]
+    fn rejects_shared_order_dag_beyond_node_budget() {
+        for empty_leaf in [false, true] {
+            let mut document = Document::new();
+            let pages_id = document.add_object(dictionary! {
+                "Type" => "Pages",
+                "Kids" => Vec::<Object>::new(),
+                "Count" => 0,
+            });
+            let group_id = document.add_object(dictionary! {
+                "Type" => "OCG",
+                "Name" => Object::string_literal("Layer"),
+            });
+            let mut current = document.add_object(Object::Array(if empty_leaf {
+                Vec::new()
+            } else {
+                vec![Object::Reference(group_id)]
+            }));
+            // 27-level binary DAG: 28 objects total (well inside preflight depth/node limits),
+            // but >134M leaves when expanded without a shared parsing budget.
+            for _ in 0..27 {
+                current = document.add_object(Object::Array(vec![
+                    Object::Reference(current),
+                    Object::Reference(current),
+                ]));
+            }
+            let properties_id = document.add_object(dictionary! {
+                "OCGs" => vec![Object::Reference(group_id)],
+                "D" => dictionary! {
+                    "Order" => Object::Reference(current),
+                },
+            });
+            let catalog_id = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+                "OCProperties" => properties_id,
+            });
+            document.trailer.set("Root", catalog_id);
+
+            // Memoized graph preflight accepts the compact DAG; /Order expansion must enforce
+            // the bounded node budget and return TooLarge quickly without OOM.
+            check_oc_graph_limits_with(
+                &document,
+                &Object::Reference(properties_id),
+                MAX_OC_GRAPH_DEPTH,
+                MAX_OC_GRAPH_NODES,
+            )
+            .unwrap();
+
+            assert_too_large(
+                merge_optional_content(
+                    &[OptionalContentSource {
+                        index: 0,
+                        document: &document,
+                        catalog_id,
+                    }],
+                    OptionalContentMode::Preserve,
+                    |_, id| Ok(id),
+                ),
+                "100000-node traversal ceiling",
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_shared_order_dag_beyond_label_byte_budget() {
+        // 1. Parse-time ceiling: compact 7-level binary DAG referencing one 64 KiB label string
+        //    128 times (8 MiB > 4 MiB ceiling, well under MAX_OC_GRAPH_NODES).
+        let mut document = Document::new();
+        let pages_id = document.add_object(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Vec::<Object>::new(),
+            "Count" => 0,
+        });
+        let group_id = document.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("Layer"),
+        });
+        let big_label_id = document.add_object(Object::string_literal(vec![b'A'; 64 * 1024]));
+        let mut current = document.add_object(Object::Array(vec![
+            Object::Reference(big_label_id),
+            Object::Reference(group_id),
+        ]));
+        for _ in 0..7 {
+            current = document.add_object(Object::Array(vec![
+                Object::Reference(current),
+                Object::Reference(current),
+            ]));
+        }
+        let properties_id = document.add_object(dictionary! {
+            "OCGs" => vec![Object::Reference(group_id)],
+            "D" => dictionary! {
+                "Order" => Object::Reference(current),
+            },
+        });
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "OCProperties" => properties_id,
+        });
+        document.trailer.set("Root", catalog_id);
+
+        assert_too_large(
+            merge_optional_content(
+                &[OptionalContentSource {
+                    index: 0,
+                    document: &document,
+                    catalog_id,
+                }],
+                OptionalContentMode::Preserve,
+                |_, id| Ok(id),
+            ),
+            "byte ceiling",
+        );
+
+        // 2. Remap-time ceiling: source 0 carries one 1 MiB label (under the 4 MiB parse
+        //    ceiling), while source 1 carries 5 alternate configs that would clone source 0's
+        //    /Order 5 times during multi-source remapping (> 4 MiB remap ceiling).
+        let mut src0 = Document::new();
+        let s0_pages = src0.add_object(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Vec::<Object>::new(),
+            "Count" => 0,
+        });
+        let s0_group = src0.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("S0"),
+        });
+        let s0_label = src0.add_object(Object::string_literal(vec![b'B'; 1024 * 1024]));
+        let s0_props = src0.add_object(dictionary! {
+            "OCGs" => vec![Object::Reference(s0_group)],
+            "D" => dictionary! {
+                "Order" => vec![Object::Reference(s0_label), Object::Reference(s0_group)],
+            },
+        });
+        let s0_catalog = src0.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => s0_pages,
+            "OCProperties" => s0_props,
+        });
+
+        let mut src1 = Document::new();
+        let s1_pages = src1.add_object(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Vec::<Object>::new(),
+            "Count" => 0,
+        });
+        let s1_group = src1.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("S1"),
+        });
+        let alt_configs: Vec<Object> = (0..5)
+            .map(|i| {
+                Object::Dictionary(dictionary! {
+                    "Name" => Object::string_literal(format!("Alt {i}")),
+                    "BaseState" => "ON",
+                })
+            })
+            .collect();
+        let s1_props = src1.add_object(dictionary! {
+            "OCGs" => vec![Object::Reference(s1_group)],
+            "D" => dictionary! {},
+            "Configs" => alt_configs,
+        });
+        let s1_catalog = src1.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => s1_pages,
+            "OCProperties" => s1_props,
+        });
+
+        assert_too_large(
+            merge_optional_content(
+                &[
+                    OptionalContentSource {
+                        index: 0,
+                        document: &src0,
+                        catalog_id: s0_catalog,
+                    },
+                    OptionalContentSource {
+                        index: 1,
+                        document: &src1,
+                        catalog_id: s1_catalog,
+                    },
+                ],
+                OptionalContentMode::Preserve,
+                |source_index, id| Ok((id.0 + (source_index as u32) * 100, id.1)),
+            ),
+            "byte ceiling",
         );
     }
 }

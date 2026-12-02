@@ -49,7 +49,7 @@ struct Ownership {
     parent: BTreeMap<i64, ParentEntry>,
     marks: HashMap<(ObjectId, usize), Vec<Owner>>,
     form_pages: HashMap<ObjectId, BTreeSet<ObjectId>>,
-    page_content_streams: HashMap<ObjectId, ObjectId>,
+    page_content_streams: HashMap<ObjectId, BTreeSet<ObjectId>>,
     annot_pages: HashMap<ObjectId, BTreeSet<ObjectId>>,
     retained_with_struct_parents: BTreeSet<ObjectId>,
     retained_with_struct_parent: BTreeSet<ObjectId>,
@@ -424,7 +424,7 @@ fn walk_ap_streams_for_owners(
 fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>) -> Ownership {
     let mut owners = BTreeMap::new();
     let mut form_pages: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
-    let mut page_content_streams: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let mut page_content_streams: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
     let mut annot_pages: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
     let mut retained_with_struct_parents = BTreeSet::new();
     let mut retained_with_struct_parent = BTreeSet::new();
@@ -432,7 +432,10 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
 
     for &page_id in src.all_source_pages {
         for content_id in src.document.get_page_contents(page_id) {
-            page_content_streams.insert(content_id, page_id);
+            page_content_streams
+                .entry(content_id)
+                .or_default()
+                .insert(page_id);
         }
         if let Ok(page_dict) = src.document.get_dictionary(page_id) {
             if let Ok(sp) = page_dict.get(b"StructParents") {
@@ -896,7 +899,7 @@ impl<'a> SourceWalker<'a> {
                         return Vec::new();
                     }
                     self.record_slot(Owner::Stream(stm), mcid, elem_id);
-                    let page = (pages.len() == 1).then_some(pages[0]);
+                    let page = (pages.len() == 1).then(|| pages[0]);
                     return vec![PlannedKid::Mcr {
                         mcid,
                         page,
@@ -949,7 +952,7 @@ impl<'a> SourceWalker<'a> {
                         decode_stream,
                     ) {
                         self.record_slot(Owner::Stream(stm), mcid, elem_id);
-                        let page = (pages.len() == 1).then_some(pages[0]);
+                        let page = (pages.len() == 1).then(|| pages[0]);
                         out.push(PlannedKid::Mcr {
                             mcid,
                             page,
@@ -1080,18 +1083,35 @@ impl<'a> SourceWalker<'a> {
                         }
                         _ => match elem_explicit_pg {
                             ExplicitPg::Retained(pg) => Some(pg),
-                            ExplicitPg::Removed => None,
+                            ExplicitPg::Removed => return Vec::new(),
                             ExplicitPg::Absent => {
-                                let pages: Vec<ObjectId> = self
-                                    .ownership
-                                    .annot_pages
-                                    .get(&obj_id)
-                                    .or_else(|| self.ownership.form_pages.get(&obj_id))
-                                    .into_iter()
-                                    .flat_map(|ps| ps.iter().copied())
-                                    .filter(|p| self.src.retained_pages.contains_key(p))
-                                    .collect();
-                                (pages.len() == 1).then_some(pages[0])
+                                if let Some(stream_pages) =
+                                    self.ownership.page_content_streams.get(&obj_id)
+                                {
+                                    let pages: Vec<ObjectId> = stream_pages
+                                        .iter()
+                                        .copied()
+                                        .filter(|p| self.src.retained_pages.contains_key(p))
+                                        .collect();
+                                    if pages.is_empty() {
+                                        return Vec::new();
+                                    }
+                                    (pages.len() == 1).then(|| pages[0])
+                                } else {
+                                    let pages: Vec<ObjectId> = self
+                                        .ownership
+                                        .annot_pages
+                                        .get(&obj_id)
+                                        .or_else(|| self.ownership.form_pages.get(&obj_id))
+                                        .into_iter()
+                                        .flat_map(|ps| ps.iter().copied())
+                                        .filter(|p| self.src.retained_pages.contains_key(p))
+                                        .collect();
+                                    if pages.is_empty() {
+                                        return Vec::new();
+                                    }
+                                    (pages.len() == 1).then(|| pages[0])
+                                }
                             }
                         },
                     };
@@ -1175,19 +1195,51 @@ impl<'a> SourceWalker<'a> {
                         let page = match effective_pg {
                             ExplicitPg::Retained(pg) => Some(pg),
                             ExplicitPg::Absent => {
-                                if let Some(&pg) = self.ownership.page_content_streams.get(&stm_id)
+                                if let Some(stream_pages) =
+                                    self.ownership.page_content_streams.get(&stm_id)
                                 {
-                                    if !self.src.retained_pages.contains_key(&pg) {
+                                    let mark_pages: Option<Vec<ObjectId>> = self
+                                        .ownership
+                                        .marks
+                                        .get(&(elem_id, mcid))
+                                        .filter(|owners| {
+                                            !owners.contains(&Owner::Stream(stm_id))
+                                                && owners
+                                                    .iter()
+                                                    .any(|owner| matches!(owner, Owner::Page(_)))
+                                        })
+                                        .map(|owners| {
+                                            owners
+                                                .iter()
+                                                .filter_map(|owner| match *owner {
+                                                    Owner::Page(pg)
+                                                        if stream_pages.contains(&pg) =>
+                                                    {
+                                                        Some(pg)
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .collect()
+                                        });
+                                    let candidate_pages: Vec<ObjectId> = match mark_pages {
+                                        Some(marked) => marked,
+                                        None => stream_pages.iter().copied().collect(),
+                                    };
+                                    let pages: Vec<ObjectId> = candidate_pages
+                                        .into_iter()
+                                        .filter(|p| self.src.retained_pages.contains_key(p))
+                                        .collect();
+                                    if pages.is_empty() {
                                         return Vec::new();
                                     }
-                                    Some(pg)
+                                    (pages.len() == 1).then(|| pages[0])
                                 } else {
                                     let pages =
                                         self.resolve_form_retained_pages(stm_id, decode_stream);
                                     if pages.is_empty() {
                                         return Vec::new();
                                     }
-                                    (pages.len() == 1).then_some(pages[0])
+                                    (pages.len() == 1).then(|| pages[0])
                                 }
                             }
                             ExplicitPg::Removed => unreachable!(),
@@ -2393,5 +2445,161 @@ mod tests {
             .get_dictionary(annotation)
             .unwrap()
             .has(b"StructParent"));
+    }
+
+    #[test]
+    fn objr_without_pg_maps_content_stream_and_omits_unowned_object_without_panic() {
+        let (mut document, page) = tagged_page(1);
+        let content_stream = document.add_object(Stream::new(dictionary! {}, b"BT ET".to_vec()));
+        document
+            .get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", content_stream);
+        // Retained object with no page owner (neither annot, form, nor content stream).
+        let unowned_object = document.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "CA" => 1.0,
+        });
+        let content_elem = document.add_object(dictionary! {
+            "Type" => "StructElem",
+            "S" => "P",
+            "K" => dictionary! { "Type" => "OBJR", "Obj" => content_stream },
+        });
+        let unowned_elem = document.add_object(dictionary! {
+            "Type" => "StructElem",
+            "S" => "P",
+            "K" => dictionary! { "Type" => "OBJR", "Obj" => unowned_object },
+        });
+        let root_id = document
+            .catalog()
+            .unwrap()
+            .get(b"StructTreeRoot")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let kids = document
+            .get_dictionary_mut(root_id)
+            .unwrap()
+            .get_mut(b"K")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        kids.push(content_elem.into());
+        kids.push(unowned_elem.into());
+
+        let (rebuilt, target) = rebuild_identity(&document, page);
+        let new_root = target
+            .get_dictionary(rebuilt.struct_tree_root.unwrap())
+            .unwrap();
+        let out_kids = new_root.get(b"K").unwrap().as_array().unwrap();
+        // Original MCID element + content-stream OBJR survive; unowned OBJR is omitted cleanly.
+        assert_eq!(out_kids.len(), 2, "unowned OBJR element must be omitted");
+        let kept_objr_elem = target
+            .get_dictionary(out_kids[1].as_reference().unwrap())
+            .unwrap();
+        let kept_objr = kept_objr_elem.get(b"K").unwrap().as_dict().unwrap();
+        assert_eq!(kept_objr.get(b"Type").unwrap().as_name().unwrap(), b"OBJR");
+        assert_eq!(
+            kept_objr.get(b"Obj").unwrap().as_reference().unwrap(),
+            content_stream
+        );
+        assert_eq!(kept_objr.get(b"Pg").unwrap().as_reference().unwrap(), page);
+    }
+
+    #[test]
+    fn objr_without_pg_retains_shared_content_stream_when_later_page_removed() {
+        let (mut document, page1) = tagged_page(1);
+        let pages_id = document
+            .catalog()
+            .unwrap()
+            .get(b"Pages")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let shared_stream = document.add_object(Stream::new(dictionary! {}, b"BT ET".to_vec()));
+        document
+            .get_dictionary_mut(page1)
+            .unwrap()
+            .set("Contents", shared_stream);
+        let page2 = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Contents" => shared_stream,
+        });
+        let pages_dict = document.get_dictionary_mut(pages_id).unwrap();
+        pages_dict.set("Kids", vec![page1.into(), page2.into()]);
+        pages_dict.set("Count", 2);
+
+        let content_elem = document.add_object(dictionary! {
+            "Type" => "StructElem",
+            "S" => "P",
+            "K" => dictionary! { "Type" => "OBJR", "Obj" => shared_stream },
+        });
+        let root_id = document
+            .catalog()
+            .unwrap()
+            .get(b"StructTreeRoot")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        document
+            .get_dictionary_mut(root_id)
+            .unwrap()
+            .get_mut(b"K")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(content_elem.into());
+
+        // Extract only page1 (removing page2, which also referenced shared_stream).
+        let all_pages = vec![page1, page2];
+        let retained_pages = HashMap::from([(page1, page1)]);
+        let retained_objects = document
+            .objects
+            .keys()
+            .copied()
+            .filter(|&id| id != page2)
+            .map(|id| (id, id))
+            .collect::<HashMap<_, _>>();
+        let src = StructureSource {
+            source_index: 0,
+            document: &document,
+            all_source_pages: &all_pages,
+            retained_pages,
+            retained_objects,
+        };
+        let mut target = InMemoryTarget {
+            source: &document,
+            target: document.clone(),
+        };
+        let mut decode = |_idx: usize, id: ObjectId, limit: usize| -> Result<Vec<u8>> {
+            let stream = document.get_object(id)?.as_stream()?;
+            Ok(crate::load_policy::decompressed_stream_with_limit(
+                stream, limit,
+            )?)
+        };
+        let rebuilt = rebuild_structure_tree(&[src], &mut target, &mut decode).unwrap();
+        let new_root = target
+            .target
+            .get_dictionary(rebuilt.struct_tree_root.unwrap())
+            .unwrap();
+        let out_kids = new_root.get(b"K").unwrap().as_array().unwrap();
+        assert_eq!(
+            out_kids.len(),
+            2,
+            "shared content stream OBJR must survive when page1 is retained and page2 removed"
+        );
+        let kept_objr_elem = target
+            .target
+            .get_dictionary(out_kids[1].as_reference().unwrap())
+            .unwrap();
+        let kept_objr = kept_objr_elem.get(b"K").unwrap().as_dict().unwrap();
+        assert_eq!(kept_objr.get(b"Type").unwrap().as_name().unwrap(), b"OBJR");
+        assert_eq!(
+            kept_objr.get(b"Obj").unwrap().as_reference().unwrap(),
+            shared_stream
+        );
+        assert_eq!(kept_objr.get(b"Pg").unwrap().as_reference().unwrap(), page1);
     }
 }

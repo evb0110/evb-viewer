@@ -42,7 +42,7 @@ fn resolve_optional_entry<'a>(
     OptionalEntry::Invalid
 }
 
-fn decode_rich_text_object(object: &Object) -> Option<String> {
+fn decode_rich_text_object(document: &Document, object: &Object) -> Option<String> {
     match object {
         Object::String(bytes, _) => {
             if bytes.len() > MAX_RICH_TEXT_BYTES {
@@ -55,7 +55,12 @@ fn decode_rich_text_object(object: &Object) -> Option<String> {
             if stream.content.is_empty() {
                 return None;
             }
-            let bytes = crate::decompressed_stream_with_limit(stream, MAX_RICH_TEXT_BYTES).ok()?;
+            let bytes = crate::decompressed_stream_with_limit_in_document(
+                document,
+                stream,
+                MAX_RICH_TEXT_BYTES,
+            )
+            .ok()?;
             if bytes.len() > MAX_RICH_TEXT_BYTES {
                 return None;
             }
@@ -76,6 +81,44 @@ fn decode_rich_text_object(object: &Object) -> Option<String> {
     }
 }
 
+/// Returns the indirect stream object ID backing a FreeText's `/RC` entry when
+/// `/Contents` is absent and `/RC` resolves to an indirect stream.
+pub(crate) fn free_text_rc_stream_id(
+    document: &Document,
+    annotation: &Dictionary,
+) -> Option<ObjectId> {
+    if !matches!(
+        resolve_optional_entry(document, annotation, b"Contents"),
+        OptionalEntry::Absent
+    ) {
+        return None;
+    }
+    let Ok(mut current) = annotation.get(b"RC") else {
+        return None;
+    };
+    let mut seen = HashSet::new();
+    let mut last_id = None;
+    for _ in 0..=PDF_REFERENCE_LIMIT {
+        match current {
+            Object::Reference(id) => {
+                if !seen.insert(*id) {
+                    return None;
+                }
+                match document.get_object(*id) {
+                    Ok(next) => {
+                        last_id = Some(*id);
+                        current = next;
+                    }
+                    Err(_) => return None,
+                }
+            }
+            Object::Stream(_) => return last_id,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Resolves the text a FreeText print appearance should render.
 ///
 /// Uses `/Contents` whenever it is present by PDF optional-entry semantics
@@ -94,7 +137,7 @@ pub(crate) fn resolve_free_text_print_text(
             else {
                 return None;
             };
-            let decoded = decode_rich_text_object(rc)?;
+            let decoded = decode_rich_text_object(document, rc)?;
             extract_rich_text_plain_text(&decoded)
         }
     }

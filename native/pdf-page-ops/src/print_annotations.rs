@@ -232,6 +232,7 @@ pub(super) fn flatten_printable_annotations_on_sheet(
     content: &mut Vec<u8>,
     report: &mut PrintLayoutReport,
     omitted_in_pass1: &HashSet<(u32, u32)>,
+    no_rotate_anchor_rects: &HashMap<(u32, u32), PdfRect>,
 ) -> Result<()> {
     let annotations = {
         let page = document.get_dictionary(placed_page.page_id)?;
@@ -366,8 +367,12 @@ pub(super) fn flatten_printable_annotations_on_sheet(
             None => String::new(),
         };
         let flags = annotation_print_flags(document, &annotation);
+        let pivot_rect = no_rotate_anchor_rects
+            .get(&(placed_page.page_number, annotation_index))
+            .copied()
+            .unwrap_or(rect);
         let counter_rotate = if (flags & ANNOTATION_FLAG_NO_ROTATE) != 0 {
-            no_rotate_matrix(rect, placed_page.rotation)
+            no_rotate_matrix(pivot_rect, placed_page.rotation)
                 .map(|m| format!("{} cm ", format_operands(&m)))
                 .unwrap_or_default()
         } else {

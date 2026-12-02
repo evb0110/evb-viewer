@@ -15,6 +15,7 @@
 use super::*;
 use lopdf::content::{Content, Operation as ContentOperation};
 use serde::Serialize;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1690,6 +1691,155 @@ fn is_inert_cover_form_operator(operator: &str) -> bool {
     )
 }
 
+/// Maximum Form XObject visits per page shared across OCR cover proof and
+/// Form text inspection (matches `MAX_OCR_VISIBILITY_FORM_VISITS`).
+const MAX_OCR_PAGE_FORM_VISITS: usize = 512;
+
+/// Single page-wide byte-decode and visit budget shared across repeated
+/// `PageCover::covers` proofs and Form text inspection so a page cannot reset
+/// its allowance on every Form draw.
+struct PageFormBudget {
+    remaining_bytes: Cell<usize>,
+    remaining_visits: Cell<usize>,
+    exhausted: Cell<bool>,
+}
+
+impl PageFormBudget {
+    fn new(max_bytes: usize, max_visits: usize) -> Self {
+        Self {
+            remaining_bytes: Cell::new(max_bytes),
+            remaining_visits: Cell::new(max_visits),
+            exhausted: Cell::new(false),
+        }
+    }
+
+    fn default_page() -> Self {
+        Self::new(MAX_OCR_CONTENT_STREAM_BYTES, MAX_OCR_PAGE_FORM_VISITS)
+    }
+
+    fn remaining_bytes(&self) -> usize {
+        self.remaining_bytes.get()
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.exhausted.get()
+    }
+
+    fn mark_exhausted(&self) {
+        self.exhausted.set(true);
+    }
+
+    fn try_visit(&self) -> bool {
+        if self.exhausted.get() {
+            return false;
+        }
+        let visits = self.remaining_visits.get();
+        if visits == 0 {
+            self.exhausted.set(true);
+            return false;
+        }
+        self.remaining_visits.set(visits - 1);
+        true
+    }
+
+    fn charge_bytes(&self, len: usize) -> bool {
+        let remaining = self.remaining_bytes.get();
+        if len > remaining {
+            self.exhausted.set(true);
+            return false;
+        }
+        self.remaining_bytes.set(remaining - len);
+        true
+    }
+}
+
+enum FormStreamRead {
+    Bytes(Vec<u8>),
+    BudgetExceeded,
+    Unreadable,
+}
+
+fn read_form_stream_with_budget(
+    incremental: &IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    object_id: Option<ObjectId>,
+    stream: &Stream,
+    budget: &PageFormBudget,
+) -> FormStreamRead {
+    if budget.is_exhausted() {
+        return FormStreamRead::BudgetExceeded;
+    }
+    let remaining = budget.remaining_bytes();
+    if remaining == 0 {
+        budget.mark_exhausted();
+        return FormStreamRead::BudgetExceeded;
+    }
+    let is_lopdf_limit = |error: &lopdf::Error| {
+        matches!(
+            error,
+            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })
+        )
+    };
+    let loaded = if let Some(id) =
+        object_id.filter(|id| incremental.unavailable_base_streams.contains(id))
+    {
+        let Some(source) = structural else {
+            return FormStreamRead::Unreadable;
+        };
+        match source.raw_stream(id, remaining) {
+            Ok(raw) => {
+                let mut transient = stream.clone();
+                transient.set_content(raw);
+                std::borrow::Cow::Owned(transient)
+            }
+            Err(error) => {
+                if error
+                    .downcast_ref::<NativeError>()
+                    .is_some_and(|native| native.code == NativeErrorCode::TooLarge)
+                {
+                    budget.mark_exhausted();
+                    return FormStreamRead::BudgetExceeded;
+                }
+                return FormStreamRead::Unreadable;
+            }
+        }
+    } else {
+        std::borrow::Cow::Borrowed(stream)
+    };
+    // Charge the raw encoded bytes before decoding so repeated draws with large
+    // encoded bodies or failing decodes still consume the shared page budget.
+    if !budget.charge_bytes(loaded.content.len()) {
+        return FormStreamRead::BudgetExceeded;
+    }
+    let has_filters = loaded.dict.get(b"Filter").ok().is_some_and(|filter| {
+        !filter.is_null() && !matches!(filter, Object::Array(items) if items.is_empty())
+    });
+    if !has_filters {
+        return FormStreamRead::Bytes(match loaded {
+            std::borrow::Cow::Owned(stream) => stream.content,
+            std::borrow::Cow::Borrowed(stream) => stream.content.clone(),
+        });
+    }
+    let decode_limit = budget.remaining_bytes();
+    match crate::load_policy::decompressed_stream_with_limit_in_document(
+        &incremental.previous_document,
+        &loaded,
+        decode_limit,
+    ) {
+        Ok(bytes) => {
+            if !budget.charge_bytes(bytes.len()) {
+                return FormStreamRead::BudgetExceeded;
+            }
+            FormStreamRead::Bytes(bytes)
+        }
+        Err(error) if is_lopdf_limit(&error) => {
+            budget.mark_exhausted();
+            FormStreamRead::BudgetExceeded
+        }
+        Err(_) => FormStreamRead::Unreadable,
+    }
+}
+
 /// What on a page hides text drawn before it. A scanned page from some
 /// producers (Gallica, Haywood, and others) paints its OCR text in a visible
 /// mode and then draws an opaque scan (directly or through a chain of inert
@@ -1700,6 +1850,8 @@ pub(crate) struct PageCover {
     visible: PdfRect,
     /// Page resources used to resolve top-level `Do` names.
     resources: Dictionary,
+    /// Shared page-wide Form decode and visit budget across all draws.
+    budget: PageFormBudget,
 }
 
 impl PageCover {
@@ -1716,7 +1868,17 @@ impl PageCover {
             .ok()
             .and_then(|object| document.resolved(object).ok())
             .and_then(|object| object.as_dict().ok())?;
-        (!xobjects.is_empty()).then_some(Self { visible, resources })
+        (!xobjects.is_empty()).then_some(Self {
+            visible,
+            resources,
+            budget: PageFormBudget::default_page(),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_budget(mut self, max_bytes: usize, max_visits: usize) -> Self {
+        self.budget = PageFormBudget::new(max_bytes, max_visits);
+        self
     }
 
     /// Whether drawing `name` under `ctm` paints an opaque scan (direct or via
@@ -1729,7 +1891,6 @@ impl PageCover {
         ctm: crate::split_pages::PdfMatrix,
     ) -> bool {
         let mut active_path = Vec::new();
-        let mut remaining_bytes = MAX_OCR_CONTENT_STREAM_BYTES;
         prove_opaque_cover(
             incremental,
             structural,
@@ -1738,7 +1899,7 @@ impl PageCover {
             name,
             ctm,
             &mut active_path,
-            &mut remaining_bytes,
+            &self.budget,
         )
     }
 }
@@ -1752,7 +1913,7 @@ fn prove_opaque_cover(
     name: &[u8],
     ctm: crate::split_pages::PdfMatrix,
     active_path: &mut Vec<ObjectId>,
-    remaining_bytes: &mut usize,
+    budget: &PageFormBudget,
 ) -> bool {
     let document = &incremental.previous_document;
     let Some(entry) = resources
@@ -1808,7 +1969,8 @@ fn prove_opaque_cover(
                 )
         }
         Some(b"Form") => {
-            if object_id.is_some_and(|id| active_path.contains(&id))
+            if budget.is_exhausted()
+                || object_id.is_some_and(|id| active_path.contains(&id))
                 || active_path.len() >= MAX_OCR_VISIBILITY_FORM_DEPTH
                 || stream.dict.has(b"Group")
                 || stream.dict.has(b"OC")
@@ -1855,20 +2017,14 @@ fn prove_opaque_cover(
                     _ => return false,
                 },
             };
-            let bytes = match object_id {
-                Some(id) => incremental
-                    .read_base_stream_bounded(structural, id, *remaining_bytes)
-                    .ok()
-                    .flatten(),
-                None => crate::plain_stream_with_limit(stream, *remaining_bytes).ok(),
-            };
-            let Some(bytes) = bytes else {
-                return false;
-            };
-            if bytes.len() > *remaining_bytes {
+            if !budget.try_visit() {
                 return false;
             }
-            *remaining_bytes -= bytes.len();
+            let FormStreamRead::Bytes(bytes) =
+                read_form_stream_with_budget(incremental, structural, object_id, stream, budget)
+            else {
+                return false;
+            };
             let Ok(Ok(content)) = parse_content(&bytes) else {
                 return false;
             };
@@ -1934,7 +2090,7 @@ fn prove_opaque_cover(
                             child_name,
                             draw_ctm,
                             active_path,
-                            remaining_bytes,
+                            budget,
                         );
                         if object_id.is_some() {
                             active_path.pop();
@@ -1954,6 +2110,131 @@ fn prove_opaque_cover(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn inspect_form_with_budget(
+    incremental: &IncrementalDocument,
+    inspection: &mut PageTextInspection,
+    budget: &PageFormBudget,
+    resources: &Dictionary,
+    name: &[u8],
+    mode: i64,
+    depth: usize,
+    active_path: &mut Vec<ObjectId>,
+) {
+    let document = &incremental.previous_document;
+    let Some(entry) = resources
+        .get(b"XObject")
+        .ok()
+        .and_then(|xobjects| document.resolved(xobjects).ok())
+        .and_then(|xobjects| xobjects.as_dict().ok())
+        .and_then(|xobjects| xobjects.get(name).ok())
+    else {
+        inspection.doubt("a drawn XObject could not be resolved");
+        return;
+    };
+    let Some((form_id, Object::Stream(stream))) = resolve_object_with_id(document, entry) else {
+        inspection.doubt("a drawn XObject could not be read");
+        return;
+    };
+    let subtype = stream
+        .dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|obj| document.resolved(obj).ok())
+        .and_then(|obj| obj.as_name().ok());
+    match subtype {
+        Some(b"Form") => {}
+        Some(b"Image") => return,
+        _ => {
+            inspection.doubt("a drawn XObject has an unknown subtype");
+            return;
+        }
+    }
+    if form_id.is_some_and(|id| active_path.contains(&id)) {
+        inspection.doubt("Form XObjects contain a reference cycle");
+        return;
+    }
+    if depth >= MAX_OCR_VISIBILITY_FORM_DEPTH {
+        inspection.doubt("Form XObjects are nested too deeply to inspect");
+        return;
+    }
+    if !budget.try_visit() {
+        inspection.doubt("the page's Form XObjects exceed the inspection budget");
+        return;
+    }
+    let form_resources = match stream.dict.get(b"Resources") {
+        Ok(object) => match document.resolved(object).ok() {
+            Some(Object::Dictionary(dict)) => dict,
+            Some(Object::Null) => resources,
+            _ => {
+                inspection.doubt("a Form XObject's resources could not be read");
+                return;
+            }
+        },
+        Err(_) => resources,
+    }
+    .clone();
+    let bytes = match read_form_stream_with_budget(
+        incremental,
+        inspection.structural,
+        form_id,
+        stream,
+        budget,
+    ) {
+        FormStreamRead::Bytes(bytes) => bytes,
+        FormStreamRead::BudgetExceeded => {
+            inspection.doubt("the page's Form XObjects exceed the inspection budget");
+            return;
+        }
+        FormStreamRead::Unreadable => {
+            inspection.doubt("a Form XObject's content could not be read");
+            return;
+        }
+    };
+    let Ok(Ok(content)) = parse_content(&bytes) else {
+        inspection.doubt("a Form XObject's content could not be parsed");
+        return;
+    };
+    let mut scan = PageTextScan::default();
+    scan.mode = mode;
+    let mut draws = Vec::new();
+    scan.scan_stream(&content.operations, |draw_name, draw_mode, _| {
+        match draw_name {
+            Some(draw_name) => draws.push((draw_name.to_vec(), draw_mode)),
+            None => inspection.doubt("a Form XObject has a malformed draw"),
+        }
+        false
+    });
+    inspection.painted |= scan.painted;
+    if scan.unsupported.is_some() && !scan.painted {
+        inspection.doubt("text inside a Form XObject cannot be preserved");
+    }
+    if scan.hidden {
+        inspection.doubt("hidden text inside a Form XObject is not removed by OCR replacement");
+    }
+    if let Some(id) = form_id {
+        active_path.push(id);
+    }
+    for (child, child_mode) in draws {
+        if budget.is_exhausted() {
+            break;
+        }
+        inspect_form_with_budget(
+            incremental,
+            inspection,
+            budget,
+            &form_resources,
+            &child,
+            child_mode,
+            depth + 1,
+            active_path,
+        );
+    }
+    if form_id.is_some() {
+        active_path.pop();
+    }
+}
+
 fn inspect_page_text_visibility(
     incremental: &mut IncrementalDocument,
     inspection: &mut PageTextInspection,
@@ -1964,6 +2245,7 @@ fn inspect_page_text_visibility(
     let resources = page_resources(&incremental.previous_document, page_id)?;
     let cover = PageCover::read(&incremental.previous_document, page_id);
     let mut scan = PageTextScan::with_cover(cover.is_some());
+    let mut form_active_path = Vec::new();
     let mut evb_ocr_layer = false;
     let mut evb_ocr_lines: Option<Vec<OcrLayerLine>> = None;
     let mut evb_ocr_lines_uncertain = false;
@@ -2023,11 +2305,36 @@ fn inspect_page_text_visibility(
             draws.push((name.map(<[u8]>::to_vec), mode));
             covers
         });
-        let source = FormInspectionSource::Incremental(incremental);
-        for (name, mode) in draws {
-            match name {
-                Some(name) => inspection.inspect(&source, &resources, &name, mode, 0)?,
-                None => inspection.doubt("a drawn XObject could not be resolved"),
+        if let Some(cover) = cover.as_ref() {
+            if cover.budget.is_exhausted() {
+                inspection.doubt("the page's Form XObjects exceed the inspection budget");
+                continue;
+            }
+            for (name, mode) in draws {
+                if cover.budget.is_exhausted() {
+                    break;
+                }
+                match name {
+                    Some(name) => inspect_form_with_budget(
+                        incremental,
+                        inspection,
+                        &cover.budget,
+                        &resources,
+                        &name,
+                        mode,
+                        0,
+                        &mut form_active_path,
+                    ),
+                    None => inspection.doubt("a drawn XObject could not be resolved"),
+                }
+            }
+        } else {
+            let source = FormInspectionSource::Incremental(incremental);
+            for (name, mode) in draws {
+                match name {
+                    Some(name) => inspection.inspect(&source, &resources, &name, mode, 0)?,
+                    None => inspection.doubt("a drawn XObject could not be resolved"),
+                }
             }
         }
     }
@@ -5871,5 +6178,274 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         assert_eq!(lines[2][0].1, "Z🙂A");
         assert_eq!(lines[3][0].1, "A\u{10900}🙂Z");
         assert_eq!(lines[4][0].1, "Plain");
+    }
+
+    #[test]
+    fn ocr_cover_proof_and_form_inspection_share_one_page_budget_without_per_draw_reset() {
+        let build_pdf = |masked_draws: usize, append_opaque_form: bool| -> Vec<u8> {
+            let mut document = Document::with_version("1.5");
+            let mask_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 1,
+                    "Height" => 1,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![255],
+            ));
+            let masked_image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 1,
+                    "Height" => 1,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                    "SMask" => mask_id,
+                },
+                vec![0],
+            ));
+            let opaque_image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 1,
+                    "Height" => 1,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0],
+            ));
+            let masked_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "ImMask" => masked_image_id },
+                    },
+                },
+                b"q 600 0 0 800 0 0 cm /ImMask Do Q".to_vec(),
+            ));
+            let opaque_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "ImOpaque" => opaque_image_id },
+                    },
+                },
+                b"q 600 0 0 800 0 0 cm /ImOpaque Do Q".to_vec(),
+            ));
+            let font_id = document.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let mut content = String::from("BT /F1 12 Tf 10 10 Td (hello) Tj ET\n");
+            for _ in 0..masked_draws {
+                content.push_str("/FmMask Do\n");
+            }
+            if append_opaque_form {
+                content.push_str("/FmOpaque Do\n");
+            }
+            let content_id = document.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! {
+                        "FmMask" => masked_form_id,
+                        "FmOpaque" => opaque_form_id,
+                    },
+                    "Font" => dictionary! { "F1" => font_id },
+                },
+                "Contents" => content_id,
+            });
+            document.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            document.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            document.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        // 1. 300 draws: each phase alone is under 512, but cover proof + Form
+        // text inspection share one 512-visit budget (600 > 512) and fail closed.
+        let shared_pdf = build_pdf(300, false);
+        let shared_report: serde_json::Value = serde_json::from_slice(
+            &ocr_text_visibility_from_source(
+                shared_pdf.as_slice(),
+                shared_pdf.len() as u64,
+                &[1],
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            shared_report["pages"][0]["uncertain"].as_str(),
+            Some("the page's Form XObjects exceed the inspection budget")
+        );
+
+        // 2. 600 failed cover draws followed by an opaque cover Form: cover proof
+        // exhausts the single page budget before reaching /FmOpaque, so both
+        // visibility and strip_previous_ocr_text fail closed.
+        let exhausted_pdf = build_pdf(600, true);
+        let exhausted_report: serde_json::Value = serde_json::from_slice(
+            &ocr_text_visibility_from_source(
+                exhausted_pdf.as_slice(),
+                exhausted_pdf.len() as u64,
+                &[1],
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let page = &exhausted_report["pages"][0];
+        assert_eq!(page["paintedText"].as_bool(), Some(true));
+        assert_eq!(page["hiddenText"].as_bool(), Some(false));
+        assert_eq!(
+            page["uncertain"].as_str(),
+            Some("the page's Form XObjects exceed the inspection budget")
+        );
+        let ops = operators_after_strip(&exhausted_pdf);
+        assert!(
+            ops.iter().any(|op| op == "Tj"),
+            "strip_previous_ocr_text must fail closed and keep text once cover budget is exhausted"
+        );
+
+        // 3. Repeated draws also share one byte-decode budget without resetting per draw.
+        let small_pdf = build_pdf(3, true);
+        let (source, incremental) = incremental_from_bytes(&small_pdf).unwrap();
+        let page_id = PageTreeResolver::new(&incremental.previous_document)
+            .unwrap()
+            .page_id(&incremental.previous_document, 1)
+            .unwrap();
+        let structural = Some(&source as StructuralSource);
+        let identity = crate::split_pages::PdfMatrix::IDENTITY;
+        // /FmMask content is 33 bytes; 64-byte budget admits 1 draw (31 bytes left)
+        // and exhausts on the second draw rather than resetting per draw.
+        let cover = PageCover::read(&incremental.previous_document, page_id)
+            .unwrap()
+            .with_budget(64, MAX_OCR_PAGE_FORM_VISITS);
+        assert!(!cover.covers(&incremental, structural, b"FmMask", identity));
+        assert!(!cover.budget.is_exhausted());
+        assert!(!cover.covers(&incremental, structural, b"FmMask", identity));
+        assert!(cover.budget.is_exhausted());
+        assert!(
+            !cover.covers(&incremental, structural, b"FmOpaque", identity),
+            "subsequent Form cover proof must fail closed once byte budget is exhausted"
+        );
+
+        // 4. Filtered Form streams with large encoded bodies (small decoded output)
+        //    and corrupt streams that fail decompression must both charge their raw
+        //    encoded bytes to the single shared page budget.
+        let mut filtered_doc = Document::with_version("1.7");
+        let f_pages = filtered_doc.new_object_id();
+        // ASCIIHexDecode stream: 80-byte raw encoded body ("20" * 40, plus whitespace)
+        // that decodes to a tiny 4-byte body ("q Q\n" = "7120510A").
+        let mut hex_encoded = vec![b' '; 72];
+        hex_encoded.extend_from_slice(b"7120510A>");
+        let large_encoded_id = filtered_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Filter" => "ASCIIHexDecode",
+            },
+            hex_encoded,
+        ));
+        // Corrupt FlateDecode stream: 80-byte raw encoded body that always fails decode.
+        let corrupt_flate_id = filtered_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Filter" => "FlateDecode",
+            },
+            vec![0xFF; 80],
+        ));
+        let f_content_id = filtered_doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"/FmHex Do /FmCorrupt Do".to_vec(),
+        ));
+        let f_page_id = filtered_doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => f_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! {
+                    "FmHex" => large_encoded_id,
+                    "FmCorrupt" => corrupt_flate_id,
+                },
+            },
+            "Contents" => f_content_id,
+        });
+        filtered_doc.set_object(
+            f_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![f_page_id.into()], "Count" => 1 },
+        );
+        let f_catalog =
+            filtered_doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => f_pages });
+        filtered_doc.trailer.set("Root", f_catalog);
+        let mut filtered_bytes = Vec::new();
+        filtered_doc.save_to(&mut filtered_bytes).unwrap();
+
+        let (f_source, f_inc) = incremental_from_bytes(&filtered_bytes).unwrap();
+        let f_resolved_page = PageTreeResolver::new(&f_inc.previous_document)
+            .unwrap()
+            .page_id(&f_inc.previous_document, 1)
+            .unwrap();
+        let f_structural = Some(&f_source as StructuralSource);
+
+        // (a) Large raw encoded body (81 bytes) + tiny decoded body (4 bytes) = 85 bytes/draw.
+        //     With a 200-byte budget, 2 draws consume 170 bytes and the 3rd draw exhausts it.
+        let hex_cover = PageCover::read(&f_inc.previous_document, f_resolved_page)
+            .unwrap()
+            .with_budget(200, MAX_OCR_PAGE_FORM_VISITS);
+        assert!(!hex_cover.covers(&f_inc, f_structural, b"FmHex", identity));
+        assert!(!hex_cover.budget.is_exhausted());
+        assert_eq!(hex_cover.budget.remaining_bytes(), 115);
+        assert!(!hex_cover.covers(&f_inc, f_structural, b"FmHex", identity));
+        assert!(!hex_cover.budget.is_exhausted());
+        assert_eq!(hex_cover.budget.remaining_bytes(), 30);
+        assert!(!hex_cover.covers(&f_inc, f_structural, b"FmHex", identity));
+        assert!(
+            hex_cover.budget.is_exhausted(),
+            "repeated draws of a Form with large encoded body must exhaust the shared byte budget"
+        );
+
+        // (b) Corrupt FlateDecode stream (80 raw bytes): failed decodes still charge raw bytes.
+        //     With a 200-byte budget, 2 failed draws consume 160 bytes and the 3rd exhausts it.
+        let corrupt_cover = PageCover::read(&f_inc.previous_document, f_resolved_page)
+            .unwrap()
+            .with_budget(200, MAX_OCR_PAGE_FORM_VISITS);
+        assert!(!corrupt_cover.covers(&f_inc, f_structural, b"FmCorrupt", identity));
+        assert!(!corrupt_cover.budget.is_exhausted());
+        assert_eq!(corrupt_cover.budget.remaining_bytes(), 120);
+        assert!(!corrupt_cover.covers(&f_inc, f_structural, b"FmCorrupt", identity));
+        assert!(!corrupt_cover.budget.is_exhausted());
+        assert_eq!(corrupt_cover.budget.remaining_bytes(), 40);
+        assert!(!corrupt_cover.covers(&f_inc, f_structural, b"FmCorrupt", identity));
+        assert!(
+            corrupt_cover.budget.is_exhausted(),
+            "repeated failed Form decodes must exhaust the shared byte budget"
+        );
     }
 }

@@ -492,4 +492,119 @@ mod tests {
             source.bytes_read.get()
         );
     }
+
+    #[test]
+    fn decrypt_refuses_v4_rc4_streams_with_indirect_crypt_filter() {
+        use lopdf::encryption::crypt_filters::{CryptFilter, Rc4CryptFilter};
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+
+        #[derive(Clone, Copy)]
+        enum IndirectFilterShape {
+            IndirectName,
+            ArrayWithIndirectName,
+            IndirectArray,
+        }
+
+        for (label, shape) in [
+            ("indirect-name", IndirectFilterShape::IndirectName),
+            (
+                "array-with-indirect-name",
+                IndirectFilterShape::ArrayWithIndirectName,
+            ),
+            ("indirect-array", IndirectFilterShape::IndirectArray),
+        ] {
+            let mut document = Document::with_version("1.5");
+            document.trailer.set(
+                "ID",
+                Object::Array(vec![
+                    Object::String((1u8..=16).collect(), StringFormat::Literal),
+                    Object::String((1u8..=16).rev().collect(), StringFormat::Literal),
+                ]),
+            );
+            let crypt_name_id = document.add_object(Object::Name(b"Crypt".to_vec()));
+            let crypt_array_id =
+                document.add_object(Object::Array(vec![Object::Name(b"Crypt".to_vec())]));
+            // Encrypt with a direct /Crypt + /Identity override so the stream stays
+            // plaintext in the V4 RC4 file, then rewrite /Filter to the indirect form.
+            let content_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Filter" => "Crypt",
+                    "DecodeParms" => dictionary! { "Name" => "Identity" },
+                },
+                b"BT /F1 12 Tf (PLAINTEXT STREAM) Tj ET".to_vec(),
+            ));
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                "Resources" => dictionary! {},
+                "Contents" => content_id,
+            });
+            document.set_object(
+                pages_id,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![Object::Reference(page_id)],
+                    "Count" => 1,
+                },
+            );
+            let catalog_id = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            document.trailer.set("Root", catalog_id);
+
+            let mut crypt_filters = BTreeMap::new();
+            crypt_filters.insert(
+                b"StdCF".to_vec(),
+                std::sync::Arc::new(Rc4CryptFilter) as std::sync::Arc<dyn CryptFilter>,
+            );
+            let state = EncryptionState::try_from(EncryptionVersion::V4 {
+                document: &document,
+                encrypt_metadata: true,
+                crypt_filters,
+                stream_filter: b"StdCF".to_vec(),
+                string_filter: b"StdCF".to_vec(),
+                owner_password: "owner-secret",
+                user_password: "user-secret",
+                permissions: Permissions::all(),
+            })
+            .unwrap();
+            document.encrypt(&state).unwrap();
+
+            let filter_value = match shape {
+                IndirectFilterShape::IndirectName => Object::Reference(crypt_name_id),
+                IndirectFilterShape::ArrayWithIndirectName => {
+                    Object::Array(vec![Object::Reference(crypt_name_id)])
+                }
+                IndirectFilterShape::IndirectArray => Object::Reference(crypt_array_id),
+            };
+            document
+                .get_object_mut(content_id)
+                .unwrap()
+                .as_stream_mut()
+                .unwrap()
+                .dict
+                .set("Filter", filter_value);
+
+            let mut encrypted = Vec::new();
+            document.save_to(&mut encrypted).unwrap();
+
+            let mut sink = Vec::new();
+            let err = decrypt_source_to_sink(
+                encrypted.as_slice(),
+                encrypted.len() as u64,
+                Some("user-secret"),
+                &mut sink,
+            )
+            .expect_err("V4 RC4 indirect /Crypt filter must be refused");
+            assert_eq!(
+                err.downcast_ref::<NativeError>().unwrap().code,
+                NativeErrorCode::UnsupportedFilter,
+                "{label}"
+            );
+            assert!(sink.is_empty(), "{label} must not publish corrupted bytes");
+        }
+    }
 }

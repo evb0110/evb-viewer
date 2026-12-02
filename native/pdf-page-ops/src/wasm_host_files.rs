@@ -592,16 +592,7 @@ fn print_layout_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Ve
         pages,
         tail,
         |revision| append_to_source_file(len, revision),
-        |document| {
-            let mut writer = io::BufWriter::with_capacity(1 << 20, HostSink);
-            document
-                .save_to(&mut writer)
-                .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
-            writer
-                .into_inner()
-                .map_err(|error| io_domain_error(error.into_error()))?;
-            Ok(())
-        },
+        HostSink,
     )?;
     let mut response = written_response(pages_out, if wrote { SINK_LEN.get() } else { 0 });
     response.extend(report);
