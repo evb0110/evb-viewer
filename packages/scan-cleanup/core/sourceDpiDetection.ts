@@ -30,6 +30,7 @@ const PDFIMAGES_BASELINE_PROBE_SPAN = 48;
 const PDFIMAGES_PROBE_START_MS = 5 * 1000;
 const PDFIMAGES_MAX_CONTIGUOUS_PROBE_SPAN = 1_024;
 const PDFIMAGES_PROBE_CONCURRENCY = 4;
+const PDFIMAGES_LIST_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
 
 interface IPdfImagesProbe {
     args: string[];
@@ -276,6 +277,7 @@ export async function detectSourceDpiDetails(
         const commandOptions: IScanCleanupRunCommandOptions = {
             commandLabel: 'pdfimages(-list)',
             timeoutMs: probe.timeoutMs,
+            maxStdoutBytes: PDFIMAGES_LIST_MAX_STDOUT_BYTES,
             log,
         };
         if (commandEnv !== undefined) {

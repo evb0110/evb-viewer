@@ -9,12 +9,13 @@ import type {IOcrPdfPageRequest} from '@electron/features/ocr/pipeline/types';
 const probe = vi.hoisted(() => {
     const state = {
         invocations: [] as string[][],
+        invocationOptions: [] as Array<Record<string, unknown> | undefined>,
         textByPage: new Map<number, string>(),
         visibilityByPage: new Map<number, Record<string, unknown>>(),
         visibilityFailure: null as string | null,
         fail: false,
     };
-    const runPdftotext = async (_command: string, args: string[]) => {
+    const runPdftotext = async (_command: string, args: string[], options?: Record<string, unknown>) => {
         if (args[0] === 'ocr-text-visibility') {
             if (state.visibilityFailure !== null) {
                 throw new Error(state.visibilityFailure);
@@ -45,6 +46,7 @@ const probe = vi.hoisted(() => {
             };
         }
         state.invocations.push(args);
+        state.invocationOptions.push(options);
         if (state.fail) {
             return Promise.reject(new Error('pdftotext exploded'));
         }
@@ -114,6 +116,7 @@ function runSelection(
 
 afterEach(async () => {
     probe.state.invocations = [];
+    probe.state.invocationOptions = [];
     probe.state.textByPage = new Map();
     probe.state.visibilityByPage = new Map();
     probe.state.visibilityFailure = null;
@@ -245,6 +248,37 @@ describe('OCR supersession page selection', () => {
         const sparse = await runSelection(sourcePdfPath, [1, 2, 5, 6], []);
         expect(probe.state.invocations).toHaveLength(2);
         expect(sparse.pages).toEqual([]);
+    });
+
+    it('batches contiguous pdftotext supersession probes at 256 pages per range', async () => {
+        const sourcePdfPath = await createSourcePdf(1);
+        for (let pageNumber = 1; pageNumber <= 1_960; pageNumber += 1) {
+            probe.state.textByPage.set(pageNumber, `existing page ${pageNumber}`);
+        }
+
+        const selection = await runSelection(
+            sourcePdfPath,
+            Array.from({length: 2_000}, (_unused, index) => index + 1),
+            [],
+        );
+
+        expect(probe.state.invocations).toEqual([
+            ['-f', '1', '-l', '256', sourcePdfPath, '-'],
+            ['-f', '257', '-l', '512', sourcePdfPath, '-'],
+            ['-f', '513', '-l', '768', sourcePdfPath, '-'],
+            ['-f', '769', '-l', '1024', sourcePdfPath, '-'],
+            ['-f', '1025', '-l', '1280', sourcePdfPath, '-'],
+            ['-f', '1281', '-l', '1536', sourcePdfPath, '-'],
+            ['-f', '1537', '-l', '1792', sourcePdfPath, '-'],
+            ['-f', '1793', '-l', '2000', sourcePdfPath, '-'],
+        ]);
+        expect(probe.state.invocationOptions).toHaveLength(8);
+        expect(
+            probe.state.invocationOptions.every(
+                (options) => options?.maxStdoutBytes === 64 * 1024 * 1024 && options?.rejectOnStdoutTruncation === true,
+            ),
+        ).toBe(true);
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual(Array.from({length: 40}, (_unused, index) => 1_961 + index));
     });
 
     it('keeps the page to text mapping aligned across a batched probe', async () => {

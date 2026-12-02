@@ -1,6 +1,8 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {detectSourceDpi, detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
 import {detectSourceDpiFromPageSizes} from '@electron/pdf/sourceDpiDetection';
+import {detectSourceDpiDetails as detectCoreSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
+import type {IScanCleanupRunCommandOptions} from '@evb/scan-cleanup/core/types';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({runOcrCommand: vi.fn()}));
@@ -369,5 +371,53 @@ describe('ocr dpi detection', () => {
         expect(getUnprovenNativeTerminationDetail(failure)).toBe('pdfimages process tree was not proven dead');
         expect(failure).toMatchObject({message: expect.stringContaining('exited with code 1')});
         expect(failure).toMatchObject({message: expect.stringContaining('timed out')});
+    });
+
+    it('passes a 32 MiB stdout ceiling on direct scan-cleanup worker pdfimages(-list) probes', async () => {
+        const seenOptions: IScanCleanupRunCommandOptions[] = [];
+        const listing = [
+            'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
+            '--------------------------------------------------------------------------------------------',
+            ...Array.from({length: 286}, (_unused, pageIndex) =>
+                Array.from(
+                    {length: 14},
+                    (_img, imageIndex) =>
+                        `${String(pageIndex + 1).padStart(4)} ${String(imageIndex).padStart(5)} image    2400  3600  rgb     3   8  jpeg   no    ${String(pageIndex * 14 + imageIndex + 10).padStart(6)}  0   300   300 120K 10%`,
+                ).join('\n'),
+            ),
+        ].join('\n');
+        expect(Buffer.byteLength(listing, 'utf8')).toBeGreaterThan(262_144);
+
+        const runCommand = vi.fn(async (_command: string, _args: string[], options?: IScanCleanupRunCommandOptions) => {
+            if (options !== undefined) {
+                seenOptions.push(options);
+            }
+            const limit = options?.maxStdoutBytes ?? 262_144;
+            if (Buffer.byteLength(listing, 'utf8') > limit && options?.rejectOnStdoutTruncation !== false) {
+                throw new Error(`pdfimages(-list) stdout exceeded ${limit} bytes`);
+            }
+            return {
+                stdout: listing,
+                stderr: '',
+                exitCode: 0,
+            };
+        });
+
+        const result = await detectCoreSourceDpiDetails(
+            '/tmp/book.pdf',
+            '/bin/pdfimages',
+            vi.fn(),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            runCommand,
+        );
+
+        expect(seenOptions).toHaveLength(1);
+        expect(seenOptions[0]?.maxStdoutBytes).toBe(32 * 1024 * 1024);
+        expect(seenOptions[0]?.rejectOnStdoutTruncation).not.toBe(false);
+        expect(result.documentDpi).toBe(300);
+        expect((await result.getPageRaster(286))?.dpi).toBe(300);
     });
 });

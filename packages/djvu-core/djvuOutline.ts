@@ -4,7 +4,7 @@ import {DJVU_OUTLINE_MAX_DEPTH, DJVU_OUTLINE_MAX_NODES, DJVU_OUTLINE_MAX_TITLE_C
 import type {IDjvuDocFileEntry, IDjvuOutlineRawItem} from '@djvu-core/djvuLibreTypes';
 
 /** Maximum serialized outline byte size accepted before refusing oversized NAVM metadata. */
-export const DJVU_OUTLINE_MAX_BYTES = 262_144;
+export const DJVU_OUTLINE_MAX_BYTES = 1 * 1024 * 1024;
 
 /** Maps DIRM component IDs and names to 0-based page indices. */
 export function buildDjvuPageComponentMap(files: readonly IDjvuDocFileEntry[]): Map<string, number> {
