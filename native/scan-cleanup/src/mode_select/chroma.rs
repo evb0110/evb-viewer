@@ -43,6 +43,7 @@ const OUTSIDE_SHEET_RIM_MARGIN: f64 = 1.5;
 const OUTSIDE_SHEET_INTERIOR_NON_INK_LUMA: u8 = 160;
 const OUTSIDE_SHEET_MIN_INTERIOR_COVERAGE: f64 = 0.50;
 const OUTSIDE_SHEET_MIN_INTERIOR_PAPER_FRACTION: f64 = 0.50;
+const OUTSIDE_SHEET_LOCAL_OUTWARD_MAX_PX: usize = 8;
 
 /// Neutral-pixel guard applied strictly to reference-amplified votes (pixels
 /// that fail absolute chroma/saturation on their own and only trigger because
@@ -83,11 +84,14 @@ struct LinearBoundary {
 /// `[left, top, right, bottom]`. A `Some` side carries a verified flat
 /// neutral-white outside-sheet surround ending at a linear sheet edge; `None`
 /// means the sheet or fold boundary sits at the leaf raster edge (`0`).
-#[derive(Clone, Copy, Debug)]
+/// `local_depths` refines each verified side per scanline where a contiguous
+/// on-sheet protrusion extends slightly outward from the global linear fit.
+#[derive(Clone, Debug)]
 struct SheetBounds {
     width: usize,
     height: usize,
     sides: [Option<LinearBoundary>; 4],
+    local_depths: [Option<Vec<f64>>; 4],
     sheet_width: f64,
     sheet_height: f64,
 }
@@ -96,9 +100,34 @@ impl SheetBounds {
     fn detect(gray: &GrayImage, rgb: &RgbImage) -> Self {
         let (width, height) = (gray.width(), gray.height());
         let mut sides = [None; 4];
+        let mut local_depths: [Option<Vec<f64>>; 4] = [None, None, None, None];
         if width >= 32 && height >= 32 {
-            for (side, slot) in sides.iter_mut().enumerate() {
-                *slot = detect_flat_white_surround_side(gray, rgb, side);
+            for side in 0..4 {
+                if let Some(line) = detect_flat_white_surround_side(gray, rgb, side) {
+                    sides[side] = Some(line);
+                    let is_horiz = side == 1 || side == 3;
+                    let extent = if is_horiz { height } else { width };
+                    let span = if is_horiz { width } else { height };
+                    let mut depths = Vec::with_capacity(span);
+                    for u in 0..span {
+                        let d_fit = side_depth_at(Some(line), u, extent);
+                        let d_floor = d_fit.floor() as usize;
+                        let mut d = d_floor;
+                        let limit = d_floor.saturating_sub(OUTSIDE_SHEET_LOCAL_OUTWARD_MAX_PX);
+                        while d > limit && !sample_side_is_flat_white(gray, rgb, side, u, d - 1) {
+                            d -= 1;
+                        }
+                        if d < d_floor
+                            && d > 0
+                            && sample_side_is_flat_white(gray, rgb, side, u, d - 1)
+                        {
+                            depths.push(d as f64);
+                        } else {
+                            depths.push(d_fit);
+                        }
+                    }
+                    local_depths[side] = Some(depths);
+                }
             }
         }
         let mid_y = height / 2;
@@ -115,6 +144,7 @@ impl SheetBounds {
             width,
             height,
             sides,
+            local_depths,
             sheet_width,
             sheet_height,
         }
@@ -124,17 +154,23 @@ impl SheetBounds {
         self.sides.iter().any(Option::is_some)
     }
 
+    #[inline]
+    fn depth_at(&self, side: usize, u: usize) -> f64 {
+        match &self.local_depths[side] {
+            Some(depths) => depths[u],
+            None => 0.0,
+        }
+    }
+
     /// Signed inward distance `[left, top, right, bottom]` from the physical
     /// sheet or fold boundary at `(x, y)`. Negative values lie outside a
     /// verified outside-sheet boundary.
     #[inline]
     fn signed_distances(&self, x: usize, y: usize) -> [f64; 4] {
-        let d_left = x as f64 - side_depth_at(self.sides[0], y, self.width);
-        let d_top = y as f64 - side_depth_at(self.sides[1], x, self.height);
-        let d_right =
-            (self.width.saturating_sub(1) - x) as f64 - side_depth_at(self.sides[2], y, self.width);
-        let d_bottom = (self.height.saturating_sub(1) - y) as f64
-            - side_depth_at(self.sides[3], x, self.height);
+        let d_left = x as f64 - self.depth_at(0, y);
+        let d_top = y as f64 - self.depth_at(1, x);
+        let d_right = (self.width.saturating_sub(1) - x) as f64 - self.depth_at(2, y);
+        let d_bottom = (self.height.saturating_sub(1) - y) as f64 - self.depth_at(3, x);
         [d_left, d_top, d_right, d_bottom]
     }
 
@@ -314,10 +350,13 @@ fn detect_flat_white_surround_side(
             }
             (non_ink, non_white)
         };
+        let near_non_white = (d_fit + 1..(d_fit + 6).min(extent))
+            .filter(|&d| !sample_side_is_flat_white(gray, rgb, side, u, d))
+            .count();
         let (non_ink, non_white) = probe_window(d_fit + 2, d_fit + 26);
         if non_ink > 0 {
             interior_total += 1;
-            if non_white * 2 >= non_ink {
+            if near_non_white >= 2 && non_white * 2 >= non_ink {
                 interior_non_white += 1;
             }
         }
@@ -684,7 +723,7 @@ pub(super) fn chroma_evidence_and_mask(
     let fringe_pixels = (text_line_count > 0).then(|| {
         let ink_cutoff = ink_otsu.min(bright_cutoff.saturating_sub(12));
         let neutral_ink = BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| {
-            gray.get(x, y) <= ink_cutoff && !chroma_mask.get(x, y)
+            gray.get(x, y) <= ink_cutoff && !chroma_mask.get(x, y) && !sheet.is_outside_sheet(x, y)
         });
         components.mask_counts_by_component(&dilate(
             &neutral_ink,
@@ -692,6 +731,14 @@ pub(super) fn chroma_evidence_and_mask(
             GLYPH_FRINGE_RADIUS,
         ))
     });
+    let drift_ctx = DriftContext {
+        gray,
+        rgb,
+        sheet: &sheet,
+        bright_cutoff,
+        balanced_rgb: &balanced_rgb,
+        saturation: |x, y| pixel_saturation(x, y).unwrap_or(0.0),
+    };
     let mut largest_component_pixels = 0;
     let mut partially_trimmed = false;
     for component in components.components() {
@@ -699,16 +746,7 @@ pub(super) fn chroma_evidence_and_mask(
             .as_ref()
             .is_some_and(|inside| inside[component.label as usize] == component.area);
         let edge_strip =
-            is_unverified_raster_edge_strip(component, gray.width(), gray.height(), &sheet)
-                || (text_line_count > 0
-                    && is_verified_sheet_edge_shadow_strip(
-                        component,
-                        &components,
-                        gray,
-                        &sheet,
-                        bright_cutoff,
-                        |x, y| pixel_saturation(x, y).unwrap_or(0.0),
-                    ));
+            is_unverified_raster_edge_strip(component, gray.width(), gray.height(), &sheet);
         if fringe || edge_strip {
             for y in component.top..=component.bottom {
                 for x in component.left..=component.right {
@@ -721,19 +759,19 @@ pub(super) fn chroma_evidence_and_mask(
             }
             continue;
         }
-        let drift_removal = if text_line_count > 0 {
-            classify_boundary_paper_drift(
-                component,
-                &components,
-                gray,
-                rgb,
-                &sheet,
-                bright_cutoff,
-                &balanced_rgb,
-                |x, y| pixel_saturation(x, y).unwrap_or(0.0),
-            )
+        let shadow_removal = if text_line_count > 0 {
+            classify_verified_sheet_edge_shadow_strip(component, &components, &drift_ctx)
         } else {
             BoundaryDriftRemoval::None
+        };
+        let drift_removal = match shadow_removal {
+            BoundaryDriftRemoval::None => classify_boundary_paper_drift(
+                component,
+                &components,
+                &drift_ctx,
+                text_line_count > 0,
+            ),
+            other => other,
         };
         match drift_removal {
             BoundaryDriftRemoval::None => {
@@ -861,30 +899,39 @@ fn has_dark_cut_rail_at_edge(
     false
 }
 
+struct DriftContext<'a, B, S> {
+    gray: &'a GrayImage,
+    rgb: &'a RgbImage,
+    sheet: &'a SheetBounds,
+    bright_cutoff: u8,
+    balanced_rgb: &'a B,
+    saturation: S,
+}
+
 /// Positive-evidence check for a narrow dark physical sheet-cut shadow running
-/// directly on a verified sheet edge (`sheet.sides[side].is_some()`). Requires
-/// the component itself to hug `d <= 2 px`, have low shadow-like saturation
-/// (`mean_saturation < 0.25`), and contain dark cut-shadow pixels
-/// (`luma <= bright_cutoff - 55` within `d <= 4 px`) across at least 35% of
-/// its span so a separate on-sheet mark near a dark rail is never cleared.
-fn is_verified_sheet_edge_shadow_strip(
+/// directly on a verified sheet edge (`sheet.sides[side].is_some()`). Clears
+/// only the rail/shadow-owned pixels (`d <= band_limit` with low shadow-like
+/// saturation or dark cut-rail pixels at `d <= 4 px`), so a connected vivid
+/// stamp or separate on-sheet mark near the rail is always preserved.
+fn classify_verified_sheet_edge_shadow_strip<B, S>(
     component: &Component,
     components: &ComponentMap,
-    gray: &GrayImage,
-    sheet: &SheetBounds,
-    bright_cutoff: u8,
-    saturation: impl Fn(usize, usize) -> f64,
-) -> bool {
-    if !sheet.has_verified_surround() || component.area == 0 {
-        return false;
+    ctx: &DriftContext<'_, B, S>,
+) -> BoundaryDriftRemoval
+where
+    B: Fn([u8; 3]) -> [f64; 3],
+    S: Fn(usize, usize) -> f64,
+{
+    if !ctx.sheet.has_verified_surround() || component.area == 0 {
+        return BoundaryDriftRemoval::None;
     }
-    let band_x = (sheet.sheet_width * BLANK_EDGE_BAND_FRACTION).ceil();
-    let band_y = (sheet.sheet_height * BLANK_EDGE_BAND_FRACTION).ceil();
+    let band_x = (ctx.sheet.sheet_width * BLANK_EDGE_BAND_FRACTION).ceil();
+    let band_y = (ctx.sheet.sheet_height * BLANK_EDGE_BAND_FRACTION).ceil();
     let component_width = component.right - component.left + 1;
     let component_height = component.bottom - component.top + 1;
-    let dark_shadow_cutoff = bright_cutoff.saturating_sub(55);
+    let dark_shadow_cutoff = ctx.bright_cutoff.saturating_sub(55);
 
-    for (side, boundary) in sheet.sides.iter().enumerate() {
+    for (side, boundary) in ctx.sheet.sides.iter().enumerate() {
         if boundary.is_none() {
             continue;
         }
@@ -905,22 +952,20 @@ fn is_verified_sheet_edge_shadow_strip(
         };
         let mut inside_band = 0usize;
         let mut min_d = f64::INFINITY;
-        let mut saturation_sum = 0.0;
         let mut dark_shadow_span = vec![false; span_len];
         for y in component.top..=component.bottom {
             for x in component.left..=component.right {
                 if components.label_at(x, y) != component.label {
                     continue;
                 }
-                let d = sheet.signed_distances(x, y)[side].max(0.0);
+                let d = ctx.sheet.signed_distances(x, y)[side].max(0.0);
                 if d < min_d {
                     min_d = d;
                 }
                 if d <= band_limit {
                     inside_band += 1;
                 }
-                saturation_sum += saturation(x, y);
-                if d <= 4.0 && gray.get(x, y) <= dark_shadow_cutoff {
+                if d <= 4.0 && ctx.gray.get(x, y) <= dark_shadow_cutoff {
                     let slot = if is_horiz {
                         x - component.left
                     } else {
@@ -931,15 +976,42 @@ fn is_verified_sheet_edge_shadow_strip(
             }
         }
         let dark_span_count = dark_shadow_span.into_iter().filter(|&v| v).count();
-        if min_d <= 2.0
-            && (inside_band as f64) >= EDGE_SHADE_MIN_BAND_FRACTION * component.area as f64
-            && saturation_sum < 0.25 * component.area as f64
-            && dark_span_count * 100 >= span_len * 35
+        if min_d > 2.0
+            || (inside_band as f64) < EDGE_SHADE_MIN_BAND_FRACTION * component.area as f64
+            || dark_span_count * 100 < span_len * 35
         {
-            return true;
+            continue;
+        }
+        // Clear only rail/shadow-owned pixels, preserving any connected high-
+        // saturation stamp or non-shadow interior mark.
+        let mut to_clear = Vec::with_capacity(component.area);
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) != component.label {
+                    continue;
+                }
+                let d = ctx.sheet.signed_distances(x, y)[side].max(0.0);
+                if d > band_limit {
+                    continue;
+                }
+                let sat = (ctx.saturation)(x, y);
+                let luma = ctx.gray.get(x, y);
+                let bal = (ctx.balanced_rgb)(ctx.rgb.get(x, y));
+                let dark_cut_pixel = d <= 4.0 && luma <= dark_shadow_cutoff && sat < 0.30;
+                let low_sat_shadow = sat < 0.25 && (is_warm_paper_hue(bal) || d <= 6.0);
+                if dark_cut_pixel || low_sat_shadow {
+                    to_clear.push((x, y));
+                }
+            }
+        }
+        if to_clear.len() == component.area {
+            return BoundaryDriftRemoval::All;
+        }
+        if !to_clear.is_empty() {
+            return BoundaryDriftRemoval::Pixels(to_clear);
         }
     }
-    false
+    BoundaryDriftRemoval::None
 }
 
 enum BoundaryDriftRemoval {
@@ -965,16 +1037,24 @@ fn is_warm_paper_hue(balanced: [f64; 3]) -> bool {
 /// drift while preserving abrupt or independently owned chroma (stamps, seals,
 /// faded marginal annotations, stickers, and color plates), including marks
 /// that directly touch warm margin drift.
-fn classify_boundary_paper_drift(
+fn classify_boundary_paper_drift<B, S>(
     component: &Component,
     components: &ComponentMap,
-    gray: &GrayImage,
-    rgb: &RgbImage,
-    sheet: &SheetBounds,
-    bright_cutoff: u8,
-    balanced_rgb: &impl Fn([u8; 3]) -> [f64; 3],
-    saturation: impl Fn(usize, usize) -> f64,
-) -> BoundaryDriftRemoval {
+    ctx: &DriftContext<'_, B, S>,
+    allow_legacy_edge_shade: bool,
+) -> BoundaryDriftRemoval
+where
+    B: Fn([u8; 3]) -> [f64; 3],
+    S: Fn(usize, usize) -> f64,
+{
+    let (gray, rgb, sheet, bright_cutoff, balanced_rgb, saturation) = (
+        ctx.gray,
+        ctx.rgb,
+        ctx.sheet,
+        ctx.bright_cutoff,
+        ctx.balanced_rgb,
+        &ctx.saturation,
+    );
     let (width, height) = (components.width(), components.height());
     let raster_band_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
     let raster_band_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
@@ -1123,7 +1203,8 @@ fn classify_boundary_paper_drift(
     } else {
         component_width >= component_height * EDGE_SHADE_MIN_ELONGATION
     };
-    let weak_single_side_edge_shade = best_count > 0
+    let weak_single_side_edge_shade = allow_legacy_edge_shade
+        && best_count > 0
         && elongated_along_best_side
         && best_count as f64 >= EDGE_SHADE_MIN_BAND_FRACTION * area_f
         && saturation_sum < EDGE_SHADE_MAX_SATURATION * area_f;
@@ -2058,5 +2139,109 @@ mod tests {
             source_effectively_blank: false,
         });
         assert_eq!(rec.mode, OutputMode::Color, "{rec:?}");
+    }
+
+    #[test]
+    fn local_sheet_protrusion_outside_global_fit_retains_on_sheet_red_mark() {
+        // Global linear fit lands at x=40, while on 120 of 1,080 rows the sheet
+        // extends locally to x=36 carrying a 4x120 red mark (480 px).
+        let (w, h) = (860, 1200);
+        let mut rgb = RgbImage::new(w, h, [255, 255, 255]);
+        fill_rect(&mut rgb, 40..w, 0..h, [246, 241, 228]);
+        draw_text_grid(&mut rgb, 130, 100, 28, 28);
+        fill_rect(&mut rgb, 36..40, 420..540, [218, 68, 68]);
+        let gray = rgb_to_gray(&rgb);
+
+        let (chroma, mask) = chroma_evidence_and_mask(&gray, Some(&rgb), 28);
+        assert_eq!(
+            chroma.largest_component_pixels, 480,
+            "all 480 red pixels on locally protruding rows must survive: {chroma:?}"
+        );
+        let mask = mask.expect("protruding on-sheet red mark must remain in chroma_picture_mask");
+        assert!(mask.get(37, 480));
+    }
+
+    #[test]
+    fn printed_rule_with_gray_panel_beyond_white_gap_does_not_verify_sheet_edge() {
+        // 1 px printed rule at x=56, return to flat white at x=57..63, gray
+        // printed panel at x=64..82, and 825-pixel red stamp at x=16..41.
+        let (w, h) = (860, 1200);
+        let mut rgb = RgbImage::new(w, h, [255, 255, 255]);
+        draw_text_grid(&mut rgb, 120, 100, 28, 28);
+        fill_rect(&mut rgb, 56..57, 40..h - 40, [40, 40, 40]);
+        fill_rect(&mut rgb, 64..82, 40..h - 40, [210, 210, 210]);
+        fill_rect(&mut rgb, 16..41, 450..483, [215, 70, 70]);
+        let gray = rgb_to_gray(&rgb);
+
+        let sheet = SheetBounds::detect(&gray, &rgb);
+        assert!(
+            sheet.sides[0].is_none(),
+            "printed rule followed by white gap and gray panel must not verify as sheet edge: {sheet:?}"
+        );
+        let (chroma, _) = chroma_evidence_and_mask(&gray, Some(&rgb), 28);
+        assert_eq!(chroma.largest_component_pixels, 825);
+        assert!(has_significant_chroma(chroma));
+    }
+
+    #[test]
+    fn dark_cut_shadow_touching_red_stamp_clears_shadow_and_preserves_stamp() {
+        // Verified edge at x=24 with a 6 px dark warm cut shadow (x=24..30)
+        // directly touching a 14x50 red stamp (x=30..44, y=450..500 = 700 px).
+        let (w, h) = (860, 1200);
+        let mut rgb = RgbImage::new(w, h, [255, 255, 255]);
+        fill_rect(&mut rgb, 24..w, 0..h, [246, 244, 238]);
+        draw_text_grid(&mut rgb, 130, 100, 28, 28);
+        // Tall dark-warm cut shadow along x=24..30 (mean sat ~0.18).
+        fill_rect(&mut rgb, 24..27, 40..h - 40, [136, 132, 112]);
+        fill_rect(&mut rgb, 27..30, 40..h - 40, [220, 212, 182]);
+        // Connected vivid red stamp at x=30..44, y=450..500.
+        fill_rect(&mut rgb, 30..44, 450..500, [220, 68, 68]);
+        let gray = rgb_to_gray(&rgb);
+
+        let (chroma, mask) = chroma_evidence_and_mask(&gray, Some(&rgb), 28);
+        let mask = mask.expect("connected red stamp must emit chroma_picture_mask");
+        let mut red_surviving = 0usize;
+        for y in 450..500 {
+            for x in 30..44 {
+                red_surviving += usize::from(mask.get(x, y));
+            }
+        }
+        assert_eq!(
+            red_surviving, 700,
+            "all 700 pixels of the connected red stamp must survive: {chroma:?}"
+        );
+        assert!(has_significant_chroma(chroma));
+        assert!(
+            !mask.get(26, 200),
+            "dark cut shadow away from the stamp must still be cleared"
+        );
+    }
+
+    #[test]
+    fn smooth_warm_margin_drift_on_textless_page_does_not_veto_blank_or_vote_color() {
+        // Textless 860x1240 neutral leaf with a 45 px smooth warm gradient
+        // (wider than the 4% = 35 px raster band, luma >= 230).
+        let (w, h) = (860, 1240);
+        let mut rgb = RgbImage::new(w, h, [248, 248, 248]);
+        for y in 0..h {
+            for dx in 0..45 {
+                let t = 1.0 - (dx as f64 / 45.0);
+                let r = (248.0 - 4.0 * t).round() as u8;
+                let g = (248.0 - 16.0 * t).round() as u8;
+                let b = (248.0 - 46.0 * t).round() as u8;
+                rgb.set(dx, y, [r, g, b]);
+            }
+        }
+        let gray = rgb_to_gray(&rgb);
+
+        let (chroma, _) = chroma_evidence_and_mask(&gray, Some(&rgb), 0);
+        assert!(
+            !has_significant_chroma(chroma),
+            "smooth warm margin drift on a textless leaf must not vote Color: {chroma:?}"
+        );
+        assert!(
+            is_blank_scan_candidate(&gray, Some(&rgb)),
+            "smooth warm margin drift on a textless leaf must not veto blank detection"
+        );
     }
 }
