@@ -3,7 +3,6 @@ use super::*;
 #[path = "print_annotations.rs"]
 mod print_annotations;
 use evb_native_support::output::AtomicOutput;
-use lopdf::{DecompressError, Error as LopdfError};
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
@@ -343,45 +342,6 @@ fn resolved_dictionary(document: &Document, object: Option<&Object>) -> Result<D
     }
 }
 
-/// Appends the page's decoded content streams, in order, to the form content.
-/// The form is a single stream, so the page as a whole is held to the ceiling
-/// each of its streams already has; a page split across many streams cannot
-/// assemble more than that.
-fn append_decoded_page_content(
-    document: &Document,
-    page: &Dictionary,
-    page_number: u32,
-    content: &mut Vec<u8>,
-) -> Result<()> {
-    let Ok(contents) = page.get(b"Contents") else {
-        return Ok(());
-    };
-    let streams = match document.dereference(contents)?.1 {
-        Object::Array(items) => items.clone(),
-        _ => vec![contents.clone()],
-    };
-    let start = content.len();
-    for item in &streams {
-        let stream = document.dereference(item)?.1.as_stream()?;
-        let remaining = MAX_DECOMPRESSED_PDF_STREAM_BYTES.saturating_sub(content.len() - start);
-        match crate::decompressed_stream_with_limit(stream, remaining) {
-            Ok(decoded) => content.extend_from_slice(&decoded),
-            Err(LopdfError::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    format!(
-                        "PDF page {page_number} content exceeds the \
-                         {MAX_DECOMPRESSED_PDF_STREAM_BYTES}-byte print layout ceiling"
-                    ),
-                ));
-            }
-            Err(error) => return Err(error.into()),
-        }
-        content.push(b'\n');
-    }
-    Ok(())
-}
-
 fn embed_page_as_form(
     document: &mut Document,
     page_id: ObjectId,
@@ -393,7 +353,7 @@ fn embed_page_as_form(
     let rotation = resolve_page_rotation(document, page_id)?;
     let mut resources = resolved_dictionary(document, page.get(b"Resources").ok())?;
     let mut content = b"q\n".to_vec();
-    append_decoded_page_content(document, &page, page_number, &mut content)?;
+    append_isolated_page_content_for_print(document, &page, page_number, &mut content)?;
     content.extend_from_slice(b"Q\n");
     flatten_printable_annotations(document, &page, &mut resources, &mut content)?;
     let mut form = Stream::new(

@@ -257,33 +257,13 @@ pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> O
     resolved.as_array().ok().cloned()
 }
 
-/// Collect the existing page content references without copying their stream
-/// bodies into the incremental revision. qpdf's structural reader represents
-/// those bodies as unavailable streams, but the original PDF already contains
-/// them and the appended page can keep referring to their object numbers.
-pub(crate) fn content_stream_ids_from_base(
-    base: &Document,
-    target: &mut Document,
-    page: &Dictionary,
-) -> Result<Vec<ObjectId>> {
-    collect_page_contents(base, page)?
-        .into_iter()
-        .map(|item| match item {
-            PageContentItem::Indirect(id) | PageContentItem::Unresolved(id) => Ok(id),
-            PageContentItem::Inline(stream) => {
-                Ok(target.add_object(Object::Stream(stream.clone())))
-            }
-        })
-        .collect()
-}
-
 /// The full rewrite both the path wrapper below the byte budget and the
 /// browser write: the new page tree, with what it no longer reaches pruned.
 fn split_pages_document(mut source: Document, instructions: &SplitPagesFile) -> Result<Document> {
     let mut document = Document::with_version(source.version.clone());
     document.max_id = source.max_id;
     document.trailer = source.trailer.clone();
-    crate::split_output::build_split_output(&source, &mut document, instructions)?;
+    crate::split_output::build_split_output(&source, &mut document, instructions, None, None)?;
     for (id, object) in std::mem::take(&mut source.objects) {
         document.objects.entry(id).or_insert(object);
     }
@@ -388,7 +368,11 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     let mut incremental = pdf
         .take_append_base()
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    split_pages_incremental(&mut incremental, &instructions)?;
+    split_pages_incremental(
+        &mut incremental,
+        Some(&pdf as StructuralSource),
+        &instructions,
+    )?;
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
@@ -462,8 +446,12 @@ pub(crate) fn write_split_pages_path(
         return Ok(());
     }
 
-    let (_, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
-    split_pages_incremental(&mut incremental, instructions)?;
+    let (pdf, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
+    split_pages_incremental(
+        &mut incremental,
+        Some(&pdf as StructuralSource),
+        instructions,
+    )?;
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
     let revision_bytes = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
@@ -479,12 +467,15 @@ pub(crate) fn write_split_pages_path(
 
 pub(crate) fn split_pages_incremental(
     incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
     instructions: &SplitPagesFile,
 ) -> Result<()> {
     crate::split_output::build_split_output(
         &incremental.previous_document,
         &mut incremental.new_document,
         instructions,
+        structural,
+        Some(&incremental.unavailable_base_streams),
     )
 }
 

@@ -4,12 +4,17 @@ use crate::annotation_threads::transform_split_annotations;
 use crate::split_pages::validate_content_transform;
 use lopdf::dictionary;
 
+#[allow(clippy::too_many_arguments)]
 fn apply_content_transform_incremental(
     base: &Document,
     target: &mut Document,
+    source_page_id: ObjectId,
     page: &mut Dictionary,
     transform: Option<SplitContentTransform>,
     clip: Option<PdfRect>,
+    structural: Option<StructuralSource<'_>>,
+    unavailable_base_streams: Option<&HashSet<ObjectId>>,
+    scanned_balance: &mut HashMap<ObjectId, (usize, usize)>,
 ) -> Result<()> {
     let transform = transform.map(validate_content_transform).transpose()?;
     let mut operations = Vec::new();
@@ -34,16 +39,53 @@ fn apply_content_transform_incremental(
     if operations.is_empty() {
         return Ok(());
     }
+    let (underflow, open_depth) = match scanned_balance.get(&source_page_id) {
+        Some(&balance) => balance,
+        None => {
+            let balance =
+                scan_page_graphics_state(base, page, structural, unavailable_base_streams)?;
+            scanned_balance.insert(source_page_id, balance);
+            balance
+        }
+    };
     let prefix = lopdf::content::Content { operations }.encode()?;
-    let mut streams = vec![target.add_object(Object::Stream(Stream::new(
-        Dictionary::new(),
-        [b"q ", prefix.as_slice(), b"\n"].concat(),
-    )))];
+    let wrapper_limit_error = || {
+        domain_error(
+            NativeErrorCode::TooLarge,
+            "split-pages graphics-state wrapper exceeds byte ceiling",
+        )
+    };
+    // Save `underflow` extra states AFTER installing placement and clip so an
+    // unmatched `Q` in source content always restores a clipped state.
+    let extra_saves = underflow.checked_mul(2).ok_or_else(wrapper_limit_error)?;
+    let prefix_len = 2usize
+        .checked_add(prefix.len())
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(extra_saves))
+        .filter(|&n| n <= MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        .ok_or_else(wrapper_limit_error)?;
+    let mut prefix_bytes = Vec::with_capacity(prefix_len);
+    prefix_bytes.extend_from_slice(b"q ");
+    prefix_bytes.extend_from_slice(&prefix);
+    prefix_bytes.push(b'\n');
+    for _ in 0..underflow {
+        prefix_bytes.extend_from_slice(b"q\n");
+    }
+    let restores = open_depth.checked_add(1).ok_or_else(wrapper_limit_error)?;
+    let suffix_len = restores
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        .ok_or_else(wrapper_limit_error)?;
+    let mut suffix_bytes = Vec::with_capacity(suffix_len);
+    suffix_bytes.push(b'\n');
+    for _ in 0..restores {
+        suffix_bytes.extend_from_slice(b"Q\n");
+    }
+    let mut streams =
+        vec![target.add_object(Object::Stream(Stream::new(Dictionary::new(), prefix_bytes)))];
     streams.extend(content_stream_ids_from_base(base, target, page)?);
-    streams.push(target.add_object(Object::Stream(Stream::new(
-        Dictionary::new(),
-        b"\nQ\n".to_vec(),
-    ))));
+    streams.push(target.add_object(Object::Stream(Stream::new(Dictionary::new(), suffix_bytes))));
     page.set(
         "Contents",
         Object::Array(streams.into_iter().map(Object::Reference).collect()),
@@ -87,11 +129,14 @@ pub(crate) fn build_split_output(
     source: &Document,
     target: &mut Document,
     instructions: &SplitPagesFile,
+    structural: Option<StructuralSource<'_>>,
+    unavailable_base_streams: Option<&HashSet<ObjectId>>,
 ) -> Result<()> {
     let source_pages = source.get_pages();
     let page_index = page_index_by_id(&source_pages);
     let pages_id = target.new_object_id();
     let mut pages = Vec::new();
+    let mut scanned_balance = HashMap::new();
 
     for instruction in &instructions.pages {
         if !(0..=3).contains(&instruction.rotation_quarter_turns) {
@@ -120,9 +165,13 @@ pub(crate) fn build_split_output(
             apply_content_transform_incremental(
                 source,
                 target,
+                source_page_id,
                 &mut page,
                 output_instruction.content_transform,
                 clips[index],
+                structural,
+                unavailable_base_streams,
+                &mut scanned_balance,
             )?;
             page.set("MediaBox", rect_object(crop));
             page.set("CropBox", rect_object(crop));
