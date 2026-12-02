@@ -336,19 +336,21 @@ fn parse_xref_dictionary(
     let mut dictionary = AdmissionDictionary::default();
     let mut dictionary_depth = 1_usize;
     let mut array_depth = 0_usize;
-    // A revision's direct /DecodeParms, read here because the structural scan
-    // can stop before it reaches this stream.
+    // A revision's direct /DecodeParms (dictionary or array of dictionaries),
+    // read here because the structural scan can stop before it reaches this stream.
     let mut decode_parms: Option<(AdmissionPredictorParms, Option<AdmissionKey>)> = None;
+    let mut in_decode_parms_array = false;
 
     while let Some(token) = lexer.next_token() {
         match token {
             AdmissionToken::DictionaryStart => {
                 if dictionary_depth == 1
-                    && array_depth == 0
-                    && dictionary
-                        .pending_key
-                        .take_if(|key| *key == AdmissionKey::DecodeParms)
-                        .is_some()
+                    && ((array_depth == 0
+                        && dictionary
+                            .pending_key
+                            .take_if(|key| *key == AdmissionKey::DecodeParms)
+                            .is_some())
+                        || (array_depth == 1 && in_decode_parms_array))
                 {
                     decode_parms = Some((AdmissionPredictorParms::default(), None));
                 }
@@ -359,7 +361,7 @@ fn parse_xref_dictionary(
                 dictionary_depth = dictionary_depth.saturating_sub(1);
                 if dictionary_depth == 1 {
                     if let Some((parms, _)) = decode_parms.take() {
-                        dictionary.decode_parms = Some(parms);
+                        dictionary.decode_parms.push(parms);
                     }
                 }
                 if dictionary_depth == 0 {
@@ -370,19 +372,23 @@ fn parse_xref_dictionary(
             AdmissionToken::ArrayStart if dictionary_depth == 1 => {
                 array_depth = array_depth.saturating_add(1);
                 enforce_structural_nesting(dictionary_depth, array_depth, policy)?;
-                if let Some(key) = dictionary
-                    .pending_key
-                    .take()
-                    .and_then(AdmissionArrayKey::from_key)
-                {
-                    dictionary.array = Some(AdmissionArray {
-                        depth: array_depth,
-                        key,
-                        item_count: 0,
-                        range_total: 0,
-                        pending_range_start: 0,
-                        largest_range_end: 0,
-                    });
+                match dictionary.pending_key.take() {
+                    Some(AdmissionKey::DecodeParms) if array_depth == 1 => {
+                        in_decode_parms_array = true;
+                    }
+                    Some(key) => {
+                        if let Some(key) = AdmissionArrayKey::from_key(key) {
+                            dictionary.array = Some(AdmissionArray {
+                                depth: array_depth,
+                                key,
+                                item_count: 0,
+                                range_total: 0,
+                                pending_range_start: 0,
+                                largest_range_end: 0,
+                            });
+                        }
+                    }
+                    None => {}
                 }
             }
             AdmissionToken::ArrayEnd if dictionary_depth == 1 => {
@@ -406,6 +412,9 @@ fn parse_xref_dictionary(
                             dictionary.largest_width = Some(array.largest_range_end);
                         }
                     }
+                }
+                if array_depth == 1 && in_decode_parms_array {
+                    in_decode_parms_array = false;
                 }
                 array_depth = array_depth.saturating_sub(1);
             }
@@ -463,12 +472,18 @@ fn parse_xref_dictionary(
             AdmissionToken::Keyword(_) if dictionary_depth == 1 && array_depth == 0 => {
                 dictionary.pending_key = None;
             }
-            AdmissionToken::Name(name) if dictionary_depth == 2 && array_depth == 0 => {
+            AdmissionToken::Name(name)
+                if dictionary_depth == 2
+                    && (array_depth == 0 || (array_depth == 1 && in_decode_parms_array)) =>
+            {
                 if let Some((_, key)) = decode_parms.as_mut() {
                     *key = admission_key(name);
                 }
             }
-            AdmissionToken::Integer(value) if dictionary_depth == 2 && array_depth == 0 => {
+            AdmissionToken::Integer(value)
+                if dictionary_depth == 2
+                    && (array_depth == 0 || (array_depth == 1 && in_decode_parms_array)) =>
+            {
                 if let Some((parms, key)) = decode_parms.as_mut() {
                     match key.take() {
                         Some(AdmissionKey::Predictor) => parms.predictor = Some(value),

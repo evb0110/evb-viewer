@@ -83,6 +83,141 @@ fn write_outcome_sidecar(output_path: &Path, report: &DecryptOutcomeReport) -> R
     Ok(())
 }
 
+/// Refuses V4/V5 encrypted documents whose `/StmF` or `/StrF` names a filter
+/// other than `/Identity` that `/CF` does not declare with a supported cipher
+/// (L-02 part a; lopdf 0.47 would silently fall back to RC4).
+pub(crate) fn preflight_declared_default_crypt_filters(document: &Document) -> Result<()> {
+    let Some(state) = document.encryption_state.as_ref() else {
+        return Ok(());
+    };
+    if state.version() < 4 {
+        return Ok(());
+    }
+    fn effective_filter(name: &[u8]) -> &[u8] {
+        if name.is_empty() {
+            b"Identity"
+        } else {
+            name
+        }
+    }
+    let stm_f = effective_filter(state.default_stream_filter());
+    let str_f = effective_filter(state.default_string_filter());
+    for (role, filter_name) in [("StmF", stm_f), ("StrF", str_f)] {
+        if filter_name != b"Identity" && !state.crypt_filters().contains_key(filter_name) {
+            return Err(domain_error(
+                NativeErrorCode::UnsupportedFilter,
+                format!(
+                    "The encrypted PDF names an undefined /{role} crypt filter: {}",
+                    String::from_utf8_lossy(filter_name)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses V4/V5 encrypted documents whose crypt-filter setup lopdf 0.47 does
+/// not implement accurately (L-02):
+/// (a) `/StmF` or `/StrF` names a filter other than `/Identity` that `/CF`
+///     does not declare with a supported cipher (lopdf would silently fall back
+///     to RC4), or
+/// (b) `/EFF` is present, differs from `/StmF`, and the document has embedded
+///     file streams (lopdf ignores `/EFF` and decrypts them with `/StmF`).
+pub(crate) fn preflight_decrypted_crypt_filters(bytes: &[u8], document: &Document) -> Result<()> {
+    preflight_declared_default_crypt_filters(document)?;
+    let Some(state) = document.encryption_state.as_ref() else {
+        return Ok(());
+    };
+    if state.version() < 4 {
+        return Ok(());
+    }
+    let stm_f = if state.default_stream_filter().is_empty() {
+        b"Identity".as_slice()
+    } else {
+        state.default_stream_filter()
+    };
+    if let Some(eff) = read_encrypt_eff_filter(bytes, document) {
+        if eff.as_slice() != stm_f && document_has_embedded_file_streams(document) {
+            return Err(domain_error(
+                NativeErrorCode::UnsupportedFilter,
+                format!(
+                    "The encrypted PDF uses a separate /EFF crypt filter ({}) for embedded files, which is not supported",
+                    String::from_utf8_lossy(&eff)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn document_has_embedded_file_streams(document: &Document) -> bool {
+    let mut stack: Vec<&Object> = document.objects.values().collect();
+    stack.extend(document.trailer.iter().map(|(_, value)| value));
+    while let Some(object) = stack.pop() {
+        match object {
+            Object::Stream(stream) => {
+                if stream.dict.has_type(b"EmbeddedFile")
+                    || dictionary_has_embedded_file_stream(document, &stream.dict)
+                {
+                    return true;
+                }
+                for (_, value) in stream.dict.iter() {
+                    if matches!(value, Object::Dictionary(_) | Object::Array(_)) {
+                        stack.push(value);
+                    }
+                }
+            }
+            Object::Dictionary(dict) => {
+                if dictionary_has_embedded_file_stream(document, dict) {
+                    return true;
+                }
+                for (_, value) in dict.iter() {
+                    if matches!(value, Object::Dictionary(_) | Object::Array(_)) {
+                        stack.push(value);
+                    }
+                }
+            }
+            Object::Array(items) => {
+                for item in items {
+                    if matches!(item, Object::Dictionary(_) | Object::Array(_)) {
+                        stack.push(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn dictionary_has_embedded_file_stream(document: &Document, dict: &Dictionary) -> bool {
+    let Ok(ef_value) = dict.get(b"EF") else {
+        return false;
+    };
+    let Ok((_, Object::Dictionary(ef_dict))) = document.dereference(ef_value) else {
+        return false;
+    };
+    ef_dict
+        .iter()
+        .any(|(_, target)| matches!(document.dereference(target), Ok((_, Object::Stream(_)))))
+}
+
+fn prepare_decrypted_document_for_save(bytes: &[u8], document: &mut Document) -> Result<()> {
+    preflight_decrypted_crypt_filters(bytes, document)?;
+    // Recompute max_id from the objects that save_to will actually emit so
+    // classic trailers and xref streams both publish an exact /Size (L-79).
+    document.max_id = document
+        .objects
+        .iter()
+        .filter(|(_, object)| {
+            !matches!(object.type_name(), Ok(b"ObjStm" | b"XRef" | b"Linearized"))
+        })
+        .map(|(&(id, _), _)| id)
+        .max()
+        .unwrap_or(0);
+    Ok(())
+}
+
 fn opened_report() -> DecryptOutcomeReport {
     DecryptOutcomeReport {
         format: DECRYPT_OUTCOME_FORMAT.to_string(),
@@ -148,6 +283,7 @@ pub(crate) fn write_decrypted_pdf_with_password(
         return write_outcome_sidecar(output_path, &opened_report());
     }
 
+    prepare_decrypted_document_for_save(&bytes, &mut document)?;
     let revision = document
         .encryption_state
         .as_ref()
@@ -228,6 +364,7 @@ pub(crate) fn decrypt_source_to_sink<S: ByteSource, W: Write>(
     if !document.was_encrypted() {
         return Ok(opened_report());
     }
+    prepare_decrypted_document_for_save(&bytes, &mut document)?;
     let revision = document
         .encryption_state
         .as_ref()

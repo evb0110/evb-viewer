@@ -1,10 +1,9 @@
-//! The crate's one way into lopdf's content-stream parser. lopdf 0.45 sizes
-//! an inline image's data (`BI ... ID ... EI`) from its dictionary with
-//! unchecked `usize` arithmetic, so a declared /W of -1, or of 2147483647 on
-//! wasm32, overflows: desktop's command aborts and the browser's WebAssembly
-//! instance traps. Each dictionary lopdf could read as an inline image is read
-//! here first, the way lopdf reads it, and a size lopdf cannot compute is
-//! refused before lopdf sees the stream.
+//! The crate's one way into lopdf's content-stream parser. lopdf 0.47 fixes
+//! the unchecked `usize` overflow in its inline-image sizing (`BI ... ID ...
+//! EI`), but callers such as `page_sizes` and `scan_cleanup_pdf` still rely on
+//! [`parse_content_with_inline_images`] to extract declared inline-image facts
+//! (even where lopdf skips or cannot decode an inline image) and to refuse
+//! overflowing or invalid inline-image dimensions up front.
 
 use super::*;
 use lopdf::content::Content;

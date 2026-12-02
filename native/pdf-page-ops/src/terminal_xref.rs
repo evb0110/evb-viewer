@@ -1,10 +1,11 @@
 use super::*;
 
 const TERMINAL_TAIL_BYTES: u64 = 1024 * 1024;
-// lopdf 0.44, which reads every append base up to MAX_ENCODED_PDF_BYTES, looks
-// for the last %%EOF only in a file's final 512 bytes and for startxref only in
-// the 25 bytes before that marker.
-const LOPDF_EOF_SEARCH_BYTES: usize = 512;
+// lopdf 0.47, which reads every append base up to MAX_ENCODED_PDF_BYTES, strips
+// trailing PDF whitespace (including NUL) before looking for the last %%EOF in
+// the final 1024 bytes of the rest, and looks for startxref only in the 25
+// bytes before that marker.
+const LOPDF_EOF_SEARCH_BYTES: usize = 1024;
 const LOPDF_STARTXREF_SEARCH_BYTES: usize = 25;
 const LOPDF_HEADER_LINE_BYTES: usize = 64 * 1024;
 /// qpdf takes the last `startxref` followed by an integer that starts in a
@@ -364,7 +365,7 @@ fn append_admission_from(
     }
 }
 
-// lopdf 0.44 keeps its prologue parser and terminal-revision locator private
+// lopdf 0.47 keeps its prologue parser and terminal-revision locator private
 // (`parser::header`, `Reader::get_xref_start`, `parser::xref_start`). These two
 // functions repeat their rules; the admission tests hold them against lopdf's
 // own load.
@@ -380,12 +381,17 @@ fn lopdf_reads_header(file: &mut (impl Read + Seek)) -> Result<bool> {
     Ok(head.starts_with(b"%PDF-") && head.iter().any(|byte| matches!(*byte, b'\r' | b'\n')))
 }
 
-/// The offset lopdf's locator reads: the last `%%EOF` starting in the final
-/// 512 bytes, the last `startxref` starting within 25 bytes before it, then
-/// `startxref`, an optional space, an EOL, a spaced integer, an EOL and `%%EOF`.
+/// The offset lopdf's locator reads: after stripping trailing PDF whitespace
+/// (` \t\n\r\0\x0C`), the last `%%EOF` starting in the final 1024 bytes, the
+/// last `startxref` starting within 25 bytes before it, then `startxref`, an
+/// optional space, an EOL, a spaced integer, an EOL and `%%EOF`.
 fn lopdf_terminal_xref(tail: &[u8], tail_start: u64) -> Option<u64> {
-    let window_start = tail.len().saturating_sub(LOPDF_EOF_SEARCH_BYTES);
-    let eof = window_start + find_last_bytes(&tail[window_start..], b"%%EOF")?;
+    let end = tail
+        .iter()
+        .rposition(|byte| !is_pdf_whitespace(*byte))
+        .map_or(0, |pos| pos + 1);
+    let window_start = end.saturating_sub(LOPDF_EOF_SEARCH_BYTES);
+    let eof = window_start + find_last_bytes(&tail[window_start..end], b"%%EOF")?;
     if tail_start + (eof as u64) <= LOPDF_STARTXREF_SEARCH_BYTES as u64 {
         return None;
     }
@@ -550,7 +556,8 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let admission = append_admission(&path).unwrap();
         let len = fs::metadata(&path).unwrap().len();
-        let appender_accepts = load_pdf_path(&path).is_ok()
+        let appender_accepts = load_pdf_path(&path)
+            .is_ok_and(|document| document.xref_recovery.is_none())
             && SourcePdf::open_append_base(bytes, len)
                 .and_then(|mut pdf| pdf.take_append_base())
                 .is_ok()
@@ -594,7 +601,7 @@ mod tests {
             ),
             (
                 "lopdf-window-trailer",
-                [clean.as_slice(), &[b'x'; 700]].concat(),
+                [clean.as_slice(), &[b'x'; 1025]].concat(),
                 false,
             ),
             (
@@ -672,20 +679,25 @@ mod tests {
         assert_admission_matches_appender("large-xref-table", &bytes, true);
     }
 
-    /// lopdf finds the terminal revision only when %%EOF starts within the last
-    /// 512 bytes and startxref within the 25 bytes before it; admission must
-    /// draw both lines exactly where the loader does.
+    /// lopdf 0.47 strips trailing PDF whitespace (including NUL) before
+    /// finding the terminal revision, then requires %%EOF to start within the
+    /// last 1024 bytes of the rest and startxref within the 25 bytes before it;
+    /// admission must draw both lines exactly where the loader does.
     #[test]
     fn append_admission_draws_the_lopdf_locator_limits_where_the_loader_does() {
         let clean = one_page_pdf();
         let eof = find_last_bytes(&clean, b"%%EOF").unwrap();
         let after_eof = clean.len() - eof;
-        for (trailing, expected) in [(512, true), (513, false)] {
+        for (trailing, expected) in [(1024, true), (1025, false)] {
             let mut bytes = clean.clone();
-            bytes.resize(eof + trailing, 0);
+            bytes.resize(eof + trailing, b'x');
             bytes[eof..eof + after_eof].copy_from_slice(&clean[eof..]);
             assert_admission_matches_appender(&format!("eof-{trailing}"), &bytes, expected);
         }
+        let mut nul_padded = clean.clone();
+        nul_padded.resize(eof + 1025, 0);
+        nul_padded[eof..eof + after_eof].copy_from_slice(&clean[eof..]);
+        assert_admission_matches_appender("eof-1025-nul", &nul_padded, true);
         let marker = find_last_bytes(&clean, b"startxref").unwrap();
         let offset = terminal_offset(&clean);
         let with_terminal = |terminal: String| [&clean[..marker], terminal.as_bytes()].concat();
