@@ -205,6 +205,7 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
         case 'appendAdmission':
         case 'repairPageTree':
         case 'ocrTextVisibility':
+        case 'classifyPageImages':
         case 'inspectScanCleanupPdf':
         case 'splitPages':
         case 'renderScanCleanupRaster':

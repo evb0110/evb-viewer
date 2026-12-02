@@ -36,7 +36,7 @@ import {
 import {BrowserOcrRasterTooLargeError} from '@app/platform/browser-api/browserOcrRaster';
 import {renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
 import {runBrowserPdfCombineWorkerRequest} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {recompressPdfImages, replacePdfPageImages} from '@app/platform/browser-api/browserPageOpsCore';
+import {classifyPdfPageImages, recompressPdfImages, replacePdfPageImages} from '@app/platform/browser-api/browserPageOpsCore';
 import {createPdfjsDocumentInit, getPdfjsLib} from '@app/platform/browser-api/browserPdfjsDocumentInit';
 import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
 import {ensurePdfExtension} from '@app/platform/browser-api/browserFileName';
@@ -189,57 +189,74 @@ async function optimizeRaster(
     preset: IPdfRasterOptimizePreset,
     run: IOptimizeRun,
 ): Promise<ICandidate & {pageCount: number}> {
-    const pdfjsLib = await getPdfjsLib();
-    // PDF.js takes its input over, so it gets its own copy.
-    const loadingTask = pdfjsLib.getDocument(createPdfjsDocumentInit(pdfjsLib, source.slice()));
-    const attachments: Uint8Array[] = [];
-    const pages: IReplacePageImagesInstructions['pages'] = [];
-    let pageCount: number;
-    try {
-        const pdf: IPdfDocument = await loadingTask.promise;
-        pageCount = pdf.numPages;
-        run.pages = {
-            total: pageCount,
-            rendered: 0,
-            assembled: 0,
-        };
-        emit(run, 'rendering', 0, pageCount);
-        const emptyInstructionsBytes = JSON.stringify({
-            maxByteRatio: MAX_BYTE_RATIO,
-            pages: [],
-        }).length;
-        let instructionsBytes = emptyInstructionsBytes;
-        let attachmentBytes = 0;
-        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-            run.signal.throwIfAborted();
-            const encoded = await encodePage(pdf, pageNumber, preset, run);
-            const mapping = {
-                pageNumber,
-                replacement: attachments.length,
-                replacementPageNumber: 1,
-            };
-            const nextInstructionsBytes = instructionsBytes + JSON.stringify(mapping).length + (pages.length ? 1 : 0);
-            const nextAttachmentBytes = attachmentBytes + 4 + encoded.byteLength;
-            // The replacement request carries the base and every encoded page;
-            // past the engine's frame, the remaining pages keep their content.
-            if (instructedRequestBytes(source, nextInstructionsBytes, nextAttachmentBytes) > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
-                break;
-            }
-            attachments.push(encoded);
-            pages.push(mapping);
-            instructionsBytes = nextInstructionsBytes;
-            attachmentBytes = nextAttachmentBytes;
-        }
-    } finally {
-        await loadingTask.destroy().catch(() => undefined);
-    }
-
-    emit(run, 'compressingImages', pageCount, pageCount);
     const passOptions = {
         signal: run.signal,
         timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
         requireWorker: true,
     };
+    const classification = await classifyPdfPageImages(source, [], passOptions);
+    const eligiblePages = new Set(classification.pages.filter((page) => page.outcome === 'eligible').map((page) => page.pageNumber));
+    const attachments: Uint8Array[] = [];
+    const pages: IReplacePageImagesInstructions['pages'] = [];
+    let pageCount = classification.pageCount;
+    run.pages = {
+        total: pageCount,
+        rendered: 0,
+        assembled: 0,
+    };
+    emit(run, 'rendering', 0, pageCount);
+    if (eligiblePages.size === 0) {
+        run.pages.rendered = pageCount;
+        emit(run, 'rendering', pageCount, pageCount);
+        run.pages.assembled = pageCount;
+        emit(run, 'assembling', pageCount, pageCount);
+    } else {
+        const pdfjsLib = await getPdfjsLib();
+        // PDF.js takes its input over, so it gets its own copy.
+        const loadingTask = pdfjsLib.getDocument(createPdfjsDocumentInit(pdfjsLib, source.slice()));
+        try {
+            const pdf: IPdfDocument = await loadingTask.promise;
+            pageCount = pdf.numPages;
+            run.pages.total = pageCount;
+            const emptyInstructionsBytes = JSON.stringify({
+                maxByteRatio: MAX_BYTE_RATIO,
+                pages: [],
+            }).length;
+            let instructionsBytes = emptyInstructionsBytes;
+            let attachmentBytes = 0;
+            for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+                run.signal.throwIfAborted();
+                if (!eligiblePages.has(pageNumber)) {
+                    run.pages.rendered = pageNumber;
+                    emit(run, 'rendering', pageNumber, pageCount);
+                    run.pages.assembled = pageNumber;
+                    emit(run, 'assembling', pageNumber, pageCount);
+                    continue;
+                }
+                const encoded = await encodePage(pdf, pageNumber, preset, run);
+                const mapping = {
+                    pageNumber,
+                    replacement: attachments.length,
+                    replacementPageNumber: 1,
+                };
+                const nextInstructionsBytes = instructionsBytes + JSON.stringify(mapping).length + (pages.length ? 1 : 0);
+                const nextAttachmentBytes = attachmentBytes + 4 + encoded.byteLength;
+                // The replacement request carries the base and every encoded page;
+                // past the engine's frame, the remaining pages keep their content.
+                if (instructedRequestBytes(source, nextInstructionsBytes, nextAttachmentBytes) > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
+                    break;
+                }
+                attachments.push(encoded);
+                pages.push(mapping);
+                instructionsBytes = nextInstructionsBytes;
+                attachmentBytes = nextAttachmentBytes;
+            }
+        } finally {
+            await loadingTask.destroy().catch(() => undefined);
+        }
+    }
+
+    emit(run, 'compressingImages', pageCount, pageCount);
     const replaceInstructions = {
         maxByteRatio: MAX_BYTE_RATIO,
         pages,

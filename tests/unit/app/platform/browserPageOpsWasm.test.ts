@@ -3052,4 +3052,79 @@ describe('browser page-ops WASM fast path', () => {
             error: expect.objectContaining({code: 'no-pages'}),
         });
     });
+
+    it('classifies eligible scan pages vs ineligible born-digital pages through the WASM file route', async () => {
+        const wasm = await loadWasmRunner();
+        const scanBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-searchable-ccitt.pdf')));
+        const photoBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
+
+        const mixed = await PDFDocument.create();
+        const font = await mixed.embedFont(StandardFonts.Helvetica);
+        const textPage = mixed.addPage([612, 792]);
+        textPage.drawText('Visible digital text', {
+            x: 72,
+            y: 700,
+            size: 12,
+            font,
+        });
+        const [scanPage] = await mixed.copyPages(await PDFDocument.load(scanBytes), [0]);
+        mixed.addPage(scanPage);
+        const [photoPage] = await mixed.copyPages(await PDFDocument.load(photoBytes), [0]);
+        mixed.addPage(photoPage);
+        const blankPage = mixed.addPage([200, 100]);
+        blankPage.drawRectangle({
+            x: 10,
+            y: 10,
+            width: 50,
+            height: 50,
+            color: rgb(0, 0, 0),
+        });
+        const mixedBlob = new Blob([new Uint8Array(await mixed.save())]);
+
+        const all = await wasm.run('classifyPageImages', {
+            source: mixedBlob,
+            pages: [],
+        });
+        expect(all).toEqual({
+            format: 'evb-pdf-classify-page-images',
+            pageCount: 4,
+            pages: [
+                {
+                    pageNumber: 1,
+                    outcome: 'visible-text',
+                },
+                {
+                    pageNumber: 2,
+                    outcome: 'eligible',
+                },
+                {
+                    pageNumber: 3,
+                    outcome: 'visible-text',
+                },
+                {
+                    pageNumber: 4,
+                    outcome: 'visible-drawing',
+                },
+            ],
+        });
+
+        const subset = await wasm.run('classifyPageImages', {
+            source: mixedBlob,
+            pages: [4, 2],
+        });
+        expect(subset).toEqual({
+            format: 'evb-pdf-classify-page-images',
+            pageCount: 4,
+            pages: [
+                {
+                    pageNumber: 4,
+                    outcome: 'visible-drawing',
+                },
+                {
+                    pageNumber: 2,
+                    outcome: 'eligible',
+                },
+            ],
+        });
+    });
 });
