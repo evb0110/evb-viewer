@@ -418,6 +418,10 @@ fn overlay_page_ids(base: &Document, located: Option<&LocatedPages>) -> BTreeMap
 }
 
 impl PdfObjectSource for AppendedRevision<'_> {
+    fn header_version(&self) -> Option<&str> {
+        Some(self.base.version.as_str())
+    }
+
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
         overlay_object(self.base, self.appended, object_id)
     }
@@ -434,6 +438,10 @@ impl PdfObjectSource for AppendedRevision<'_> {
 impl PdfObjectSource for IncrementalDocument {
     fn located_pages(&self) -> Option<&LocatedPages> {
         self.located_pages.as_ref()
+    }
+
+    fn header_version(&self) -> Option<&str> {
+        Some(self.previous_document.version.as_str())
     }
 
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {

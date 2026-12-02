@@ -1,5 +1,7 @@
-//! The appearance a stock reader draws for an annotation that has no /AP. Print
-//! layout is its only caller; saving and editing shapes lives in `shapes`.
+//! The appearance a stock reader draws for an annotation that has no /AP.
+//! Print layout synthesizes missing appearances across annotation subtypes;
+//! PDF 2.0 sticky-note writes reuse `synthesized_note_icon_stream`. Saving and
+//! editing shapes lives in `shapes`.
 
 use super::*;
 
@@ -55,13 +57,15 @@ pub(crate) fn synthesized_appearance(
     )))
 }
 
-/// The Note icon, drawn for any /Text annotation without /AP whatever its
-/// /Name. Saved notes rely on viewers drawing an icon; print layout must
-/// materialize one before flattening the page, and EVB does not draw each
-/// standard icon's own glyph.
-fn synthesized_note_icon(document: &mut Document, annotation: &Dictionary) -> Option<ObjectId> {
+/// The Note icon Form XObject for a `/Text` annotation, using its `/C` colour
+/// (or yellow when `/C` is absent) on a 20 pt square BBox with empty resources.
+/// Shared by print synthesis and PDF 2.0 sticky-note writes.
+pub(crate) fn synthesized_note_icon_stream(
+    source: &impl PdfObjectSource,
+    annotation: &Dictionary,
+) -> Option<Stream> {
     let color = match annotation.get(b"C") {
-        Ok(_) => colour_operands(&annotation_colour(document, annotation, b"C")??, true),
+        Ok(_) => colour_operands(&annotation_colour(source, annotation, b"C")??, true),
         Err(_) => "1 1 0 rg".to_string(),
     };
     let content = format!(
@@ -69,7 +73,7 @@ fn synthesized_note_icon(document: &mut Document, annotation: &Dictionary) -> Op
          15 19 m 15 15 l 19 15 l S\n\
          4 12 m 16 12 l 4 9 m 16 9 l 4 6 m 12 6 l S Q\n"
     );
-    Some(document.add_object(Stream::new(
+    Some(Stream::new(
         dictionary! {
             "Type" => "XObject",
             "Subtype" => "Form",
@@ -77,7 +81,11 @@ fn synthesized_note_icon(document: &mut Document, annotation: &Dictionary) -> Op
             "Resources" => Dictionary::new(),
         },
         content.into_bytes(),
-    )))
+    ))
+}
+
+fn synthesized_note_icon(document: &mut Document, annotation: &Dictionary) -> Option<ObjectId> {
+    Some(document.add_object(synthesized_note_icon_stream(document, annotation)?))
 }
 
 /// Content for an EVB-supported shape without /AP, in page space. The stroke

@@ -42,6 +42,8 @@ the user did not touch.
   circle is a judgment call the owner makes, not a scheduled removal.
 - The `/Text` icon name is a writer default, not a canonical property; the
   editor does not offer icon choice.
+- New notes and rewritten legacy markers in PDF 2.0 or later carry a normal
+  Note-icon appearance.
 
 ## Legacy marker recognition
 

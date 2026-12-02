@@ -452,7 +452,11 @@ pub(crate) fn validate_text_note_document_postconditions(
         {
             return Err("Text note annotation is missing CreationDate".into());
         }
-        if annot_dict.get(b"AP").is_ok() {
+        if document.requires_pdf_2_0_note_appearance() {
+            if !has_valid_normal_appearance(document, annot_dict) {
+                return Err("PDF 2.0 text note annotation is missing a valid normal AP".into());
+            }
+        } else if annot_dict.get(b"AP").is_ok() {
             return Err("Text note annotation unexpectedly contains AP".into());
         }
         validate_rect_approximately(

@@ -268,6 +268,9 @@ pub(crate) fn update_note_geometry(
         let target_dict = document.dictionary_mut(target.annotation_id)?;
         let placement = (destination_page_id, pdf_rect, modified_at);
         let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
+        if marker_form {
+            attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
+        }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
             set_annotation_geometry_dict(popup_dict, destination_page_id, pdf_rect, modified_at);
@@ -329,11 +332,16 @@ where
             listing
                 .get_or_init(|| AnnotationListing::new(document))
                 .ensure_annotation_editable(document, annot_id)?;
-            let (subtype, popup_ref) = {
+            let (subtype, popup_ref, preserve_existing_ap) = {
                 let annot_dict = document.dictionary(annot_id)?;
+                let subtype = annotation_subtype(annot_dict);
+                let preserve_existing_ap = document.requires_pdf_2_0_note_appearance()
+                    && subtype == "text"
+                    && has_valid_normal_appearance(document, annot_dict);
                 (
-                    annotation_subtype(annot_dict),
+                    subtype,
                     annotation_related_ref(annot_dict, b"Popup"),
+                    preserve_existing_ap,
                 )
             };
             let popup_ref = match popup_ref {
@@ -344,9 +352,13 @@ where
             rewrite_text_note(
                 document.dictionary_mut(annot_id)?,
                 subtype == "freetext",
+                preserve_existing_ap,
                 note_fields,
                 (page_id, popup_ref),
             );
+            if !preserve_existing_ap {
+                attach_pdf_2_0_note_appearance_to_object(document, annot_id)?;
+            }
             if document.stored_object(popup_ref).is_none() {
                 let mut popup_dict =
                     build_popup_annotation_dict(note, pdf_rect, modified_at, annot_id);
@@ -745,17 +757,118 @@ pub(crate) fn set_text_box_fields(
     }
 }
 
+pub(crate) fn has_valid_normal_appearance(
+    source: &impl PdfObjectSource,
+    annotation: &Dictionary,
+) -> bool {
+    let Some(appearances) = annotation
+        .get(b"AP")
+        .ok()
+        .and_then(|value| source.resolved(value).ok())
+        .and_then(|value| value.as_dict().ok())
+    else {
+        return false;
+    };
+    let Some(normal) = appearances
+        .get(b"N")
+        .ok()
+        .and_then(|value| source.resolved(value).ok())
+    else {
+        return false;
+    };
+    let Some(stream) = normal.as_stream().ok().or_else(|| {
+        let state = annotation
+            .get(b"AS")
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .and_then(|value| value.as_name().ok())?;
+        normal
+            .as_dict()
+            .ok()?
+            .get(state)
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .and_then(|value| value.as_stream().ok())
+    }) else {
+        return false;
+    };
+    let Some(bbox) = stream
+        .dict
+        .get(b"BBox")
+        .ok()
+        .and_then(|value| annotation_numbers(source, value))
+        .filter(|values| values.len() == 4)
+    else {
+        return false;
+    };
+    if !bbox.iter().all(|v| v.is_finite()) || bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+        return false;
+    }
+    if let Ok(matrix) = stream.dict.get(b"Matrix") {
+        let Some(m) = annotation_numbers(source, matrix).filter(|values| values.len() == 6) else {
+            return false;
+        };
+        if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn attach_pdf_2_0_note_appearance_to_dict(
+    document: &mut impl PdfObjectStore,
+    annotation: &mut Dictionary,
+) {
+    if !document.requires_pdf_2_0_note_appearance() {
+        return;
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, annotation) else {
+        return;
+    };
+    let appearance_ref = document.add_object(stream);
+    annotation.set(
+        "AP",
+        dictionary! {
+            "N" => Object::Reference(appearance_ref),
+        },
+    );
+}
+
+fn attach_pdf_2_0_note_appearance_to_object(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+) -> Result<()> {
+    if !document.requires_pdf_2_0_note_appearance() {
+        return Ok(());
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, document.dictionary(object_id)?)
+    else {
+        return Ok(());
+    };
+    let appearance_ref = document.add_object(stream);
+    document.dictionary_mut(object_id)?.set(
+        "AP",
+        dictionary! {
+            "N" => Object::Reference(appearance_ref),
+        },
+    );
+    Ok(())
+}
+
 /// Rewrites an existing note, or a legacy FreeText marker, in canonical form.
 fn rewrite_text_note(
     dict: &mut Dictionary,
     marker: bool,
+    preserve_ap: bool,
     (note, note_name, pdf_rect, modified_at): (&TextNote, &str, PdfRect, &str),
     (page_id, popup_ref): (ObjectId, ObjectId),
 ) {
     if marker {
         convert_free_text_marker_to_text(dict, pdf_rect, modified_at);
     } else {
-        dict.remove(b"AP");
+        if !preserve_ap {
+            dict.remove(b"AP");
+        }
         dict.remove(b"DA");
     }
     set_text_note_annotation_fields(dict, note, note_name, pdf_rect, modified_at);
@@ -770,14 +883,30 @@ fn write_text_note_pair(
     page_id: ObjectId,
     (annot_ref, popup_ref): (ObjectId, ObjectId),
 ) {
-    let existing = |id| document.dictionary(id).ok().cloned();
-    let mut annot_dict = existing(annot_ref)
+    let recovered_annot = document.dictionary(annot_ref).ok().cloned();
+    let preserved_ap = recovered_annot
+        .as_ref()
+        .filter(|dict| {
+            document.requires_pdf_2_0_note_appearance()
+                && annotation_subtype(dict) == "text"
+                && has_valid_normal_appearance(document, dict)
+        })
+        .and_then(|dict| dict.get(b"AP").ok().cloned());
+    let mut annot_dict = recovered_annot
         .unwrap_or_else(|| build_text_note_annotation_dict(note, note_name, pdf_rect, modified_at));
     convert_free_text_marker_to_text(&mut annot_dict, pdf_rect, modified_at);
     set_text_note_annotation_fields(&mut annot_dict, note, note_name, pdf_rect, modified_at);
     annot_dict.set("P", Object::Reference(page_id));
     annot_dict.set("Popup", Object::Reference(popup_ref));
-    let mut popup_dict = existing(popup_ref)
+    if let Some(appearance) = preserved_ap {
+        annot_dict.set("AP", appearance);
+    } else {
+        attach_pdf_2_0_note_appearance_to_dict(document, &mut annot_dict);
+    }
+    let mut popup_dict = document
+        .dictionary(popup_ref)
+        .ok()
+        .cloned()
         .unwrap_or_else(|| build_popup_annotation_dict(note, pdf_rect, modified_at, annot_ref));
     set_popup_annotation_fields(&mut popup_dict, note, pdf_rect, modified_at, annot_ref);
     popup_dict.set("P", Object::Reference(page_id));
@@ -1190,6 +1319,7 @@ fn update_annotation_text_by_ref_with_listing(
         .into());
     }
     listing.ensure_annotation_editable(document, target.annotation_id)?;
+    let mut converted_legacy_marker = false;
     if target.annotation_subtype == "freetext"
         && is_free_text_note_marker_candidate(document, document.dictionary(target.annotation_id)?)
     {
@@ -1206,6 +1336,7 @@ fn update_annotation_text_by_ref_with_listing(
                         pdf_rect,
                         modified_at,
                     );
+                    converted_legacy_marker = true;
                 }
             }
         }
@@ -1225,6 +1356,9 @@ fn update_annotation_text_by_ref_with_listing(
         if popup_id != target_id {
             set_annotation_object_contents(document, popup_id, text, modified_at)?;
         }
+    }
+    if converted_legacy_marker {
+        attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
     }
     Ok(true)
 }

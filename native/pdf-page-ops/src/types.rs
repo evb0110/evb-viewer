@@ -755,8 +755,25 @@ fn resolve_page_tree_id(
     result
 }
 
+pub(crate) fn parse_pdf_version_tuple(raw: &str) -> Option<(u32, u32)> {
+    let (major, minor) = raw.trim().split_once('.')?;
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|byte| byte.is_ascii_digit())
+        || !minor.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 pub(crate) trait PdfObjectSource {
     fn located_pages(&self) -> Option<&LocatedPages> {
+        None
+    }
+
+    /// Header PDF version string (for example `"1.7"` or `"2.0"`), when known.
+    fn header_version(&self) -> Option<&str> {
         None
     }
 
@@ -788,6 +805,32 @@ pub(crate) trait PdfObjectSource {
 
     fn dictionary(&self, object_id: ObjectId) -> Result<&Dictionary> {
         Ok(self.object(object_id)?.as_dict()?)
+    }
+
+    /// Effective PDF version as `max(header_version, catalog /Version)`,
+    /// matching ISO 32000-2 §7.7.2.
+    fn effective_pdf_version(&self) -> Option<(u32, u32)> {
+        let header = self.header_version().and_then(parse_pdf_version_tuple);
+        let catalog = self
+            .root_id()
+            .ok()
+            .and_then(|catalog_id| self.dictionary(catalog_id).ok())
+            .and_then(|dict| dict.get(b"Version").ok())
+            .and_then(|object| self.resolved(object).ok())
+            .and_then(|object| object.as_name().ok())
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(parse_pdf_version_tuple);
+        match (header, catalog) {
+            (Some(header), Some(catalog)) => Some(header.max(catalog)),
+            (Some(header), None) => Some(header),
+            (None, Some(catalog)) => Some(catalog),
+            (None, None) => None,
+        }
+    }
+
+    fn requires_pdf_2_0_note_appearance(&self) -> bool {
+        self.effective_pdf_version()
+            .is_some_and(|version| version >= (2, 0))
     }
 }
 
@@ -858,6 +901,10 @@ impl PdfObjectStore for Document {
 }
 
 impl PdfObjectSource for Document {
+    fn header_version(&self) -> Option<&str> {
+        Some(self.version.as_str())
+    }
+
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
         self.objects.get(&object_id)
     }

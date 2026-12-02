@@ -768,8 +768,7 @@ pub(crate) fn build_incremental_revision_with_spelling<'a>(
         .ok_or("Incremental PDF offset overflow")?;
 
     if use_xref_stream || xref_start > MAX_CLASSIC_XREF_OFFSET {
-        if !use_xref_stream {
-            ensure_pdf_15_catalog_version(incremental)?;
+        if !use_xref_stream && ensure_pdf_15_catalog_version(incremental)? {
             serialized = serialize_incremental_objects(incremental, &spelling)?;
         }
         write_xref_stream_revision(incremental, serialized)
@@ -778,14 +777,20 @@ pub(crate) fn build_incremental_revision_with_spelling<'a>(
     }
 }
 
-fn ensure_pdf_15_catalog_version(incremental: &mut IncrementalDocument) -> Result<()> {
+fn ensure_pdf_15_catalog_version(incremental: &mut IncrementalDocument) -> Result<bool> {
+    if incremental
+        .effective_pdf_version()
+        .is_some_and(|version| version >= (1, 5))
+    {
+        return Ok(false);
+    }
     let catalog_id = incremental.get_prev_documents().root_id()?;
     incremental.opt_clone_object_to_new_document(catalog_id)?;
     incremental
         .new_document
         .get_dictionary_mut(catalog_id)?
         .set("Version", Object::Name(b"1.5".to_vec()));
-    Ok(())
+    Ok(true)
 }
 
 fn serialize_incremental_objects<'a>(
@@ -1055,6 +1060,46 @@ mod writer_boundary_tests {
             assert_eq!(entries.get(&catalog_id), Some(&previous_len));
             assert!(find_bytes(&revision, b"/Version/1.5").is_some());
         }
+    }
+
+    #[test]
+    fn ten_digit_boundary_preserves_pdf_2_0_when_promoting_classic_xref() {
+        for (header, catalog_version) in [("2.0", None), ("1.4", Some("2.0"))] {
+            let mut previous = Document::with_version(header);
+            let catalog_id = previous.new_object_id();
+            let mut catalog = dictionary! { "Type" => "Catalog" };
+            if let Some(version) = catalog_version {
+                catalog.set("Version", Object::Name(version.as_bytes().to_vec()));
+            }
+            previous.set_object(catalog_id, Object::Dictionary(catalog.clone()));
+            previous.trailer.set("Root", catalog_id);
+            previous.xref_start = 37;
+            previous.reference_table = lopdf::xref::Xref::new(
+                previous.max_id.saturating_add(1),
+                lopdf::xref::XrefType::CrossReferenceTable,
+            );
+            let mut incremental =
+                IncrementalDocument::from_document(previous, MAX_CLASSIC_XREF_OFFSET, Some(b'\n'));
+            let page_id = incremental.add_object(dictionary! { "Type" => "Page" });
+            assert_eq!(incremental.effective_pdf_version(), Some((2, 0)));
+
+            let revision = build_incremental_revision(&mut incremental).unwrap();
+            let (classic, entries) = revision_xref_entries(&revision, MAX_CLASSIC_XREF_OFFSET);
+            assert!(
+                !classic,
+                "classic xref past 10 digits must promote to stream"
+            );
+            assert!(entries.contains_key(&page_id));
+            assert!(
+                find_bytes(&revision, b"/Version/1.5").is_none(),
+                "promoting classic xref must not downgrade PDF 2.0 to /Version /1.5"
+            );
+            assert_eq!(incremental.effective_pdf_version(), Some((2, 0)));
+        }
+        assert_eq!(parse_pdf_version_tuple("2.0"), Some((2, 0)));
+        assert_eq!(parse_pdf_version_tuple("1.10"), Some((1, 10)));
+        assert_eq!(parse_pdf_version_tuple("+2.0"), None);
+        assert_eq!(parse_pdf_version_tuple("2"), None);
     }
 
     #[test]
