@@ -259,8 +259,24 @@ function readSimple(data: Uint8Array, extension: string): IBrowserRasterImageMet
         width = u16le(data, 6);
         height = u16le(data, 8);
     } else if (extension === '.bmp' && data.length >= 26 && data[0] === 0x42 && data[1] === 0x4d) {
-        width = u32le(data, 18);
-        height = Math.abs(u32le(data, 22) | 0);
+        const dibSize = u32le(data, 14);
+        if (dibSize > data.length - 14) {
+            return null;
+        }
+        if (dibSize === 12) {
+            width = u16le(data, 18);
+            height = u16le(data, 20);
+        } else if (dibSize === 16 || dibSize === 64) {
+            width = u32le(data, 18);
+            height = u32le(data, 22);
+        } else if (dibSize >= 40) {
+            const rawWidth = u32le(data, 18) | 0;
+            const rawHeight = u32le(data, 22) | 0;
+            if (rawWidth > 0 && rawHeight !== 0 && rawHeight !== -2147483648) {
+                width = rawWidth;
+                height = Math.abs(rawHeight);
+            }
+        }
     } else if (
         extension === '.webp' &&
         data.length >= 30 &&
