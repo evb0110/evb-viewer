@@ -311,34 +311,38 @@ export interface IPdfAppendResult {
     sha256: string;
 }
 
-const BLOB_SOURCE_BLOCK_BYTES = 64 * 1024;
-const BLOB_SOURCE_CACHED_BLOCKS = 16;
-const BLOB_SOURCE_UNCACHED_READ_BYTES = 256 * 1024;
+const SYNC_SOURCE_BLOCK_BYTES = 64 * 1024;
+const SYNC_SOURCE_CACHED_BLOCKS = 16;
+const SYNC_SOURCE_UNCACHED_READ_BYTES = 256 * 1024;
 
 interface ISyncBlobReader {
     readAsArrayBuffer(blob: Blob): ArrayBuffer;
 }
 
+interface IBoundedBlockBacking {
+    readBlock(at: number, length: number): Uint8Array;
+    readDirect(into: Uint8Array, at: number): void;
+}
+
 /**
- * Synchronous range reader over a Blob in a worker, backed by a bounded 1 MiB
- * LRU block cache so repeated small xref and page-tree reads do not issue one
- * slice syscall per parse while never loading large PDFs into JS heap.
+ * Synchronous range reader backed by a bounded 1 MiB LRU block cache so
+ * repeated small xref and page-tree reads do not issue one host syscall per
+ * parse while never loading large PDFs into JS heap.
  */
-export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
+function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
     const blocks = new Map<number, Uint8Array>();
     const readBlock = (index: number) => {
         let bytes = blocks.get(index);
         if (bytes) {
             blocks.delete(index);
         } else {
-            const start = index * BLOB_SOURCE_BLOCK_BYTES;
-            const end = Math.min(blob.size, start + BLOB_SOURCE_BLOCK_BYTES);
-            const raw = reader.readAsArrayBuffer(blob.slice(start, end));
-            if (raw.byteLength !== end - start) {
+            const start = index * SYNC_SOURCE_BLOCK_BYTES;
+            const length = Math.min(size, start + SYNC_SOURCE_BLOCK_BYTES) - start;
+            bytes = backing.readBlock(start, length);
+            if (bytes.byteLength !== length) {
                 throw new Error('The document ended before its cross-reference said');
             }
-            bytes = new Uint8Array(raw);
-            if (blocks.size >= BLOB_SOURCE_CACHED_BLOCKS) {
+            if (blocks.size >= SYNC_SOURCE_CACHED_BLOCKS) {
                 blocks.delete(blocks.keys().next().value!);
             }
         }
@@ -346,28 +350,24 @@ export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
         return bytes;
     };
     return {
-        size: blob.size,
+        size,
         read(into: Uint8Array, at: number) {
             const length = into.byteLength;
             if (length === 0) {
                 return;
             }
-            if (!Number.isSafeInteger(at) || at < 0 || at + length > blob.size) {
+            if (!Number.isSafeInteger(at) || at < 0 || at + length > size) {
                 throw new Error('The document ended before its cross-reference said');
             }
-            if (length > BLOB_SOURCE_UNCACHED_READ_BYTES) {
-                const raw = reader.readAsArrayBuffer(blob.slice(at, at + length));
-                if (raw.byteLength !== length) {
-                    throw new Error('The document ended before its cross-reference said');
-                }
-                into.set(new Uint8Array(raw));
+            if (length > SYNC_SOURCE_UNCACHED_READ_BYTES) {
+                backing.readDirect(into, at);
                 return;
             }
             let done = 0;
             while (done < length) {
                 const offset = at + done;
-                const block = readBlock(Math.floor(offset / BLOB_SOURCE_BLOCK_BYTES));
-                const from = offset % BLOB_SOURCE_BLOCK_BYTES;
+                const block = readBlock(Math.floor(offset / SYNC_SOURCE_BLOCK_BYTES));
+                const from = offset % SYNC_SOURCE_BLOCK_BYTES;
                 const count = Math.min(length - done, block.byteLength - from);
                 if (count <= 0) {
                     throw new Error('The document ended before its cross-reference said');
@@ -377,6 +377,27 @@ export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
             }
         },
     };
+}
+
+/**
+ * Synchronous range reader over a Blob in a worker, backed by a bounded 1 MiB
+ * LRU block cache so repeated small xref and page-tree reads do not issue one
+ * slice syscall per parse while never loading large PDFs into JS heap.
+ */
+export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
+    const readRange = (at: number, length: number) => {
+        const raw = reader.readAsArrayBuffer(blob.slice(at, at + length));
+        if (raw.byteLength !== length) {
+            throw new Error('The document ended before its cross-reference said');
+        }
+        return new Uint8Array(raw);
+    };
+    return createBoundedBlockReader(blob.size, {
+        readBlock: readRange,
+        readDirect(into, at) {
+            into.set(readRange(at, into.byteLength));
+        },
+    });
 }
 
 /** A Blob read by range: synchronous slices in a worker, its bytes in a window, which has no synchronous reader. */
@@ -411,15 +432,32 @@ export async function appendPdfMutations(
     } catch (error) {
         return createWasmLoadFailure(error);
     }
-    const read = (into: Uint8Array, at: number) => {
-        if (file.read(into, at) !== into.byteLength) {
+    const readExact = (into: Uint8Array, at: number) => {
+        if (!Number.isSafeInteger(at) || at < 0 || file.read(into, at) !== into.byteLength) {
             throw new Error('The document ended before its cross-reference said');
         }
     };
-    const document = {size: base, read};
+    // The committed prefix below `base` never changes during an append; serve small reads
+    // from the bounded block cache while routing writes, appended reads and verification live.
+    const prefix = createBoundedBlockReader(base, {
+        readBlock(at, length) {
+            const bytes = new Uint8Array(length);
+            readExact(bytes, at);
+            return bytes;
+        },
+        readDirect: readExact,
+    });
+    const readDocument = (into: Uint8Array, at: number) => {
+        if (Number.isSafeInteger(at) && at >= 0 && at + into.byteLength <= base) {
+            prefix.read(into, at);
+            return;
+        }
+        readExact(into, at);
+    };
+    const document = {size: base, read: readDocument};
     // Every revision lands past the document it edits.
     const sink = {
-        read,
+        read: readExact,
         write(bytes: Uint8Array, at: number) {
             if (at < base) {
                 throw new Error('An append cannot write over its document');
@@ -487,7 +525,7 @@ export async function appendPdfMutations(
         }
     }
     const appended = new Uint8Array(document.size - base);
-    read(appended, base);
+    readExact(appended, base);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', appended));
     return {
         pageCount,
