@@ -109,7 +109,6 @@ async function readPdfjsOperatorList(data: Uint8Array) {
         data,
         useSystemFonts: false,
         disableFontFace: true,
-        isEvalSupported: false,
     });
     const document = await loadingTask.promise;
     try {
