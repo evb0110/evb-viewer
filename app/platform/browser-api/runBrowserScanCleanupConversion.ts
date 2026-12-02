@@ -14,6 +14,7 @@ import type {OutputPlanes, PageOutput} from '@contracts/scan-cleanup/nativeWire.
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 import {isQpdfSuccessExitCode} from '@pdf-core/qpdfCommands';
 import {
+    buildScanCleanupPdfPageGeometry,
     resolveSourceDpi,
     type IPdfPageSize,
     type IRunScanCleanupPipelineRequest,
@@ -1026,14 +1027,7 @@ async function runLosslessConversion(
                     ? {}
                     : {observedLayout: batchRequest.layoutByPage[String(page.pageNumber)]!}),
                 ...pagePlanResolver.resolve(page.pageNumber),
-                pdfPage: {
-                    xPoints: page.view.xPoints,
-                    yPoints: page.view.yPoints,
-                    widthPoints: page.view.widthPoints,
-                    heightPoints: page.view.heightPoints,
-                    rotation: page.view.rotation,
-                    sourceDpi: page.sourceDpi,
-                },
+                pdfPage: buildScanCleanupPdfPageGeometry(page.view, page.sourceDpi),
                 pageMetadataPath: `/browser/analysis-${String(page.pageNumber)}.json`,
             })),
         });

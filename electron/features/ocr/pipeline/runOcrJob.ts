@@ -35,6 +35,7 @@ import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchabl
 import {
     buildPopplerEnv,
     planOcrPageRaster,
+    prepareOcrCanonicalRotationPdf,
     preparePdfForPoppler,
     renderOcrPageBatchToPpm,
     renderOcrPageToPpm,
@@ -240,6 +241,10 @@ async function recognizeOcrJobPages(stage: {
             popplerSourcePdfPath = prepared.pdfPath;
             return prepared;
         })());
+    const abortForUnproven = (error: unknown, kind: 'native' | 'engine') => {
+        recordUnprovenTermination(error);
+        jobAbort.abort(createAbortError(`OCR job stopped after unproven ${kind} termination`));
+    };
     const popplerEnv = buildPopplerEnv(paths);
     const cleanupMode = options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(options.preprocessingMode);
     const earlyPrintModels = new Map<TOcrModelCode, Promise<void>>();
@@ -276,9 +281,7 @@ async function recognizeOcrJobPages(stage: {
             }
             hadTargetPages = true;
             const pageNumbers = targetPages.map((page) => page.pageNumber);
-            // Pages an earlier run recognized restore from their checkpoints,
-            // read before models are installed: they need neither a model nor
-            // a raster, so a resume that only restores works offline.
+            // Restore checkpoints before model prep so offline resumes need no models or rasters.
             const targetPageNumbers = new Set(pageNumbers);
             const restorablePages = new Set<number>();
             for (const pageNumber of await listOcrPageCheckpointPages(checkpointDir)) {
@@ -336,12 +339,6 @@ async function recognizeOcrJobPages(stage: {
             const retainedUnprovenRasterPaths = new Set<string>();
             const pendingRasterRemovals = new Set<Promise<void>>();
 
-            /**
-             * Scratch held by page rasters, batched or rendered alone, from
-             * the moment their render starts until their file is deleted; a
-             * batch that would take it past the budget renders its pages one
-             * at a time.
-             */
             let heldRasterBytes = 0;
             const heldRasterBytesByPage = new Map<number, number>();
             const holdRasterBytes = (pageNumber: number, bytes: number) => {
@@ -370,10 +367,6 @@ async function recognizeOcrJobPages(stage: {
             const scratchBudgetBytes = resolveRasterBudgetBytes(await readAvailableScratchBytes(paths.tempDir));
             const scheduledPages = orderOcrBatchPagesByEngineRecipe(targetPages);
 
-            // Batches form from the pages left to render. A batch holds one
-            // language set, which the schedule reads in document order, so its
-            // pages are taken one after another rather than waiting on disk
-            // while other languages run.
             const renderPlans = pagesToRecognize.map((page) => {
                 const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
                 const {renderKey, ...raster} = planOcrPageRaster(pageSizes.get(page.pageNumber), dpi);
@@ -391,9 +384,7 @@ async function recognizeOcrJobPages(stage: {
                     }
                 }
             }
-            /** Each batch renders once, when a lane first asks for one of its pages; false when it fell back. */
             const rasterBatchRuns = new Map<readonly unknown[], Promise<boolean>>();
-            /** Rendered batch pages no lane has taken yet. */
             const prefetchedRasters = new Map<number, string>();
             const takePrefetchedRaster = (pageNumber: number) => {
                 const path = prefetchedRasters.get(pageNumber);
@@ -423,7 +414,7 @@ async function recognizeOcrJobPages(stage: {
                     run = renderOcrPageBatchToPpm({
                         paths,
                         log,
-                        sourcePdfPath: popplerSourcePdfPath,
+                        sourcePdfPath: currentPopplerPdfPath(),
                         dpi: rasterBatch[0]!.popplerDpi,
                         ...(rasterBatch[0]!.renderBox === undefined ? {} : {renderBox: rasterBatch[0]!.renderBox}),
                         popplerEnv,
@@ -441,10 +432,13 @@ async function recognizeOcrJobPages(stage: {
                             for (const plan of rasterBatch) {
                                 releaseRasterBytes(plan.pageNumber);
                             }
-                            if (pageSignal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+                            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                                abortForUnproven(error, 'native');
                                 throw error;
                             }
-                            // Each page renders on its own, with the qpdf repair a single page may use.
+                            if (pageSignal.aborted || isAbortError(error)) {
+                                throw error;
+                            }
                             log('warn', 'Batched OCR page render failed; rendering its pages one at a time', {
                                 firstPage: targets[0]!.pageNumber,
                                 lastPage: targets.at(-1)!.pageNumber,
@@ -458,13 +452,9 @@ async function recognizeOcrJobPages(stage: {
                 return run;
             };
 
-            /**
-             * Renders the page with Poppler, in its batch when it has one,
-             * and, when the run sets a preprocessing mode, cleans it as the
-             * browser does: 'off' still normalizes polarity. The shared page
-             * job renders each page once and releases its raster file when
-             * the page settles, so early-print rereads reuse it.
-             */
+            let canonicalRotationPdfPath: string | null = null;
+            const currentPopplerPdfPath = () => canonicalRotationPdfPath ?? popplerSourcePdfPath;
+
             const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal) => {
                 let renderedPath: string | undefined;
                 try {
@@ -480,12 +470,13 @@ async function recognizeOcrJobPages(stage: {
                     if (renderedPath === undefined) {
                         renderedPath = join(paths.tempDir, `${sessionId}-page-${pageNumber}-${randomUUID()}.ppm`);
                         holdRasterBytes(pageNumber, plan.rasterBytes);
+                        const batchCanonical = canonicalRotationPdfPath;
                         await renderOcrPageToPpm(
                             [
                                 paths,
                                 log,
                                 pageNumber,
-                                popplerSourcePdfPath,
+                                currentPopplerPdfPath(),
                                 renderedPath,
                                 plan.popplerDpi,
                                 popplerEnv,
@@ -494,7 +485,9 @@ async function recognizeOcrJobPages(stage: {
                                 plan.limits,
                                 plan.renderBox,
                             ],
-                            preparePopplerFallback,
+                            batchCanonical === null
+                                ? preparePopplerFallback
+                                : () => Promise.resolve({pdfPath: batchCanonical, warnings: []}),
                         );
                     }
                     return await prepareOcrPageRasterFile({
@@ -513,10 +506,7 @@ async function recognizeOcrJobPages(stage: {
                         if (renderedPath !== undefined) {
                             retainedUnprovenRasterPaths.add(renderedPath);
                         }
-                        recordUnprovenTermination(error);
-                        // Abort siblings with an unmarked AbortError so they never
-                        // mistake this page's termination proof for their own.
-                        jobAbort.abort(createAbortError('OCR job stopped after unproven native termination'));
+                        abortForUnproven(error, 'native');
                     } else if (renderedPath !== undefined) {
                         await rm(renderedPath, {force: true}).catch(() => undefined);
                         releaseRasterBytes(pageNumber);
@@ -538,16 +528,25 @@ async function recognizeOcrJobPages(stage: {
                                 void lateLaneExit.then(() => rm(rasterPath, {force: true}).catch(() => undefined));
                             }
                         }
-                        recordUnprovenTermination(error);
-                        jobAbort.abort(createAbortError('OCR job stopped after unproven engine termination'));
+                        abortForUnproven(error, 'engine');
                     }
                     throw error;
                 }
             };
 
-            publish(batchFirstPage, batchOffset, {phase: 'processing'});
+            canonicalRotationPdfPath = await prepareOcrCanonicalRotationPdf({
+                paths,
+                sourcePdfPath: popplerSourcePdfPath,
+                sessionId,
+                pageSizes,
+                pageNumbers: pagesToRecognize.map((page) => page.pageNumber),
+                popplerEnv,
+                log,
+                signal: jobSignal,
+            });
             let batch: Awaited<ReturnType<typeof recognizeOcrPages<IOcrEngineImageFile>>>;
             try {
+                publish(batchFirstPage, batchOffset, {phase: 'processing'});
                 batch = await recognizeOcrPages({
                     pages: scheduledPages,
                     extractionDpi,
@@ -573,12 +572,14 @@ async function recognizeOcrJobPages(stage: {
                     },
                 });
             } finally {
-                // A batch whose pages a failed or canceled run never took.
                 await Promise.allSettled(rasterBatchRuns.values());
                 for (const pageNumber of [...prefetchedRasters.keys()]) {
                     removeRasterFile(pageNumber, takePrefetchedRaster(pageNumber)!);
                 }
                 await Promise.all(pendingRasterRemovals);
+                if (canonicalRotationPdfPath !== null && !jobAbort.signal.aborted) {
+                    await rm(canonicalRotationPdfPath, {force: true}).catch(() => undefined);
+                }
             }
             errors.push(...batch.errors.items);
             diagnostics.push(...batch.diagnostics.items);
@@ -617,8 +618,6 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
     let unprovenTerminationFailure: unknown;
     let jobFailure: unknown;
     let resultPath: string | undefined;
-    // What the bounded collectors dropped, so the run's report can still count it,
-    // even when the job fails after recognition.
     let omittedCount = 0;
     const recordUnprovenTermination = (error: unknown) => {
         unprovenTerminationFailure ??= error;

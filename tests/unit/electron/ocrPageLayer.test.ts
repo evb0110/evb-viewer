@@ -375,4 +375,180 @@ describe('the structured page layer contract', () => {
         expect(result.errors.items[0]).toContain(`${OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES}`);
         expect(released).toEqual([1, 2]);
     });
+
+    it('bases multilingual small-text upsampling on the primary language pass regardless of lane ping-pong order', async () => {
+        const encoder = new TextEncoder();
+        const smallTextHocr = (text: string) => {
+            const words = text.split(' ');
+            return encoder.encode(
+                tesseractHocr(480, 140, [
+                    {
+                        lines: [
+                            {
+                                box: [10, 10, 460, 22],
+                                words: words.map((word, index) => ({
+                                    text: word,
+                                    box: [10 + index * 35, 10, 40 + index * 35, 22] as const,
+                                })),
+                            },
+                        ],
+                    },
+                ]),
+            );
+        };
+        const lowDpiPrimaryText = 'Itis an ox or an ax in my ox now on it';
+        const highDpiPrimaryText = 'It is an ox or an ax in my ox now on it';
+        const tallGarbageHocr = encoder.encode(
+            tesseractHocr(480, 140, [
+                {
+                    lines: [
+                        {
+                            box: [10, 10, 420, 60],
+                            words: Array.from({length: 10}, (_, index) => ({
+                                text: 'אבג',
+                                box: [10 + index * 40, 10, 45 + index * 40, 60] as const,
+                                direction: 'rtl' as const,
+                            })),
+                        },
+                    ],
+                },
+            ]),
+        );
+        const renderedDpis: Array<[number, number]> = [];
+        const accepted: IOcrRecognizedPage[] = [];
+
+        const result = await recognizeOcrPages({
+            pages: [
+                {pageNumber: 1, languages: ['eng', 'heb']},
+                {pageNumber: 2, languages: ['eng', 'heb']},
+            ],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map([
+                [1, 72],
+                [2, 72],
+            ]),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber, dpi) => {
+                renderedDpis.push([pageNumber, dpi]);
+                return {image: {pageNumber, dpi}, width: dpi === 72 ? 480 : 1334, height: dpi === 72 ? 140 : 389};
+            },
+            runEngine: async (request) => {
+                const pass = request.passes[0]!;
+                const isPrimary = pass.models.includes('eng');
+                if (request.image.dpi === 72) {
+                    return {
+                        passes: [{stderr: '', outputs: [isPrimary ? smallTextHocr(lowDpiPrimaryText) : tallGarbageHocr]}],
+                    };
+                }
+                return {
+                    passes: [
+                        {
+                            stderr: '',
+                            outputs: [isPrimary ? smallTextHocr(highDpiPrimaryText) : encoder.encode(tesseractHocr(1334, 389, []))],
+                        },
+                    ],
+                };
+            },
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array([1]),
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(result.acceptedPages).toEqual([1, 2]);
+        expect(renderedDpis).toEqual([
+            [1, 72],
+            [1, 200],
+            [2, 72],
+            [2, 200],
+        ]);
+        expect(accepted.map((page) => ocrPageLayerText(page.layer))).toEqual([highDpiPrimaryText, highDpiPrimaryText]);
+    });
+
+    it('waits for all early-print model preparations and gives a fatal storage-quota error precedence over an earlier non-fatal failure', async () => {
+        const {OcrFatalJobError} = await import('@ocr-core/recognizeOcrPages');
+        const encoder = new TextEncoder();
+        const repeatedWords = Array.from({length: 20}, (_, index) => ({
+            text: 'feftum',
+            box: [10 + index * 18, 10, 26 + index * 18, 40] as const,
+        }));
+        const baseHocr = encoder.encode(
+            tesseractHocr(400, 120, [
+                {
+                    lines: [
+                        {
+                            box: [10, 10, 380, 40],
+                            words: repeatedWords,
+                        },
+                    ],
+                },
+            ]),
+        );
+        const longSWords = repeatedWords
+            .map((word) => {
+                const [x0, y0, , y1] = word.box;
+                return (
+                    `<span class='ocrx_word' title='bbox ${x0} ${y0} ${x0 + 16} ${y1}'>` +
+                    `<span class='ocrx_cinfo' title='x_bboxes ${x0} ${y0} ${x0 + 3} ${y1}; x_conf 95'>ſ</span>` +
+                    `<span class='ocrx_cinfo' title='x_bboxes ${x0 + 3} ${y0} ${x0 + 6} ${y1}; x_conf 95'>e</span>` +
+                    `<span class='ocrx_cinfo' title='x_bboxes ${x0 + 6} ${y0} ${x0 + 9} ${y1}; x_conf 95'>ſ</span>` +
+                    `<span class='ocrx_cinfo' title='x_bboxes ${x0 + 9} ${y0} ${x0 + 12} ${y1}; x_conf 95'>t</span>` +
+                    `<span class='ocrx_cinfo' title='x_bboxes ${x0 + 12} ${y0} ${x0 + 14} ${y1}; x_conf 95'>u</span>` +
+                    `<span class='ocrx_cinfo' title='x_bboxes ${x0 + 14} ${y0} ${x0 + 16} ${y1}; x_conf 95'>m</span>` +
+                    `</span>`
+                );
+            })
+            .join('');
+        const longSHocr = encoder.encode(
+            `<?xml version="1.0" encoding="UTF-8"?><html><body><div class='ocr_page' title='bbox 0 0 400 120'>` +
+                `<span class='ocr_line' id='line_1' title="bbox 10 10 380 40; x_size 30">${longSWords}</span></div></body></html>`,
+        );
+        const dictionaryStarted = Promise.withResolvers<void>();
+        const dictionaryGate = Promise.withResolvers<void>();
+        let dictionarySettled = false;
+        const accepted: number[] = [];
+
+        const job = recognizeOcrPages({
+            pages: [{pageNumber: 1, languages: ['lat']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async () => ({image: 1, width: 400, height: 120}),
+            runEngine: async (request) => ({
+                passes: [{stderr: '', outputs: [request.passes[0]!.models.includes('ita_old') ? longSHocr : baseHocr]}],
+            }),
+            prepareEarlyPrintModels: async (codes) => {
+                if (codes[0] === 'fra') {
+                    throw new Error('transient network failure');
+                }
+                if (codes[0] === 'lat_dictionary') {
+                    dictionaryStarted.resolve();
+                    await dictionaryGate.promise;
+                    dictionarySettled = true;
+                    throw new OcrFatalJobError('storage full', {code: 'OCR_STORAGE_QUOTA_EXCEEDED'});
+                }
+            },
+            readModel: async () => new Uint8Array([1]),
+            acceptPage: async (page) => {
+                accepted.push(page.pageNumber);
+            },
+        });
+
+        await dictionaryStarted.promise;
+        for (let tick = 0; tick < 5; tick += 1) {
+            await Promise.resolve();
+        }
+        expect(dictionarySettled).toBe(false);
+        expect(accepted).toEqual([]);
+
+        dictionaryGate.resolve();
+        await expect(job).rejects.toThrow('storage full');
+        expect(dictionarySettled).toBe(true);
+        expect(accepted).toEqual([]);
+    });
 });

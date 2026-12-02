@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {
     buildPopplerEnv,
     createOcrRasterRenderLimits,
+    prepareOcrCanonicalRotationPdf,
     preparePdfForPoppler,
     renderPdfPageToPng,
     renderPdfPageToPpm,
@@ -357,5 +358,157 @@ describe('OCR raster admission before rendering (SRCH-006)', () => {
             ),
         ).rejects.toThrow('Poppler raster 60000x60000 exceeds limits');
         expect(mocks.runOcrCommand).not.toHaveBeenCalled();
+    });
+});
+
+describe('prepareOcrCanonicalRotationPdf', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('stages a qpdf --rotate copy when pdfinfo disagrees with native page rotation', async () => {
+        mocks.runOcrCommand.mockResolvedValueOnce({stdout: 'Page    1 rot:  0\n', stderr: '', exitCode: 0});
+        mocks.runQpdfWasm.mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0});
+        const pageSizes = new Map([
+            [
+                1,
+                {
+                    width: 170 / 72,
+                    height: 80 / 72,
+                    geometry: {
+                        pageNumber: 1,
+                        xPoints: 10,
+                        yPoints: 10,
+                        widthPoints: 170,
+                        heightPoints: 80,
+                        rotation: 90,
+                        mediaXPoints: 0,
+                        mediaYPoints: 0,
+                        mediaWidthPoints: 200,
+                        mediaHeightPoints: 100,
+                    },
+                },
+            ],
+        ]);
+
+        const staged = await prepareOcrCanonicalRotationPdf({
+            paths: {...workerPaths, pdfinfoBinary: '/bin/pdfinfo'},
+            sourcePdfPath: '/tmp/ocr/real90.pdf',
+            sessionId: 'ocr-session',
+            pageSizes,
+            pageNumbers: [1],
+            popplerEnv: undefined,
+            log: vi.fn(),
+            signal: new AbortController().signal,
+        });
+
+        expect(staged).not.toBe('/tmp/ocr/real90.pdf');
+        expect(staged).toContain('ocr-session-canonical-rotation-');
+        expect(mocks.runOcrCommand).toHaveBeenCalledWith(
+            '/bin/pdfinfo',
+            ['-f', '1', '-l', '1', '/tmp/ocr/real90.pdf'],
+            expect.objectContaining({commandLabel: 'pdfinfo(ocr-rotation-probe)'}),
+        );
+        expect(mocks.runQpdfWasm).toHaveBeenCalledWith(
+            ['/tmp/ocr/real90.pdf', '--rotate=90:1', staged],
+            expect.objectContaining({commandLabel: 'qpdf(ocr-canonical-rotation)'}),
+        );
+    });
+
+    it('returns the original PDF without running qpdf when pdfinfo matches native rotation', async () => {
+        mocks.runOcrCommand.mockResolvedValueOnce({stdout: 'Page    1 rot:  90\n', stderr: '', exitCode: 0});
+        const pageSizes = new Map([
+            [
+                1,
+                {
+                    width: 170 / 72,
+                    height: 80 / 72,
+                    geometry: {
+                        pageNumber: 1,
+                        xPoints: 10,
+                        yPoints: 10,
+                        widthPoints: 170,
+                        heightPoints: 80,
+                        rotation: 90,
+                        mediaXPoints: 0,
+                        mediaYPoints: 0,
+                        mediaWidthPoints: 200,
+                        mediaHeightPoints: 100,
+                    },
+                },
+            ],
+        ]);
+
+        const staged = await prepareOcrCanonicalRotationPdf({
+            paths: {...workerPaths, pdfinfoBinary: '/bin/pdfinfo'},
+            sourcePdfPath: '/tmp/ocr/int90.pdf',
+            sessionId: 'ocr-session',
+            pageSizes,
+            pageNumbers: [1],
+            popplerEnv: undefined,
+            log: vi.fn(),
+            signal: new AbortController().signal,
+        });
+
+        expect(staged).toBeNull();
+        expect(mocks.runQpdfWasm).not.toHaveBeenCalled();
+    });
+
+    it('probes sparse and large page spans in bounded pdfinfo chunks before one qpdf rewrite', async () => {
+        mocks.runOcrCommand
+            .mockResolvedValueOnce({stdout: 'Page    1 rot:  0\n', stderr: '', exitCode: 0})
+            .mockResolvedValueOnce({stdout: 'Page 5000 rot:  0\n', stderr: '', exitCode: 0});
+        mocks.runQpdfWasm.mockResolvedValueOnce({stdout: '', stderr: '', exitCode: 0});
+        const makeSize = (pageNumber: number) => ({
+            width: 170 / 72,
+            height: 80 / 72,
+            geometry: {
+                pageNumber,
+                xPoints: 10,
+                yPoints: 10,
+                widthPoints: 170,
+                heightPoints: 80,
+                rotation: 90,
+                mediaXPoints: 0,
+                mediaYPoints: 0,
+                mediaWidthPoints: 200,
+                mediaHeightPoints: 100,
+            },
+        });
+        const pageSizes = new Map([
+            [1, makeSize(1)],
+            [5000, makeSize(5000)],
+        ]);
+
+        const staged = await prepareOcrCanonicalRotationPdf({
+            paths: {...workerPaths, pdfinfoBinary: '/bin/pdfinfo'},
+            sourcePdfPath: '/tmp/ocr/large.pdf',
+            sessionId: 'ocr-session',
+            pageSizes,
+            pageNumbers: [1, 5000],
+            popplerEnv: undefined,
+            log: vi.fn(),
+            signal: new AbortController().signal,
+        });
+
+        expect(staged).toContain('ocr-session-canonical-rotation-');
+        expect(mocks.runOcrCommand).toHaveBeenCalledTimes(2);
+        expect(mocks.runOcrCommand).toHaveBeenNthCalledWith(
+            1,
+            '/bin/pdfinfo',
+            ['-f', '1', '-l', '1', '/tmp/ocr/large.pdf'],
+            expect.objectContaining({commandLabel: 'pdfinfo(ocr-rotation-probe)'}),
+        );
+        expect(mocks.runOcrCommand).toHaveBeenNthCalledWith(
+            2,
+            '/bin/pdfinfo',
+            ['-f', '5000', '-l', '5000', '/tmp/ocr/large.pdf'],
+            expect.objectContaining({commandLabel: 'pdfinfo(ocr-rotation-probe)'}),
+        );
+        expect(mocks.runQpdfWasm).toHaveBeenCalledOnce();
+        expect(mocks.runQpdfWasm).toHaveBeenCalledWith(
+            ['/tmp/ocr/large.pdf', '--rotate=90:1,5000', staged],
+            expect.objectContaining({commandLabel: 'qpdf(ocr-canonical-rotation)'}),
+        );
     });
 });

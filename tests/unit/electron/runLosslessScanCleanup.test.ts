@@ -834,4 +834,112 @@ describe('runLosslessScanCleanup', () => {
         expect(highWaterRasterized).toBe(documentPageCount);
         expect(highWaterBuffer).toBe(1);
     });
+
+    it('canonicalizes Poppler rotation for lossless analysis while preserving source input for split-pages and forwarding userUnit', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-lossless-rot-unit-'));
+        roots.push(root);
+        const sourcePdfPath = join(root, 'source.pdf');
+        const stagedPdfPath = join(root, 'staged.pdf');
+        await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
+
+        const page: IPdfPageSize = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 306,
+            heightPoints: 396,
+            rotation: 90,
+            userUnit: 2,
+        };
+        const pageSizeStore: IPdfPageSizeStore = {
+            pageCount: 1,
+            getPage: async () => page,
+            readRange: async () => [page],
+            forEachChunk: async (onChunk) =>
+                onChunk({pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page]}),
+            close: async () => undefined,
+        };
+        const renderedSources: string[] = [];
+        let splitPagesInput: string | undefined;
+        let submittedPdfPage: Record<string, unknown> | undefined;
+
+        const sourceDpi: IScanCleanupPageRasterSource = {
+            detected: true,
+            documentDpi: 300,
+            getPageRaster: async () => ({dpi: 300, width: 2550, height: 3300}),
+        };
+        const dependencies: IRunScanCleanupPipelineDependencies = {
+            getPageCount: async () => 1,
+            getPageSizeStore: async () => pageSizeStore,
+            detectSourceDpi: async () => sourceDpi,
+            renderPage: async (_paths, _log, _pageNumber, pdfPath, outputPath) => {
+                renderedSources.push(pdfPath);
+                await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
+            },
+            renderPagePpm: async (_paths, _log, _pageNumber, pdfPath, outputPath) => {
+                renderedSources.push(pdfPath);
+                await writeFile(outputPath, 'P6\n1 1\n255\n\0\0\0');
+            },
+            runSidecar: async (_binary, manifestPath) => {
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+                    pages: Array<{pageMetadataPath: string; pdfPage?: Record<string, unknown>}>;
+                };
+                submittedPdfPage = manifest.pages[0]!.pdfPage;
+                await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
+            },
+            runCommand: async (command, args) => {
+                if (command.endsWith('pdfinfo')) {
+                    return {exitCode: 0, stdout: 'Page    1 rot:  0\n', stderr: ''};
+                }
+                if (command.endsWith('qpdf')) {
+                    const out = args.at(-1)!;
+                    await writeFile(out, '%PDF-1.7\n%%EOF\n');
+                    return {exitCode: 0, stdout: '', stderr: ''};
+                }
+                if (args[0] === 'split-pages') {
+                    splitPagesInput = args[args.indexOf('--input') + 1];
+                    await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.7\n%%EOF\n');
+                    return {exitCode: 0, stdout: JSON.stringify({accessibilityTagsRemoved: false}), stderr: ''};
+                }
+                return {exitCode: 0, stdout: '', stderr: ''};
+            },
+            getAvailableScratchBytes: async () => null,
+            hashNativeBinary: async () => 'a'.repeat(64),
+        };
+
+        await runLosslessScanCleanup(
+            {
+                sourcePdfPath,
+                outputPdfPath: join(root, 'output.pdf'),
+                options: {...options, outputMode: 'color'},
+            },
+            {...paths(root), pdfinfoBinary: '/bin/pdfinfo'},
+            sourcePdfPath,
+            [],
+            resolveScanCleanupPageScopeLazy(undefined, 1),
+            pageSizeStore,
+            sourceDpi,
+            root,
+            stagedPdfPath,
+            new AbortController().signal,
+            createScanCleanupProgressReporter(
+                () => undefined,
+                () => true,
+            ),
+            () => undefined,
+            policy,
+            dependencies,
+        );
+
+        expect(renderedSources).toHaveLength(1);
+        expect(renderedSources[0]).not.toBe(sourcePdfPath);
+        expect(renderedSources[0]).toContain('canonical-rotation-');
+        expect(splitPagesInput).toBe(sourcePdfPath);
+        expect(submittedPdfPage).toMatchObject({
+            widthPoints: 306,
+            heightPoints: 396,
+            rotation: 90,
+            userUnit: 2,
+        });
+    });
 });

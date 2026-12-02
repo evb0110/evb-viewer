@@ -17,6 +17,7 @@ import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/input
 import {collectScanCleanupSheetInkTops, usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {resolveScanCleanupSheetAnchorsFromSummary} from '@evb/scan-cleanup/core/placementAnchors';
 import {
+    buildScanCleanupPdfPageGeometry,
     detectPageRasterFromPageSize,
     resolveSourceDpi,
     type IDetectedPageRaster,
@@ -766,18 +767,7 @@ export function describeScanCleanupFinalPage(
         pageNumber: plan.pageNumber,
         dpi: plan.dpi,
         sourceDpi: plan.sourceDpi,
-        ...(pageGeometry === undefined
-            ? {}
-            : {
-                  pdfPage: {
-                      xPoints: pageGeometry.xPoints,
-                      yPoints: pageGeometry.yPoints,
-                      widthPoints: pageGeometry.widthPoints,
-                      heightPoints: pageGeometry.heightPoints,
-                      rotation: pageGeometry.rotation,
-                      sourceDpi: plan.sourceDpi,
-                  },
-              }),
+        ...(pageGeometry === undefined ? {} : {pdfPage: buildScanCleanupPdfPageGeometry(pageGeometry, plan.sourceDpi)}),
         sourceHasBilevelLayer: detectedRaster?.hasBilevelLayer ?? false,
         ...(detectedRaster?.backgroundDpi === undefined ? {} : {sourceBackgroundDpi: detectedRaster.backgroundDpi}),
         requestedRenderDpi: plan.requestedRenderDpi,

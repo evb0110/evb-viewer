@@ -1,6 +1,7 @@
 import {randomUUID} from 'crypto';
 import {isAbsolute, join} from 'path';
 import {
+    buildScanCleanupPdfPageGeometry,
     scaleScanCleanupSourceDpiForUserUnit,
     type IPdfMrcLayers,
     type IDetectedPageRaster,
@@ -579,18 +580,7 @@ export async function scanCleanupPreviewRenderer(
                     pageMetadataPath,
                     outputs,
                     ...(request.documentPrior === undefined ? {} : {documentPrior: request.documentPrior}),
-                    ...(!lossless || pageSize === undefined
-                        ? {}
-                        : {
-                              pdfPage: {
-                                  xPoints: pageSize.xPoints,
-                                  yPoints: pageSize.yPoints,
-                                  widthPoints: pageSize.widthPoints,
-                                  heightPoints: pageSize.heightPoints,
-                                  rotation: pageSize.rotation,
-                                  sourceDpi,
-                              },
-                          }),
+                    ...(!lossless || pageSize === undefined ? {} : {pdfPage: buildScanCleanupPdfPageGeometry(pageSize, sourceDpi)}),
                 },
             ],
             allowedPathRoot: dependencies.nativeAllowedPathRoot ?? dependencies.getTempDir(),
