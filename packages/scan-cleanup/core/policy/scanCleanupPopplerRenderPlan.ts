@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {copyFile, link, rm} from 'node:fs/promises';
+import {rm} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {isAbortError} from '@contracts/isAbortError';
@@ -543,13 +543,13 @@ export async function renderScanCleanupConversionPageRasters(
         dimensions.height <= input.analysisLimits.maxDimensionPx &&
         dimensions.width * dimensions.height <= input.analysisLimits.maxPixels
     ) {
-        await link(input.inputPath, input.analysisInputPath).catch(() => copyFile(input.inputPath, input.analysisInputPath));
-    } else {
-        await renderScanCleanupPageWithPoppler(renderer, {
-            ...renderInput,
-            outputPath: input.analysisInputPath,
-            physicalDpi: input.analysisDpi,
-            limits: input.analysisLimits,
-        });
+        return input.inputPath;
     }
+    await renderScanCleanupPageWithPoppler(renderer, {
+        ...renderInput,
+        outputPath: input.analysisInputPath,
+        physicalDpi: input.analysisDpi,
+        limits: input.analysisLimits,
+    });
+    return input.analysisInputPath;
 }
