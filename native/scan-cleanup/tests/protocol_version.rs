@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command;
 
 #[test]
@@ -52,4 +53,23 @@ fn manifest_diagnostics_are_opt_in_and_reset_between_runs() {
         1
     );
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn packaged_fold_clip_smoke_passes_on_built_binary() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = repo_root.join("scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs");
+    let output = Command::new("node")
+        .arg(&script)
+        .arg(env!("CARGO_BIN_EXE_evb-scan-cleanup"))
+        .current_dir(&repo_root)
+        .output()
+        .expect("node must run the packaged scan-cleanup fold-clip smoke");
+    assert!(
+        output.status.success(),
+        "fold-clip smoke failed (status={:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }
