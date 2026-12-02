@@ -19,7 +19,7 @@ import {
     type TReplacement,
     type TStaleRevision,
 } from '@document-store/documentDirectory';
-import {copyNewFile, createNodeStorePort} from '@document-store/nodeStorePort';
+import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
 import {createRevisionTokenCodec, OpenDocument} from '@document-store/openDocument';
 import type {TSaveResult} from '@document-store/saveDocument';
 import {createMissingRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
@@ -834,7 +834,7 @@ export function rewriteOpenDocument(
     return rewriteDocument(
         entry,
         async (input, output) => {
-            await copyNewFile(input, output);
+            await copyNewWorkingFile(input, output);
             await rewrite(output);
         },
         reason,
@@ -1213,12 +1213,11 @@ export function getPinnedRevisionStateForTests(ref: string) {
     return (key === null ? undefined : pinnedRevisions.get(key)?.state) ?? null;
 }
 
-async function removeDirectory(doc: DocumentDirectory) {
-    await doc.close().catch(() => undefined);
-    await getDocumentStore().port.remove(`${DOCUMENTS_DIR}/${doc.id}`);
-    await getDocumentStore()
-        .port.remove(`signed-originals/${doc.id}.json`)
-        .catch(() => undefined);
+async function removeDirectory(doc: DocumentDirectory, manifestOnly = false) {
+    await (manifestOnly ? doc.close() : doc.close().catch(() => undefined));
+    const {port} = getDocumentStore();
+    await port.remove(manifestOnly ? doc.path(MANIFEST_NAME) : `${DOCUMENTS_DIR}/${doc.id}`);
+    await port.remove(`signed-originals/${doc.id}.json`).catch(() => undefined);
 }
 
 /**
@@ -1233,15 +1232,8 @@ export async function discardOpenDocument(entry: IOpenDocument) {
     openDocuments.delete(entry.ref);
     await endPins((pin) => pin.entry === entry);
     const current = entry.doc.state().current;
-    if (isWorkingCopyQuarantined(entry.ref) || (current && isWorkingCopyQuarantined(revisionPath(entry, current)))) {
-        await entry.doc.close();
-        await getDocumentStore().port.remove(entry.doc.path(MANIFEST_NAME));
-        await getDocumentStore()
-            .port.remove(`signed-originals/${entry.doc.id}.json`)
-            .catch(() => undefined);
-        return true;
-    }
-    await removeDirectory(entry.doc);
+    const quarantined = isWorkingCopyQuarantined(entry.ref) || Boolean(current && isWorkingCopyQuarantined(revisionPath(entry, current)));
+    await removeDirectory(entry.doc, quarantined);
     return true;
 }
 

@@ -8,6 +8,7 @@ import type {IStoreFile, IStorePort, TExternalSource} from './storePort';
 
 const hasCode = (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code;
 const isMissing = (error: unknown) => hasCode(error, 'ENOENT');
+const isOwnerReadWrite = (mode: number) => (mode & 0o600) === 0o600;
 const apfsDeviceCache = new Map<number, boolean>();
 
 function isApfsVolume(dev: number, directoryPath: string): Promise<boolean> {
@@ -83,6 +84,24 @@ export async function copyNewFile(source: string, target: string) {
         }
     }
     await fs.copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+}
+
+/**
+ * Copies `source` to the absent path `target` for private mutable use (a store revision or staged rewrite),
+ * keeping the exclusive clone/copy path and ensuring the newly created inode is readable and writable by its owner.
+ * Ordinary writable sources keep their normal creation permissions; `source` and any hard links to it stay untouched.
+ */
+export async function copyNewWorkingFile(source: string, target: string) {
+    await copyNewFile(source, target);
+    try {
+        const {mode} = await fs.stat(target);
+        if (!isOwnerReadWrite(mode)) {
+            await fs.chmod(target, 0o600);
+        }
+    } catch (error) {
+        await fs.rm(target, {force: true}).catch(() => undefined);
+        throw error;
+    }
 }
 
 /** Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries. */
@@ -187,7 +206,7 @@ export function createNodeStorePort(root: string): IStorePort {
         const target = resolve(relative);
         await ensureDirectory(path.dirname(target));
         if (typeof source === 'string') {
-            await copyNewFile(source, target);
+            await copyNewWorkingFile(source, target);
         }
         const file = nodeStoreFile(await fs.open(target, typeof source === 'string' ? 'r+' : 'wx'));
         try {
@@ -254,7 +273,11 @@ export function createNodeStorePort(root: string): IStorePort {
         async move(file, relative) {
             const target = resolve(relative);
             await ensureDirectory(path.dirname(target));
-            await fs.link(file, target);
+            if (isOwnerReadWrite((await fs.stat(file)).mode)) {
+                await fs.link(file, target);
+            } else {
+                await copyNewWorkingFile(file, target);
+            }
             await fs.rm(file, {force: true});
             const handle = await fs.open(target, 'r+');
             try {

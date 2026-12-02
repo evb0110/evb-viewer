@@ -1,6 +1,20 @@
 import {execFileSync} from 'node:child_process';
 import {promises} from 'node:fs';
-import {mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile} from 'node:fs/promises';
+import {
+    chmod,
+    link,
+    mkdir,
+    mkdtemp,
+    open as openFile,
+    readFile,
+    readdir,
+    rename,
+    rm,
+    stat,
+    symlink,
+    truncate,
+    writeFile,
+} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -17,7 +31,7 @@ import {
     type TDocumentInit,
     type TDraftsAfter,
 } from '@document-store/documentDirectory';
-import {copyNewFile, createNodeStorePort} from '@document-store/nodeStorePort';
+import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
 import {createRevisionTokenCodec, OpenDocument} from '@document-store/openDocument';
 import {SavePublicationError, saveDocument} from '@document-store/saveDocument';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
@@ -2040,4 +2054,98 @@ describe('copyNewFile exclusive staging', () => {
             expect((await readdir(dir)).filter((entry) => entry.startsWith('.evb-clone-'))).toEqual([]);
         },
     );
+
+    it('copyNewWorkingFile makes read-only copies owner-writable without altering the source, its aliases, or ordinary modes', async () => {
+        const roSource = path.join(dir, 'readonly.pdf');
+        const roAlias = path.join(dir, 'readonly-alias.pdf');
+        const roTarget = path.join(dir, 'working-ro.pdf');
+        const rwSource = path.join(dir, 'writable.pdf');
+        const rwTarget = path.join(dir, 'working-rw.pdf');
+        await writeFile(roSource, 'readonly-bytes', 'utf8');
+        await link(roSource, roAlias);
+        await chmod(roSource, 0o444);
+        await writeFile(rwSource, 'writable-bytes', 'utf8');
+        if (process.platform !== 'win32') {
+            await chmod(rwSource, 0o644);
+        }
+        try {
+            await copyNewWorkingFile(roSource, roTarget);
+            expect(await readFile(roTarget, 'utf8')).toBe('readonly-bytes');
+            const handle = await openFile(roTarget, 'r+');
+            await handle.close();
+            if (process.platform !== 'win32') {
+                const [srcStat, aliasStat, dstStat] = await Promise.all([stat(roSource), stat(roAlias), stat(roTarget)]);
+                expect(dstStat.ino).not.toBe(srcStat.ino);
+                expect(dstStat.mode & 0o777).toBe(0o600);
+                expect(srcStat.mode & 0o777).toBe(0o444);
+                expect(aliasStat.mode & 0o777).toBe(0o444);
+            }
+
+            await copyNewWorkingFile(rwSource, rwTarget);
+            expect(await readFile(rwTarget, 'utf8')).toBe('writable-bytes');
+            if (process.platform !== 'win32') {
+                expect((await stat(rwTarget)).mode & 0o777).toBe(0o644);
+            }
+        } finally {
+            await chmod(roSource, 0o600).catch(() => undefined);
+        }
+    });
+
+    it('copyNewWorkingFile rejects an existing target with EEXIST without modifying or removing either file', async () => {
+        const source = path.join(dir, 'source.pdf');
+        const target = path.join(dir, 'existing.pdf');
+        await writeFile(source, 'source-bytes', 'utf8');
+        await chmod(source, 0o444);
+        await writeFile(target, 'existing-bytes', 'utf8');
+        try {
+            await expect(copyNewWorkingFile(source, target)).rejects.toMatchObject({code: 'EEXIST'});
+            expect(await readFile(source, 'utf8')).toBe('source-bytes');
+            expect(await readFile(target, 'utf8')).toBe('existing-bytes');
+        } finally {
+            await chmod(source, 0o600).catch(() => undefined);
+        }
+    });
+
+    it('copyNewWorkingFile removes the newly created target when mode normalization fails', async () => {
+        const source = path.join(dir, 'source.pdf');
+        const target = path.join(dir, 'target.pdf');
+        await writeFile(source, 'source-bytes', 'utf8');
+        await chmod(source, 0o444);
+        const chmodError = Object.assign(new Error('chmod refused'), {code: 'EPERM'});
+        vi.spyOn(promises, 'chmod').mockRejectedValueOnce(chmodError);
+        try {
+            await expect(copyNewWorkingFile(source, target)).rejects.toBe(chmodError);
+            await expect(stat(target)).rejects.toMatchObject({code: 'ENOENT'});
+            expect(await readFile(source, 'utf8')).toBe('source-bytes');
+        } finally {
+            await chmod(source, 0o600).catch(() => undefined);
+        }
+    });
+
+    it('port.move detaches a read-only staged file so surviving hard-link aliases remain read-only while the store copy is writable', async () => {
+        const storeDir = path.join(dir, 'store');
+        const port = createNodeStorePort(storeDir);
+        const staged = path.join(dir, 'staged.pdf');
+        const alias = path.join(dir, 'alias.pdf');
+        await writeFile(staged, 'staged-bytes', 'utf8');
+        await link(staged, alias);
+        await chmod(staged, 0o444);
+        try {
+            await port.move!(staged, 'docs/d1/r1.pdf');
+            await expect(stat(staged)).rejects.toMatchObject({code: 'ENOENT'});
+            const moved = path.join(storeDir, 'docs', 'd1', 'r1.pdf');
+            expect(await readFile(moved, 'utf8')).toBe('staged-bytes');
+            const handle = await openFile(moved, 'r+');
+            await handle.close();
+            if (process.platform !== 'win32') {
+                const [aliasStat, movedStat] = await Promise.all([stat(alias), stat(moved)]);
+                expect(movedStat.ino).not.toBe(aliasStat.ino);
+                expect(movedStat.mode & 0o777).toBe(0o600);
+                expect(aliasStat.mode & 0o777).toBe(0o444);
+            }
+            expect(await readFile(alias, 'utf8')).toBe('staged-bytes');
+        } finally {
+            await chmod(alias, 0o600).catch(() => undefined);
+        }
+    });
 });

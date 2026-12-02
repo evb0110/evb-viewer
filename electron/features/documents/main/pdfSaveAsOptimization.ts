@@ -1,5 +1,5 @@
 import {PDF_SAVE_AS_OPTIONS_SCHEMA} from '@contracts/documentsPersistenceSchemas';
-import {rm, stat} from 'fs/promises';
+import {chmod, rm, stat} from 'fs/promises';
 import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import type {IPdfSaveAsOptions} from '@contracts/electronApiDocuments';
 import {resolveDocumentSavePerformanceTier, type TDocumentSavePerformanceTier} from '@contracts/hostResourceProfile';
@@ -137,6 +137,10 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
             return null;
         }
 
+        const intendedMode = (originalStats.mode & 0o666) | 0o600;
+        if ((optimizedStats.mode & 0o777) !== intendedMode) {
+            await chmod(optimizedPath, intendedMode);
+        }
         await atomicReplace(optimizedPath, targetPath);
         consumedOptimizedPath = true;
         logger.debug(`Applied PDF save optimization for "${targetPath}": ${originalStats.size} -> ${optimizedStats.size} bytes`);
