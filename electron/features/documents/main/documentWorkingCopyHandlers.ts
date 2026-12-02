@@ -127,9 +127,6 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
         await discardOpenDocument(entry);
         throw error;
     }
-    if (requiresSaveAsOnFirstSave && entry.originalPath) {
-        await protectSignedOriginal(entry, entry.originalPath, entry.admission);
-    }
     return {wasEncrypted, requiresSaveAsOnFirstSave};
 }
 
@@ -137,6 +134,9 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
 export async function openFileAsDocument(path: TOpenPath, ownerWebContentsId: number | undefined, options: IPreparePdfOptions = {}) {
     const entry = await openDocumentFromFile(path, ownerWebContentsId === undefined ? {} : {ownerWebContentsId});
     const prepared = isPdfPath(path) ? await preparePdf(entry, path, options) : {wasEncrypted: false, requiresSaveAsOnFirstSave: false};
+    if (prepared.requiresSaveAsOnFirstSave) {
+        await protectSignedOriginal(entry, path, entry.admission);
+    }
     return {entry, ...prepared};
 }
 

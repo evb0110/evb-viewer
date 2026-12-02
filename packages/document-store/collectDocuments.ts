@@ -65,7 +65,6 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
                 surviving.add(id);
             } else if (!manifest || unnamed) {
                 await port.remove(dir);
-                await port.remove(`${SIGNED_ORIGINALS_DIR}/${id}.json`).catch(() => undefined);
                 removed.push(id);
             } else {
                 surviving.add(id);

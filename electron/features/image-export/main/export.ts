@@ -173,8 +173,7 @@ async function tryConvertRenderedPpmToPngNative(
         await runNativeToolCommand(binaryPath, ['--format', 'png', '--dpi', String(dpi), '--output', pngPath, '--', sourcePath], {
             timeoutMs: PDFTOPPM_TIMEOUT_MS,
             commandLabel: 'evb-pdf-image-combine(ppm-to-png)',
-            ...(signal ? {signal} : {}),
-            ...(cancelGroup ? {cancelGroup} : {}),
+            ...nativeCancelOptions(signal, cancelGroup),
             ...(brokerRun ? {brokerRun} : {}),
         });
         await unlink(sourcePath).catch(() => undefined);
@@ -182,12 +181,8 @@ async function tryConvertRenderedPpmToPngNative(
     } catch (error) {
         // A child not proven dead may still write pngPath or read sourcePath, so
         // the fallback must not start beside it. The scratch owner keeps both.
-        if (
-            signal?.aborted ||
-            isAbortError(error) ||
-            (error instanceof Error && error.name === 'NativeToolBuildMismatchError') ||
-            getUnprovenNativeTerminationDetail(error) !== undefined
-        ) {
+        rethrowIfAbortedOrUnproven(error, signal);
+        if (error instanceof Error && error.name === 'NativeToolBuildMismatchError') {
             throw error;
         }
         logger.debug(`Native PPM-to-PNG conversion failed, falling back to JS encoder: ${getErrorMessage(error)}`);
@@ -306,10 +301,7 @@ export async function convertRenderedPpmToImage(
         return convertRenderedPpmToPng(sourcePath, signal, cancelGroup, dpi, brokerRun);
     }
     const outputPath = sourcePath.replace(/\.ppm$/i, format === 'jpeg' ? '.jpg' : '.tif');
-    if (isNativePdfImageCombineDisabled()) {
-        throw new Error(`Native ${format.toUpperCase()} output service is unavailable for DjVu export`);
-    }
-    const binaryPath = resolveNativePdfImageCombinePath();
+    const binaryPath = isNativePdfImageCombineDisabled() ? null : resolveNativePdfImageCombinePath();
     if (!binaryPath) {
         throw new Error(`Native ${format.toUpperCase()} output service is unavailable for DjVu export`);
     }
@@ -328,8 +320,7 @@ export async function convertRenderedPpmToImage(
         {
             timeoutMs: PDFTOPPM_TIMEOUT_MS,
             commandLabel: `evb-pdf-image-combine(ppm-to-${format})`,
-            ...(signal ? {signal} : {}),
-            ...(cancelGroup ? {cancelGroup} : {}),
+            ...nativeCancelOptions(signal, cancelGroup),
             ...(brokerRun ? {brokerRun} : {}),
         },
     );
@@ -643,7 +634,6 @@ async function detectExportRenderDpi(
     },
     pageCount: number,
     signal?: AbortSignal,
-    cancelGroup?: string,
 ) {
     // A cancelled probe also falls back once its reader stops: the source outlives both readers.
     const fallBack =
@@ -695,6 +685,19 @@ async function detectExportRenderDpi(
     };
 }
 
+function rethrowIfAbortedOrUnproven(error: unknown, signal?: AbortSignal) {
+    if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        throw error;
+    }
+}
+
+function nativeCancelOptions(signal?: AbortSignal, cancelGroup?: string) {
+    return {
+        ...(signal ? {signal} : {}),
+        ...(cancelGroup ? {cancelGroup} : {}),
+    };
+}
+
 async function tryStageExportCanonicalRotationPdf(
     pdfPath: string,
     tempDir: string,
@@ -716,8 +719,7 @@ async function tryStageExportCanonicalRotationPdf(
                     timeoutMs: PDFTOPPM_TIMEOUT_MS,
                     commandLabel: 'pdfinfo(export-rotation-probe)',
                     ...(popplerEnv === undefined ? {} : {env: popplerEnv}),
-                    ...(signal ? {signal} : {}),
-                    ...(cancelGroup ? {cancelGroup} : {}),
+                    ...nativeCancelOptions(signal, cancelGroup),
                 });
                 return stdout;
             },
@@ -730,14 +732,11 @@ async function tryStageExportCanonicalRotationPdf(
             timeoutMs: QPDF_TIMEOUT_MS,
             allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(export-canonical-rotation)',
-            ...(signal ? {signal} : {}),
-            ...(cancelGroup ? {cancelGroup} : {}),
+            ...nativeCancelOptions(signal, cancelGroup),
         });
         return stagedPdfPath;
     } catch (error) {
-        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
+        rethrowIfAbortedOrUnproven(error, signal);
         logger.debug(`Could not stage canonical rotation PDF for image export: ${getErrorMessage(error)}`);
         await rm(stagedPdfPath, {force: true}).catch(() => undefined);
         return null;
@@ -751,10 +750,7 @@ async function tryStageExportCanonicalCropPdf(
     signal?: AbortSignal,
     cancelGroup?: string,
 ): Promise<string | null> {
-    if (fractionalPages.length === 0) {
-        return null;
-    }
-    const pdfPageOpsBinary = resolveNativePageOpsPath();
+    const pdfPageOpsBinary = fractionalPages.length > 0 ? resolveNativePageOpsPath() : null;
     if (!pdfPageOpsBinary) {
         return null;
     }
@@ -764,10 +760,7 @@ async function tryStageExportCanonicalCropPdf(
         mutationsPath,
         JSON.stringify(
             buildCanonicalCropSaveMutationsPayload(
-                fractionalPages.map(({pageNumber, plan}) => ({
-                    pageNumber,
-                    cropMargins: plan.cropMargins!,
-                })),
+                fractionalPages.map(({pageNumber, plan}) => ({pageNumber, cropMargins: plan.cropMargins!})),
             ),
         ),
         'utf8',
@@ -790,15 +783,12 @@ async function tryStageExportCanonicalCropPdf(
             {
                 timeoutMs: PDFTOPPM_TIMEOUT_MS,
                 commandLabel: 'evb-pdf-page-ops(export-canonical-crop)',
-                ...(signal ? {signal} : {}),
-                ...(cancelGroup ? {cancelGroup} : {}),
+                ...nativeCancelOptions(signal, cancelGroup),
             },
         );
         return stagedPdfPath;
     } catch (error) {
-        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
+        rethrowIfAbortedOrUnproven(error, signal);
         logger.debug(`Could not stage contained CropBox PDF for image export; using media slice fallback: ${getErrorMessage(error)}`);
         await rm(stagedPdfPath, {force: true}).catch(() => undefined);
         return null;
@@ -884,21 +874,16 @@ async function renderPdfToTempPages(
     const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
         timeoutMs: PDFTOPPM_TIMEOUT_MS,
         commandLabel: `pdftoppm(export-${format})`,
-        ...(signal ? {signal} : {}),
-        ...(cancelGroup ? {cancelGroup} : {}),
+        ...nativeCancelOptions(signal, cancelGroup),
+        ...(popplerEnv === undefined ? {} : {env: popplerEnv}),
     };
-    if (popplerEnv !== undefined) {
-        commandOptions.env = popplerEnv;
-    }
 
     const expectedCount = pageRange.lastPage - pageRange.firstPage + 1;
     let windowPageSizes: IPdfPageSize[];
     try {
         windowPageSizes = await pageSizeStore.readRange(pageRange.firstPage, pageRange.lastPage + 1);
     } catch (error) {
-        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
+        rethrowIfAbortedOrUnproven(error, signal);
         throw new Error('PDF image export is missing page dimensions', {cause: error});
     }
     if (windowPageSizes.length !== expectedCount) {
@@ -930,7 +915,10 @@ async function renderPdfToTempPages(
         plannedPages.map(({pageNumber, plan}) => {
             const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
             const sourcePath = useStagedCropBox ? stagedCropPdfPath : effectivePdfPath;
-            const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
+            const baseRenderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
+            const renderArgs = baseRenderArgs.includes('-W')
+                ? baseRenderArgs
+                : [...baseRenderArgs, '-W', String(plan.widthPx), '-H', String(plan.heightPx)];
             return {
                 pageNumber,
                 batchKey: `${sourcePath}\u0000${renderArgs.join('\u0000')}`,
@@ -1145,22 +1133,11 @@ async function usingPreparedSourcePdf<T>(pdfPath: string, options: IExportPdfOpt
 async function planExportRender(preparedSourcePdf: string, pageSizeStore: IPdfPageSizeStore, options: IExportPdfOptions) {
     const requestedPageCount = getRequestedPageCount(options);
     const pageCount =
-        requestedPageCount ??
-        (await getPdfPageCount(preparedSourcePdf, {
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        }));
+        requestedPageCount ?? (await getPdfPageCount(preparedSourcePdf, nativeCancelOptions(options.signal, options.cancelGroup)));
 
     return {
         pageCount,
-        ...(await detectExportRenderDpi(
-            preparedSourcePdf,
-            pageSizeStore,
-            getPdfNativeToolPaths(),
-            pageCount,
-            options.signal,
-            options.cancelGroup,
-        )),
+        ...(await detectExportRenderDpi(preparedSourcePdf, pageSizeStore, getPdfNativeToolPaths(), pageCount, options.signal)),
     };
 }
 

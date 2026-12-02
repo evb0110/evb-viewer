@@ -77,13 +77,17 @@ function readLabels(document: PDFDocument) {
     });
 }
 
-function readOutlineDestination(document: PDFDocument) {
+function readOutlineDestination(document: PDFDocument): PDFRef | null {
     const outlines = lookupDict(document, document.catalog.get(PDFName.of('Outlines')));
     const first = lookupDict(document, outlines.get(PDFName.of('First')));
-    return (first.get(PDFName.of('Dest')) as PDFArray).get(0) as PDFRef;
+    const dest = first.get(PDFName.of('Dest')) as PDFArray | undefined;
+    return dest ? (dest.get(0) as PDFRef) : null;
 }
 
-function pageNumberForRef(document: PDFDocument, pageRef: PDFRef) {
+function pageNumberForRef(document: PDFDocument, pageRef: PDFRef | null) {
+    if (!pageRef) {
+        return null;
+    }
     const pageIndex = document.getPages().findIndex((page) => page.ref === pageRef);
     return pageIndex < 0 ? null : pageIndex + 1;
 }
@@ -232,15 +236,14 @@ async function createCatalogPartsFixture(broken: 'page labels' | 'outline') {
     );
     (document.context.lookup(outlineItem) as PDFDict).set(PDFName.of('Parent'), outlines);
     document.catalog.set(PDFName.of('Outlines'), broken === 'outline' ? PDFNumber.of(5) : outlines);
-    document.catalog.set(
-        PDFName.of('PageLabels'),
-        document.context.obj(
-            broken === 'page labels'
-                ? // An empty number tree is recoverable; a visible scalar label is not.
-                  {Nums: [0, PDFNumber.of(5)]}
-                : {Nums: [0, {S: PDFName.of('r')}]},
-        ),
-    );
+    let pageLabelsRef = document.context.register(document.context.obj({Nums: [0, {S: PDFName.of('r')}]}));
+    if (broken === 'page labels') {
+        // Malformed individual label entries are skipped (L-30); exceeding the tree depth budget remains unreadable.
+        for (let depth = 0; depth < 260; depth += 1) {
+            pageLabelsRef = document.context.register(document.context.obj({Kids: [pageLabelsRef]}));
+        }
+    }
+    document.catalog.set(PDFName.of('PageLabels'), pageLabelsRef);
     return new Uint8Array(await document.save());
 }
 

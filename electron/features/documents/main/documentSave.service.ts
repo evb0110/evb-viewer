@@ -41,15 +41,12 @@ const logger = createLogger('document-save');
 const SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
 
 async function assertSaveAsTargetAllowed(entry: IOpenDocument, targetPath: string, forbidOverwriteOriginal: boolean) {
-    const protectedOriginal = getProtectedSignedOriginal(entry);
-    if (protectedOriginal && (await isSameProtectedSignedOriginalPath(targetPath, protectedOriginal))) {
+    const destination = forbidOverwriteOriginal ? entry.doc.state().destination : null;
+    const identity =
+        getProtectedSignedOriginal(entry) ??
+        (destination ? await captureProtectedSignedOriginalIdentity(destination, entry.admission) : null);
+    if (identity && (await isSameProtectedSignedOriginalPath(targetPath, identity))) {
         throw new Error(SIGNED_ORIGINAL_OVERWRITE_ERROR);
-    }
-    if (forbidOverwriteOriginal && entry.originalPath) {
-        const currentOriginal = await captureProtectedSignedOriginalIdentity(entry.originalPath, entry.admission);
-        if (await isSameProtectedSignedOriginalPath(targetPath, currentOriginal)) {
-            throw new Error(SIGNED_ORIGINAL_OVERWRITE_ERROR);
-        }
     }
 }
 

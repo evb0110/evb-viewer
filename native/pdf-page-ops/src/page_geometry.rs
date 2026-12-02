@@ -100,17 +100,18 @@ pub(crate) fn get_page_geometry_from_source<S: ByteSource>(
 }
 
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn crop_pages_to_source<S: ByteSource>(
+fn apply_crop_to_source<S: ByteSource>(
     source: S,
     len: u64,
     pages: &[u32],
-    margins: CropMargins,
+    expectation: CropRevisionExpectation,
+    mutate: impl FnOnce(&mut IncrementalDocument) -> Result<()>,
     write: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<u32> {
     let (_, mut incremental, resolver) = SourcePdf::open_page_geometry_append_base(source, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let page_count = resolver.page_count();
-    crop_pages_incremental(&mut incremental, pages, margins)?;
+    mutate(&mut incremental)?;
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
     let revision = appended_revision_bytes(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
@@ -121,12 +122,26 @@ pub(crate) fn crop_pages_to_source<S: ByteSource>(
         incremental.previous_xref_start(),
         &expected_object_ids,
     )?;
-    validate_crop_revision_postconditions(
-        &incremental,
+    validate_crop_revision_postconditions(&incremental, pages, expectation)?;
+    Ok(page_count)
+}
+
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub(crate) fn crop_pages_to_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    pages: &[u32],
+    margins: CropMargins,
+    write: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<u32> {
+    apply_crop_to_source(
+        source,
+        len,
         pages,
         CropRevisionExpectation::Margins(margins),
-    )?;
-    Ok(page_count)
+        |incremental| crop_pages_incremental(incremental, pages, margins),
+        write,
+    )
 }
 
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
@@ -136,33 +151,34 @@ pub(crate) fn remove_crop_from_pages_to_source<S: ByteSource>(
     pages: &[u32],
     write: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<u32> {
-    let (_, mut incremental, resolver) = SourcePdf::open_page_geometry_append_base(source, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let page_count = resolver.page_count();
-    remove_crop_from_pages_incremental(&mut incremental, pages)?;
-    incremental.new_document.version = incremental.get_prev_documents().version.clone();
-    let revision = appended_revision_bytes(&mut incremental)?;
-    let expected_object_ids = collect_incremental_append_object_ids(&incremental);
-    let written = write(&revision)?;
-    validate_incremental_append_bytes(
-        &written,
+    apply_crop_to_source(
+        source,
         len,
-        incremental.previous_xref_start(),
-        &expected_object_ids,
-    )?;
-    validate_crop_revision_postconditions(
-        &incremental,
         pages,
         CropRevisionExpectation::RestoreMediaBox,
-    )?;
-    Ok(page_count)
+        |incremental| remove_crop_from_pages_incremental(incremental, pages),
+        write,
+    )
 }
 
-fn open_page_geometry_append_base_path(input_path: &Path) -> Result<IncrementalDocument> {
+fn write_crop_path(
+    input_path: &Path,
+    output_path: &Path,
+    pages: &[u32],
+    expectation: CropRevisionExpectation,
+    mutate: impl FnOnce(&mut IncrementalDocument) -> Result<()>,
+) -> Result<()> {
     let (file, len) = open_source_file(input_path)?;
-    let (_, base, _) = SourcePdf::open_page_geometry_append_base(file, len)
+    let (_, mut incremental, _) = SourcePdf::open_page_geometry_append_base(file, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    Ok(base)
+    mutate(&mut incremental)?;
+    append_incremental_page_revision(
+        input_path,
+        output_path,
+        &mut incremental,
+        pages,
+        expectation,
+    )
 }
 
 pub(crate) fn write_crop_pages_path(
@@ -171,15 +187,12 @@ pub(crate) fn write_crop_pages_path(
     pages: &[u32],
     margins: CropMargins,
 ) -> Result<()> {
-    let mut incremental = open_page_geometry_append_base_path(input_path)?;
-
-    crop_pages_incremental(&mut incremental, pages, margins)?;
-    append_incremental_page_revision(
+    write_crop_path(
         input_path,
         output_path,
-        &mut incremental,
         pages,
         CropRevisionExpectation::Margins(margins),
+        |doc| crop_pages_incremental(doc, pages, margins),
     )
 }
 
@@ -188,15 +201,12 @@ pub(crate) fn write_remove_crop_pages_path(
     output_path: &Path,
     pages: &[u32],
 ) -> Result<()> {
-    let mut incremental = open_page_geometry_append_base_path(input_path)?;
-
-    remove_crop_from_pages_incremental(&mut incremental, pages)?;
-    append_incremental_page_revision(
+    write_crop_path(
         input_path,
         output_path,
-        &mut incremental,
         pages,
         CropRevisionExpectation::RestoreMediaBox,
+        |doc| remove_crop_from_pages_incremental(doc, pages),
     )
 }
 
@@ -399,6 +409,34 @@ pub(crate) fn rotate_pages(
     Ok(())
 }
 
+fn preflight_page_crop(
+    document: &impl PdfObjectSource,
+    page_number: u32,
+    page_id: ObjectId,
+    margins: CropMargins,
+) -> Result<(ObjectId, PdfRect, bool)> {
+    let needs_letter = media_box_uses_letter_fallback(document, page_id, None)
+        .map_err(|error| format!("{error} {page_number}"))?;
+    let crop_box = margins
+        .crop_box(document, page_id)
+        .map_err(|error| format!("{error} {page_number}"))?;
+    Ok((page_id, crop_box, needs_letter))
+}
+
+fn restore_page_crop_ids(document: &mut impl PdfObjectStore, page_ids: &[ObjectId]) -> Result<()> {
+    let preflighted = page_ids
+        .iter()
+        .map(|&page_id| {
+            let (restored, needs_letter) = prepare_restored_crop_box(document, page_id)?;
+            Ok((page_id, restored, needs_letter))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (page_id, restored, needs_letter) in preflighted {
+        apply_restored_crop_box_on_store(document, page_id, restored, needs_letter)?;
+    }
+    Ok(())
+}
+
 /// Applies page crops to a full or incremental document, preflighting every
 /// selected page before mutating any page dictionary.
 pub(crate) fn apply_page_crops(
@@ -409,24 +447,17 @@ pub(crate) fn apply_page_crops(
         validate_crop_margins(crop.margins())?;
     }
     let pages = PageLookup::new(document, document.located_pages())?;
-    let mut preflighted = Vec::new();
-    preflighted
-        .try_reserve_exact(crops.len())
-        .map_err(|_| "Too many pages selected for crop")?;
-    for crop in crops {
-        let page_number = crop
-            .page_index
-            .checked_add(1)
-            .ok_or("Page crop index is outside the supported range")?;
-        let page_id = pages.page_id(document, page_number)?;
-        let needs_letter = media_box_uses_letter_fallback(document, page_id, None)
-            .map_err(|error| format!("{error} {page_number}"))?;
-        let crop_box = crop
-            .margins()
-            .crop_box(document, page_id)
-            .map_err(|error| format!("{error} {page_number}"))?;
-        preflighted.push((page_id, crop_box, needs_letter));
-    }
+    let preflighted = crops
+        .iter()
+        .map(|crop| {
+            let page_number = crop
+                .page_index
+                .checked_add(1)
+                .ok_or("Page crop index is outside the supported range")?;
+            let page_id = pages.page_id(document, page_number)?;
+            preflight_page_crop(document, page_number, page_id, crop.margins())
+        })
+        .collect::<Result<Vec<_>>>()?;
     for (page_id, crop_box, needs_letter) in preflighted {
         set_page_crop_box_on_store(document, page_id, crop_box, needs_letter)?;
     }
@@ -440,22 +471,16 @@ pub(crate) fn apply_page_crop_removals(
     page_indices: &[u32],
 ) -> Result<()> {
     let pages = PageLookup::new(document, document.located_pages())?;
-    let mut preflighted = Vec::new();
-    preflighted
-        .try_reserve_exact(page_indices.len())
-        .map_err(|_| "Too many pages selected for crop removal")?;
-    for &page_index in page_indices {
-        let page_number = page_index
-            .checked_add(1)
-            .ok_or("Page crop removal index is outside the supported range")?;
-        let page_id = pages.page_id(document, page_number)?;
-        let (restored, needs_letter) = prepare_restored_crop_box(document, page_id)?;
-        preflighted.push((page_id, restored, needs_letter));
-    }
-    for (page_id, restored, needs_letter) in preflighted {
-        apply_restored_crop_box_on_store(document, page_id, restored, needs_letter)?;
-    }
-    Ok(())
+    let page_ids = page_indices
+        .iter()
+        .map(|&page_index| {
+            let page_number = page_index
+                .checked_add(1)
+                .ok_or("Page crop removal index is outside the supported range")?;
+            pages.page_id(document, page_number)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    restore_page_crop_ids(document, &page_ids)
 }
 
 /// Resolve the page's direct `/UserUnit` value.
@@ -585,28 +610,16 @@ pub(crate) fn marker_rect_to_pdf_rect_unbounded(
     }
     let marker_right = marker_rect.left + marker_rect.width;
     let marker_bottom = marker_rect.top + marker_rect.height;
-    let points = [
+    let [p0, p1, p2, p3] = [
         pdf_point_from_marker_point(marker_rect.left, marker_rect.top, page_view, page_rotation),
         pdf_point_from_marker_point(marker_right, marker_rect.top, page_view, page_rotation),
         pdf_point_from_marker_point(marker_rect.left, marker_bottom, page_view, page_rotation),
         pdf_point_from_marker_point(marker_right, marker_bottom, page_view, page_rotation),
     ];
-    let min_x = points
-        .iter()
-        .map(|point| point.0)
-        .fold(f64::INFINITY, f64::min);
-    let min_y = points
-        .iter()
-        .map(|point| point.1)
-        .fold(f64::INFINITY, f64::min);
-    let max_x = points
-        .iter()
-        .map(|point| point.0)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let max_y = points
-        .iter()
-        .map(|point| point.1)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let min_x = p0.0.min(p1.0).min(p2.0).min(p3.0);
+    let min_y = p0.1.min(p1.1).min(p2.1).min(p3.1);
+    let max_x = p0.0.max(p1.0).max(p2.0).max(p3.0);
+    let max_y = p0.1.max(p1.1).max(p2.1).max(p3.1);
     parse_rect(&Object::Array(vec![
         number_object(min_x),
         number_object(min_y),
@@ -615,10 +628,15 @@ pub(crate) fn marker_rect_to_pdf_rect_unbounded(
     ]))
 }
 
-/// Convert a PDF-space annotation rectangle back into the normalized marker
-/// coordinates used by the renderer and mutation protocol. Keep this beside
-/// `marker_rect_to_pdf_rect` so parse and write cannot quietly choose different
-/// rotation conventions.
+fn snap_f32_edge(value: f64, bound: f64, outside: bool) -> f64 {
+    if outside && (value as f32) == (bound as f32) {
+        bound
+    } else {
+        value
+    }
+}
+
+/// Convert a PDF-space annotation rectangle back into normalized marker coordinates.
 pub(crate) fn pdf_rect_to_marker_rect(
     rect: PdfRect,
     page_view: PdfRect,
@@ -650,7 +668,7 @@ pub(crate) fn pdf_rect_to_note_marker_rect(
 }
 
 pub(crate) fn pdf_rect_to_marker_rect_unbounded(
-    rect: PdfRect,
+    mut rect: PdfRect,
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<MarkerRect> {
@@ -666,6 +684,14 @@ pub(crate) fn pdf_rect_to_marker_rect_unbounded(
         || page_view.height() <= 0.0
     {
         return Err("Invalid PDF rectangle or page view".into());
+    }
+    if (page_view.x1 as f32) < (page_view.x2 as f32) {
+        rect.x1 = snap_f32_edge(rect.x1, page_view.x1, rect.x1 < page_view.x1);
+        rect.x2 = snap_f32_edge(rect.x2, page_view.x2, rect.x2 > page_view.x2);
+    }
+    if (page_view.y1 as f32) < (page_view.y2 as f32) {
+        rect.y1 = snap_f32_edge(rect.y1, page_view.y1, rect.y1 < page_view.y1);
+        rect.y2 = snap_f32_edge(rect.y2, page_view.y2, rect.y2 > page_view.y2);
     }
 
     let (left, top, width, height) = match normalize_page_rotation(page_rotation) {
@@ -695,12 +721,22 @@ pub(crate) fn pdf_rect_to_marker_rect_unbounded(
         ),
     };
 
-    let marker_rect = MarkerRect {
+    let mut marker_rect = MarkerRect {
         left,
         top,
         width,
         height,
     };
+    if rect.x1 >= page_view.x1
+        && rect.x2 <= page_view.x2
+        && rect.y1 >= page_view.y1
+        && rect.y2 <= page_view.y2
+    {
+        marker_rect.left = marker_rect.left.clamp(0.0, 1.0);
+        marker_rect.top = marker_rect.top.clamp(0.0, 1.0);
+        marker_rect.width = marker_rect.width.min(1.0 - marker_rect.left);
+        marker_rect.height = marker_rect.height.min(1.0 - marker_rect.top);
+    }
     Ok(marker_rect)
 }
 
@@ -711,23 +747,13 @@ pub(crate) fn crop_pages_incremental(
 ) -> Result<()> {
     validate_crop_margins(margins)?;
     let selected_pages = resolve_selected_page_ids(&*incremental, pages)?;
-    let mut preflighted_pages = Vec::new();
-    preflighted_pages
-        .try_reserve_exact(selected_pages.len())
-        .map_err(|_| "Too many pages selected for crop")?;
-    for (page_number, page_id) in selected_pages {
-        let needs_letter = media_box_uses_letter_fallback(&*incremental, page_id, None)
-            .map_err(|error| format!("{error} {page_number}"))?;
-        preflighted_pages.push((
-            page_id,
-            margins
-                .crop_box(&*incremental, page_id)
-                .map_err(|error| format!("{error} {page_number}"))?,
-            needs_letter,
-        ));
-    }
-
-    for (page_id, crop_box, needs_letter) in preflighted_pages {
+    let preflighted = selected_pages
+        .into_iter()
+        .map(|(page_number, page_id)| {
+            preflight_page_crop(&*incremental, page_number, page_id, margins)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (page_id, crop_box, needs_letter) in preflighted {
         set_page_crop_box_on_store(incremental, page_id, crop_box, needs_letter)?;
     }
     Ok(())
@@ -751,20 +777,11 @@ pub(crate) fn remove_crop_from_pages_incremental(
     incremental: &mut IncrementalDocument,
     pages: &[u32],
 ) -> Result<()> {
-    let selected_pages = resolve_selected_page_ids(&*incremental, pages)?;
-    let mut preflighted_pages = Vec::new();
-    preflighted_pages
-        .try_reserve_exact(selected_pages.len())
-        .map_err(|_| "Too many pages selected for crop removal")?;
-    for (_page_number, page_id) in selected_pages {
-        let (restored, needs_letter) = prepare_restored_crop_box(&*incremental, page_id)?;
-        preflighted_pages.push((page_id, restored, needs_letter));
-    }
-
-    for (page_id, restored, needs_letter) in preflighted_pages {
-        apply_restored_crop_box_on_store(incremental, page_id, restored, needs_letter)?;
-    }
-    Ok(())
+    let page_ids: Vec<_> = resolve_selected_page_ids(&*incremental, pages)?
+        .into_iter()
+        .map(|(_, page_id)| page_id)
+        .collect();
+    restore_page_crop_ids(incremental, &page_ids)
 }
 
 fn resolve_selected_page_ids(
@@ -1321,10 +1338,11 @@ pub(crate) fn resolve_inherited_box(
     key: &[u8],
 ) -> Result<PdfRect> {
     let Some(owner) = inherited_owner(document, page_id, key, None)? else {
-        if key == b"MediaBox" {
-            return Ok(US_LETTER_MEDIA_BOX);
-        }
-        return Err(format!("Missing inherited {}", String::from_utf8_lossy(key)).into());
+        return if key == b"MediaBox" {
+            Ok(US_LETTER_MEDIA_BOX)
+        } else {
+            Err(format!("Missing inherited {}", String::from_utf8_lossy(key)).into())
+        };
     };
     let object = document.dictionary(owner)?.get(key)?;
     let mut path = Vec::new();
@@ -1332,13 +1350,8 @@ pub(crate) fn resolve_inherited_box(
     if let Some(rect) = read_normalized_rect_at(document, Some(owner), &path, object)? {
         return Ok(rect);
     }
-    if key == b"MediaBox" {
-        let values = document.resolved(object)?.as_array()?;
-        if values.len() == 4
-            && !box_collapsed_by_precision_at(document, Some(owner), &path, object)?
-        {
-            return Ok(US_LETTER_MEDIA_BOX);
-        }
+    if key == b"MediaBox" && media_box_uses_letter_fallback(document, page_id, None)? {
+        return Ok(US_LETTER_MEDIA_BOX);
     }
     Err("Invalid PDF rectangle dimensions".into())
 }
@@ -1420,39 +1433,16 @@ pub(crate) fn set_page_crop_box_on_store(
     rect: PdfRect,
     needs_letter: bool,
 ) -> Result<()> {
-    let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", rect)?;
-    let mut crop_prefix = Vec::new();
-    path_key(&mut crop_prefix, b"CropBox");
-    if needs_letter {
-        clear_box_spellings(document, page_id, b"MediaBox");
-    }
-    document.set_real_spellings(page_id, &crop_prefix, crop_spellings);
-    let page = document.dictionary_mut(page_id)?;
-    if needs_letter {
-        page.set("MediaBox", us_letter_media_box_object());
-    }
-    page.set("CropBox", crop_obj);
-    Ok(())
-}
-
-struct RestoredCropBox {
-    object: Object,
-    spellings: Vec<RealSpellingEntry>,
+    let crop = exact_box_object_and_spellings(b"CropBox", rect)?;
+    apply_restored_crop_box_on_store(document, page_id, crop, needs_letter)
 }
 
 fn prepare_restored_crop_box(
     document: &impl PdfObjectSource,
     page_id: ObjectId,
-) -> Result<(RestoredCropBox, bool)> {
-    let needs_letter = media_box_uses_letter_fallback(document, page_id, None)?;
-    if needs_letter {
-        return Ok((
-            RestoredCropBox {
-                object: us_letter_media_box_object(),
-                spellings: Vec::new(),
-            },
-            true,
-        ));
+) -> Result<((Object, Vec<RealSpellingEntry>), bool)> {
+    if media_box_uses_letter_fallback(document, page_id, None)? {
+        return Ok(((us_letter_media_box_object(), Vec::new()), true));
     }
     let _ = resolve_inherited_box(document, page_id, b"MediaBox")?;
     let owner = inherited_owner(document, page_id, b"MediaBox", None)?
@@ -1460,9 +1450,8 @@ fn prepare_restored_crop_box(
     let media_object = document.dictionary(owner)?.get(b"MediaBox")?.clone();
     let mut spellings = Vec::new();
     if let Object::Array(items) = &media_object {
-        let mut src_prefix = Vec::new();
+        let (mut src_prefix, mut dst_prefix) = (Vec::new(), Vec::new());
         path_key(&mut src_prefix, b"MediaBox");
-        let mut dst_prefix = Vec::new();
         path_key(&mut dst_prefix, b"CropBox");
         for (index, item) in items.iter().enumerate() {
             if let Object::Real(value) = item {
@@ -1476,19 +1465,13 @@ fn prepare_restored_crop_box(
             }
         }
     }
-    Ok((
-        RestoredCropBox {
-            object: media_object,
-            spellings,
-        },
-        false,
-    ))
+    Ok(((media_object, spellings), false))
 }
 
 fn apply_restored_crop_box_on_store(
     document: &mut impl PdfObjectStore,
     page_id: ObjectId,
-    restored: RestoredCropBox,
+    (object, spellings): (Object, Vec<RealSpellingEntry>),
     needs_letter: bool,
 ) -> Result<()> {
     let mut crop_prefix = Vec::new();
@@ -1496,12 +1479,12 @@ fn apply_restored_crop_box_on_store(
     if needs_letter {
         clear_box_spellings(document, page_id, b"MediaBox");
     }
-    document.set_real_spellings(page_id, &crop_prefix, restored.spellings);
+    document.set_real_spellings(page_id, &crop_prefix, spellings);
     let page = document.dictionary_mut(page_id)?;
     if needs_letter {
         page.set("MediaBox", us_letter_media_box_object());
     }
-    page.set("CropBox", restored.object);
+    page.set("CropBox", object);
     Ok(())
 }
 

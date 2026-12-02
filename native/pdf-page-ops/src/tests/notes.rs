@@ -4646,3 +4646,50 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
         assert_note_icon_appearance(&reloaded_rec, restored_id, "1 1 0 rg");
     }
 }
+
+#[test]
+fn pdf_rect_to_marker_rect_snaps_f32_edge_overshoot_on_exact_f64_a4_page_view() {
+    let a4_view = PdfRect {
+        x1: 0.0,
+        y1: 0.0,
+        x2: 595.28,
+        y2: 841.89,
+    };
+    let f32_right_top = PdfRect {
+        x1: 535.752_f32 as f64,
+        y1: 650.0,
+        x2: 595.28_f32 as f64,
+        y2: 841.89_f32 as f64,
+    };
+    assert!(f32_right_top.x2 > a4_view.x2);
+    assert!(f32_right_top.y2 > a4_view.y2);
+
+    for rotation in [0, 90, 180, 270] {
+        let marker = pdf_rect_to_marker_rect(f32_right_top, a4_view, rotation).unwrap();
+        assert!(marker.left >= 0.0 && marker.top >= 0.0);
+        assert!(marker.left + marker.width <= 1.0);
+        assert!(marker.top + marker.height <= 1.0);
+    }
+
+    let genuinely_outside = PdfRect {
+        x1: 535.752,
+        y1: 650.0,
+        x2: 595.29,
+        y2: 841.89,
+    };
+    assert!(pdf_rect_to_marker_rect(genuinely_outside, a4_view, 0).is_err());
+
+    let high_precision_view = PdfRect {
+        x1: 12_345_678.01,
+        y1: 0.0,
+        x2: 12_345_678.26,
+        y2: 100.0,
+    };
+    let outside_high_precision = PdfRect {
+        x1: 12_345_678.01,
+        y1: 10.0,
+        x2: 12_345_678.30,
+        y2: 50.0,
+    };
+    assert!(pdf_rect_to_marker_rect(outside_high_precision, high_precision_view, 0).is_err());
+}
