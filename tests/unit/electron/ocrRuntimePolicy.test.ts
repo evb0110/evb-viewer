@@ -52,21 +52,22 @@ describe('resolveOcrRuntimePolicy', () => {
         expect(resolveOcrRuntimePolicy(createResourceProfile(4, 8 * GIB, tier), {})).toMatchObject({modelDownloadConcurrency});
     });
 
-    it('preserves the existing medium and high formulas', () => {
-        expect(resolveOcrRuntimePolicy(createResourceProfile(8, 16 * GIB, 'medium'), {}).globalPageSlots).toBe(4);
-        expect(resolveOcrRuntimePolicy(createResourceProfile(16, 32 * GIB, 'high'), {}).globalPageSlots).toBe(8);
+    it('scales medium and high page slots with the 75% CPU token budget', () => {
+        expect(resolveOcrRuntimePolicy(createResourceProfile(8, 16 * GIB, 'medium'), {}).globalPageSlots).toBe(6);
+        expect(resolveOcrRuntimePolicy(createResourceProfile(11, 36 * GIB, 'high'), {}).globalPageSlots).toBe(8);
+        expect(resolveOcrRuntimePolicy(createResourceProfile(16, 32 * GIB, 'high'), {}).globalPageSlots).toBe(12);
     });
 
     it.each([
         {
             cpus: 32,
             ramGiB: 64,
-            lanes: 16,
+            lanes: 24,
         },
         {
             cpus: 64,
             ramGiB: 128,
-            lanes: 32,
+            lanes: 48,
         },
     ])('scales past eight lanes on a $cpus-core, $ramGiB GiB host', ({cpus, ramGiB, lanes}) => {
         expect(resolveOcrRuntimePolicy(createResourceProfile(cpus, ramGiB * GIB, 'high'), {}).globalPageSlots).toBe(lanes);
@@ -125,61 +126,75 @@ describe('resolveOcrLaneResources', () => {
 });
 
 describe('resolveOcrPageConcurrency', () => {
-    it('keeps cleanupThreads at 1 for polarity-only (off) mode so recognition lanes stay at full slot count', () => {
-        // 8 logical CPUs / 16 GiB: globalPageSlots=4, cpuTokens=6 -> off gets 4 lanes (was 3), clean stays at 3.
+    it('keeps cleanupThreads at 1 for multi-lane jobs so neither off nor clean preprocessing cuts recognition lanes', () => {
+        // 8 logical CPUs / 16 GiB: globalPageSlots=6, cpuTokens=6 -> both off and clean keep all 6 recognition lanes.
         expect(
             resolveOcrPageConcurrency({
-                globalPageSlots: 4,
+                globalPageSlots: 6,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
                 hasScanCleanupBinary: true,
                 preprocessingMode: 'off',
             }),
         ).toEqual({
-            lanes: 4,
+            lanes: 6,
             cleanupThreads: 1,
         });
         expect(
             resolveOcrPageConcurrency({
-                globalPageSlots: 4,
+                globalPageSlots: 6,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
-                hasScanCleanupBinary: true,
-                preprocessingMode: 'clean',
-            }),
-        ).toEqual({
-            lanes: 3,
-            cleanupThreads: 2,
-        });
-
-        // 16 logical CPUs / 32 GiB: globalPageSlots=8, cpuTokens=12 -> off gets 8 lanes (was 6), clean stays at 6.
-        expect(
-            resolveOcrPageConcurrency({
-                globalPageSlots: 8,
-                cpuTokens: 12,
-                maxPageConcurrency: 16,
-                hasScanCleanupBinary: true,
-                preprocessingMode: 'off',
-            }),
-        ).toEqual({
-            lanes: 8,
-            cleanupThreads: 1,
-        });
-        expect(
-            resolveOcrPageConcurrency({
-                globalPageSlots: 8,
-                cpuTokens: 12,
-                maxPageConcurrency: 16,
                 hasScanCleanupBinary: true,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
             lanes: 6,
-            cleanupThreads: 2,
+            cleanupThreads: 1,
+        });
+
+        // 11 logical CPUs / 36 GiB: globalPageSlots=8, cpuTokens=8 -> both off and clean keep all 8 recognition lanes.
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 11,
+                hasScanCleanupBinary: true,
+                preprocessingMode: 'clean',
+            }),
+        ).toEqual({
+            lanes: 8,
+            cleanupThreads: 1,
+        });
+
+        // 16 logical CPUs / 32 GiB: globalPageSlots=12, cpuTokens=12 -> both off and clean keep all 12 recognition lanes.
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 12,
+                cpuTokens: 12,
+                maxPageConcurrency: 16,
+                hasScanCleanupBinary: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({
+            lanes: 12,
+            cleanupThreads: 1,
+        });
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 12,
+                cpuTokens: 12,
+                maxPageConcurrency: 16,
+                hasScanCleanupBinary: true,
+                preprocessingMode: 'clean',
+            }),
+        ).toEqual({
+            lanes: 12,
+            cleanupThreads: 1,
         });
     });
 
-    it('preserves clean-mode thread division on single-slot 8-core / 8 GiB hosts and defaults to 1 thread without binary', () => {
+    it('gives single-lane clean jobs all broker CPU tokens and defaults to 1 thread without binary', () => {
         expect(
             resolveOcrPageConcurrency({
                 globalPageSlots: 1,
@@ -194,14 +209,26 @@ describe('resolveOcrPageConcurrency', () => {
         });
         expect(
             resolveOcrPageConcurrency({
-                globalPageSlots: 4,
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 1,
+                hasScanCleanupBinary: true,
+                preprocessingMode: 'clean',
+            }),
+        ).toEqual({
+            lanes: 1,
+            cleanupThreads: 8,
+        });
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 6,
                 cpuTokens: 6,
                 maxPageConcurrency: 8,
                 hasScanCleanupBinary: false,
                 preprocessingMode: 'clean',
             }),
         ).toEqual({
-            lanes: 4,
+            lanes: 6,
             cleanupThreads: 1,
         });
     });

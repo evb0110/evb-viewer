@@ -75,16 +75,25 @@ wider one shares it.
   marks add none. Consecutive kept parts of one direction where one stands
   where the other's token continued are joined again: when both passes read
   `β-decay` whole, it stays one word.
-- A pass that reads its own script in a span takes it. When several do, the
-  higher word confidence weighted by characters that take width wins, ties
-  going to the earlier pass. Ownership alone cannot settle this case, because
-  each pass writes its own script over the other's text.
+- A pass that reads its own script in a span takes it. When several do, each
+  pass's score is the confidence weighted by characters that take width over
+  its own-script pieces only (neutral digits and punctuation never inflate a
+  script score), ties going to the earlier pass. Uncontested low-confidence
+  edge slivers (`< 75`) overlapping at least a quarter of their width with a
+  higher-confidence neighboring span from another pass are dropped. A symmetric
+  1D Viterbi line pass then smooths script-decided spans along the line: passes
+  that win at least one span at high confidence (`>= 75`) switch freely with
+  zero penalty, while switching into, out of, or at the boundary of a weak pass
+  pays a 20-point continuity penalty so isolated low-confidence cross-script
+  hallucinations cannot interrupt a coherent line or flip an RTL line to LTR.
 - Digits, punctuation and symbols belong to the run they sit in. A span of
   them joins the nearest script-decided span by edge distance along the line,
   a tie going to the line's own pass, then to the earlier span; that span's
-  pass reads it when it read the span at all. On a line with no letters it goes
-  to the line's own pass, Primary for its lines. Inheriting Primary everywhere
-  lost text: the Arabic pass read `page 12` as `page 2`.
+  pass (or the other flanking script run at a script boundary) reads it when it
+  read the span at all, and neutral tokens hallucinated solely by non-flanking
+  passes on a letter-bearing line are dropped. On a line with no letters it
+  goes to the line's own pass, Primary for its lines. Inheriting Primary
+  everywhere lost text: the Arabic pass read `page 12` as `page 2`.
 - A line's spans are ordered along its writing direction, reversed in an
   `rtl` line: upright, by left edge or by right edge. Consecutive spans one
   pass won keep that pass's logical word order, so an LTR run inside an RTL
@@ -108,30 +117,31 @@ gains are smaller than Stage 1's. One `-l a+b` pass per script already lets
 Tesseract choose among those languages. It stays off the critical path until
 real documents show same-script errors that Stage 1 leaves.
 
-**Language-major chunked execution and single fused checkpoint.**
+**Barrier-free per-page streaming and single fused checkpoint.**
 `recognizeOcrPages` runs single-script selections (one pass) directly with zero
-fusion overhead. For multi-script selections, after checking `restorePage` so
-already-checkpointed pages are never rasterized, un-restored pages group into
-chunks of up to `OCR_RASTER_BATCH_CHUNK_SIZE` pages sharing one planned
-Primary-first pass key. Each page renders once and owns its raster across all
-script passes; the chunk runs pass 1 across every page while workers stay warm
-on pass 1's `initKey`, then pass 2 across the chunk, and so on. Each page
-fuses its per-script `IHocrPage[]` readings, builds and validates one
-`OcrStructuredPageLayer` (applying Greek-only `µ -> μ` and the 16 MiB byte
-limit), persists only that single fused checkpoint via `acceptPage`, and
-releases its raster. Canceling during recognition discards unfinished readings
-in the in-flight chunk without persisting partial pages and releases every held
-raster, while completed desktop fused checkpoints already accepted remain
-resumable. Checkpoints record the
+fusion overhead. For multi-script selections, each lane restores checkpointed
+pages without rasterizing them and otherwise streams one page at a time without
+cross-page chunk barriers: render the page once, run each planned script pass
+over that page's raster in warm-engine ping-pong order (continuing from the
+lane's last warm `initKey` across consecutive pages, with odd lanes staggering
+their initial direction so half the pool warms each script immediately), fuse
+the per-script `IHocrPage[]` readings in canonical Primary-first order, build
+and validate one `OcrStructuredPageLayer` (applying Greek-only `µ -> μ` and the
+16 MiB byte limit), persist only that single fused checkpoint via `acceptPage`,
+release the page's raster, and report progress immediately. Canceling during
+recognition discards only the in-flight page(s) without persisting partial
+readings and releases every held raster, while completed desktop fused
+checkpoints already accepted remain resumable. Checkpoints record the
 planned Primary-first passes and `MULTILINGUAL_FUSION_RECIPE_REVISION` so
 changing language order (`['eng', 'heb']` vs `['heb', 'eng']`) or fusion logic
 invalidates stale checkpoints.
 
 ## Consequences
 
-- A page costs one recognition per selected script instead of one in total,
-  amortizing WASM engine initialization across `OCR_RASTER_BATCH_CHUNK_SIZE`
-  pages per script pass.
+- A page costs one recognition per selected script instead of one in total.
+  Streaming pages per lane in warm-engine ping-pong order keeps all lanes busy
+  with zero cross-page barrier stalls, bounds simultaneously held rasters to at
+  most one per lane, and reports page progress continuously.
 - `tests/unit/electron/multilingualFusion.test.ts` renders five pages and
   scores each reading by character error rate against the page's words in
   visual order: row by row, left to right as they stand on the page. That score

@@ -20,7 +20,6 @@ import {
     type IMultilingualHocrPass,
 } from '@ocr-core/multilingualFusion';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
-import {OCR_RASTER_BATCH_CHUNK_SIZE} from '@ocr-core/ocrRasterBatches';
 import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractEngine, type ITesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
@@ -164,11 +163,13 @@ function hocrPage(...blocks: IHocrParagraph[][]): IHocrPage {
 
 const LANGUAGE_SCRIPTS: Readonly<Partial<Record<TOcrLanguageCode, TOcrLanguageScript>>> = {
     eng: 'latin',
+    deu: 'latin',
     rus: 'cyrillic',
     ell: 'greek',
     grc: 'greek',
     heb: 'hebrew',
     ara: 'arabic',
+    syr: 'syriac',
 };
 
 function hocrPass(language: TOcrLanguageCode, ...pages: IHocrPage[]): IMultilingualHocrPass {
@@ -1433,9 +1434,113 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lineTexts(nonHomoglyphFused)).toEqual(['See Ω and ו here']);
         expect(words(nonHomoglyphFused).map((word) => word.lang)).toEqual(['eng', 'ell', 'eng', 'heb', 'eng']);
     });
+
+    it('drops stray neutral tokens and uncontested low-confidence edge slivers from a non-winning pass', () => {
+        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const deu = {lang: 'deu'} as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'deu',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Tod', 423, 491, 96],
+                                ['des', 508, 563, 93],
+                                ['Perozes', 580, 712, 92],
+                                ['werden’,', 730, 850, 0],
+                                ['Die', 870, 930, 96],
+                            ],
+                            deu,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܘܙ', 870, 930, 20],
+                                [',5', 730, 760, 42],
+                                ['ܙܗܘܘܟܐ', 760, 850, 0],
+                                ['7', 715, 725, 40],
+                                ['ܘܐܘ', 580, 712, 0],
+                                ['ܘ', 560, 569, 48],
+                                ['ܧ4', 508, 563, 0],
+                                ['163', 423, 491, 65],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+
+        // Neutral `,5` must not inflate `ܙܗܘܘܟܐ` over `werden’,`, stray `7` between German words
+        // must be dropped, and the low-confidence 9px sliver `ܘ` overlapping `des` must be dropped.
+        expect(lineTexts(fused)).toEqual(['Tod des Perozes werden’, Die']);
+    });
+
+    it('suppresses isolated low-confidence cross-script intrusions and keeps RTL line direction intact', () => {
+        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['SATAN', 206, 319, 18],
+                                ['AN', 347, 395, 18],
+                                ['laa', 418, 555, 38],
+                                ['KRAi=1', 575, 754, 0],
+                                ['La', 778, 844, 61],
+                                ['uh', 850, 898, 46],
+                                ['Kor', 916, 1033, 51],
+                                ['a1', 1050, 1126, 0],
+                                ['Kaalsma', 1147, 1304, 0],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܘܡܠܦܢܐ', 1147, 1304, 91],
+                                ['ܕܒ̈ܢܝ', 1050, 1126, 82],
+                                ['ܐܢܫܐ', 916, 1033, 93],
+                                ['ܗܢܘ', 850, 898, 42],
+                                ['ܘܢ', 779, 841, 94],
+                                ['ܕܒܪܓܬܐ', 575, 753, 64],
+                                ['ܡܩܿܒܠܝܢ', 418, 560, 90],
+                                ['ܠܗ', 347, 395, 95],
+                                ['ܠܫܪܪ̈ܐ', 206, 319, 64],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+
+        // Weak-pass `uh[46]` must not steal `ܗܢܘ[42]` or flip the pure Syriac line to LTR.
+        expect(lineTexts(fused)).toEqual(['ܘܡܠܦܢܐ ܕܒ̈ܢܝ ܐܢܫܐ ܗܢܘ ܘܢ ܕܒܪܓܬܐ ܡܩܿܒܠܝܢ ܠܗ ܠܫܪܪ̈ܐ']);
+        expect(lines(fused)[0]!.direction).toBe('rtl');
+    });
 });
 
-describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
+describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
     const encoder = new TextEncoder();
 
     function encodeHocrLine(
@@ -1460,13 +1565,14 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
         );
     }
 
-    it('runs multi-script pages language-major in OCR_RASTER_BATCH_CHUNK_SIZE chunks after restorePage, calling acceptPage once per page', async () => {
-        const totalPages = OCR_RASTER_BATCH_CHUNK_SIZE + 3; // 9 pages: 2 restored, 7 un-restored -> chunk of 6 + chunk of 1
+    it('streams multi-script pages in warm-engine ping-pong order after restorePage, calling acceptPage immediately once per page', async () => {
+        const totalPages = 9; // 2 restored (2, 5), 7 un-restored (1, 3, 4, 6, 7, 8, 9)
         const restoredNumbers = new Set([2, 5]);
         const renderedPages: number[] = [];
         const releasedPages: number[] = [];
         const engineCalls: Array<{pageNumber: number; languages: string[]; initKey: string}> = [];
         const accepted: IOcrRecognizedPage[] = [];
+        const doneEvents: Array<{pageNumber: number; processed: number}> = [];
 
         const restoredLayer: IOcrRecognizedPage['layer'] = {
             rasterWidthPx: 800,
@@ -1533,36 +1639,39 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
             acceptPage: async (page) => {
                 accepted.push(page);
             },
+            onPageDone: (pageNumber, _active, processed) => {
+                doneEvents.push({pageNumber, processed});
+            },
         });
 
         expect(result.errors.items).toEqual([]);
         // Restored pages 2 and 5 are NEVER rasterized or passed to the engine.
         expect(renderedPages).toEqual([1, 3, 4, 6, 7, 8, 9]);
-        expect(releasedPages.toSorted((a, b) => a - b)).toEqual([1, 3, 4, 6, 7, 8, 9]);
+        expect(releasedPages).toEqual([1, 3, 4, 6, 7, 8, 9]);
 
-        // Chunk 1 (pages 1,3,4,6,7,8): all 6 run `eng` while warm, then all 6 run `heb` while warm;
-        // then Chunk 2 (page 9) runs `eng` then `heb`.
+        // Per-lane ping-pong reuses the last warm initKey across consecutive pages without cross-page barriers.
         expect(engineCalls.map((call) => `${call.pageNumber}:${call.languages.join('+')}`)).toEqual([
             '1:eng',
-            '3:eng',
-            '4:eng',
-            '6:eng',
-            '7:eng',
-            '8:eng',
             '1:heb',
             '3:heb',
+            '3:eng',
+            '4:eng',
             '4:heb',
             '6:heb',
+            '6:eng',
+            '7:eng',
             '7:heb',
             '8:heb',
+            '8:eng',
             '9:eng',
             '9:heb',
         ]);
-        // Every pass within each language phase shares the exact same warm initKey.
-        expect(new Set(engineCalls.slice(0, 6).map((call) => call.initKey)).size).toBe(1);
-        expect(new Set(engineCalls.slice(6, 12).map((call) => call.initKey)).size).toBe(1);
+        // Every page boundary keeps the warm initKey from the previous page's final pass.
+        for (let i = 1; i < engineCalls.length - 1; i += 2) {
+            expect(engineCalls[i]!.initKey).toBe(engineCalls[i + 1]!.initKey);
+        }
 
-        // acceptPage is called ONCE per newly recognized page with the fused structured layer (never for restored or intermediate passes).
+        // acceptPage is called ONCE per newly recognized page in canonical Primary-first fused order, and progress ticks page-by-page.
         expect(accepted.map((page) => page.pageNumber)).toEqual([1, 3, 4, 6, 7, 8, 9]);
         expect(accepted.map((page) => ocrPageLayerText(page.layer))).toEqual([
             'Page1 שלום',
@@ -1573,10 +1682,88 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
             'Page8 שלום',
             'Page9 שלום',
         ]);
+        expect(doneEvents.map((event) => event.pageNumber)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
         expect(result.acceptedPages.toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     });
 
-    it('applies Greek-only micro-sign normalization on fused layers and discards in-flight chunks cleanly on cancel', async () => {
+    it('streams sibling multi-script pages and reports progress without blocking on a slow page in another lane', async () => {
+        const page1Blocked = Promise.withResolvers<void>();
+        const releasePage1 = Promise.withResolvers<void>();
+        const page3Started = Promise.withResolvers<void>();
+        const donePages: number[] = [];
+        const acceptedPages: number[] = [];
+        const startedPasses: string[] = [];
+
+        const run = recognizeOcrPages<{pageNumber: number}>({
+            pages: [
+                {pageNumber: 1, languages: ['eng', 'heb']},
+                {pageNumber: 2, languages: ['eng', 'heb']},
+                {pageNumber: 3, languages: ['eng', 'heb']},
+            ],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 2,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+            runEngine: async (request) => {
+                const {pageNumber} = request.image;
+                const lang = request.passes[0]!.languages[0]!;
+                startedPasses.push(`${pageNumber}:${lang}`);
+                if (pageNumber === 1 && lang === 'eng') {
+                    page1Blocked.resolve();
+                    await releasePage1.promise;
+                }
+                if (pageNumber === 3) {
+                    page3Started.resolve();
+                }
+                return {
+                    passes: [
+                        {
+                            stderr: '',
+                            outputs: [
+                                encodeHocrLine([
+                                    {
+                                        text: lang === 'eng' ? `Page${pageNumber}` : 'שלום',
+                                        left: lang === 'eng' ? 20 : 200,
+                                        right: lang === 'eng' ? 140 : 320,
+                                        conf: 95,
+                                        lang,
+                                        dir: lang === 'eng' ? 'ltr' : 'rtl',
+                                    },
+                                ]),
+                            ],
+                        },
+                    ],
+                };
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async (page) => {
+                acceptedPages.push(page.pageNumber);
+            },
+            onPageDone: (pageNumber) => {
+                donePages.push(pageNumber);
+            },
+        });
+
+        await page1Blocked.promise;
+        // While page 1 is still stalled in pass 1, lane 2 finishes page 2 completely, checkpoints it,
+        // fires onPageDone, and advances to page 3 without hitting any cross-page chunk barrier.
+        await page3Started.promise;
+        expect(acceptedPages).toContain(2);
+        expect(donePages).toContain(2);
+        // Lane 1 started on `eng`, while staggered lane 2 started on `heb` to warm both scripts immediately.
+        expect(startedPasses).toContain('1:eng');
+        expect(startedPasses).toContain('2:heb');
+
+        releasePage1.resolve();
+        const result = await run;
+        expect(result.errors.items).toEqual([]);
+        expect(result.acceptedPages.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+    });
+
+    it('applies Greek-only micro-sign normalization on fused layers and discards in-flight pages cleanly on cancel', async () => {
         // First verify Greek micro-sign normalization on a fused Latin+Greek page (`µ` -> `μ` in Greek only, kept in `10 µm`).
         const accepted: IOcrRecognizedPage[] = [];
         await recognizeOcrPages<{pageNumber: number}>({
@@ -1616,7 +1803,8 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
         });
         expect(ocrPageLayerText(accepted[0]!.layer)).toBe('10 µm μοίρα');
 
-        // Now verify aborting mid-chunk discards the chunk without calling acceptPage and releases every held raster.
+        // Now verify aborting during page 2's second pass keeps already-completed page 1 accepted,
+        // never accepts partial page 2 or unstarted page 3, and releases every rendered raster.
         const controller = new AbortController();
         const rendered: number[] = [];
         const released: number[] = [];
@@ -1644,8 +1832,8 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
                 },
                 runEngine: async (request) => {
                     passCalls += 1;
-                    // Abort during the second script pass (after all 3 pages rendered and finished pass 1).
-                    if (request.passes[0]!.languages[0] === 'heb' && request.image.pageNumber === 2) {
+                    // On page 2 (ping-pong order: heb then eng), abort during its second pass (`eng`).
+                    if (request.passes[0]!.languages[0] === 'eng' && request.image.pageNumber === 2) {
                         controller.abort(new DOMException('User canceled OCR', 'AbortError'));
                         throw controller.signal.reason;
                     }
@@ -1670,10 +1858,10 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
             }),
         ).rejects.toMatchObject({name: 'AbortError'});
 
-        expect(rendered).toEqual([1, 2, 3]);
-        expect(passCalls).toBe(5); // 3 eng passes + heb on page 1 + aborted heb on page 2
-        expect(acceptedOnCancel).toEqual([]);
-        expect(released.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+        expect(rendered).toEqual([1, 2]);
+        expect(passCalls).toBe(4); // page 1 (eng, heb) + page 2 (heb, aborted eng)
+        expect(acceptedOnCancel).toEqual([1]);
+        expect(released).toEqual([1, 2]);
     });
 
     it('releases a failed chunk page raster immediately once in pass 1 without waiting for sibling pages or double-releasing', async () => {
@@ -1827,10 +2015,12 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
         expect(accepted.map((page) => ocrPageLayerText(page.layer))).toEqual(['Hello1 שלום', 'Hello2 שלום', 'Hello3 שלום']);
         expect(released).toEqual([1, 2, 3]);
 
-        // Also verify finally-block cleanup continues releasing remaining rasters when an earlier page throws synchronously on cancel.
+        // Also verify finally-block cleanup continues releasing remaining in-flight rasters when an earlier page throws synchronously on cancel.
         const cancelController = new AbortController();
         const cancelReleased: number[] = [];
         const cancelDone: number[] = [];
+        const allRendered = Promise.withResolvers<void>();
+        let renderedCount = 0;
 
         await expect(
             recognizeOcrPages<{pageNumber: number}>({
@@ -1842,9 +2032,15 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
                 extractionDpi: 300,
                 sourceDpiByPage: new Map(),
                 options: {},
-                lanes: 1,
+                lanes: 3,
                 signal: cancelController.signal,
-                renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+                renderPage: async (pageNumber) => {
+                    renderedCount += 1;
+                    if (renderedCount === 3) {
+                        allRendered.resolve();
+                    }
+                    return {image: {pageNumber}, width: 800, height: 100};
+                },
                 releaseRaster: (pageNumber) => {
                     cancelReleased.push(pageNumber);
                     if (pageNumber === 1) {
@@ -1856,10 +2052,18 @@ describe('recognizeOcrPages multi-script chunking and fusion wiring', () => {
                     return undefined;
                 },
                 runEngine: async (request) => {
-                    if (request.passes[0]!.languages[0] === 'eng' && request.image.pageNumber === 1) {
-                        cancelController.abort(new DOMException('Canceled mid-chunk', 'AbortError'));
+                    await allRendered.promise;
+                    if (request.image.pageNumber === 1) {
+                        cancelController.abort(new DOMException('Canceled in-flight pages', 'AbortError'));
                         throw cancelController.signal.reason;
                     }
+                    await new Promise<void>((_, reject) => {
+                        if (cancelController.signal.aborted) {
+                            reject(cancelController.signal.reason);
+                            return;
+                        }
+                        cancelController.signal.addEventListener('abort', () => reject(cancelController.signal.reason), {once: true});
+                    });
                     return {passes: [{stderr: '', outputs: [encodeHocrLine([{text: 'word', left: 20, right: 120, conf: 95}])]}]};
                 },
                 onPageDone: (pageNumber) => {

@@ -1,6 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {detectSourceDpi, detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
 import {detectSourceDpiFromPageSizes} from '@electron/pdf/sourceDpiDetection';
+import {normalizeOcrSourceDpi} from '@ocr-core/ocrRenderDpi';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({runOcrCommand: vi.fn()}));
@@ -369,5 +370,17 @@ describe('ocr dpi detection', () => {
         expect(getUnprovenNativeTerminationDetail(failure)).toBe('pdfimages process tree was not proven dead');
         expect(failure).toMatchObject({message: expect.stringContaining('exited with code 1')});
         expect(failure).toMatchObject({message: expect.stringContaining('timed out')});
+    });
+
+    it('lifts sub-100-DPI nominal source scans to 200 DPI within raster bounds while preserving >= 100 DPI', () => {
+        // Nominal 72-PPI spread (1262x1036 pt -> 17.53" x 14.39") lifts to 200 DPI (~10.1 MP).
+        expect(normalizeOcrSourceDpi(72, {width: 1262 / 72, height: 1036 / 72})).toBe(200);
+        // Scans at >= 100 DPI stay at their native resolution.
+        expect(normalizeOcrSourceDpi(100, {width: 17, height: 22})).toBe(100);
+        expect(normalizeOcrSourceDpi(300, {width: 8.5, height: 11})).toBe(300);
+        // Oversized 72-PPI poster (55.6" x 41.7") caps lift within pixel/dimension budget.
+        const giantLifted = normalizeOcrSourceDpi(72, {width: 4000 / 72, height: 3000 / 72});
+        expect(giantLifted).toBeGreaterThanOrEqual(72);
+        expect(giantLifted).toBeLessThanOrEqual(100);
     });
 });

@@ -1266,7 +1266,6 @@ describe('browser OCR lanes', () => {
         ).toEqual({
             lanes: 21,
             preprocessLanes: 0,
-            maxChunkPages: 1,
         });
     });
 
@@ -1301,7 +1300,6 @@ describe('browser OCR lanes', () => {
         ).toEqual({
             lanes: 7,
             preprocessLanes: 3,
-            maxChunkPages: 1,
         });
         expect(
             await resolveLanes(
@@ -1315,7 +1313,6 @@ describe('browser OCR lanes', () => {
         ).toEqual({
             lanes: 10,
             preprocessLanes: 5,
-            maxChunkPages: 1,
         });
     });
 
@@ -1332,7 +1329,6 @@ describe('browser OCR lanes', () => {
         ).toEqual({
             lanes: 8,
             preprocessLanes: 2,
-            maxChunkPages: 1,
         });
     });
 
@@ -1341,7 +1337,6 @@ describe('browser OCR lanes', () => {
         expect(await resolveLanes({hardwareConcurrency: 8}, ...letter, 'clean')).toEqual({
             lanes: 3,
             preprocessLanes: 2,
-            maxChunkPages: 1,
         });
     });
 
@@ -1358,83 +1353,24 @@ describe('browser OCR lanes', () => {
         ).toEqual({
             lanes: 1,
             preprocessLanes: 1,
-            maxChunkPages: 1,
         });
     });
 
-    it('accounts for extra page-owned rasters held simultaneously across a multi-script chunk', async () => {
-        // Large 41 MP foldout page (~164 MB per RGBA raster): on an 8 GiB host (4 GiB OCR budget),
-        // 4 single-script lanes fit (4029 MB <= 4295 MB), while holding 6 page-owned rasters
-        // simultaneously across a multi-script chunk pushes 4 lanes past budget (4357 MB > 4295 MB).
-        const largePagePixels = 41_000_000;
-        const multiModels = 50_000_000;
-        const singleScript = await resolveLanes({hardwareConcurrency: 16, deviceMemory: 8}, largePagePixels, multiModels, undefined, 1);
-        const multiScriptChunk = await resolveLanes({hardwareConcurrency: 16, deviceMemory: 8}, largePagePixels, multiModels, undefined, 6);
-        expect(singleScript).toEqual({lanes: 4, preprocessLanes: 0, maxChunkPages: 1});
-        expect(multiScriptChunk).toEqual({lanes: 3, preprocessLanes: 0, maxChunkPages: 6});
-    });
-
-    it('shrinks multi-script maxChunkPages on a 2 GiB browser and in 1-lane fallbacks when 6 rasters exceed budget', async () => {
-        const {OCR_LANGUAGE_MODEL_BYTES} = await import('@contracts/ocrLanguages');
-        const engHebBytes = OCR_LANGUAGE_MODEL_BYTES.eng + OCR_LANGUAGE_MODEL_BYTES.heb;
-        const page6000Sq = 6_000 * 6_000;
-
-        // 2 GiB browser (1 GiB OCR budget) with 6 x 6000x6000 eng+heb pages:
-        // with preprocessing (even polarity-only), 1 lane + 1 cleanup worker leaves no room for extra rasters -> maxChunkPages = 1.
-        expect(await resolveLanes({hardwareConcurrency: 4, deviceMemory: 2}, page6000Sq, engHebBytes, 'polarity-only', 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 1,
-            maxChunkPages: 1,
-        });
-        expect(await resolveLanes({hardwareConcurrency: 4, deviceMemory: 2}, page6000Sq, engHebBytes, 'clean', 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 1,
-            maxChunkPages: 1,
-        });
-        // Without preprocessing on 2 GiB, 6 rasters (864 MB) + 1 lane (691 MB) exceed 1 GiB, shrinking to 2 affordable rasters;
-        // a 7000x7000 page shrinks all the way to 1.
-        expect(await resolveLanes({hardwareConcurrency: 4, deviceMemory: 2}, page6000Sq, engHebBytes, undefined, 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 0,
-            maxChunkPages: 2,
-        });
-        expect(await resolveLanes({hardwareConcurrency: 4, deviceMemory: 2}, 7_000 * 7_000, engHebBytes, undefined, 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 0,
-            maxChunkPages: 1,
-        });
-
-        // 8 GiB browser 1-lane fallback when even 1 lane + cleanup + 6 huge rasters exceed 4 GiB.
-        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 8}, 9_000 * 9_000, engHebBytes, 'clean', 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 1,
-            maxChunkPages: 1,
-        });
-    });
-
-    it('sizes lanes and maxChunkPages cleanly for a 4-language selection (including ell -> grc sub-language closure) on a 4 GiB profile', async () => {
+    it('sizes lanes cleanly for a 4-language selection (including ell -> grc sub-language closure) on 4 GiB and 8 GiB profiles', async () => {
         const {OCR_LANGUAGE_MODEL_BYTES, withOcrModelSublanguages} = await import('@contracts/ocrLanguages');
         const closure = withOcrModelSublanguages(['eng', 'rus', 'ell', 'heb']);
         expect(closure).toEqual(['eng', 'rus', 'ell', 'grc', 'heb']);
         const closureBytes = closure.reduce((sum, code) => sum + OCR_LANGUAGE_MODEL_BYTES[code], 0);
 
-        // Standard 300 DPI letter page on a 4 GiB profile keeps 1 lane and full 6-page multi-script chunk.
-        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 2_550 * 3_300, closureBytes, 'clean', 6)).toEqual({
+        // Standard 300 DPI letter page on a 4 GiB profile stays at 1 lane.
+        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 2_550 * 3_300, closureBytes, 'clean')).toEqual({
             lanes: 1,
             preprocessLanes: 1,
-            maxChunkPages: 6,
         });
-        // Large 45 MP foldout with polarity-only shrinks maxChunkPages to fit inside the 2 GiB OCR budget.
-        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 7_500 * 6_000, closureBytes, 'polarity-only', 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 1,
-            maxChunkPages: 2,
-        });
-        // Large 40 MP foldout with full cleanup shrinks maxChunkPages all the way to 1.
-        expect(await resolveLanes({hardwareConcurrency: 8, deviceMemory: 4}, 6_400 * 6_250, closureBytes, 'clean', 6)).toEqual({
-            lanes: 1,
-            preprocessLanes: 1,
-            maxChunkPages: 1,
+        // Large 41 MP foldout on an 8 GiB profile keeps all 4 fitting lanes because each lane holds only its own page raster.
+        expect(await resolveLanes({hardwareConcurrency: 16, deviceMemory: 8}, 41_000_000, 50_000_000)).toEqual({
+            lanes: 4,
+            preprocessLanes: 0,
         });
     });
 });
