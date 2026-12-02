@@ -3749,3 +3749,167 @@ fn a_delete_leaves_a_page_dictionary_outside_the_page_tree_alone() {
         .unwrap()
         .contains(&Object::Reference(note)));
 }
+
+#[test]
+fn targeted_and_full_append_match_for_cross_page_and_inline_shared_popup_deletes() {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let page1_id = doc.new_object_id();
+    let page2_id = doc.new_object_id();
+    let page3_id = doc.new_object_id();
+
+    let shared_popup_id = doc.new_object_id();
+    let inline_popup_id = doc.new_object_id();
+    let note_a = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "F" => 4, "P" => page1_id,
+        "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
+        "Contents" => Object::string_literal("Owner A on page 1"),
+        "Popup" => shared_popup_id,
+    });
+    let note_b = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "F" => 4, "P" => page2_id,
+        "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
+        "Contents" => Object::string_literal("Surviving owner B on page 2"),
+        "Popup" => shared_popup_id,
+    });
+    doc.set_object(
+        shared_popup_id,
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Popup", "P" => page3_id,
+            "Rect" => vec![40.into(), 40.into(), 120.into(), 90.into()],
+            "Parent" => note_a,
+        },
+    );
+    let note_c = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "F" => 4, "P" => page1_id,
+        "Rect" => vec![60.into(), 20.into(), 80.into(), 40.into()],
+        "Contents" => Object::string_literal("Owner C sharing with inline"),
+        "Popup" => inline_popup_id,
+    });
+    doc.set_object(
+        inline_popup_id,
+        dictionary! {
+            "Type" => "Annot", "Subtype" => "Popup", "P" => page3_id,
+            "Rect" => vec![40.into(), 100.into(), 120.into(), 150.into()],
+            "Parent" => note_c,
+        },
+    );
+    let inline_survivor = Object::Dictionary(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text",
+        "Rect" => vec![60.into(), 20.into(), 80.into(), 40.into()],
+        "Contents" => Object::string_literal("Inline survivor on page 2"),
+        "Popup" => inline_popup_id,
+    });
+
+    doc.set_object(
+        page1_id,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(note_a), Object::Reference(note_c)],
+        },
+    );
+    doc.set_object(
+        page2_id,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(note_b), inline_survivor],
+        },
+    );
+    doc.set_object(
+        page3_id,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(shared_popup_id), Object::Reference(inline_popup_id)],
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![
+                Object::Reference(page1_id),
+                Object::Reference(page2_id),
+                Object::Reference(page3_id),
+            ],
+            "Count" => 3,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let base_bytes = saved_bytes(&mut doc);
+
+    let delete_both_page1_owners = read_native_mutations_bytes(
+        serde_json::json!({
+            "deletes": [
+                { "pageIndex": 0, "objectNumber": note_a.0, "generationNumber": note_a.1 },
+                { "pageIndex": 0, "objectNumber": note_c.0, "generationNumber": note_c.1 }
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+
+    let mut full_source =
+        SourcePdf::open_append_base_naming(base_bytes.as_slice(), base_bytes.len() as u64, &[])
+            .unwrap();
+    let mut full_incremental = full_source.take_append_base().unwrap();
+    let mut full_bindings = Vec::new();
+    apply_native_mutations_with_bindings(
+        &mut full_incremental,
+        &delete_both_page1_owners,
+        "D:20261202000000Z",
+        &mut full_bindings,
+    )
+    .unwrap();
+    let full_revision = build_incremental_revision(&mut full_incremental).unwrap();
+    let mut full_bytes = base_bytes.clone();
+    full_bytes.extend_from_slice(&full_revision);
+    let full_effects = annotation_delete_effects(&full_incremental)
+        .unwrap()
+        .map(|value| serde_json::to_value(value).unwrap());
+
+    let mut targeted_bytes = base_bytes.clone();
+    let targeted = append_native_mutations_to_source(
+        base_bytes.as_slice(),
+        base_bytes.len() as u64,
+        &delete_both_page1_owners,
+        "D:20261202000000Z",
+        |revision| {
+            targeted_bytes.extend_from_slice(revision);
+            Ok(revision.to_vec())
+        },
+    )
+    .unwrap();
+    assert_eq!(targeted_bytes, full_bytes);
+    let targeted_effects = targeted
+        .annotation_delete_effects
+        .as_ref()
+        .map(|value| serde_json::to_value(value).unwrap());
+    assert_eq!(targeted_effects, full_effects);
+    let effects = targeted.annotation_delete_effects.unwrap();
+    assert_eq!(effects.affected_page_indices, vec![0, 1, 2]);
+
+    let reloaded = Document::load_mem(&targeted_bytes).unwrap();
+    assert_eq!(
+        reloaded
+            .get_dictionary(shared_popup_id)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap(),
+        note_b
+    );
+    assert!(
+        reloaded
+            .get_dictionary(inline_popup_id)
+            .unwrap()
+            .get(b"Parent")
+            .is_err(),
+        "inline survivor keeps popup and strips stale /Parent"
+    );
+}

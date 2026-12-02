@@ -17,6 +17,13 @@ pub(crate) struct NoteTarget {
     pub(crate) target_is_popup: bool,
 }
 
+pub(crate) fn ensure_nonzero_annotation_object_id(object_id: ObjectId, label: &str) -> Result<()> {
+    if object_id.0 == 0 {
+        return Err(format!("{label} must have a positive PDF object number").into());
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_annotation_editable_flags(
     document: &impl PdfObjectSource,
     object_id: ObjectId,
@@ -36,11 +43,13 @@ pub(crate) fn resolve_note_target(
     document: &impl PdfObjectSource,
     target_id: ObjectId,
 ) -> Result<NoteTarget> {
+    ensure_nonzero_annotation_object_id(target_id, "Note target")?;
     let target_dict = document.dictionary(target_id)?;
     let target_subtype = annotation_subtype(target_dict);
     if target_subtype == "popup" {
         let parent_id = annotation_related_ref(target_dict, b"Parent")
             .ok_or("Popup note target is missing its Parent reference")?;
+        ensure_nonzero_annotation_object_id(parent_id, "Popup note parent target")?;
         let parent_dict = document.dictionary(parent_id)?;
         return Ok(NoteTarget {
             annotation_id: parent_id,
@@ -126,10 +135,21 @@ pub(crate) fn update_note_text(
     updates: &[NoteTextUpdate],
     modified_at: &str,
 ) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let listing = AnnotationListing::new(document);
     let mut updated_count = 0;
     for update in updates {
         let target_id = (update.object_number, update.generation_number);
-        if update_annotation_text_by_ref(document, target_id, &update.text, modified_at)? {
+        ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
+        if update_annotation_text_by_ref_with_listing(
+            document,
+            &listing,
+            target_id,
+            &update.text,
+            modified_at,
+        )? {
             updated_count += 1;
         }
     }
@@ -208,10 +228,12 @@ pub(crate) fn update_note_geometry(
     if updates.is_empty() {
         return Ok(());
     }
+    let listing = AnnotationListing::new(document);
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     for update in updates {
         let target_id = (update.object_number, update.generation_number);
+        ensure_nonzero_annotation_object_id(target_id, "Note geometry target")?;
         let target = resolve_note_target(document, target_id)?;
         if target.annotation_subtype != "text" && target.annotation_subtype != "freetext" {
             return Err(format!(
@@ -220,7 +242,7 @@ pub(crate) fn update_note_geometry(
             )
             .into());
         }
-        ensure_annotation_editable_flags(document, target.annotation_id)?;
+        listing.ensure_annotation_editable(document, target.annotation_id)?;
         let source_page_id = find_note_target_page(document, &target)
             .ok_or("Note geometry target is not referenced from page Annots")?;
         let page_number = mutation_page_number(update.page_index)?;
@@ -292,6 +314,7 @@ where
         note_pages.push(page_id);
     }
 
+    let listing = std::cell::OnceCell::new();
     for (note, page_id) in notes.iter().zip(note_pages) {
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
@@ -302,7 +325,9 @@ where
             .and_then(|index| index.first_text_note_named(&note_name));
 
         if let Some(annot_id) = existing {
-            ensure_annotation_editable_flags(document, annot_id)?;
+            listing
+                .get_or_init(|| AnnotationListing::new(document))
+                .ensure_annotation_editable(document, annot_id)?;
             let (subtype, popup_ref) = {
                 let annot_dict = document.dictionary(annot_id)?;
                 (
@@ -405,6 +430,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     let mut annotation_indexes = HashMap::new();
+    let listing = std::cell::OnceCell::new();
     let mut fonts = crate::text_box_font::SharedFonts::default();
     for editor in editors {
         let page_number = mutation_page_number(editor.page_index)?;
@@ -425,7 +451,9 @@ pub(crate) fn upsert_text_boxes_with_counter(
                 .and_then(|index| index.first_free_text_named(&name))
         });
         if let Some(annotation_ref) = target {
-            ensure_annotation_editable_flags(document, annotation_ref)?;
+            listing
+                .get_or_init(|| AnnotationListing::new(document))
+                .ensure_annotation_editable(document, annotation_ref)?;
         }
         if let Some(original) = &editor.original_appearance {
             let current = target
@@ -535,6 +563,7 @@ pub(crate) fn validate_text_box_targets(
         return Ok(());
     }
     let pages = PageLookup::new(document, document.located_pages())?;
+    let listing = std::cell::OnceCell::new();
     let mut indexes = HashMap::new();
     for editor in &mutations.text_boxes {
         let page_id = pages.page_id(document, mutation_page_number(editor.page_index)?)?;
@@ -578,7 +607,9 @@ pub(crate) fn validate_text_box_targets(
         if annotation_subtype(dict) != "freetext" {
             return Err("Imported FreeText target is not a FreeText annotation".into());
         }
-        ensure_annotation_editable_flags(document, id)?;
+        listing
+            .get_or_init(|| AnnotationListing::new(document))
+            .ensure_annotation_editable(document, id)?;
         crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
@@ -1129,7 +1160,11 @@ pub(crate) fn build_page_annotation_index(
                 false
             };
         if subtype == "text" || marker_form {
-            if annotation_related_ref(dictionary, b"IRT").is_some() {
+            if crate::annotation_parse::classify_annotation_relationship(document, dictionary)
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 continue;
             }
             let Some(note_name) = read_annotation_name(dictionary) else {
@@ -1229,6 +1264,19 @@ pub(crate) fn update_annotation_text_by_ref(
     text: &str,
     modified_at: &str,
 ) -> Result<bool> {
+    ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
+    let listing = AnnotationListing::new(document);
+    update_annotation_text_by_ref_with_listing(document, &listing, target_id, text, modified_at)
+}
+
+fn update_annotation_text_by_ref_with_listing(
+    document: &mut impl PdfObjectStore,
+    listing: &AnnotationListing,
+    target_id: ObjectId,
+    text: &str,
+    modified_at: &str,
+) -> Result<bool> {
+    ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
     let target = match resolve_note_target(document, target_id) {
         Ok(target) => target,
         Err(_) => return Ok(false),
@@ -1244,7 +1292,7 @@ pub(crate) fn update_annotation_text_by_ref(
         )
         .into());
     }
-    ensure_annotation_editable_flags(document, target.annotation_id)?;
+    listing.ensure_annotation_editable(document, target.annotation_id)?;
     if target.annotation_subtype == "freetext"
         && is_free_text_note_marker_candidate(document, document.dictionary(target.annotation_id)?)
     {

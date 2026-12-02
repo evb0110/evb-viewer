@@ -81,14 +81,55 @@ pub(crate) struct PdfAnnotationParseNote {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum PdfAnnotationParseForeignLocation {
+    #[serde(rename_all = "camelCase")]
+    Indirect {
+        object_number: u64,
+        generation_number: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Inline { inline_key: String },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PdfAnnotationParseForeign {
     pub(crate) page_index: u64,
-    pub(crate) object_number: u64,
-    pub(crate) generation_number: u64,
+    #[serde(flatten)]
+    pub(crate) location: PdfAnnotationParseForeignLocation,
     pub(crate) name: String,
     pub(crate) subtype: String,
     pub(crate) reason: String,
+}
+
+#[cfg(test)]
+impl PdfAnnotationParseForeign {
+    pub(crate) fn object_number(&self) -> Option<u64> {
+        match &self.location {
+            PdfAnnotationParseForeignLocation::Indirect { object_number, .. } => {
+                Some(*object_number)
+            }
+            PdfAnnotationParseForeignLocation::Inline { .. } => None,
+        }
+    }
+
+    pub(crate) fn inline_key(&self) -> Option<&str> {
+        match &self.location {
+            PdfAnnotationParseForeignLocation::Inline { inline_key } => Some(inline_key.as_str()),
+            PdfAnnotationParseForeignLocation::Indirect { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AnnotationRelationship {
+    Reply(ObjectId),
+    Group(ObjectId),
+    Unsupported {
+        parent: Option<ObjectId>,
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -242,6 +283,20 @@ impl<'a> ParsePages<'a> {
     }
 }
 
+struct ParsedRelationshipIndex {
+    /// Ordinary `/R` replies keyed by canonical parent `ObjectId`, storing
+    /// `(listed_reply_id, canonical_reply_id, page_index)` in page & array order.
+    reply_children: HashMap<ObjectId, Vec<(ObjectId, ObjectId, u64)>>,
+    /// Canonical `ObjectId`s targeted by at least one `/RT /Group` member.
+    group_primaries: HashSet<ObjectId>,
+    /// Classified relationship for each listed indirect annotation with `/IRT`,
+    /// keyed by canonical `ObjectId`.
+    relationships: HashMap<ObjectId, AnnotationRelationship>,
+    /// Listed indirect annotations with `/IRT` in page & array order (deduplicated
+    /// by canonical `ObjectId`): `(listed_id, canonical_id, page_index)`.
+    relationship_records: Vec<(ObjectId, ObjectId, u64)>,
+}
+
 /// Scan the document one page at a time. The callback receives only the
 /// current entry, so callers can stream a large document without retaining its
 /// entity set in the renderer or native process. A scope reads only its pages:
@@ -258,8 +313,13 @@ where
     let pages = ParsePages::new(document, scope)?;
     let mut scan = AnnotationParseScan::default();
     let mut existing_names = HashSet::new();
-    let mut reply_children: HashMap<ObjectId, Vec<(ObjectId, u64)>> = HashMap::new();
-    let mut reply_count = 0;
+    let mut relationship_index = ParsedRelationshipIndex {
+        reply_children: HashMap::new(),
+        group_primaries: HashSet::new(),
+        relationships: HashMap::new(),
+        relationship_records: Vec::new(),
+    };
+    let mut relationship_count = 0usize;
     pages.for_each(document, |page_index, page_id| {
         let annots = get_page_annots(document, page_id)?;
         if annots.len() > MAX_PAGE_ANNOTATIONS {
@@ -268,22 +328,52 @@ where
                 "PDF page annotation array exceeds the admission ceiling",
             ));
         }
-        for (reply_id, parent_id) in annots.iter().filter_map(|object| {
-            let id = object.as_reference().ok()?;
-            let dict = document.dictionary(id).ok()?;
-            Some((id, annotation_related_ref(dict, b"IRT")?))
-        }) {
-            reply_count += 1;
-            if reply_count > MAX_PAGE_ANNOTATIONS {
+        for object in &annots {
+            let Ok(listed_id) = object.as_reference() else {
+                continue;
+            };
+            if listed_id.0 == 0 {
+                continue;
+            }
+            let Ok(dict) = document.dictionary(listed_id) else {
+                continue;
+            };
+            if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
+                continue;
+            }
+            let Some(relationship) = classify_annotation_relationship(document, dict)? else {
+                continue;
+            };
+            let canonical_id = canonical_indirect_id(document, listed_id).unwrap_or(listed_id);
+            if relationship_index.relationships.contains_key(&canonical_id) {
+                continue;
+            }
+            relationship_count += 1;
+            if relationship_count > MAX_PAGE_ANNOTATIONS {
                 return Err(domain_error(
                     NativeErrorCode::TooLarge,
                     "PDF document reply index exceeds the admission ceiling",
                 ));
             }
-            reply_children
-                .entry(parent_id)
-                .or_default()
-                .push((reply_id, page_index));
+            match &relationship {
+                AnnotationRelationship::Reply(parent_id) => {
+                    relationship_index
+                        .reply_children
+                        .entry(*parent_id)
+                        .or_default()
+                        .push((listed_id, canonical_id, page_index));
+                }
+                AnnotationRelationship::Group(primary_id) => {
+                    relationship_index.group_primaries.insert(*primary_id);
+                }
+                AnnotationRelationship::Unsupported { .. } => {}
+            }
+            relationship_index
+                .relationships
+                .insert(canonical_id, relationship);
+            relationship_index
+                .relationship_records
+                .push((listed_id, canonical_id, page_index));
         }
         Ok(())
     })?;
@@ -302,6 +392,7 @@ where
         }
         on_entry(entry)
     };
+    let mut visited_replies = HashSet::new();
     scan.page_count = pages.for_each(document, |page_index, page_id| {
         scan_page_annotations(
             document,
@@ -310,9 +401,18 @@ where
             &mut emit,
             &mut scan.entry_count,
             &mut existing_names,
-            &reply_children,
+            &relationship_index,
+            &mut visited_replies,
         )
     })?;
+    emit_unvisited_relationships(
+        document,
+        &relationship_index,
+        &visited_replies,
+        &mut existing_names,
+        &mut emit,
+        &mut scan.entry_count,
+    )?;
     Ok(scan)
 }
 
@@ -559,6 +659,7 @@ pub(crate) fn collect_parsed_annotations(
     Ok(entries)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
     page_id: ObjectId,
@@ -566,7 +667,8 @@ fn scan_page_annotations<F>(
     on_entry: &mut F,
     entry_count: &mut u64,
     existing_names: &mut HashSet<String>,
-    reply_children: &HashMap<ObjectId, Vec<(ObjectId, u64)>>,
+    relationship_index: &ParsedRelationshipIndex,
+    visited_replies: &mut HashSet<ObjectId>,
 ) -> Result<()>
 where
     F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
@@ -574,16 +676,50 @@ where
     let page_view = resolve_page_view(document, page_id)?;
     let page_rotation = resolve_page_rotation(document, page_id)?;
     let annots = get_page_annots(document, page_id)?;
-    for object in &annots {
-        let dict = match object {
-            Object::Reference(id) => document.dictionary(*id).ok(),
-            _ => object.as_dict().ok(),
+    for (slot_index, object) in annots.iter().enumerate() {
+        // Inline /Annots dictionaries have display identity only (never 0R0)
+        // and go straight to the foreign path before subtype/relationship dispatch.
+        if let Object::Dictionary(dict) = object {
+            let subtype = annotation_subtype_name(document, dict);
+            if subtype.eq_ignore_ascii_case("Popup") {
+                continue;
+            }
+            if subtype.eq_ignore_ascii_case("Link") {
+                existing_names.extend(read_annotation_name(dict));
+                continue;
+            }
+            let inline_key = format!("inline:{page_index}:{slot_index}");
+            let name = read_annotation_name(dict)
+                .filter(|candidate| !existing_names.contains(candidate))
+                .unwrap_or_else(|| inline_key.clone());
+            existing_names.insert(name.clone());
+            on_entry(inline_foreign_entry(
+                page_index,
+                inline_key,
+                name,
+                subtype,
+                "Inline annotation dictionary is read-only",
+            ))?;
+            *entry_count = entry_count
+                .checked_add(1)
+                .ok_or("PDF annotation parse entry count overflow")?;
+            continue;
+        }
+        let Ok(object_id) = object.as_reference() else {
+            continue;
         };
-        let Some(dict) = dict else { continue };
+        if object_id.0 == 0 {
+            continue;
+        }
+        let Ok(dict) = document.dictionary(object_id) else {
+            continue;
+        };
+        let canonical_id = canonical_indirect_id(document, object_id).unwrap_or(object_id);
         let subtype = annotation_subtype_name(document, dict);
-        // Replies belong only to a supported parent's document-wide thread.
+        // Popups are auxiliary; annotations with /IRT are handled under their
+        // editable parent's reply thread or in the post-root foreign pass.
         if subtype.eq_ignore_ascii_case("Popup")
-            || read_optional(document, dict, b"IRT", |_| Ok(()))?.is_some()
+            || relationship_index.relationships.contains_key(&canonical_id)
         {
             continue;
         }
@@ -594,49 +730,73 @@ where
             continue;
         }
 
-        let object_id = object.as_reference().unwrap_or((0, 0));
         let name = resolve_or_mint_name(dict, existing_names, page_index, object_id, &subtype);
         existing_names.insert(name.clone());
         let kind = parsed_annotation_subtype(&subtype);
-        let entry = match kind {
-            kind if kind == "Text"
-                || kind == "FreeText"
-                    && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
-            {
-                (|| {
-                    if annotation_is_restricted(document, dict)? {
-                        return Err("Note has visibility or edit restrictions".to_string());
-                    }
-                    let rect = read_annotation_rect(document, dict)?;
-                    let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
-                        .map_err(|error| error.to_string())?;
-                    let contents = read_optional_annotation_text(document, dict, b"Contents")?
-                        .unwrap_or_default();
-                    let color = read_annotation_color(document, dict);
-                    let open =
-                        read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
-                    Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
-                        recovery_data: None,
-                        page_index,
-                        object_number: u64::from(object_id.0),
-                        generation_number: u64::from(object_id.1),
-                        name: name.clone(),
-                        author: read_optional_annotation_author(document, dict)?,
-                        created_at: read_annotation_date(document, dict, b"CreationDate"),
-                        modified_at: read_annotation_date(document, dict, b"M"),
-                        position,
-                        contents,
-                        color,
-                        open,
-                        replies: Vec::new(),
-                    }))
-                })()
-            }
-            "FreeText" => (|| {
-                if annotation_is_restricted(document, dict)? {
-                    return Err("FreeText has visibility or edit restrictions".to_string());
+        let entry = if relationship_index.group_primaries.contains(&canonical_id) {
+            Err("Annotation is the primary of an annotation group".to_string())
+        } else {
+            match kind {
+                kind if kind == "Text"
+                    || kind == "FreeText"
+                        && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
+                {
+                    (|| {
+                        if annotation_is_restricted(document, dict)? {
+                            return Err("Note has visibility or edit restrictions".to_string());
+                        }
+                        let rect = read_annotation_rect(document, dict)?;
+                        let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
+                            .map_err(|error| error.to_string())?;
+                        let contents = read_optional_annotation_text(document, dict, b"Contents")?
+                            .unwrap_or_default();
+                        let color = read_annotation_color(document, dict);
+                        let open = read_optional(document, dict, b"Open", Object::as_bool)?
+                            .unwrap_or(false);
+                        Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
+                            recovery_data: None,
+                            page_index,
+                            object_number: u64::from(object_id.0),
+                            generation_number: u64::from(object_id.1),
+                            name: name.clone(),
+                            author: read_optional_annotation_author(document, dict)?,
+                            created_at: read_annotation_date(document, dict, b"CreationDate"),
+                            modified_at: read_annotation_date(document, dict, b"M"),
+                            position,
+                            contents,
+                            color,
+                            open,
+                            replies: Vec::new(),
+                        }))
+                    })()
                 }
-                parse_text_box_entry(
+                "FreeText" => (|| {
+                    if annotation_is_restricted(document, dict)? {
+                        return Err("FreeText has visibility or edit restrictions".to_string());
+                    }
+                    parse_text_box_entry(
+                        document,
+                        dict,
+                        object_id,
+                        page_index,
+                        page_view,
+                        page_rotation,
+                        &name,
+                    )
+                    .map(PdfAnnotationParseEntry::TextBox)
+                })(),
+                "Highlight" | "Underline" | "StrikeOut" | "Squiggly" => parse_highlight_entry(
+                    document,
+                    dict,
+                    object_id,
+                    page_index,
+                    page_view,
+                    page_rotation,
+                    kind,
+                    &name,
+                )
+                .map(PdfAnnotationParseEntry::Highlight),
+                "Stamp" => parse_stamp_entry(
                     document,
                     dict,
                     object_id,
@@ -645,60 +805,33 @@ where
                     page_rotation,
                     &name,
                 )
-                .map(PdfAnnotationParseEntry::TextBox)
-            })(),
-            "Highlight" | "Underline" | "StrikeOut" | "Squiggly" => parse_highlight_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                kind,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::Highlight),
-            "Stamp" => parse_stamp_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::Stamp),
-            "Square" | "Circle" | "Line" | "PolyLine" | "Polygon" | "Ink" => parse_shape_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                kind,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::Shape),
-            _ => Err(format!("Unsupported annotation subtype /{subtype}")),
+                .map(PdfAnnotationParseEntry::Stamp),
+                "Square" | "Circle" | "Line" | "PolyLine" | "Polygon" | "Ink" => parse_shape_entry(
+                    document,
+                    dict,
+                    object_id,
+                    page_index,
+                    page_view,
+                    page_rotation,
+                    kind,
+                    &name,
+                )
+                .map(PdfAnnotationParseEntry::Shape),
+                _ => Err(format!("Unsupported annotation subtype /{subtype}")),
+            }
         };
 
         let mut reply_refs = BTreeMap::new();
-        let replies = if entry.is_ok() && object_id != (0, 0) {
+        let mut reply_canonical_ids = Vec::new();
+        let mut unreadable_replies = Vec::new();
+        let replies = if entry.is_ok() {
             parse_replies(
                 document,
-                object_id,
-                reply_children,
+                canonical_id,
+                relationship_index,
                 &mut reply_refs,
-                |reply_id, page_index, reason| {
-                    let dict = document.dictionary(reply_id)?;
-                    let subtype = annotation_subtype_name(document, dict);
-                    let name =
-                        resolve_or_mint_name(dict, existing_names, page_index, reply_id, &subtype);
-                    existing_names.insert(name.clone());
-                    on_entry(foreign_entry(page_index, reply_id, name, subtype, reason))?;
-                    *entry_count += 1;
-                    Ok(())
-                },
+                &mut reply_canonical_ids,
+                &mut unreadable_replies,
             )?
         } else {
             Ok(Vec::new())
@@ -722,9 +855,194 @@ where
             *target = replies;
             Ok(entry)
         });
-        let entry = entry
-            .unwrap_or_else(|reason| foreign_entry(page_index, object_id, name, subtype, &reason));
-        on_entry(entry)?;
+        match entry {
+            Ok(parsed_entry) => {
+                // Only after the parent succeeds (parse, reply cap, and recovery),
+                // emit individual unreadable replies and mark the thread visited.
+                for (reply_id, reply_page_index, reason) in unreadable_replies {
+                    let reply_dict = document.dictionary(reply_id)?;
+                    let reply_subtype = annotation_subtype_name(document, reply_dict);
+                    let reply_name = resolve_or_mint_name(
+                        reply_dict,
+                        existing_names,
+                        reply_page_index,
+                        reply_id,
+                        &reply_subtype,
+                    );
+                    existing_names.insert(reply_name.clone());
+                    on_entry(foreign_entry(
+                        reply_page_index,
+                        reply_id,
+                        reply_name,
+                        reply_subtype,
+                        &reason,
+                    ))?;
+                    *entry_count = entry_count
+                        .checked_add(1)
+                        .ok_or("PDF annotation parse entry count overflow")?;
+                }
+                visited_replies.extend(reply_canonical_ids);
+                on_entry(parsed_entry)?;
+            }
+            Err(reason) => {
+                on_entry(foreign_entry(page_index, object_id, name, subtype, &reason))?;
+            }
+        }
+        *entry_count = entry_count
+            .checked_add(1)
+            .ok_or("PDF annotation parse entry count overflow")?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnvisitedRelationshipState {
+    InCycle,
+    LeadsToCycle,
+    GroupMember,
+    Unsupported,
+    ForeignOrUnreachableParent,
+}
+
+fn classify_unvisited_relationships(
+    relationship_index: &ParsedRelationshipIndex,
+    visited_replies: &HashSet<ObjectId>,
+) -> HashMap<ObjectId, UnvisitedRelationshipState> {
+    let mut states: HashMap<ObjectId, UnvisitedRelationshipState> = HashMap::new();
+    let mut path: Vec<ObjectId> = Vec::new();
+    let mut path_pos: HashMap<ObjectId, usize> = HashMap::new();
+
+    for &(_, start_id, _) in &relationship_index.relationship_records {
+        if visited_replies.contains(&start_id) || states.contains_key(&start_id) {
+            continue;
+        }
+        path.clear();
+        path_pos.clear();
+        let mut current = start_id;
+        loop {
+            if let Some(&done) = states.get(&current) {
+                let tail_state = match done {
+                    UnvisitedRelationshipState::InCycle
+                    | UnvisitedRelationshipState::LeadsToCycle => {
+                        UnvisitedRelationshipState::LeadsToCycle
+                    }
+                    _ => UnvisitedRelationshipState::ForeignOrUnreachableParent,
+                };
+                for node in path.drain(..) {
+                    let node_state = match relationship_index.relationships.get(&node) {
+                        Some(AnnotationRelationship::Group(_)) => {
+                            UnvisitedRelationshipState::GroupMember
+                        }
+                        Some(AnnotationRelationship::Unsupported { .. }) => {
+                            UnvisitedRelationshipState::Unsupported
+                        }
+                        _ => tail_state,
+                    };
+                    states.insert(node, node_state);
+                }
+                break;
+            }
+            if let Some(&cycle_start) = path_pos.get(&current) {
+                for &node in &path[cycle_start..] {
+                    let node_state = match relationship_index.relationships.get(&node) {
+                        Some(AnnotationRelationship::Group(_)) => {
+                            UnvisitedRelationshipState::GroupMember
+                        }
+                        Some(AnnotationRelationship::Unsupported { .. }) => {
+                            UnvisitedRelationshipState::Unsupported
+                        }
+                        _ => UnvisitedRelationshipState::InCycle,
+                    };
+                    states.insert(node, node_state);
+                }
+                for &node in &path[..cycle_start] {
+                    let node_state = match relationship_index.relationships.get(&node) {
+                        Some(AnnotationRelationship::Group(_)) => {
+                            UnvisitedRelationshipState::GroupMember
+                        }
+                        Some(AnnotationRelationship::Unsupported { .. }) => {
+                            UnvisitedRelationshipState::Unsupported
+                        }
+                        _ => UnvisitedRelationshipState::LeadsToCycle,
+                    };
+                    states.insert(node, node_state);
+                }
+                path.clear();
+                break;
+            }
+            match relationship_index.relationships.get(&current) {
+                Some(AnnotationRelationship::Group(_)) => {
+                    states.insert(current, UnvisitedRelationshipState::GroupMember);
+                    for node in path.drain(..) {
+                        states.insert(node, UnvisitedRelationshipState::ForeignOrUnreachableParent);
+                    }
+                    break;
+                }
+                Some(AnnotationRelationship::Unsupported { .. }) => {
+                    states.insert(current, UnvisitedRelationshipState::Unsupported);
+                    for node in path.drain(..) {
+                        states.insert(node, UnvisitedRelationshipState::ForeignOrUnreachableParent);
+                    }
+                    break;
+                }
+                Some(AnnotationRelationship::Reply(parent_id)) => {
+                    path_pos.insert(current, path.len());
+                    path.push(current);
+                    current = *parent_id;
+                }
+                None => {
+                    for node in path.drain(..) {
+                        states.insert(node, UnvisitedRelationshipState::ForeignOrUnreachableParent);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    states
+}
+
+fn emit_unvisited_relationships<F>(
+    document: &impl PdfObjectSource,
+    relationship_index: &ParsedRelationshipIndex,
+    visited_replies: &HashSet<ObjectId>,
+    existing_names: &mut HashSet<String>,
+    on_entry: &mut F,
+    entry_count: &mut u64,
+) -> Result<()>
+where
+    F: FnMut(PdfAnnotationParseEntry) -> Result<()>,
+{
+    let states = classify_unvisited_relationships(relationship_index, visited_replies);
+    for &(listed_id, canonical_id, page_index) in &relationship_index.relationship_records {
+        if visited_replies.contains(&canonical_id) {
+            continue;
+        }
+        let Ok(dict) = document.dictionary(listed_id) else {
+            continue;
+        };
+        let subtype = annotation_subtype_name(document, dict);
+        let name = resolve_or_mint_name(dict, existing_names, page_index, listed_id, &subtype);
+        existing_names.insert(name.clone());
+        let reason = match states.get(&canonical_id) {
+            Some(UnvisitedRelationshipState::GroupMember) => {
+                "Annotation belongs to an annotation group (/RT /Group)"
+            }
+            Some(UnvisitedRelationshipState::InCycle) => {
+                "Annotation /IRT relationship forms a cycle"
+            }
+            Some(UnvisitedRelationshipState::LeadsToCycle) => {
+                "Annotation /IRT relationship leads into a cycle"
+            }
+            Some(UnvisitedRelationshipState::Unsupported) => {
+                match relationship_index.relationships.get(&canonical_id) {
+                    Some(AnnotationRelationship::Unsupported { reason, .. }) => reason.as_str(),
+                    _ => "Unsupported annotation relationship",
+                }
+            }
+            _ => "Reply parent is not an editable annotation",
+        };
+        on_entry(foreign_entry(page_index, listed_id, name, subtype, reason))?;
         *entry_count = entry_count
             .checked_add(1)
             .ok_or("PDF annotation parse entry count overflow")?;
@@ -741,8 +1059,30 @@ fn foreign_entry(
 ) -> PdfAnnotationParseEntry {
     PdfAnnotationParseEntry::Foreign(PdfAnnotationParseForeign {
         page_index,
-        object_number: u64::from(object_id.0),
-        generation_number: u64::from(object_id.1),
+        location: PdfAnnotationParseForeignLocation::Indirect {
+            object_number: u64::from(object_id.0),
+            generation_number: u64::from(object_id.1),
+        },
+        name,
+        subtype: if subtype.is_empty() {
+            "Unknown".to_string()
+        } else {
+            subtype
+        },
+        reason: truncate_reason(reason),
+    })
+}
+
+fn inline_foreign_entry(
+    page_index: u64,
+    inline_key: String,
+    name: String,
+    subtype: String,
+    reason: &str,
+) -> PdfAnnotationParseEntry {
+    PdfAnnotationParseEntry::Foreign(PdfAnnotationParseForeign {
+        page_index,
+        location: PdfAnnotationParseForeignLocation::Inline { inline_key },
         name,
         subtype: if subtype.is_empty() {
             "Unknown".to_string()
@@ -1226,17 +1566,35 @@ pub(crate) fn parsed_annotation_subtype(subtype: &str) -> &'static str {
 
 fn parse_replies(
     document: &impl PdfObjectSource,
-    parent_id: ObjectId,
-    reply_children: &HashMap<ObjectId, Vec<(ObjectId, u64)>>,
+    parent_canonical_id: ObjectId,
+    relationship_index: &ParsedRelationshipIndex,
     reply_refs: &mut BTreeMap<ObjectId, u64>,
-    mut on_unreadable: impl FnMut(ObjectId, u64, &str) -> Result<()>,
+    reply_canonical_ids: &mut Vec<ObjectId>,
+    unreadable_replies: &mut Vec<(ObjectId, u64, String)>,
 ) -> Result<std::result::Result<Vec<PdfAnnotationParseReply>, String>> {
     let mut replies = Vec::new();
-    let mut pending = VecDeque::from(reply_children.get(&parent_id).cloned().unwrap_or_default());
-    while let Some((reply_id, page_index)) = pending.pop_front() {
-        if reply_refs.insert(reply_id, page_index).is_some() {
+    let mut seen_canonical = HashSet::new();
+    let mut pending = VecDeque::from(
+        relationship_index
+            .reply_children
+            .get(&parent_canonical_id)
+            .cloned()
+            .unwrap_or_default(),
+    );
+    while let Some((reply_id, canonical_reply_id, page_index)) = pending.pop_front() {
+        if relationship_index
+            .group_primaries
+            .contains(&canonical_reply_id)
+        {
+            // A reply that anchors an annotation group stays unvisited so the
+            // post-root pass emits it and its group as read-only foreign.
             continue;
         }
+        if !seen_canonical.insert(canonical_reply_id) {
+            continue;
+        }
+        reply_refs.insert(reply_id, page_index);
+        reply_canonical_ids.push(canonical_reply_id);
         if reply_refs.len() > MAX_ANNOTATION_REPLIES {
             return Ok(Err(
                 "Annotation reply chain exceeds the admission ceiling".to_string()
@@ -1258,13 +1616,116 @@ fn parse_replies(
         })();
         match reply {
             Ok(reply) => replies.push(reply),
-            Err(reason) => on_unreadable(reply_id, page_index, &reason)?,
+            Err(reason) => unreadable_replies.push((reply_id, page_index, reason)),
         }
-        if let Some(children) = reply_children.get(&reply_id) {
+        if let Some(children) = relationship_index.reply_children.get(&canonical_reply_id) {
             pending.extend(children.iter().copied());
         }
     }
     Ok(Ok(replies))
+}
+
+/// Follows indirect-to-indirect references to the final stored object ID.
+/// Returns `None` for object 0, dangling references, resolved `null`, or cycles.
+pub(crate) fn canonical_indirect_id(
+    document: &impl PdfObjectSource,
+    mut object_id: ObjectId,
+) -> Option<ObjectId> {
+    if object_id.0 == 0 {
+        return None;
+    }
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        match document.stored_object(object_id)? {
+            Object::Null => return None,
+            Object::Reference(next_id) => {
+                if next_id.0 == 0 {
+                    return None;
+                }
+                object_id = *next_id;
+            }
+            _ => return Some(object_id),
+        }
+    }
+    None
+}
+
+fn resolve_optional_with_source_errors<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &'a Dictionary,
+    key: &[u8],
+) -> Result<Option<&'a Object>> {
+    let Some(object) = dict.get(key).ok() else {
+        return Ok(None);
+    };
+    match document.resolved(object) {
+        Ok(Object::Null) => Ok(None),
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(error) if is_dangling_reference(document, object, error.as_ref()) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Classifies an annotation's `/IRT` + `/RT` relationship using the WS-03
+/// optional-reference policy: absent, `null`, or dangling `/IRT` returns
+/// `Ok(None)`; source read errors on `/IRT` propagate as `Err`; non-null `/IRT`
+/// resolves `/RT` (absent/null/dangling -> `/R`, `/Group` -> `Group`,
+/// anything else -> `Unsupported`).
+pub(crate) fn classify_annotation_relationship(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Result<Option<AnnotationRelationship>> {
+    let Some(resolved_irt) = resolve_optional_with_source_errors(document, dict, b"IRT")? else {
+        return Ok(None);
+    };
+    let raw_irt = dict
+        .get(b"IRT")
+        .expect("resolved /IRT must exist in dictionary");
+    let Ok(raw_parent_id) = raw_irt.as_reference() else {
+        return Ok(Some(AnnotationRelationship::Unsupported {
+            parent: None,
+            reason: "/IRT must be an indirect reference".to_string(),
+        }));
+    };
+    let Some(parent_id) = canonical_indirect_id(document, raw_parent_id) else {
+        return Ok(Some(AnnotationRelationship::Unsupported {
+            parent: None,
+            reason: "/IRT reference could not be resolved".to_string(),
+        }));
+    };
+    if resolved_irt.as_dict().is_err() {
+        return Ok(Some(AnnotationRelationship::Unsupported {
+            parent: None,
+            reason: "/IRT must reference an annotation dictionary".to_string(),
+        }));
+    }
+    match resolve_optional_with_source_errors(document, dict, b"RT") {
+        Ok(None) => Ok(Some(AnnotationRelationship::Reply(parent_id))),
+        Ok(Some(resolved_rt)) => match resolved_rt.as_name() {
+            Ok(b"R") => Ok(Some(AnnotationRelationship::Reply(parent_id))),
+            Ok(b"Group") => Ok(Some(AnnotationRelationship::Group(parent_id))),
+            Ok(other) => Ok(Some(AnnotationRelationship::Unsupported {
+                parent: Some(parent_id),
+                reason: format!(
+                    "Unsupported annotation relationship /RT /{}",
+                    String::from_utf8_lossy(other)
+                ),
+            })),
+            Err(error) => Ok(Some(AnnotationRelationship::Unsupported {
+                parent: Some(parent_id),
+                reason: format!("/RT: {error}"),
+            })),
+        },
+        Err(error)
+            if error.downcast_ref::<NativeError>().is_some()
+                || error.downcast_ref::<std::io::Error>().is_some() =>
+        {
+            Err(error)
+        }
+        Err(error) => Ok(Some(AnnotationRelationship::Unsupported {
+            parent: Some(parent_id),
+            reason: format!("/RT: {error}"),
+        })),
+    }
 }
 
 pub(crate) fn annotation_subtype_name(
@@ -1875,7 +2336,17 @@ mod tests {
         document.trailer.set("Root", catalog_id);
 
         let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 5);
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(foreign)
+                if foreign.object_number() == Some(u64::from(unlisted_parent_reply_id.0))
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(foreign)
+                if foreign.object_number() == Some(u64::from(malformed_reply_id.0))
+        )));
         let parent = entries
             .iter()
             .find_map(|entry| match entry {
@@ -2004,7 +2475,9 @@ mod tests {
             .set("Annots", Object::Array(annots));
 
         let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
-        assert_eq!(entries.len(), 6);
+        // When a parent fails the reply cap and becomes foreign, its unrepresented
+        // replies remain eligible for the post-root foreign pass instead of vanishing.
+        assert_eq!(entries.len(), 6 + MAX_ANNOTATION_REPLIES + 1);
         let note = entries
             .iter()
             .find(|entry| match entry {
@@ -2958,6 +3431,41 @@ mod tests {
         };
         let error = collect_parsed_annotations(&failing_scan_source, "").unwrap_err();
         assert!(error.to_string().contains("injected read error"), "{error}");
+    }
+
+    #[test]
+    fn foreign_location_union_round_trips_indirect_and_inline_exclusively() {
+        let indirect = foreign_entry(0, (5, 1), "indirect-foreign".into(), "Text".into(), "group");
+        let indirect_json = serde_json::to_string(&indirect).unwrap();
+        assert!(indirect_json.contains("\"objectNumber\":5"));
+        assert!(indirect_json.contains("\"generationNumber\":1"));
+        assert!(!indirect_json.contains("inlineKey"));
+        let decoded_indirect: PdfAnnotationParseEntry =
+            serde_json::from_str(&indirect_json).unwrap();
+        assert_eq!(decoded_indirect, indirect);
+
+        let inline = inline_foreign_entry(
+            2,
+            "inline:2:3".into(),
+            "inline-note".into(),
+            "Text".into(),
+            "Inline annotation dictionary is read-only",
+        );
+        let inline_json = serde_json::to_string(&inline).unwrap();
+        assert!(inline_json.contains("\"inlineKey\":\"inline:2:3\""));
+        assert!(!inline_json.contains("objectNumber"));
+        assert!(!inline_json.contains("generationNumber"));
+        let decoded_inline: PdfAnnotationParseEntry = serde_json::from_str(&inline_json).unwrap();
+        assert_eq!(decoded_inline, inline);
+        let PdfAnnotationParseEntry::Foreign(decoded_inline_foreign) = decoded_inline else {
+            panic!("expected foreign entry");
+        };
+        assert_eq!(decoded_inline_foreign.inline_key(), Some("inline:2:3"));
+        assert_eq!(decoded_inline_foreign.object_number(), None);
+
+        // Mixing both indirect ref fields and inlineKey must fail deserialization.
+        let mixed = r#"{"kind":"foreign","pageIndex":0,"objectNumber":5,"generationNumber":0,"inlineKey":"inline:0:0","name":"x","subtype":"Text","reason":"bad"}"#;
+        assert!(serde_json::from_str::<PdfAnnotationParseEntry>(mixed).is_err());
     }
 
     fn minimal_stamp_jpeg_bytes() -> Vec<u8> {

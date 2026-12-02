@@ -127,19 +127,39 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
     for page_id in document.page_ids().into_values() {
         for annotation in get_page_annots(document, page_id)? {
             if let Ok(object_id) = annotation.as_reference() {
-                page_annotations.push(object_id);
+                if object_id.0 > 0 {
+                    page_annotations.push(object_id);
+                }
             }
         }
     }
 
     let mut replies: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-    for object_id in &page_annotations {
-        if let Some(parent) = document
-            .dictionary(*object_id)
-            .ok()
-            .and_then(|dict| annotation_related_ref(dict, b"IRT"))
-        {
-            replies.entry(parent).or_default().push(*object_id);
+    let mut group_primaries: HashSet<ObjectId> = HashSet::new();
+    let mut has_relationship: HashSet<ObjectId> = HashSet::new();
+    for &object_id in &page_annotations {
+        let Ok(dict) = document.dictionary(object_id) else {
+            continue;
+        };
+        if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
+            continue;
+        }
+        let Ok(Some(relationship)) =
+            crate::annotation_parse::classify_annotation_relationship(document, dict)
+        else {
+            continue;
+        };
+        let canonical_id = crate::annotation_parse::canonical_indirect_id(document, object_id)
+            .unwrap_or(object_id);
+        has_relationship.insert(canonical_id);
+        match relationship {
+            crate::annotation_parse::AnnotationRelationship::Reply(parent) => {
+                replies.entry(parent).or_default().push(object_id);
+            }
+            crate::annotation_parse::AnnotationRelationship::Group(primary) => {
+                group_primaries.insert(primary);
+            }
+            crate::annotation_parse::AnnotationRelationship::Unsupported { .. } => {}
         }
     }
 
@@ -148,20 +168,30 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
         let Ok(note) = document.dictionary(*note_id) else {
             continue;
         };
-        // Parsing lists a reply under its parent, never as a note of its own.
+        let canonical_id =
+            crate::annotation_parse::canonical_indirect_id(document, *note_id).unwrap_or(*note_id);
+        // Parsing lists a reply under its parent, never as a note of its own,
+        // and keeps annotation groups foreign without note recovery.
         if !matches!(
             annotation_subtype_name(document, note)
                 .to_ascii_lowercase()
                 .as_str(),
             "text" | "freetext"
-        ) || note.get(b"IRT").is_ok()
+        ) || has_relationship.contains(&canonical_id)
+            || group_primaries.contains(&canonical_id)
         {
             continue;
         }
         let mut thread = vec![*note_id];
         let mut thread_seen = HashSet::new();
         while let Some(member_id) = thread.pop() {
-            if !thread_seen.insert(member_id) || thread_seen.len() > MAX_RECOVERY_OBJECTS {
+            let member_canonical =
+                crate::annotation_parse::canonical_indirect_id(document, member_id)
+                    .unwrap_or(member_id);
+            if member_id != *note_id && group_primaries.contains(&member_canonical) {
+                continue;
+            }
+            if !thread_seen.insert(member_canonical) || thread_seen.len() > MAX_RECOVERY_OBJECTS {
                 continue;
             }
             let Ok(member) = document.dictionary(member_id) else {
@@ -180,7 +210,13 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
             if let Some(popup) = annotation_related_ref(member, b"Popup") {
                 thread.push(popup);
             }
-            thread.extend(replies.get(&member_id).into_iter().flatten().copied());
+            thread.extend(
+                replies
+                    .get(&member_canonical)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
         }
     }
     let mut listed = HashSet::new();

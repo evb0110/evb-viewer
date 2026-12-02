@@ -125,9 +125,21 @@ pub(crate) fn set_shape_dates(dict: &mut Dictionary, shape: &ShapeAnnotation, mo
     dict.set("M", Object::string_literal(modified.into_bytes()));
 }
 
+pub(crate) fn is_transparent_shape_color(color: &str) -> bool {
+    color.trim().eq_ignore_ascii_case(TRANSPARENT_SHAPE_COLOR)
+}
+
+fn set_shape_color(dict: &mut Dictionary, key: &str, color: &str) {
+    if is_transparent_shape_color(color) {
+        dict.set(key, Object::Array(Vec::new()));
+    } else {
+        set_rgb_color(dict, key, Some(color));
+    }
+}
+
 pub(crate) fn set_shape_style(dict: &mut Dictionary, shape: &ShapeAnnotation) {
     dict.remove(b"BS");
-    set_rgb_color(dict, "C", Some(&shape.color));
+    set_shape_color(dict, "C", &shape.color);
     dict.set("CA", number_object(shape.opacity));
     dict.set(
         "Border",
@@ -473,7 +485,7 @@ pub(crate) fn set_line_shape_fields(
     set_shape_style(dict, shape);
     set_shape_line_endings(dict, shape);
     if has_closed_line_ending(shape) {
-        set_rgb_color(dict, "IC", Some(&shape.color));
+        set_shape_color(dict, "IC", &shape.color);
     } else {
         dict.remove(b"IC");
     }
@@ -502,7 +514,7 @@ pub(crate) fn set_vertex_shape_fields(
     } else {
         set_shape_line_endings(dict, shape);
         if has_closed_line_ending(shape) {
-            set_rgb_color(dict, "IC", Some(&shape.color));
+            set_shape_color(dict, "IC", &shape.color);
         } else {
             dict.remove(b"IC");
         }
@@ -516,7 +528,9 @@ fn has_closed_line_ending(shape: &ShapeAnnotation) -> bool {
 }
 
 fn uses_closed_line_appearance(subtype: &str, shape: &ShapeAnnotation) -> bool {
-    matches!(subtype, "line" | "polyline" | "Line" | "PolyLine") && has_closed_line_ending(shape)
+    matches!(subtype, "line" | "polyline" | "Line" | "PolyLine")
+        && has_closed_line_ending(shape)
+        && !is_transparent_shape_color(&shape.color)
 }
 
 fn line_ending_points(points: &[(f64, f64)], shape: &ShapeAnnotation) -> Vec<Vec<(f64, f64)>> {
@@ -853,21 +867,17 @@ pub(crate) fn collect_deleted_shape_refs(shapes: &ShapesMutation) -> DeletedShap
     }
 }
 
-/// Adds an annotation and its thread to `refs`, reading the document's
-/// annotation listing on first use, so a batch that deletes nothing never does.
+/// Adds an annotation and its ordinary replies to `batch`, reading the
+/// document's annotation listing on first use, so a batch that deletes nothing
+/// never does.
 fn collect_shape_delete(
     document: &impl PdfObjectStore,
     listing: &OnceCell<AnnotationListing>,
     object_id: ObjectId,
-    refs: &mut HashSet<ObjectId>,
+    batch: &mut DeleteBatch,
 ) -> Result<()> {
-    let replies = &listing
-        .get_or_init(|| AnnotationListing::new(document))
-        .replies;
-    refs.extend(collect_annotation_refs_to_delete(
-        document, object_id, replies,
-    )?);
-    Ok(())
+    let listing = listing.get_or_init(|| AnnotationListing::new(document));
+    collect_annotation_delete_batch(document, listing, object_id, batch)
 }
 
 #[derive(Clone, Copy)]
@@ -877,11 +887,12 @@ pub(crate) struct ShapePageContext {
     page_rotation: i64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_shape_annotation_decision(
     document: &mut impl PdfObjectStore,
     state: &mut ShapeConsumptionState,
     deleted_refs: &DeletedShapeRefs,
-    refs_to_delete: &mut HashSet<ObjectId>,
+    delete_batch: &mut DeleteBatch,
     page: ShapePageContext,
     listing: &OnceCell<AnnotationListing>,
     object_id: ObjectId,
@@ -906,11 +917,14 @@ pub(crate) fn apply_shape_annotation_decision(
             .as_deref()
             .is_some_and(|stable_key| deleted_refs.stable_keys.contains(stable_key))
     {
-        collect_shape_delete(document, listing, object_id, refs_to_delete)?;
+        collect_shape_delete(document, listing, object_id, delete_batch)?;
         return Ok(true);
     }
     if let Some(index) = state.find_for_annotation(annotation_stable_key.as_deref(), &annotation_id)
     {
+        listing
+            .get_or_init(|| AnnotationListing::new(document))
+            .ensure_annotation_relationship_editable(document, object_id)?;
         return update_shape_in_document(
             document,
             state,
@@ -974,6 +988,55 @@ fn update_shape_in_document(
     Ok(modified)
 }
 
+fn build_transparent_ink_shape_appearance_stream(
+    shape: &ShapeAnnotation,
+    page_view: PdfRect,
+    page_rotation: i64,
+) -> Result<Stream> {
+    let mut all_points = Vec::new();
+    let mut has_drawable_path = false;
+    for stroke in shape_ink_strokes(shape) {
+        let points = shape_points_to_pdf_points(stroke, page_view, page_rotation);
+        if points.len() >= 2 {
+            has_drawable_path = true;
+        }
+        all_points.extend(points);
+    }
+    if !has_drawable_path {
+        return Err("Ink appearance has no drawable path".into());
+    }
+    let rect = pdf_points_bounds(&all_points, shape.stroke_width)?;
+    let mut dict = Dictionary::new();
+    dict.set("Type", Object::Name(b"XObject".to_vec()));
+    dict.set("Subtype", Object::Name(b"Form".to_vec()));
+    dict.set("BBox", rect_object(rect));
+    dict.set(
+        "Matrix",
+        Object::Array(vec![
+            Object::Integer(1),
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(1),
+            Object::Integer(0),
+            Object::Integer(0),
+        ]),
+    );
+    dict.set("Resources", Object::Dictionary(Dictionary::new()));
+    Ok(Stream::new(dict, Vec::new()))
+}
+
+fn build_ink_appearance_for_shape(
+    shape: &ShapeAnnotation,
+    page_view: PdfRect,
+    page_rotation: i64,
+) -> Result<Stream> {
+    if is_transparent_shape_color(&shape.color) {
+        build_transparent_ink_shape_appearance_stream(shape, page_view, page_rotation)
+    } else {
+        build_ink_shape_appearance_stream(shape, page_view, page_rotation)
+    }
+}
+
 /// The appearance stream an ink or closed-arrow line needs. The other
 /// supported subtypes are drawn from their fields and need none.
 fn shape_appearance_stream(
@@ -982,7 +1045,7 @@ fn shape_appearance_stream(
     page: ShapePageContext,
 ) -> Result<Option<Stream>> {
     if subtype == "ink" {
-        Ok(Some(build_ink_shape_appearance_stream(
+        Ok(Some(build_ink_appearance_for_shape(
             shape,
             page.page_view,
             page.page_rotation,
@@ -999,7 +1062,7 @@ fn shape_appearance_stream(
 }
 
 struct ShapeDeleteTargets {
-    refs_to_delete: HashSet<ObjectId>,
+    delete_batch: DeleteBatch,
     page_ids: HashSet<ObjectId>,
 }
 
@@ -1008,7 +1071,7 @@ fn collect_known_shape_delete_targets(
     deleted_refs: &DeletedShapeRefs,
     listing: &OnceCell<AnnotationListing>,
 ) -> Result<ShapeDeleteTargets> {
-    let mut refs_to_delete = HashSet::new();
+    let mut delete_batch = DeleteBatch::default();
     let mut page_ids = HashSet::new();
     for annotation_id in &deleted_refs.annotation_ids {
         let Some(object_id) = parse_pdfjs_annotation_object_id(annotation_id) else {
@@ -1017,22 +1080,22 @@ fn collect_known_shape_delete_targets(
         if document.dictionary(object_id).is_err() {
             continue;
         }
-        collect_shape_delete(document, listing, object_id, &mut refs_to_delete)?;
+        collect_shape_delete(document, listing, object_id, &mut delete_batch)?;
     }
     let stable_lookup = lookup_embedded_shape_delete_targets(document, &deleted_refs.stable_keys);
     page_ids.extend(stable_lookup.page_ids);
     for object_id in stable_lookup.object_ids {
-        collect_shape_delete(document, listing, object_id, &mut refs_to_delete)?;
+        collect_shape_delete(document, listing, object_id, &mut delete_batch)?;
     }
     // Each target and thread member leaves every page that lists it.
     page_ids.extend(
         listing
             .get()
-            .map(|l| l.pages_of(&refs_to_delete))
+            .map(|l| l.pages_of(&delete_batch.annotation_refs))
             .unwrap_or_default(),
     );
     Ok(ShapeDeleteTargets {
-        refs_to_delete,
+        delete_batch,
         page_ids,
     })
 }
@@ -1104,7 +1167,7 @@ pub(crate) fn append_remaining_shape_annotations(
         let mut dict = create_shape_annotation_dict(&shape, page_view, page_rotation, modified_at)?;
         dict.set("P", Object::Reference(page_id));
         if shape_annotation_subtype_for_create(&shape) == Some("Ink") {
-            let appearance = build_ink_shape_appearance_stream(&shape, page_view, page_rotation)?;
+            let appearance = build_ink_appearance_for_shape(&shape, page_view, page_rotation)?;
             let appearance_ref = document.add_object(appearance);
             attach_shape_appearance(&mut dict, appearance_ref);
         } else if uses_closed_line_appearance(
@@ -1153,7 +1216,7 @@ pub(crate) fn apply_shape_annotations(
     let deleted_refs = collect_deleted_shape_refs(shapes);
     let listing = OnceCell::new();
     let delete_targets = collect_known_shape_delete_targets(document, &deleted_refs, &listing)?;
-    let mut refs_to_delete = delete_targets.refs_to_delete;
+    let mut delete_batch = delete_targets.delete_batch;
     let mut page_ids = resolve_shape_page_ids(document, &page_resolver, shapes)?;
     page_ids.extend(delete_targets.page_ids);
     let mut modified = false;
@@ -1169,7 +1232,7 @@ pub(crate) fn apply_shape_annotations(
                 document,
                 &mut state,
                 &deleted_refs,
-                &mut refs_to_delete,
+                &mut delete_batch,
                 ShapePageContext {
                     page_id,
                     page_view,
@@ -1181,13 +1244,14 @@ pub(crate) fn apply_shape_annotations(
             )? || modified;
         }
     }
-    page_ids.extend(
-        listing
-            .get()
-            .map(|l| l.pages_of(&refs_to_delete))
-            .unwrap_or_default(),
-    );
-    modified = remove_shape_refs_from_pages(document, &page_ids, &refs_to_delete)? || modified;
+    if !delete_batch.annotation_refs.is_empty() || !delete_batch.popup_candidates.is_empty() {
+        let listing = listing.get_or_init(|| AnnotationListing::new(document));
+        let finalized = finalize_delete_batch(document, listing, delete_batch);
+        page_ids.extend(listing.pages_of(&finalized.refs_to_delete));
+        modified = remove_shape_refs_from_pages(document, &page_ids, &finalized.refs_to_delete)?
+            || modified;
+        modified = finalized.apply_popup_updates(document)? || modified;
+    }
     let remaining = state.remaining().cloned().collect::<Vec<_>>();
     modified = append_remaining_shape_annotations(
         document,
@@ -1217,6 +1281,13 @@ pub(crate) fn validate_saved_shape_style(
 ) -> Result<()> {
     if (shape_stroke_width(document, dict).unwrap_or(1.0) - shape.stroke_width).abs() > 0.0001 {
         return Err("Saved shape stroke width differs from the request".into());
+    }
+    if is_transparent_shape_color(&shape.color)
+        && matches!(annotation_subtype(dict).as_str(), "line" | "polyline")
+        && has_closed_line_ending(shape)
+        && dict.get(b"AP").is_ok()
+    {
+        return Err("Transparent closed-arrow shape retained a stale appearance".into());
     }
     let flags = annotation_flags(document, dict);
     if read_managed_shape_stable_key(dict).is_some() && flags & ANNOTATION_FLAG_PRINT == 0 {
