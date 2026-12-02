@@ -517,6 +517,85 @@ describe('word boxes from real PDF operators', () => {
             await task.destroy();
         }
     });
+
+    it('finds 0 Tz text without producing a phantom highlight rectangle', async () => {
+        const {collectSearchMatchWords} = await import('@pdf-core');
+        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const stream = 'BT /F1 15 Tf 0 Tz 20 100 Td (ZERO-HSCALE) Tj ET';
+
+        expect(await wordBoxes(stream)).toEqual([]);
+
+        const task = pdfjs.getDocument({
+            data: onePagePdf(stream),
+            useSystemFonts: true,
+        });
+        try {
+            const page = await (await task.promise).getPage(1);
+            const pageData = await extractBrowserSearchPageData(page, pdfjs.OPS);
+
+            expect(pageData.text).toBe('ZERO-HSCALE');
+            expect(findPdfSearchMatches(pageData.text, 'ZERO-HSCALE')).toEqual([
+                {
+                    startOffset: 0,
+                    endOffset: 11,
+                },
+            ]);
+            expect(pageData.words).toBeUndefined();
+            expect(collectSearchMatchWords(pageData, 0, 11)).toBeUndefined();
+        } finally {
+            await task.destroy();
+        }
+    });
+
+    it('scales word widths by finite hScale and falls back to 1 when non-finite', async () => {
+        const words = await wordBoxes(
+            'BT /F1 10 Tf 100 Tz 1 0 0 1 10 170 Tm (SCALE) Tj 50 Tz 1 0 0 1 10 140 Tm (HALF) Tj 0 Tz 1 0 0 1 10 110 Tm (ZERO) Tj ET',
+        );
+        const full = words.find((word) => word.text === 'SCALE');
+        const half = words.find((word) => word.text === 'HALF');
+
+        expect(full).toBeDefined();
+        expect(half).toBeDefined();
+        expect(words.find((word) => word.text === 'ZERO')).toBeUndefined();
+
+        const sameText = await wordBoxes('BT /F1 10 Tf 100 Tz 1 0 0 1 10 170 Tm (WIDTH) Tj 50 Tz 1 0 0 1 10 140 Tm (WIDTH) Tj ET');
+        expect(sameText).toHaveLength(2);
+        expect(sameText[1]!.width).toBeCloseTo(sameText[0]!.width * 0.5, 4);
+
+        const geometry = await vi.importActual<typeof PdfCore>('@pdf-core');
+        const ops = {
+            beginText: 1,
+            setFont: 2,
+            setHScale: 3,
+            setTextMatrix: 4,
+            showText: 5,
+            endText: 6,
+        };
+        const pageBox = {
+            xMin: 0,
+            yMin: 0,
+            xMax: 300,
+            yMax: 200,
+            pageWidth: 300,
+            pageHeight: 200,
+            rotation: 0 as const,
+        };
+        const extractWithScale = (hScaleArg: unknown) =>
+            geometry.extractPdfjsWordBoxesFromOperatorList(
+                {
+                    fnArray: [1, 2, 3, 4, 5, 6],
+                    argsArray: [[], ['f1', 10], [hScaleArg], [1, 0, 0, 1, 10, 100], [[{unicode: 'A', width: 600}]], []],
+                },
+                pageBox,
+                ops,
+            );
+
+        expect(extractWithScale(0)).toEqual([]);
+        expect(extractWithScale(50)[0]!.width).toBeCloseTo(3, 5);
+        expect(extractWithScale(100)[0]!.width).toBeCloseTo(6, 5);
+        expect(extractWithScale(Number.NaN)[0]!.width).toBeCloseTo(6, 5);
+        expect(extractWithScale(Number.POSITIVE_INFINITY)[0]!.width).toBeCloseTo(6, 5);
+    });
 });
 
 describe('fallback search CropBox intersections', () => {

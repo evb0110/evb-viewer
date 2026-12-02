@@ -325,7 +325,7 @@ function showGlyphArray(
 ) {
     let nextActiveWord = activeWord;
     const fontSize = Math.max(0, state.fontSize);
-    const hScale = state.hScale || 1;
+    const hScale = Number.isFinite(state.hScale) ? state.hScale : 1;
     const glyphHeight = fontSize;
 
     for (const glyph of glyphs) {
