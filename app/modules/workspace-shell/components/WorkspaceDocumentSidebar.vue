@@ -37,7 +37,7 @@
         :bookmark-edit-mode="bookmarkState.bookmarkEditMode.value"
         :bookmark-items="bookmarkState.bookmarksResolved.value ? bookmarkState.bookmarkItems.value : undefined"
         :bookmarks-dirty="bookmarkState.bookmarksDirty.value"
-        :is-page-operation-in-progress="pageOps.isPageOperationInProgress.value"
+        :is-page-operation-in-progress="pageOps.isPageOperationInProgress.value || view.isSelectionRevisionPending.value"
         :is-djvu-mode="file.isDjvuMode.value"
         :selected-thumbnail-pages="view.selectedThumbnailPages.value"
         :selected-page-selection="view.selectedPageSelection.value"
@@ -57,21 +57,20 @@
         @annotation-setting="annotations.handleAnnotationSettingChange"
         @annotation-edit-text-box="editTextBox"
         @annotation-properties="pdfViewer?.updateSelectedAnnotationProperties?.($event)"
-        @update:selected-thumbnail-pages="view.handleSelectedThumbnailPagesUpdate"
         @update:selected-page-selection="view.setSelectedPageSelection"
         @annotation-focus-comment="annotationActions.handleAnnotationFocusComment"
         @annotation-open-note="annotationActions.handleOpenAnnotationNote"
         @annotation-delete-comment="annotationActions.handleDeleteAnnotationComment"
         @bookmarks-change="bookmarkState.handleBookmarksChange"
         @update:bookmark-edit-mode="bookmarkState.bookmarkEditMode.value = $event"
-        @page-context-menu="context.pageContextMenu.showPageContextMenu"
+        @page-context-menu="handlePageContextMenu"
         @page-rotate-cw="pageOps.handlePageRotate($event, 90)"
         @page-rotate-ccw="pageOps.handlePageRotate($event, 270)"
         @page-extract="pageOps.pageOpsExtract($event)"
         @page-export="document.exportWorkflow.handleExportImages($event)"
         @page-delete="pageOps.pageOpsDelete($event, view.totalPages.value)"
-        @page-reorder="pageOps.pageOpsReorder($event)"
-        @page-move="pageOps.pageOpsMove($event)"
+        @page-reorder="handlePageReorder"
+        @page-move="handlePageMove"
         @page-file-drop="pageOps.handlePageFileDrop"
     />
     <DocumentSourceSidebar
@@ -97,6 +96,7 @@ import {isAbortError} from '@contracts/isAbortError';
 import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {isFailurePresentation} from '@app/composables/useFailureToast';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
+import type {TPageMoveOperation} from '@contracts/pageNumbers';
 import {PdfSidebar} from '@app/modules/pdf-viewer/public/component-exports/pdfSidebar';
 import type {IPdfThumbnailPageGeometry} from '@app/modules/pdf-viewer/public';
 import type {TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
@@ -150,6 +150,27 @@ function goToResult(index: number) {
     if (search.results.value[index]) {
         search.handleGoToResult(index);
     }
+}
+
+function handlePageContextMenu(payload: Parameters<typeof context.pageContextMenu.showPageContextMenu>[0]) {
+    if (view.isSelectionRevisionPending.value) {
+        return;
+    }
+    context.pageContextMenu.showPageContextMenu(payload);
+}
+
+function handlePageReorder(newOrder: number[]) {
+    if (view.isSelectionRevisionPending.value) {
+        return;
+    }
+    void pageOps.pageOpsReorder(newOrder);
+}
+
+function handlePageMove(move: TPageMoveOperation) {
+    if (view.isSelectionRevisionPending.value) {
+        return;
+    }
+    void pageOps.pageOpsMove(move);
 }
 
 const searchDocumentReady = computed(() =>

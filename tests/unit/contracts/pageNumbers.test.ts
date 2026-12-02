@@ -6,6 +6,7 @@ import {
     createAllPageSelection,
     createComplementOfPageSelection,
     createComplementPageSelection,
+    createEmptyPageSelection,
     createExceptionPageSelection,
     createExplicitPageSelection,
     createMappedPageSelection,
@@ -13,6 +14,7 @@ import {
     createPageMoveRanges,
     createPredicatePageSelection,
     createRangePageSelection,
+    getPageSelectionEndpoints,
     invertPageSelection,
     isPageMoveNoOp,
     isPageSelected,
@@ -27,10 +29,13 @@ import {
     pageNumberToPageIndex,
     parsePageIndex,
     parsePageNumber,
+    remapPageSelectionThroughIdentityDelta,
     requirePageIndex,
     requirePageNumber,
+    type TPageSelection,
 } from '@pdf-core/pdfPageSelection';
 import {clampPageRange} from '@contracts/pageNumbers';
+import {invertPageIdentityDelta, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
 
 describe('page number contracts', () => {
     it.each([
@@ -258,9 +263,11 @@ describe('page number contracts', () => {
 
         expect(mapped).toMatchObject({
             kind: 'mapped',
+            pageCount: 1_000_000,
             source,
-            moves: [firstMove, secondMove],
+            selectedCount: 500_000,
         });
+        expect(mapped.kind === 'mapped' ? mapped.segments.length : 0).toBeLessThanOrEqual(8);
         expect(mapPageNumberBeforePageMove(1_000_000, firstMove)).toBe(2);
         expect(isPageSelected(mapped, 999_999)).toBe(false);
         expect(pageSelectionCount(mapped)).toBe(pageSelectionCount(source));
@@ -438,5 +445,267 @@ describe('page number contracts', () => {
         expect(isPageSelected(rawComplement, 3)).toBe(true);
         expect(isPageSelected(rawComplement, 4)).toBe(true);
         expect(isPageSelected(rawComplement, 5)).toBe(true);
+    });
+
+    it('remaps selections through inline and compact identity deltas matching a literal leaf oracle', () => {
+        function expandRanges(selection: TPageSelection) {
+            return [...iteratePageSelectionRanges(selection)].flatMap((segment) => {
+                const pages: number[] = [];
+                for (let page = segment.startPage; page <= segment.endPage; page += 1) {
+                    pages.push(page);
+                }
+                return pages;
+            });
+        }
+
+        function oracleRemap(selectedLeaves: readonly number[], nextOrder: readonly (number | null)[]) {
+            const selected = new Set(selectedLeaves);
+            const expected: number[] = [];
+            nextOrder.forEach((origin, index) => {
+                if (origin !== null && selected.has(origin)) {
+                    expected.push(index + 1);
+                }
+            });
+            return expected;
+        }
+
+        function assertMatchesOracle(selection: TPageSelection, expected: readonly number[], nextPageCount: number) {
+            expect(selection.pageCount).toBe(nextPageCount);
+            expect(pageSelectionCount(selection)).toBe(expected.length);
+            expect([...iteratePageSelection(selection)]).toEqual(expected);
+            expect([...iteratePageSelectionBatches(selection, {batchSize: 2})].flat()).toEqual(expected);
+            expect(expandRanges(selection)).toEqual(expected);
+            for (let page = 1; page <= nextPageCount; page += 1) {
+                expect(isPageSelected(selection, page)).toBe(expected.includes(page));
+            }
+            const endpoints = getPageSelectionEndpoints(selection);
+            expect(endpoints).toEqual(expected.length === 0 ? null : {first: expected[0]!, last: expected.at(-1)!});
+        }
+
+        const selection = createExplicitPageSelection(6, [2, 4, 6]);
+
+        // Delete {1, 4} -> survivors {2, 3, 5, 6} -> selected {1, 4} on 4 pages.
+        const deleteInline: IPageIdentityDelta = {
+            previousPageCount: 6,
+            pages: [{fromPageNumber: 2}, {fromPageNumber: 3}, {fromPageNumber: 5}, {fromPageNumber: 6}],
+        };
+        const deleteCompact: IPageIdentityDelta = {
+            previousPageCount: 6,
+            nextPageCount: 4,
+            ranges: [
+                {kind: 'delete', fromPageNumber: 1, count: 1},
+                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 2},
+                {kind: 'delete', fromPageNumber: 4, count: 1},
+                {kind: 'retain', fromPageNumber: 5, toPageNumber: 3, count: 2},
+            ],
+        };
+        for (const delta of [deleteInline, deleteCompact]) {
+            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+            assertMatchesOracle(remapped, [1, 4], 4);
+            // Inverse restores surviving leaves only (deleted leaf 4 stays unselected).
+            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
+            assertMatchesOracle(undone, [2, 6], 6);
+        }
+
+        // Insert two after old 2 -> [1, 2, null, null, 3, 4, 5, 6] -> {2, 6, 8} on 8 pages.
+        const insertInline: IPageIdentityDelta = {
+            previousPageCount: 6,
+            pages: [
+                {fromPageNumber: 1},
+                {fromPageNumber: 2},
+                {insertedId: 'ins-1'},
+                {insertedId: 'ins-2'},
+                {fromPageNumber: 3},
+                {fromPageNumber: 4},
+                {fromPageNumber: 5},
+                {fromPageNumber: 6},
+            ],
+        };
+        const insertCompact: IPageIdentityDelta = {
+            previousPageCount: 6,
+            nextPageCount: 8,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2},
+                {kind: 'insert', toPageNumber: 3, count: 2, identitySeed: 'ins'},
+                {kind: 'retain', fromPageNumber: 3, toPageNumber: 5, count: 4},
+            ],
+        };
+        for (const delta of [insertInline, insertCompact]) {
+            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+            assertMatchesOracle(remapped, [2, 6, 8], 8);
+            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
+            assertMatchesOracle(undone, [2, 4, 6], 6);
+        }
+
+        // Reorder [6, 1, 4, 2, 5, 3] -> {1, 3, 4}.
+        const reorderInline: IPageIdentityDelta = {
+            previousPageCount: 6,
+            pages: [
+                {fromPageNumber: 6},
+                {fromPageNumber: 1},
+                {fromPageNumber: 4},
+                {fromPageNumber: 2},
+                {fromPageNumber: 5},
+                {fromPageNumber: 3},
+            ],
+        };
+        const reorderCompact: IPageIdentityDelta = {
+            previousPageCount: 6,
+            nextPageCount: 6,
+            ranges: [
+                {kind: 'move', fromPageNumber: 6, toPageNumber: 1, count: 1},
+                {kind: 'move', fromPageNumber: 1, toPageNumber: 2, count: 1},
+                {kind: 'move', fromPageNumber: 4, toPageNumber: 3, count: 1},
+                {kind: 'move', fromPageNumber: 2, toPageNumber: 4, count: 1},
+                {kind: 'retain', fromPageNumber: 5, toPageNumber: 5, count: 1},
+                {kind: 'move', fromPageNumber: 3, toPageNumber: 6, count: 1},
+            ],
+        };
+        for (const delta of [reorderInline, reorderCompact]) {
+            const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
+            assertMatchesOracle(remapped, [1, 3, 4], 6);
+            const undone = remapPageSelectionThroughIdentityDelta(remapped, invertPageIdentityDelta(delta))!;
+            assertMatchesOracle(undone, [2, 4, 6], 6);
+        }
+
+        // Exercise every selection kind across delete, insert, same-count move, and disjoint range move.
+        const disjointMoveDelta: IPageIdentityDelta = {
+            previousPageCount: 6,
+            nextPageCount: 6,
+            ranges: [
+                {kind: 'move', fromPageNumber: 2, toPageNumber: 1, count: 1},
+                {kind: 'move', fromPageNumber: 5, toPageNumber: 2, count: 1},
+                {kind: 'move', fromPageNumber: 1, toPageNumber: 3, count: 1},
+                {kind: 'move', fromPageNumber: 3, toPageNumber: 4, count: 2},
+                {kind: 'retain', fromPageNumber: 6, toPageNumber: 6, count: 1},
+            ],
+        };
+        const cases: Array<{name: string; delta: IPageIdentityDelta; order: Array<number | null>}> = [
+            {name: 'delete', delta: deleteCompact, order: [2, 3, 5, 6]},
+            {name: 'insert', delta: insertCompact, order: [1, 2, null, null, 3, 4, 5, 6]},
+            {name: 'reorder', delta: reorderInline, order: [6, 1, 4, 2, 5, 3]},
+            {name: 'disjoint-move', delta: disjointMoveDelta, order: [2, 5, 1, 3, 4, 6]},
+        ];
+        const selections: TPageSelection[] = [
+            createEmptyPageSelection(6),
+            createAllPageSelection(6),
+            createRangePageSelection(6, 2, 5),
+            createPredicatePageSelection(6, 'even'),
+            createPredicatePageSelection(6, 'odd'),
+            createExceptionPageSelection(createRangePageSelection(6, 2, 5), [1, 6], [3, 4]),
+            createComplementPageSelection(6, [2, 5]),
+            createComplementOfPageSelection(createRangePageSelection(6, 3, 4)),
+            createMappedPageSelection(createRangePageSelection(6, 1, 3), createPageMoveRange(6, 1, 2, 6)),
+        ];
+
+        for (const baseSelection of selections) {
+            const initialLeaves = [...iteratePageSelection(baseSelection)];
+            for (const {delta, order} of cases) {
+                const remapped = remapPageSelectionThroughIdentityDelta(baseSelection, delta)!;
+                const expected = oracleRemap(initialLeaves, order);
+                assertMatchesOracle(remapped, expected, order.length);
+            }
+        }
+    });
+
+    it('preserves identity on touch-only deltas, rejects mismatched counts, and keeps million-page odd selections lazy', () => {
+        const rotateDelta: IPageIdentityDelta = {
+            previousPageCount: 6,
+            nextPageCount: 6,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6},
+                {kind: 'touch', toPageNumber: 3, count: 1, reason: 'rotate'},
+            ],
+        };
+        const range = createRangePageSelection(6, 2, 4);
+        expect(remapPageSelectionThroughIdentityDelta(range, rotateDelta)).toBe(range);
+
+        // Mismatching source count never interprets old ordinals.
+        const deleteFirstFromFive: IPageIdentityDelta = {
+            previousPageCount: 5,
+            nextPageCount: 4,
+            ranges: [
+                {kind: 'delete', fromPageNumber: 1, count: 1},
+                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 4},
+            ],
+        };
+        expect(remapPageSelectionThroughIdentityDelta(range, deleteFirstFromFive)).toEqual(createEmptyPageSelection(4));
+
+        // Missing next count returns null unless a fallback committed count is supplied.
+        const incompleteDelta: IPageIdentityDelta = {
+            previousPageCount: 6,
+            ranges: [{kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6}],
+        };
+        expect(remapPageSelectionThroughIdentityDelta(range, incompleteDelta)).toBeNull();
+        expect(remapPageSelectionThroughIdentityDelta(range, incompleteDelta, 6)).toBe(range);
+
+        // Million-page odd selection across insert, delete, and repeated moves stays O(runs).
+        const million = 1_000_000;
+        const odd = createPredicatePageSelection(million, 'odd');
+        const insertTwoAtFive: IPageIdentityDelta = {
+            previousPageCount: million,
+            nextPageCount: million + 2,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 4},
+                {kind: 'insert', toPageNumber: 5, count: 2, identitySeed: 'gap'},
+                {kind: 'retain', fromPageNumber: 5, toPageNumber: 7, count: million - 4},
+            ],
+        };
+        const afterInsert = remapPageSelectionThroughIdentityDelta(odd, insertTwoAtFive)!;
+        expect(pageSelectionCount(afterInsert)).toBe(500_000);
+        // Before gap: 1 (old 1, odd) = true, 2 (old 2) = false, 3 (old 3, odd) = true, 4 (old 4) = false.
+        expect(isPageSelected(afterInsert, 3)).toBe(true);
+        expect(isPageSelected(afterInsert, 4)).toBe(false);
+        // Inside gap: 5 and 6 are newly inserted -> unselected.
+        expect(isPageSelected(afterInsert, 5)).toBe(false);
+        expect(isPageSelected(afterInsert, 6)).toBe(false);
+        // After gap: 7 (old 5, odd) = true, 8 (old 6) = false, 1_000_001 (old 999_999, odd) = true, 1_000_002 (old 1_000_000) = false.
+        expect(isPageSelected(afterInsert, 7)).toBe(true);
+        expect(isPageSelected(afterInsert, 8)).toBe(false);
+        expect(isPageSelected(afterInsert, 1_000_001)).toBe(true);
+        expect(isPageSelected(afterInsert, 1_000_002)).toBe(false);
+        expect(getPageSelectionEndpoints(afterInsert)).toEqual({first: 1, last: 1_000_001});
+
+        // Delete old page 1 (which is currently at row 1) and old page 5 (currently at row 7).
+        const deleteRowsOneAndSeven: IPageIdentityDelta = {
+            previousPageCount: million + 2,
+            nextPageCount: million,
+            ranges: [
+                {kind: 'delete', fromPageNumber: 1, count: 1},
+                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 5},
+                {kind: 'delete', fromPageNumber: 7, count: 1},
+                {kind: 'retain', fromPageNumber: 8, toPageNumber: 6, count: million - 5},
+            ],
+        };
+        const afterDelete = remapPageSelectionThroughIdentityDelta(afterInsert, deleteRowsOneAndSeven)!;
+        expect(pageSelectionCount(afterDelete)).toBe(499_998);
+        expect(getPageSelectionEndpoints(afterDelete)).toEqual({first: 2, last: 999_999});
+        expect(iteratePageSelectionBatches(afterDelete, {batchSize: 4}).next().value).toEqual([2, 7, 9, 11]);
+
+        // Repeated moves keep segments compact and preserve count.
+        const moved = createMappedPageSelection(
+            createMappedPageSelection(afterDelete, createPageMoveRange(million, 1, 10, million)),
+            createPageMoveRange(million, 500_000, 500_100, 0),
+        );
+        expect(pageSelectionCount(moved)).toBe(499_998);
+        expect(moved.kind === 'mapped' ? moved.segments.length : 0).toBeLessThanOrEqual(12);
+    });
+
+    it('returns exact endpoints when a complement of a tail range is remapped to a prefix before that range', () => {
+        // Select 4-6 on 6 pages, invert -> {1, 2, 3}, then delete 3-6 -> survivors {1, 2} on 2 pages.
+        const inverted = invertPageSelection(createRangePageSelection(6, 4, 6));
+        const deleteThreeThroughSix: IPageIdentityDelta = {
+            previousPageCount: 6,
+            nextPageCount: 2,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2},
+                {kind: 'delete', fromPageNumber: 3, count: 4},
+            ],
+        };
+        const remapped = remapPageSelectionThroughIdentityDelta(inverted, deleteThreeThroughSix)!;
+
+        expect(pageSelectionCount(remapped)).toBe(2);
+        expect([...iteratePageSelection(remapped)]).toEqual([1, 2]);
+        expect(getPageSelectionEndpoints(remapped)).toEqual({first: 1, last: 2});
     });
 });

@@ -446,6 +446,75 @@ function thumbnailSelector(paneId: string, pageNumber: number) {
     return `${paneSelector(paneId)} .pdf-thumbnails [data-thumbnail-page="${pageNumber}"]`;
 }
 
+function thumbnailSelectionToggleSelector(paneId: string, pageNumber: number) {
+    return `${thumbnailSelector(paneId, pageNumber)} .pdf-thumbnail-selection-toggle`;
+}
+
+function readSelectedThumbnailPages(page: Page, paneId: string) {
+    return page.$$eval(`${paneSelector(paneId)} .pdf-thumbnails [data-thumbnail-page]`, (rows) =>
+        rows
+            .filter((row) => row.querySelector('.pdf-thumbnail-selection-toggle[aria-pressed="true"]') !== null)
+            .map((row) => Number((row as HTMLElement).dataset.thumbnailPage))
+            .filter((pageNumber) => Number.isInteger(pageNumber))
+            .sort((left, right) => left - right),
+    );
+}
+
+async function waitForSelectedThumbnailPages(page: Page, paneId: string, expected: number[], label: string) {
+    const expectedKey = expected.join(',');
+    try {
+        await page.waitForFunction(
+            (selector: string, key: string) => {
+                const selected = Array.from(document.querySelectorAll<HTMLElement>(selector))
+                    .filter((row) => row.querySelector('.pdf-thumbnail-selection-toggle[aria-pressed="true"]') !== null)
+                    .map((row) => Number(row.dataset.thumbnailPage))
+                    .filter((pageNumber) => Number.isInteger(pageNumber))
+                    .sort((left, right) => left - right);
+                return selected.join(',') === key;
+            },
+            {timeout: SETTLE_TIMEOUT_MS},
+            `${paneSelector(paneId)} .pdf-thumbnails [data-thumbnail-page]`,
+            expectedKey,
+        );
+    } catch (error) {
+        throw new Error(`${label}: expected [${expectedKey}], got ${JSON.stringify(await readSelectedThumbnailPages(page, paneId))}`, {
+            cause: error,
+        });
+    }
+}
+
+async function waitForSelectionBarIdle(page: Page, paneId: string, label: string) {
+    try {
+        await page.waitForFunction(
+            (selector: string) => {
+                const button = document.querySelector<HTMLButtonElement>(
+                    `${selector} .page-selection-bar-button[aria-label="Delete Pages"]`,
+                );
+                return button !== null && !button.disabled && button.getBoundingClientRect().width > 0;
+            },
+            {timeout: SETTLE_TIMEOUT_MS},
+            paneSelector(paneId),
+        );
+    } catch (error) {
+        throw new Error(`${label}: selection bar controls stayed disabled`, {cause: error});
+    }
+}
+
+async function clickSelectionBarAction(page: Page, paneId: string, label: string) {
+    await clickFoundAsUser(
+        page,
+        ({selector, action}: {selector: string; action: string}) =>
+            Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} .page-selection-bar-button[aria-label]`)).find(
+                (button) => button.getAttribute('aria-label') === action && !button.disabled && button.getBoundingClientRect().width > 0,
+            ),
+        {
+            selector: paneSelector(paneId),
+            action: label,
+        },
+        {description: `${paneId} selection bar ${label}`},
+    );
+}
+
 async function readVisibleToasts(page: Page) {
     return page.$$eval('.app-toast', (toasts) =>
         toasts.filter((toast) => toast.getBoundingClientRect().width > 0).map((toast) => (toast as HTMLElement).innerText.trim()),
@@ -2236,7 +2305,7 @@ describe('shared PDF split', () => {
             await splitActiveTabFromTabMenu(page, 'right');
             const [leftPane, rightPane] = await paneIds(page);
 
-            // The right view reads page 4.
+            // The right view reads page 4 and selects original leaf 4 in its Pages rail.
             await waitForPaneView(
                 page,
                 rightPane!,
@@ -2244,6 +2313,9 @@ describe('shared PDF split', () => {
                 (view) => !view.showsStart && view.centerPage !== null,
             );
             await goToPageViaToolbar(page, 4);
+            await openDocumentSidebarTab(page, 'Pages');
+            await clickAsUser(page, thumbnailSelectionToggleSelector(rightPane!, 4));
+            await waitForSelectedThumbnailPages(page, rightPane!, [4], 'the right view selects original leaf 4');
             await zoomInUntilPageFillsViewport(page, rightPane!);
             const originalRight = await waitForSteadyPaneView(
                 page,
@@ -2252,7 +2324,7 @@ describe('shared PDF split', () => {
                 (view) => view.centerPage === 4 && view.centerText?.includes('Fixture 4/6') === true,
             );
 
-            // The left view deletes page 1 from its Pages panel at its own zoom.
+            // The left view selects and deletes page 1 from its Pages bar at its own zoom.
             await activatePaneByTab(page, leftPane!);
             await zoomInUntilPageFillsViewport(page, leftPane!);
             await clickToolbarButton(page, 'Zoom In');
@@ -2264,20 +2336,13 @@ describe('shared PDF split', () => {
                 'the left view reads the page it will delete',
                 (view) => view.centerPage === 1 && view.centerText?.includes('Fixture 1/6') === true,
             );
-            await clickAsUser(page, thumbnailSelector(leftPane!, 1), {button: 'right'});
-            await clickFoundAsUser(
-                page,
-                () =>
-                    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-                        (item) => item.textContent?.trim() === 'Delete Pages' && item.getBoundingClientRect().width > 0,
-                    ),
-                null,
-                {description: 'Delete Pages'},
-            );
+            await clickAsUser(page, thumbnailSelectionToggleSelector(leftPane!, 1));
+            await waitForSelectedThumbnailPages(page, leftPane!, [1], 'the left view selects original leaf 1');
+            await clickSelectionBarAction(page, leftPane!, 'Delete Pages');
             await waitForPaneView(page, leftPane!, 'the left view has five pages', (view) => view.pageCount === 5);
 
-            // The right view still shows what it was reading, now as page 3. The
-            // reload briefly keeps the old picture, so wait for the settled text.
+            // The right view still shows what it was reading, now as page 3, and its
+            // pressed selection toggle follows original leaf 4 to row 3.
             const rightView = await waitForPaneView(
                 page,
                 rightPane!,
@@ -2286,6 +2351,8 @@ describe('shared PDF split', () => {
             );
             expect(rightView.centerPage).toBe(3);
             expect(sameWidth(rightView.pageWidthPx, originalRight.pageWidthPx)).toBe(true);
+            await waitForSelectedThumbnailPages(page, rightPane!, [3], 'the right selection follows original leaf 4 to row 3');
+            await waitForSelectedThumbnailPages(page, leftPane!, [], 'the deleted left selection clears');
             const leftAfterDelete = await waitForSteadyPaneView(
                 page,
                 leftPane!,
@@ -2300,6 +2367,8 @@ describe('shared PDF split', () => {
                 'undo keeps original page 4 in the right view',
                 (view) => view.pageCount === 6 && view.centerPage === 4 && view.centerText?.includes('Fixture 4/6') === true,
             );
+            await waitForSelectedThumbnailPages(page, rightPane!, [4], 'undo returns right selection to row 4');
+            await waitForSelectedThumbnailPages(page, leftPane!, [], 'undo does not re-select the previously deleted left page');
             expect(sameWidth(rightAfterUndo.pageWidthPx, originalRight.pageWidthPx)).toBe(true);
             expect(
                 Math.abs(
@@ -2334,6 +2403,7 @@ describe('shared PDF split', () => {
                 'redo maps the page read now to original page 5',
                 (view) => view.pageCount === 5 && view.centerPage === 4 && view.centerText?.includes('Fixture 5/6') === true,
             );
+            await waitForSelectedThumbnailPages(page, rightPane!, [3], 'redo maps right selection of leaf 4 back to row 3');
             expect(sameWidth(rightAfterRedo.pageWidthPx, originalRight.pageWidthPx)).toBe(true);
             expect(
                 Math.abs(
@@ -2352,6 +2422,109 @@ describe('shared PDF split', () => {
                     sameWidth(view.pageWidthPx, leftAfterDelete.pageWidthPx),
             );
             await page.screenshot({path: join(sessionDir(session.name), 'history-after-redo.png')});
+
+            // Deleting from the right Pages bar without re-selecting removes original leaf 4 (now row 3),
+            // leaving original leaves [2, 3, 5, 6] in the saved bytes.
+            await activatePaneByTab(page, rightPane!);
+            await clickSelectionBarAction(page, rightPane!, 'Delete Pages');
+            await waitForPaneView(page, rightPane!, 'the right view now has four pages', (view) => view.pageCount === 4);
+            await waitForSelectedThumbnailPages(page, rightPane!, [], 'deleting the right selection clears it');
+            await saveFromToolbar(page, pdfPath);
+            const savedSnippets = (await readPdfPageSnapshots(pdfPath)).map((snapshot) => snapshot.textSnippet);
+            expect(savedSnippets).toEqual([
+                expect.stringContaining('Fixture 2/6'),
+                expect.stringContaining('Fixture 3/6'),
+                expect.stringContaining('Fixture 5/6'),
+                expect.stringContaining('Fixture 6/6'),
+            ]);
+        },
+        TIMEOUT_MS,
+    );
+
+    // T4 and A3: linked thumbnail selection tracks original leaves across insert,
+    // same-count keyboard reorder, and sibling deletion of a selected leaf.
+    it(
+        'keeps linked thumbnail selection on surviving original leaves across insert, same-count move, and sibling delete',
+        async () => {
+            const stamp = Date.now();
+            const pdfPath = await createMultiPageTextFixturePdf(`shared-pdf-split-selection-${stamp}.pdf`, 6);
+            const insertPath = await createMultiPageTextFixturePdf(`shared-pdf-split-insert-${stamp}.pdf`, 1);
+            session = await startElectronE2ESession(`e2e-shared-pdf-split-selection-${stamp}`, {
+                clean: true,
+                initialOpenPaths: [pdfPath],
+                extraEnv: {EVB_E2E_OPEN_DIALOG_PATH: insertPath},
+            });
+            const {page} = session;
+            await waitForPdfLoaded(page);
+            await waitForViewerInteractive(page);
+            await session.command('windowResize', [1440, 900]);
+            await splitActiveTabFromTabMenu(page, 'right');
+            const [leftPane, rightPane] = await paneIds(page);
+            await waitForPaneView(
+                page,
+                rightPane!,
+                'Split Right shows the document',
+                (view) => !view.showsStart && view.centerPage !== null,
+            );
+
+            // Right selects original leaf 4; left selects original leaf 2.
+            await activatePaneByTab(page, rightPane!);
+            await openDocumentSidebarTab(page, 'Pages');
+            await clickAsUser(page, thumbnailSelectionToggleSelector(rightPane!, 4));
+            await waitForSelectedThumbnailPages(page, rightPane!, [4], 'right selects original leaf 4');
+
+            await activatePaneByTab(page, leftPane!);
+            await openDocumentSidebarTab(page, 'Pages');
+            await clickAsUser(page, thumbnailSelectionToggleSelector(leftPane!, 2));
+            await waitForSelectedThumbnailPages(page, leftPane!, [2], 'left selects original leaf 2');
+
+            // Insert a 1-page PDF after page 1 from the left pane context menu.
+            await clickAsUser(page, thumbnailSelector(leftPane!, 1), {button: 'right'});
+            await clickFoundAsUser(
+                page,
+                () =>
+                    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+                        (item) => item.textContent?.trim() === 'Insert Pages After' && item.getBoundingClientRect().width > 0,
+                    ),
+                null,
+                {description: 'Insert Pages After'},
+            );
+            await waitForPaneView(page, rightPane!, 'both panes show seven pages after insert', (view) => view.pageCount === 7);
+            await waitForSelectedThumbnailPages(page, rightPane!, [5], 'right selection shifts leaf 4 to row 5 after insert');
+            await waitForSelectedThumbnailPages(page, leftPane!, [3], 'left selection shifts leaf 2 to row 3 after insert');
+            await waitForSelectionBarIdle(page, leftPane!, 'insert finishes reloading');
+
+            // Same-count keyboard move in left pane: move row 3 (leaf 2) down to row 4,
+            // and row 5 (leaf 4) stays at row 5; moving row 4 down to row 5 swaps row 5 (leaf 4) to row 4.
+            await clickAsUser(page, thumbnailSelector(leftPane!, 3));
+            await page.keyboard.down('Alt');
+            await page.keyboard.press('ArrowDown');
+            await page.keyboard.up('Alt');
+            await waitForSelectedThumbnailPages(page, leftPane!, [4], 'left selection moves with row 3 -> 4');
+            await waitForSelectedThumbnailPages(page, rightPane!, [5], 'right selection stays on row 5');
+            await waitForSelectionBarIdle(page, leftPane!, 'first keyboard move finishes reloading');
+
+            await page.keyboard.down('Alt');
+            await page.keyboard.press('ArrowDown');
+            await page.keyboard.up('Alt');
+            await waitForSelectedThumbnailPages(page, leftPane!, [5], 'left selection moves with row 4 -> 5');
+            await waitForSelectedThumbnailPages(page, rightPane!, [4], 'right selection follows displaced leaf 4 to row 4');
+            await waitForSelectionBarIdle(page, leftPane!, 'second keyboard move finishes reloading');
+
+            // Deleting row 4 (original leaf 4) from left drops right's selection even though row 4 still exists.
+            await clickAsUser(page, thumbnailSelector(leftPane!, 4), {button: 'right'});
+            await clickFoundAsUser(
+                page,
+                () =>
+                    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+                        (item) => item.textContent?.trim() === 'Delete Pages' && item.getBoundingClientRect().width > 0,
+                    ),
+                null,
+                {description: 'Delete Pages'},
+            );
+            await waitForPaneView(page, rightPane!, 'document shrinks to six pages', (view) => view.pageCount === 6);
+            await waitForSelectedThumbnailPages(page, rightPane!, [], 'deleting right selected leaf drops its selection');
+            await waitForSelectedThumbnailPages(page, leftPane!, [4], 'left selection shifts from row 5 to row 4');
         },
         TIMEOUT_MS,
     );
@@ -2381,6 +2554,10 @@ describe('shared PDF split', () => {
                 (view) => !view.showsStart && view.centerPage !== null,
             );
             await goToPageViaToolbar(page, 15);
+            await openDocumentSidebarTab(page, 'Pages');
+            await page.waitForSelector(thumbnailSelectionToggleSelector(rightPane!, 15), {timeout: SETTLE_TIMEOUT_MS});
+            await clickAsUser(page, thumbnailSelectionToggleSelector(rightPane!, 15));
+            await waitForSelectedThumbnailPages(page, rightPane!, [15], 'right selects page 15 before rotation');
             await activatePaneByTab(page, leftPane!);
             await openDocumentSidebarTab(page, 'Pages');
             await waitForSteadyPaneView(page, leftPane!, 'the left view reads page 3', (view) => view.centerPage === 3);
@@ -2422,6 +2599,7 @@ describe('shared PDF split', () => {
                     `${step}: the right view must stay on page 15`,
                     (view) => view.centerPage === 15,
                 );
+                await waitForSelectedThumbnailPages(page, rightPane!, [15], `${step}: the right selection stays on page 15`);
                 expect(await getToolbarCurrentPage(page), `${step}: the left view's toolbar`).toBe(3);
                 await page.screenshot({path: join(sessionDir(session!.name), `rotate-${step}.png`)});
             };

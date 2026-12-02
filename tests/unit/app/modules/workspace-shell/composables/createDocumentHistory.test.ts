@@ -10,6 +10,8 @@ import {prepareDocumentViewsForHistorySwap} from '@app/modules/workspace-shell/d
 import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
 import {usePdfHistory} from '@app/modules/pdf-viewer/runtime/composables/usePdfHistory';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import {createAllPageSelection, createExplicitPageSelection} from '@contracts/pageNumbers';
 import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
@@ -244,17 +246,30 @@ function createContentHistoryHarness(
     onTestFinished(() => viewsScope.stop());
     const views = viewsScope.run(() => createDocumentViews(controller))!;
     const pages = [ref(3), ref(2)];
+    const viewerPageCount = ref(3);
     const surface = createDocumentOpenSurfaceSession();
+    const shells = viewsScope.run(() =>
+        ['one', 'two'].map(() => {
+            const shell = useWorkspaceViewerShellState(null, surface);
+            shell.djvuViewerRef.value = {
+                getViewerContainer: () => null,
+                scrollToPage: () => undefined,
+                getPageCount: () => viewerPageCount.value,
+            };
+            return shell;
+        }),
+    )!;
     for (const [index, tabId] of ['one', 'two'].entries()) {
+        const shell = shells[index]!;
         const detach = views.attachView(
             cast<IDocumentViewPort>({
                 tabId,
                 isActive: ref(index === 0),
                 openSurface: surface,
                 view: {
+                    ...shell,
                     currentPage: pages[index],
                     pdfDocument: shallowRef(null),
-                    totalPages: ref(6),
                     pdfViewerRef: shallowRef({
                         scrollToPage: (page: number) => {
                             pages[index]!.value = page;
@@ -268,6 +283,9 @@ function createContentHistoryHarness(
                 search: {
                     resetSearchCache: () => undefined,
                     adoptPageRotation: () => undefined,
+                },
+                pageContextMenu: {
+                    closePageContextMenu: () => undefined,
                 },
             }),
         );
@@ -289,6 +307,7 @@ function createContentHistoryHarness(
     const history = createDocumentHistory(state, {
         ...(documentAnnotations ? {documentAnnotations} : {}),
         applyLoadedPdfState: (...args) => flow.applyLoadedPdfState(...args),
+        mapPageIdentity: views.mapPageIdentity,
         prepareHistoryRevisionSwap: (token, delta) => prepareDocumentViewsForHistorySwap(views, 3, token, delta),
         clearOcrCache: () => undefined,
         documentFiles: () => files,
@@ -376,6 +395,8 @@ function createContentHistoryHarness(
         },
         ui,
         pages,
+        shells,
+        viewerPageCount,
         files,
         readState,
         work,
@@ -388,6 +409,7 @@ function createContentHistoryHarness(
             const stop = watch(
                 state.pdfSrc,
                 () => {
+                    viewerPageCount.value = content().length;
                     pages[0]!.value = 1;
                     publishSurface();
                 },
@@ -533,7 +555,6 @@ describe('createDocumentHistory', () => {
             previousPageCount: 3,
             pages: [{fromPageNumber: 3}, {fromPageNumber: 1}, {fromPageNumber: 2}],
         };
-        h.views.mapPageIdentity(moveDelta);
         await h.history.reloadWorkingCopyIntoHistory({pageIdentityDelta: moveDelta});
         expect(h.history.canRedo.value).toBe(false);
         expect(await h.ui.handleRedo()).toBe(false);
@@ -551,6 +572,107 @@ describe('createDocumentHistory', () => {
                 text: 'B',
             },
         });
+    });
+
+    it('remaps each mounted linked view selection across forward edits, undo, redo, changed selections, and rejects stale prepublication', async () => {
+        const h = createContentHistoryHarness(false);
+        h.observeLoads();
+        const initial = await h.readState(h.work);
+        h.state.pdfSrc.value = initial.pdfSrc;
+        h.state.pdfReloadSrc.value = initial.pdfSrc;
+        h.state.pdfData.value = initial.pdfData;
+
+        const [leftShell, rightShell] = h.shells;
+        // Initial pages: ['A', 'B', 'C']
+        leftShell!.setSelectedPageSelection(createExplicitPageSelection(3, [1])); // 'A'
+        rightShell!.setSelectedPageSelection(createExplicitPageSelection(3, [3])); // 'C'
+
+        // Forward edit: delete page 1 ('A') -> ['B', 'C'].
+        await h.history.ensureHistoryBaselineForMutation();
+        h.storage.set(h.work, h.encode(['B', 'C']));
+        const deleteFirst: IPageIdentityDelta = {
+            previousPageCount: 3,
+            nextPageCount: 2,
+            ranges: [
+                {kind: 'delete', fromPageNumber: 1, count: 1},
+                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 2},
+            ],
+        };
+        await h.history.reloadWorkingCopyIntoHistory({pageIdentityDelta: deleteFirst});
+
+        expect(leftShell!.selectedThumbnailPages.value).toEqual([]);
+        expect(rightShell!.selectedThumbnailPages.value).toEqual([2]); // still 'C'
+
+        // Undo restores ['A', 'B', 'C']: deleted 'A' is NOT re-selected; right's 'C' returns to row 3.
+        expect(await h.ui.handleUndo()).toBe(true);
+        expect(leftShell!.selectedThumbnailPages.value).toEqual([]);
+        expect(rightShell!.selectedThumbnailPages.value).toEqual([3]);
+
+        // User changes left selection to 'B' (row 2) before Redo; Redo maps what is selected now.
+        leftShell!.setSelectedPageSelection(createExplicitPageSelection(3, [2]));
+        expect(await h.ui.handleRedo()).toBe(true);
+        expect(leftShell!.selectedThumbnailPages.value).toEqual([1]); // 'B' -> row 1
+        expect(rightShell!.selectedThumbnailPages.value).toEqual([2]); // 'C' -> row 2
+
+        // Stale prepublication (document switches while reload is reading bytes) must NOT remap selections.
+        await h.history.ensureHistoryBaselineForMutation();
+        const stalePromise = h.history.reloadWorkingCopyIntoHistory({
+            pageIdentityDelta: {
+                previousPageCount: 2,
+                nextPageCount: 1,
+                ranges: [
+                    {kind: 'delete', fromPageNumber: 1, count: 1},
+                    {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 1},
+                ],
+            },
+        });
+        h.state.workingCopyPath.value = requireDocumentRef('/tmp/other.pdf');
+        const staleJob = await stalePromise;
+        expect(staleJob).toBeNull();
+        expect(leftShell!.selectedThumbnailPages.value).toEqual([1]);
+        expect(rightShell!.selectedThumbnailPages.value).toEqual([2]);
+    });
+
+    it('evaluates beforePageIdentityMap at the synchronous history commit after async working-copy reads', async () => {
+        const h = createContentHistoryHarness(false);
+        h.observeLoads();
+        const initial = await h.readState(h.work);
+        h.state.pdfSrc.value = initial.pdfSrc;
+        h.state.pdfReloadSrc.value = initial.pdfSrc;
+        h.state.pdfData.value = initial.pdfData;
+
+        const [leftShell, rightShell] = h.shells;
+        const expectedBefore = createAllPageSelection(3);
+        leftShell!.setSelectedPageSelection(expectedBefore);
+        rightShell!.setSelectedPageSelection(createExplicitPageSelection(3, [1]));
+
+        await h.history.ensureHistoryBaselineForMutation();
+        h.storage.set(h.work, h.encode(['A']));
+        const keepFirstDelta: IPageIdentityDelta = {
+            previousPageCount: 3,
+            nextPageCount: 1,
+            ranges: [
+                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 1},
+                {kind: 'delete', fromPageNumber: 2, count: 2},
+            ],
+        };
+
+        // Start reloadWorkingCopyIntoHistory, then change left's selection to leaf 1 while the async reads are in flight.
+        const reloadPromise = h.history.reloadWorkingCopyIntoHistory({
+            pageIdentityDelta: keepFirstDelta,
+            beforePageIdentityMap: () => {
+                if (leftShell!.selectedPageSelection.value !== expectedBefore) {
+                    return undefined;
+                }
+                return () => leftShell!.clearCommittedSelection(1);
+            },
+        });
+        leftShell!.setSelectedPageSelection(createExplicitPageSelection(3, [1]));
+        await reloadPromise;
+
+        // The synchronous commit check observed the newer [1] selection and preserved leaf 1 in both panes.
+        expect(leftShell!.selectedThumbnailPages.value).toEqual([1]);
+        expect(rightShell!.selectedThumbnailPages.value).toEqual([1]);
     });
 
     it('keeps a recovered dirty baseline when history has no entries', () => {

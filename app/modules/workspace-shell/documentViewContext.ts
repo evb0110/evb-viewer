@@ -157,9 +157,9 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         ...document.pageOps,
         ...document.pageOps.forView({
             selectedThumbnailPages: view.selectedThumbnailPages,
-            setSelectedThumbnailPages: view.setSelectedThumbnailPages,
             selectedPageSelection: view.selectedPageSelection,
             setSelectedPageSelection: view.setSelectedPageSelection,
+            clearCommittedSelection: view.clearCommittedSelection,
             pageContextMenu: pageContextMenu.pageContextMenu,
             closePageContextMenu: pageContextMenu.closePageContextMenu,
             emitOpenInNewTab: deps.emitOpenInNewTab,

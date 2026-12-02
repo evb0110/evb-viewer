@@ -75,6 +75,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
     const failure = useWorkspaceFailureSurface();
     const file = useWorkspaceFileLifecycleController({
         documentAnnotations: () => pdfDocumentAnnotations,
+        mapPageIdentity: views.mapPageIdentity,
         prepareHistoryRevisionSwap: (revision, delta) => prepareDocumentViewsForHistorySwap(views, totalPages.value, revision, delta),
         createViewerLifecycleHooks: () => [createReadingViewLifecycleHooks(controller)],
         // The opens the document starts itself (a converted DjVu, a moved
@@ -607,6 +608,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
             views.forEachView((port) => {
                 port.view.pdfDocument.value = null;
                 port.view.showSidebar.value = false;
+                port.view.resetSelectedPages?.();
                 port.annotationTool.value = 'none';
             }),
         annotationComments: annotations.annotationComments,

@@ -7,15 +7,13 @@ import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {
     createAllPageSelection,
     createExplicitPageSelection,
-    createMappedPageSelection,
-    createPageNumberAfterPageMove,
     invertPageSelection,
     iteratePageSelectionRanges,
     materializePageSelection,
     pageMoveRangesSelectedPageCount,
     pageSelectionCount,
 } from '@pdf-core/pdfPageSelection';
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
+import {getPageIdentityDeltaNextPageCount, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
 import type {IPageMoveRangeSegment, TPageMoveOperation, TPageSelection} from '@pdf-core/pdfPageSelection';
 import {usePageOperations, type IPdfSourceJob} from '@app/modules/pdf-viewer/public';
 import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
@@ -41,9 +39,9 @@ export interface IPageOperationPresentation {
 /** The view a page operation starts from: its selection, its page context menu and its tab. */
 export interface IPageOpsView {
     selectedThumbnailPages: Readonly<Ref<number[]>>;
-    setSelectedThumbnailPages: (pages: number[]) => void;
     selectedPageSelection: Readonly<Ref<TPageSelection | null>>;
     setSelectedPageSelection: (selection: TPageSelection) => void;
+    clearCommittedSelection: (pageCount: number) => void;
     pageContextMenu: Readonly<
         Ref<{
             visible: boolean;
@@ -66,7 +64,7 @@ export interface IPageOpsHandlersDeps {
     bookmarkItems: Ref<IPdfBookmarkEntry[]>;
     bookmarksResolved?: Ref<boolean>;
     /** The document's views: each keeps its own pages through an operation. */
-    views: Pick<TDocumentViews, 'viewPorts' | 'mapPageIdentity'>;
+    views: Pick<TDocumentViews, 'viewPorts'>;
     totalPages: Readonly<Ref<number>>;
     /** Commits the text editors open in every view. */
     commitPdfEditors: () => Promise<void>;
@@ -79,7 +77,10 @@ export interface IPageOpsHandlersDeps {
     ensureHistoryBaselineForMutation: () => Promise<boolean>;
     saveAnnotationsForPageMutation: () => Promise<boolean>;
     /** Returns the job that loads the written revision in every view, or null when nothing was published. */
-    reloadWorkingCopyIntoHistory: (opts?: {pageIdentityDelta?: IPageIdentityDelta}) => Promise<IPdfSourceJob | null>;
+    reloadWorkingCopyIntoHistory: (opts?: {
+        pageIdentityDelta?: IPageIdentityDelta;
+        beforePageIdentityMap?: () => (() => void) | void;
+    }) => Promise<IPdfSourceJob | null>;
     clearOcrCache: (path: TDocumentRef) => void;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
@@ -115,7 +116,10 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
                 port.view.pdfViewerRef.value?.cancelPageRotationPreview?.({invalidatedPages}),
             ),
         );
-    let stagedPageIdentityDelta: IPageIdentityDelta | null = null;
+    let pendingKeepFirstDeselect: {
+        view: IPageOpsView;
+        expectedBefore: TPageSelection;
+    } | null = null;
 
     function runPageOperationDetached(label: string, task: () => Promise<unknown>) {
         return runDetached(task, {
@@ -155,7 +159,24 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         saveAnnotationsForPageMutation,
         // The operation stays busy until every view presents the new numbering.
         reloadWorkingCopyIntoHistory: async (options) => {
-            const job = await reloadWorkingCopyIntoHistory(options);
+            const keepFirst = pendingKeepFirstDeselect;
+            pendingKeepFirstDeselect = null;
+            const nextCount = options?.pageIdentityDelta ? getPageIdentityDeltaNextPageCount(options.pageIdentityDelta) : undefined;
+            const job = await reloadWorkingCopyIntoHistory({
+                ...options,
+                ...(keepFirst && nextCount !== undefined
+                    ? {
+                          beforePageIdentityMap: () => {
+                              if (keepFirst.view.selectedPageSelection.value !== keepFirst.expectedBefore) {
+                                  return undefined;
+                              }
+                              return () => {
+                                  keepFirst.view.clearCommittedSelection(nextCount);
+                              };
+                          },
+                      }
+                    : {}),
+            });
             const outcome = await job?.finished;
             if (outcome?.status === 'failed') {
                 throw outcome.error;
@@ -171,10 +192,6 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
                 pageOperationPresentation.value?.kind === 'rotate' ? pageOperationPresentation.value.rotationDelta : undefined;
             deps.invalidateThumbnailPages(invalidatedPages, result.documentRevision.token, {rotationOnly: rotationDelta !== undefined});
             const delta = result.pageIdentityDelta;
-            if (delta) {
-                views.mapPageIdentity(delta);
-                stagedPageIdentityDelta = delta;
-            }
             try {
                 const didPrepare = await prepareDocumentViewsForRevisionSwap(views, {
                     documentRevision: result.documentRevision.token,
@@ -317,9 +334,10 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
     }
 
     /**
-     * The document's page operations as `view` starts them: they update its
-     * selection, read its page context menu and open what they extract next
-     * to its tab. Other views keep their own selection.
+     * The document's page operations as `view` starts them: they read its page
+     * context menu and open what they extract next to its tab. Committed
+     * structural edits remap every linked view's live selection through the
+     * document's page identity transition.
      */
     function forView(view: IPageOpsView) {
         function getCurrentPageSelection(): TPageSelection {
@@ -330,50 +348,14 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
             return createExplicitPageSelection(totalPages.value, view.selectedThumbnailPages.value);
         }
 
-        function publishPageSelection(selection: TPageSelection) {
-            view.setSelectedPageSelection(selection);
-            // Existing consumers still use the array for menus and small-document
-            // operations. Keep that compatibility without expanding a large lazy
-            // selection into a document-sized renderer collection.
-            view.setSelectedThumbnailPages(pageSelectionCount(selection) <= 100_000 ? materializePageSelection(selection) : []);
-        }
-
-        async function runStructuralPageMutation(
-            run: () => Promise<boolean>,
-            remapSelection: (pages: readonly number[]) => number[] = () => [],
-            operation?: IPageOperationPresentation,
-        ) {
+        async function runStructuralPageMutation(run: () => Promise<boolean>, operation?: IPageOperationPresentation) {
             if (isPdfPageOperationBlocked()) {
                 return false;
             }
-            const execute = async () => {
-                const didSucceed = await run();
-                if (didSucceed) {
-                    const outcome = lastPageOperationOutcome.value;
-                    const delta =
-                        outcome?.status === 'succeeded' && 'pageIdentityDelta' in outcome.result
-                            ? outcome.result.pageIdentityDelta
-                            : undefined;
-                    if (delta) {
-                        if (delta !== stagedPageIdentityDelta) {
-                            views.mapPageIdentity(delta);
-                        }
-                        stagedPageIdentityDelta = null;
-                    }
-                    view.setSelectedThumbnailPages(remapSelection(view.selectedThumbnailPages.value));
-                } else {
-                    stagedPageIdentityDelta = null;
-                }
-                return didSucceed;
-            };
-            return operation ? runTrackedPageOperation(operation.kind, operation.pageCount, execute) : execute();
+            return operation ? runTrackedPageOperation(operation.kind, operation.pageCount, run) : run();
         }
 
-        async function pageOpsDeleteAndClearSelection(
-            pages: TPageSelectionInput,
-            expectedTotalPages: number,
-            onCommitted?: TDocumentCommitReceipt,
-        ) {
+        async function pageOpsDeleteForView(pages: TPageSelectionInput, expectedTotalPages: number, onCommitted?: TDocumentCommitReceipt) {
             if (!Array.isArray(pages)) {
                 const selection = normalizePageSelectionInput(pages, expectedTotalPages);
                 const selectedCount = pageSelectionCount(selection);
@@ -386,112 +368,69 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
                     if (compactDeleteRanges.length === 0) {
                         return false;
                     }
-                    const deletedCount = compactDeleteRanges.reduce((count, range) => count + range.endPage - range.startPage + 1, 0);
-                    const didDelete = await runStructuralPageMutation(
-                        () => pageOpsDeleteRanges(compactDeleteRanges, expectedTotalPages, onCommitted),
-                        undefined,
-                        {
-                            kind: 'delete',
-                            pageCount: selectedCount,
-                        },
-                    );
-                    if (!didDelete) {
-                        return false;
+                    const selectionBeforeDelete = view.selectedPageSelection.value;
+                    const shouldDeselectKeepFirst =
+                        selectedCount >= expectedTotalPages &&
+                        selectionBeforeDelete !== null &&
+                        pageSelectionCount(selectionBeforeDelete) >= expectedTotalPages;
+                    if (shouldDeselectKeepFirst) {
+                        pendingKeepFirstDeselect = {
+                            view,
+                            expectedBefore: selectionBeforeDelete,
+                        };
                     }
-                    publishPageSelection({
-                        kind: 'none',
-                        pageCount: Math.max(0, expectedTotalPages - deletedCount),
-                    });
-                    return true;
+                    try {
+                        return await runStructuralPageMutation(
+                            () => pageOpsDeleteRanges(compactDeleteRanges, expectedTotalPages, onCommitted),
+                            {
+                                kind: 'delete',
+                                pageCount: selectedCount,
+                            },
+                        );
+                    } finally {
+                        if (pendingKeepFirstDeselect?.view === view) {
+                            pendingKeepFirstDeselect = null;
+                        }
+                    }
                 }
 
-                const didDelete = await runStructuralPageMutation(
-                    () => pageOpsDelete(selection, expectedTotalPages, onCommitted),
-                    undefined,
-                    {
-                        kind: 'delete',
-                        pageCount: selectedCount,
-                    },
-                );
-                if (didDelete) {
-                    publishPageSelection({
-                        kind: 'none',
-                        pageCount: expectedTotalPages - selectedCount,
-                    });
-                }
-                return didDelete;
-            }
-            const deleted = new Set(pages);
-            const sortedDeleted = [...pages].sort((left, right) => left - right);
-            const countDeletedBefore = (page: number) => {
-                let low = 0;
-                let high = sortedDeleted.length;
-                while (low < high) {
-                    const middle = low + ((high - low) >>> 1);
-                    if (sortedDeleted[middle]! < page) {
-                        low = middle + 1;
-                    } else {
-                        high = middle;
-                    }
-                }
-                return low;
-            };
-            return runStructuralPageMutation(
-                () => pageOpsDelete(pages, expectedTotalPages, onCommitted),
-                (selection) =>
-                    selection.flatMap((page) => {
-                        if (deleted.has(page)) {
-                            return [];
-                        }
-                        return [page - countDeletedBefore(page)];
-                    }),
-                {
+                return runStructuralPageMutation(() => pageOpsDelete(selection, expectedTotalPages, onCommitted), {
                     kind: 'delete',
-                    pageCount: pages.length,
-                },
-            );
+                    pageCount: selectedCount,
+                });
+            }
+            return runStructuralPageMutation(() => pageOpsDelete(pages, expectedTotalPages, onCommitted), {
+                kind: 'delete',
+                pageCount: pages.length,
+            });
         }
 
-        async function pageOpsInsertAndClearSelection(expectedTotalPages: number, afterPage: number, onCommitted?: TDocumentCommitReceipt) {
-            return runStructuralPageMutation(() => pageOpsInsert(expectedTotalPages, afterPage, onCommitted), undefined, {
+        async function pageOpsInsertForView(expectedTotalPages: number, afterPage: number, onCommitted?: TDocumentCommitReceipt) {
+            return runStructuralPageMutation(() => pageOpsInsert(expectedTotalPages, afterPage, onCommitted), {
                 kind: 'insert',
                 pageCount: 1,
             });
         }
 
-        async function pageOpsInsertFileAndClearSelection(expectedTotalPages: number, afterPage: number, filePaths: TDocumentRef[]) {
-            return runStructuralPageMutation(() => pageOpsInsertFile(expectedTotalPages, afterPage, filePaths), undefined, {
+        async function pageOpsInsertFileForView(expectedTotalPages: number, afterPage: number, filePaths: TDocumentRef[]) {
+            return runStructuralPageMutation(() => pageOpsInsertFile(expectedTotalPages, afterPage, filePaths), {
                 kind: 'insertFile',
                 pageCount: filePaths.length,
             });
         }
 
-        async function pageOpsReorderAndClearSelection(newOrder: number[]) {
-            const newPageByOldPage = new Map(newOrder.map((oldPage, index) => [oldPage, index + 1]));
-            return runStructuralPageMutation(
-                () => pageOpsReorder(newOrder),
-                (selection) => selection.flatMap((page) => newPageByOldPage.get(page) ?? []),
-                {
-                    kind: 'reorder',
-                    pageCount: newOrder.length,
-                },
-            );
+        async function pageOpsReorderForView(newOrder: number[]) {
+            return runStructuralPageMutation(() => pageOpsReorder(newOrder), {
+                kind: 'reorder',
+                pageCount: newOrder.length,
+            });
         }
 
-        async function pageOpsMoveAndClearSelection(move: TPageMoveOperation) {
-            const selectionBeforeMove = view.selectedPageSelection.value;
-            const didMove = await runStructuralPageMutation(
-                () => pageOpsMove(move),
-                (selection) => selection.map(createPageNumberAfterPageMove(move)).sort((left, right) => left - right),
-                {
-                    kind: 'move',
-                    pageCount: 'ranges' in move ? pageMoveRangesSelectedPageCount(move) : move.endPage - move.startPage + 1,
-                },
-            );
-            if (didMove && selectionBeforeMove?.pageCount === move.pageCount) {
-                publishPageSelection(createMappedPageSelection(selectionBeforeMove, move));
-            }
-            return didMove;
+        async function pageOpsMoveForView(move: TPageMoveOperation) {
+            return runStructuralPageMutation(() => pageOpsMove(move), {
+                kind: 'move',
+                pageCount: 'ranges' in move ? pageMoveRangesSelectedPageCount(move) : move.endPage - move.startPage + 1,
+            });
         }
 
         async function pageOpsExtractWithDjvuGuard(pages: TPageSelectionInput) {
@@ -539,9 +478,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
             if (clickedPage === undefined) {
                 return;
             }
-            void runPageOperationDetached('insert PDF pages', () =>
-                pageOpsInsertAndClearSelection(totalPages.value, clickedPage - 1 + offset),
-            );
+            void runPageOperationDetached('insert PDF pages', () => pageOpsInsertForView(totalPages.value, clickedPage - 1 + offset));
         }
 
         function handlePageFileDrop(payload: {afterPage: number; filePaths: TDocumentRef[]}) {
@@ -552,37 +489,37 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
                 return cleanupDroppedFiles();
             }
             return runPageOperationDetached('insert PDF files', () =>
-                pageOpsInsertFileAndClearSelection(totalPages.value, payload.afterPage, payload.filePaths),
+                pageOpsInsertFileForView(totalPages.value, payload.afterPage, payload.filePaths),
             ).then(cleanupDroppedFiles);
         }
 
         function handlePageContextMenuSelectAll() {
             view.closePageContextMenu();
             if (totalPages.value > 0) {
-                publishPageSelection(createAllPageSelection(totalPages.value));
+                view.setSelectedPageSelection(createAllPageSelection(totalPages.value));
             }
         }
 
         function handlePageContextMenuInvertSelection() {
             view.closePageContextMenu();
             if (totalPages.value > 0) {
-                publishPageSelection(invertPageSelection(getCurrentPageSelection()));
+                view.setSelectedPageSelection(invertPageSelection(getCurrentPageSelection()));
             }
         }
 
         return {
-            pageOpsDelete: pageOpsDeleteAndClearSelection,
+            pageOpsDelete: pageOpsDeleteForView,
             pageOpsExtract: pageOpsExtractWithDjvuGuard,
-            pageOpsInsert: pageOpsInsertAndClearSelection,
-            pageOpsReorder: pageOpsReorderAndClearSelection,
-            pageOpsMove: pageOpsMoveAndClearSelection,
+            pageOpsInsert: pageOpsInsertForView,
+            pageOpsReorder: pageOpsReorderForView,
+            pageOpsMove: pageOpsMoveForView,
             handlePageRotate,
             handleCropPages,
             handleRemoveCrop,
             handlePageFileDrop,
             handlePageContextMenuDelete: () => {
                 const pages = takeContextMenuPages();
-                void runPageOperationDetached('delete PDF pages', () => pageOpsDeleteAndClearSelection(pages, totalPages.value));
+                void runPageOperationDetached('delete PDF pages', () => pageOpsDeleteForView(pages, totalPages.value));
             },
             handlePageContextMenuExtract: () => {
                 const pages = takeContextMenuPages();

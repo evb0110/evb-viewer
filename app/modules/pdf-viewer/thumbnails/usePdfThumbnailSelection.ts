@@ -1,9 +1,10 @@
-import type {ComputedRef, Ref} from 'vue';
+import {toRaw, type ComputedRef, type Ref} from 'vue';
 import {
     buildPageMoveOrder,
     buildPageMoveRangesOrder,
     createPageMoveRange,
     createPageMoveRanges,
+    getPageSelectionEndpoints,
     isPageMoveOperationNoOp,
     iteratePageSelectionRanges,
     mapPageNumberAfterPageMove,
@@ -93,6 +94,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
 
     const anchorPage = ref<number | null>(null);
     const selectionFocusPage = ref<number | null>(null);
+    const gestureSelection = shallowRef<TPageSelection | null>(null);
     const keyboardFocusPage = ref<number | null>(null);
 
     /** The view's selection; an array-only parent's pages read as an explicit selection. */
@@ -108,6 +110,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         pageSelection,
         (selection) => {
             if (pageSelectionCount(selection) === 0) {
+                gestureSelection.value = null;
                 anchorPage.value = null;
                 selectionFocusPage.value = null;
             }
@@ -117,8 +120,8 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
 
     /**
      * A gesture's anchor or focus counts while something is selected and its
-     * page exists. For an array-only parent it must be selected, else the
-     * last selected page stands in.
+     * page belongs to that same gesture's selection model. For an array-only
+     * parent it must be selected, else the last selected page stands in.
      */
     function liveSelectionPage(page: number | null) {
         if (!hasSelection.value) {
@@ -128,6 +131,9 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
             return page !== null && isPageSelected(pageSelection.value, page)
                 ? page
                 : (normalizeSelectedPageNumbers(selectedPages.value, totalPages.value).at(-1) ?? null);
+        }
+        if (!gestureSelection.value || toRaw(gestureSelection.value) !== toRaw(pageSelection.value)) {
+            return null;
         }
         return page !== null && page >= 1 && page <= totalPages.value ? page : null;
     }
@@ -201,26 +207,35 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         }
 
         if (event.shiftKey) {
-            const anchor = liveSelectionPage(anchorPage.value) ?? getThumbnailSelectionFallbackAnchor() ?? page;
-            if (notifyPageSelection(createRangePageSelection(totalPages.value, Math.min(anchor, page), Math.max(anchor, page)))) {
+            const anchor =
+                liveSelectionPage(anchorPage.value) ??
+                (onPageSelectionChange ? getPageSelectionEndpoints(pageSelection.value)?.first : null) ??
+                getThumbnailSelectionFallbackAnchor() ??
+                page;
+            const nextSelection = createRangePageSelection(totalPages.value, Math.min(anchor, page), Math.max(anchor, page));
+            if (notifyPageSelection(nextSelection)) {
+                gestureSelection.value = nextSelection;
                 anchorPage.value = anchor;
                 selectionFocusPage.value = page;
             }
             return;
         }
-        if (
-            notifyPageSelection(
-                event.metaKey || event.ctrlKey
-                    ? togglePageSelection(pageSelection.value, page)
-                    : createExplicitPageSelection(totalPages.value, [page]),
-            )
-        ) {
+        const previousAnchor = liveSelectionPage(anchorPage.value);
+        const nextSelection =
+            event.metaKey || event.ctrlKey
+                ? togglePageSelection(pageSelection.value, page)
+                : createExplicitPageSelection(totalPages.value, [page]);
+        if (notifyPageSelection(nextSelection)) {
+            gestureSelection.value = nextSelection;
+            anchorPage.value = previousAnchor;
             selectionFocusPage.value = page;
         }
     }
 
     function toggleSinglePageSelection(page: number) {
-        if (notifyPageSelection(togglePageSelection(pageSelection.value, page))) {
+        const nextSelection = togglePageSelection(pageSelection.value, page);
+        if (notifyPageSelection(nextSelection)) {
+            gestureSelection.value = nextSelection;
             anchorPage.value = page;
             selectionFocusPage.value = page;
         }
@@ -240,13 +255,13 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
     function getKeyboardSelectionBasePage() {
         return (
             liveSelectionPage(selectionFocusPage.value) ??
-            normalizeSelectedPageNumbers(selectedPages.value, totalPages.value).at(-1) ??
+            getPageSelectionEndpoints(pageSelection.value)?.last ??
             clampPage(currentPage.value)
         );
     }
 
     function getKeyboardSelectionAnchorPage(basePage: number) {
-        return liveSelectionPage(anchorPage.value) ?? normalizeSelectedPageNumbers(selectedPages.value, totalPages.value)[0] ?? basePage;
+        return liveSelectionPage(anchorPage.value) ?? getPageSelectionEndpoints(pageSelection.value)?.first ?? basePage;
     }
 
     function resolveArrowDirection(key: string) {
@@ -266,13 +281,11 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         const basePage = getKeyboardSelectionBasePage();
         const nextFocusPage = clampPage(basePage + direction);
         const anchor = getKeyboardSelectionAnchorPage(basePage);
-        if (
-            !notifyPageSelection(
-                createRangePageSelection(totalPages.value, Math.min(anchor, nextFocusPage), Math.max(anchor, nextFocusPage)),
-            )
-        ) {
+        const nextSelection = createRangePageSelection(totalPages.value, Math.min(anchor, nextFocusPage), Math.max(anchor, nextFocusPage));
+        if (!notifyPageSelection(nextSelection)) {
             return;
         }
+        gestureSelection.value = nextSelection;
         anchorPage.value = anchor;
         selectionFocusPage.value = nextFocusPage;
         onGoToPage(nextFocusPage);
