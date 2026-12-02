@@ -910,4 +910,33 @@ describe('viewer page-label presentation', () => {
         expect(getVisiblePageLabel(1, [label])).toBe(`${'📖'.repeat(64)}…`);
         expect(label).toHaveLength(200);
     });
+
+    it('drops past-end and non-positive file-origin page-label ranges instead of clamping onto the last page (L-31)', () => {
+        // Matches probe/labels-past-end.pdf: 2-page PDF with Nums [0 << /S /D >> 5 << /P (Late ) >>]
+        // (1-based startPage 1 and 6). Page 2 must keep "2" rather than becoming "Late ".
+        const pastEndRanges: IPdfPageLabelRange[] = [
+            {startPage: 1, style: 'D', prefix: '', startNumber: 1},
+            {startPage: 6, style: null, prefix: 'Late ', startNumber: 1},
+        ];
+        const normalized = normalizePageLabelRanges(pastEndRanges, 2);
+        expect(normalized).toEqual([{startPage: 1, style: 'D', prefix: '', startNumber: 1}]);
+
+        const model = createPageLabelModel(2, pastEndRanges);
+        expect(model.labelAt(1)).toBe('1');
+        expect(model.labelAt(2)).toBe('2');
+        expect(buildPageLabelsFromRanges(2, pastEndRanges)).toEqual(['1', '2']);
+
+        // Non-positive and out-of-range starts are dropped while valid in-range siblings survive.
+        const mixedRanges: IPdfPageLabelRange[] = [
+            {startPage: 0, style: null, prefix: 'Zero', startNumber: 1},
+            {startPage: -2, style: null, prefix: 'Neg', startNumber: 1},
+            {startPage: 2, style: 'r', prefix: 'p-', startNumber: 4},
+            {startPage: 99, style: null, prefix: 'Overflow', startNumber: 1},
+        ];
+        expect(normalizePageLabelRanges(mixedRanges, 3)).toEqual([
+            {startPage: 1, style: 'D', prefix: '', startNumber: 1},
+            {startPage: 2, style: 'r', prefix: 'p-', startNumber: 4},
+        ]);
+        expect(buildPageLabelsFromRanges(3, mixedRanges)).toEqual(['1', 'p-iv', 'p-v']);
+    });
 });

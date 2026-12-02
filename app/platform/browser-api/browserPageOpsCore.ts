@@ -1,10 +1,5 @@
 import type {IPageGeometry, TPdfViewMode, TPrintOrientation} from '@contracts/shared';
-import type {
-    IBrowserPageOpsWorkerResultMap,
-    IBrowserPdfCombineCatalog,
-    IBrowserPdfConformanceFacts,
-    IPageMutationWorkerResult,
-} from '@contracts/browserPageOpsWorker';
+import type {IBrowserPageOpsWorkerResultMap, IBrowserPdfCombineCatalog, IBrowserPdfConformanceFacts} from '@contracts/browserPageOpsWorker';
 import type {
     IOverlayTextInstructions,
     IRecompressImagesInstructions,
@@ -60,7 +55,7 @@ export function layoutPdfForPrint(
         orientation: TPrintOrientation;
         signal?: AbortSignal;
     },
-): Promise<IPageMutationWorkerResult> {
+): Promise<TWriterResult<'printLayout'>> {
     return requireBrowserPageOpsWasmResult('print layout', () =>
         runBrowserPageOpsWorkerRequest(
             'printLayout',
@@ -75,7 +70,7 @@ export function layoutPdfForPrint(
     );
 }
 
-type TWriterResult<K extends 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages'> = Exclude<
+type TWriterResult<K extends 'printLayout' | 'splitPages' | 'overlayText' | 'recompressImages' | 'replacePageImages'> = Exclude<
     IBrowserPageOpsWorkerResultMap[K],
     {status: 'failed'}
 >;

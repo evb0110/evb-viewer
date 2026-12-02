@@ -1,7 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import * as v from 'valibot';
 import {ref} from 'vue';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import {IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES} from '@contracts/electronApiDocuments';
+import {OPEN_FILE_RESULT_SCHEMA} from '@contracts/pdfOpenFileSchemas';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireEpochMs} from '@contracts/timestamps';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -677,6 +679,53 @@ describe('createDocumentOpenFlow', () => {
         await expect(openFlow.openFile(generatedResult)).resolves.toMatchObject({status: 'opened'});
 
         expect(state.isDirty.value).toBe(true);
+        expect(state.requiresSaveAsOnFirstSave.value).toBe(true);
+    });
+
+    it('sets requiresSaveAsOnFirstSave from openResult without marking a repaired signed PDF dirty or generated', async () => {
+        const {openFlow, state} = createOpenFlowHarness();
+        const originalPath = requireDocumentRef('/documents/signed-repaired.pdf');
+        const workingPath = requireDocumentRef('/tmp/signed-repaired-working.pdf');
+        const repairedSignedResult = v.parse(OPEN_FILE_RESULT_SCHEMA, {
+            kind: 'pdf',
+            originalPath,
+            workingPath,
+            requiresSaveAsOnFirstSave: true,
+        });
+        expect(() =>
+            v.parse(OPEN_FILE_RESULT_SCHEMA, {
+                kind: 'pdf',
+                originalPath,
+                workingPath,
+                requiresSaveAsOnFirstSave: false,
+            }),
+        ).toThrow('invalid PDF open-file result');
+
+        mocks.documentFiles.statFile.mockImplementation(async (path: string) =>
+            path === originalPath
+                ? {size: PDF_BYTES.byteLength, modifiedAt: requireEpochMs(900)}
+                : {size: PDF_BYTES.byteLength, modifiedAt: requireEpochMs(901)},
+        );
+
+        await expect(openFlow.openFile(repairedSignedResult!)).resolves.toMatchObject({status: 'opened'});
+
+        expect(state.originalPath.value).toBe(originalPath);
+        expect(state.isDirty.value).toBe(false);
+        expect(state.requiresSaveAsOnFirstSave.value).toBe(true);
+
+        // Restoring a checkpoint of that tab keeps its original path, dirty baseline, and Save As guard.
+        await expect(
+            openFlow.openFile({
+                kind: 'pdf',
+                originalPath,
+                workingPath,
+                recoveryDirtyBaseline: true,
+                requiresSaveAsOnFirstSave: true,
+            }),
+        ).resolves.toMatchObject({status: 'opened'});
+        expect(state.originalPath.value).toBe(originalPath);
+        expect(state.isDirty.value).toBe(true);
+        expect(state.recoveryDirtyBaseline.value).toBe(true);
         expect(state.requiresSaveAsOnFirstSave.value).toBe(true);
     });
 

@@ -195,7 +195,43 @@ export function resolveSourceDpi(value: number | null | undefined, fallback = 30
     return Number.isFinite(candidate) && candidate > 0 ? Math.max(1, Math.round(candidate)) : safeFallback;
 }
 
-/** Read verified dominant-image metadata as one bounded page raster fact. */
+export function normalizeScanCleanupUserUnit(userUnit?: number): number {
+    return typeof userUnit === 'number' && Number.isFinite(userUnit) && userUnit > 0 ? userUnit : 1;
+}
+
+export function scaleScanCleanupDpiForPoppler(physicalDpi: number, userUnit?: number): number {
+    const scaled = physicalDpi * normalizeScanCleanupUserUnit(userUnit);
+    const rounded = Math.round(scaled);
+    return Math.abs(scaled - rounded) <= 1e-9 ? rounded : scaled;
+}
+
+export function scaleScanCleanupSourceDpiForUserUnit(rawDpi: number, userUnit?: number): number {
+    if (!Number.isFinite(rawDpi) || rawDpi <= 0) {
+        return rawDpi;
+    }
+    const unit = normalizeScanCleanupUserUnit(userUnit);
+    return unit === 1 ? rawDpi : Math.max(1, Math.round(rawDpi / unit));
+}
+
+export function scaleDetectedPageRasterForUserUnit(
+    raster: IDetectedPageRaster | undefined,
+    userUnit?: number,
+): IDetectedPageRaster | undefined {
+    if (raster === undefined) {
+        return undefined;
+    }
+    const unit = normalizeScanCleanupUserUnit(userUnit);
+    if (unit === 1) {
+        return raster;
+    }
+    return {
+        ...raster,
+        dpi: scaleScanCleanupSourceDpiForUserUnit(raster.dpi, unit),
+        ...(raster.backgroundDpi === undefined ? {} : {backgroundDpi: scaleScanCleanupSourceDpiForUserUnit(raster.backgroundDpi, unit)}),
+    };
+}
+
+/** Read verified dominant-image metadata as one bounded physical page raster fact. */
 export function detectPageRasterFromPageSize(page: IPdfPageSize): IDetectedPageRaster | undefined {
     const {
         dominantImageWidthPx: width,
@@ -219,7 +255,8 @@ export function detectPageRasterFromPageSize(page: IPdfPageSize): IDetectedPageR
     ) {
         return undefined;
     }
-    const dpi = Math.max((width / widthPoints) * 72, (height / heightPoints) * 72);
+    const userUnit = normalizeScanCleanupUserUnit(page.userUnit);
+    const dpi = Math.max((width / (widthPoints * userUnit)) * 72, (height / (heightPoints * userUnit)) * 72);
     if (!Number.isFinite(dpi) || dpi <= 0) {
         return undefined;
     }
@@ -428,6 +465,7 @@ export type TScanCleanupExtractMrcLayersBatch = (input: {
 export interface IScanCleanupWorkerPaths {
     qpdfBinary: string;
     pdftoppmBinary: string;
+    pdfinfoBinary?: string;
     pdfimagesBinary?: string;
     scanCleanupBinary: string;
     pdfImageCombineBinary: string;

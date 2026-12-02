@@ -42,10 +42,12 @@ struct RasterInventory {
     complete: bool,
 }
 
-/// The names a content stream resolves: its XObjects and marked-content properties.
+/// The names a content stream resolves: its XObjects, marked-content properties,
+/// and color spaces (for default device color-space remapping).
 struct ResourceScope<'a> {
     xobjects: HashMap<Vec<u8>, &'a Object>,
     properties: HashMap<Vec<u8>, &'a Object>,
+    color_spaces: HashMap<Vec<u8>, &'a Object>,
 }
 
 fn resource_scope<'a>(
@@ -55,11 +57,13 @@ fn resource_scope<'a>(
     let mut scope = ResourceScope {
         xobjects: HashMap::new(),
         properties: HashMap::new(),
+        color_spaces: HashMap::new(),
     };
     for resources in resources {
         for (key, names) in [
             (b"XObject".as_slice(), &mut scope.xobjects),
             (b"Properties".as_slice(), &mut scope.properties),
+            (b"ColorSpace".as_slice(), &mut scope.color_spaces),
         ] {
             if let Some(dictionary) = resources
                 .get(key)
@@ -73,6 +77,72 @@ fn resource_scope<'a>(
         }
     }
     scope
+}
+
+/// Whether `scope` remaps `device_name` through `default_name`
+/// (`/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`) per ISO 32000-1 8.6.5.6.
+fn has_default_color_space(
+    document: &Document,
+    scope: &ResourceScope<'_>,
+    default_name: &[u8],
+    device_name: &[u8],
+) -> bool {
+    let Some(&raw) = scope.color_spaces.get(default_name) else {
+        return false;
+    };
+    let Ok(resolved) = document.resolved(raw) else {
+        return false;
+    };
+    match resolved {
+        Object::Null => false,
+        Object::Name(name) if name.as_slice() == device_name => false,
+        Object::Array(values)
+            if values.len() == 1
+                && document
+                    .resolved(&values[0])
+                    .ok()
+                    .and_then(|object| object.as_name().ok())
+                    == Some(device_name) =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
+/// Whether the catalog carries a non-device `/OutputIntents` entry
+/// (ISO 32000-1 14.11.5) that may remap device colors during rendering.
+fn catalog_has_non_device_output_intent(document: &Document) -> bool {
+    let Ok(catalog) = document.catalog() else {
+        return false;
+    };
+    let Ok(raw) = catalog.get(b"OutputIntents") else {
+        return false;
+    };
+    let Ok(resolved) = document.resolved(raw) else {
+        return false;
+    };
+    match resolved {
+        Object::Null => false,
+        Object::Array(items) => items.iter().any(|item| match document.resolved(item) {
+            Ok(Object::Null) | Err(_) => false,
+            Ok(Object::Dictionary(dict)) => {
+                dict.get(b"DestOutputProfile")
+                    .ok()
+                    .and_then(|object| document.resolved(object).ok())
+                    .is_some_and(|object| !matches!(object, Object::Null))
+                    || dict
+                        .get(b"DestOutputProfileRef")
+                        .ok()
+                        .and_then(|object| document.resolved(object).ok())
+                        .is_some_and(|object| !matches!(object, Object::Null))
+                    || dict.has(b"S")
+                    || dict.has(b"OutputConditionIdentifier")
+            }
+            Ok(_) => true,
+        }),
+        _ => true,
+    }
 }
 
 /// The document's default optional-content configuration, which decides
@@ -279,24 +349,64 @@ fn written_real(value: f64) -> f64 {
     single.to_string().parse().unwrap_or(value)
 }
 
-fn read_matrix(object: Option<&Object>) -> Option<Matrix> {
-    object
-        .and_then(|object| object.as_array().ok())
-        .and_then(|values| {
-            values
-                .iter()
-                .map(|value| object_number(value).map(written_real))
-                .collect::<Option<Vec<_>>>()
+fn read_matrix_values(values: &[Object], document: Option<&Document>) -> Option<Matrix> {
+    if values.len() != 6 {
+        return None;
+    }
+    let resolved = values
+        .iter()
+        .map(|value| {
+            let value = match document {
+                Some(doc) => doc.resolved(value).ok()?,
+                None => value,
+            };
+            object_number(value)
+                .filter(|number| number.is_finite())
+                .map(written_real)
         })
-        .filter(|values| values.len() == 6)
-        .map(|values| Matrix {
-            a: values[0],
-            b: values[1],
-            c: values[2],
-            d: values[3],
-            e: values[4],
-            f: values[5],
+        .collect::<Option<Vec<_>>>()?;
+    Some(Matrix {
+        a: resolved[0],
+        b: resolved[1],
+        c: resolved[2],
+        d: resolved[3],
+        e: resolved[4],
+        f: resolved[5],
+    })
+}
+
+fn read_form_matrix(document: &Document, dictionary: &Dictionary) -> Option<Matrix> {
+    let Ok(raw) = dictionary.get(b"Matrix") else {
+        return Some(Matrix::IDENTITY);
+    };
+    let resolved = document.resolved(raw).ok()?;
+    if matches!(resolved, Object::Null) {
+        return Some(Matrix::IDENTITY);
+    }
+    read_matrix_values(resolved.as_array().ok()?, Some(document))
+}
+
+fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; 4]> {
+    let array = document
+        .resolved(dictionary.get(key).ok()?)
+        .ok()?
+        .as_array()
+        .ok()?;
+    if array.len() != 4 {
+        return None;
+    }
+    let resolved = array
+        .iter()
+        .map(|value| {
+            document
+                .resolved(value)
+                .ok()
+                .and_then(object_number)
+                .filter(|number| number.is_finite())
+                .map(written_real)
         })
+        .collect::<Option<Vec<_>>>()?;
+    Some([resolved[0], resolved[1], resolved[2], resolved[3]])
 }
 
 struct InventoryWalk<'a> {
@@ -327,9 +437,7 @@ impl InventoryWalk<'_> {
                 "q" => stack.push(matrix),
                 "Q" => matrix = stack.pop().unwrap_or(base),
                 "cm" => {
-                    if let Some(values) =
-                        read_matrix(Some(&Object::Array(operation.operands.clone())))
-                    {
+                    if let Some(values) = read_matrix_values(&operation.operands, None) {
                         matrix = values.concat_onto(matrix);
                     }
                 }
@@ -442,7 +550,10 @@ impl InventoryWalk<'_> {
             return Ok(());
         }
         let document = self.document;
-        let form_matrix = read_matrix(stream.dict.get(b"Matrix").ok()).unwrap_or(Matrix::IDENTITY);
+        let Some(form_matrix) = read_form_matrix(document, &stream.dict) else {
+            self.inventory.complete = false;
+            return Ok(());
+        };
         let own_scope = stream
             .dict
             .get(b"Resources")
@@ -540,25 +651,13 @@ impl InventoryWalk<'_> {
             else {
                 continue;
             };
-            let rect = annotation
-                .get(b"Rect")
-                .ok()
-                .and_then(|object| object.as_array().ok())
-                .and_then(|values| values.iter().map(object_number).collect::<Option<Vec<_>>>())
-                .filter(|values| values.len() == 4);
-            let bbox = stream
-                .dict
-                .get(b"BBox")
-                .ok()
-                .and_then(|object| object.as_array().ok())
-                .and_then(|values| values.iter().map(object_number).collect::<Option<Vec<_>>>())
-                .filter(|values| values.len() == 4);
-            let (Some(rect), Some(bbox)) = (rect, bbox) else {
+            let rect = read_rect_values(document, annotation, b"Rect");
+            let bbox = read_rect_values(document, &stream.dict, b"BBox");
+            let form_matrix = read_form_matrix(document, &stream.dict);
+            let (Some(rect), Some(bbox), Some(form_matrix)) = (rect, bbox, form_matrix) else {
                 self.inventory.complete = false;
                 continue;
             };
-            let form_matrix =
-                read_matrix(stream.dict.get(b"Matrix").ok()).unwrap_or(Matrix::IDENTITY);
             let corners = [
                 form_matrix.transform(bbox[0], bbox[1]),
                 form_matrix.transform(bbox[2], bbox[1]),
@@ -866,11 +965,19 @@ struct ScanPaintProgram {
     compatibility: SampleCompatibility,
 }
 
+/// A stencil's nonstroking fill color together with the device space it came
+/// from, so `/DefaultGray` and `/DefaultRGB` can be checked at paint time.
+#[derive(Clone, Copy)]
+enum FillColor {
+    Gray([u8; 3]),
+    Rgb([u8; 3]),
+}
+
 /// The graphics state the scan program tracks.
 #[derive(Default)]
 struct PaintState {
     ctm: Matrix,
-    fill: Option<[u8; 3]>,
+    fill: Option<FillColor>,
     text_render_mode: i64,
 }
 
@@ -891,6 +998,9 @@ fn scan_paint_program(
 ) -> Result<std::result::Result<ScanPaintProgram, &'static str>> {
     use scan_primitives::source_raster::Paint;
 
+    if catalog_has_non_device_output_intent(document) {
+        return Ok(Err("document has output intents"));
+    }
     let (direct_resources, resource_ids) = document
         .get_page_resources(page_id)
         .map_err(|error| reclassify_domain_error(error.into(), NativeErrorCode::CorruptXref))?;
@@ -923,13 +1033,13 @@ fn scan_paint_program(
                 None => return Ok(Err("graphics state restore without save")),
             },
             "cm" => {
-                let Some(matrix) = read_matrix(Some(&Object::Array(operands.clone()))) else {
+                let Some(matrix) = read_matrix_values(operands, None) else {
                     return Ok(Err("unreadable transform"));
                 };
                 state.ctm = matrix.concat_onto(state.ctm);
             }
-            "g" => state.fill = gray_fill(operands),
-            "rg" => state.fill = rgb_fill(operands),
+            "g" => state.fill = gray_fill(operands).map(FillColor::Gray),
+            "rg" => state.fill = rgb_fill(operands).map(FillColor::Rgb),
             // Any other fill color space leaves a stencil's fill unknown.
             "cs" | "sc" | "scn" | "k" => state.fill = None,
             "gs" => {
@@ -993,6 +1103,7 @@ fn scan_paint_program(
                 let paint = match image_paint(
                     document,
                     stream,
+                    &scope,
                     placement,
                     state.fill,
                     max_pixels,
@@ -1118,12 +1229,99 @@ fn covers_bitmap(grid: &scan_primitives::source_raster::PageGrid, placement: [f6
         && (scale_y + origin_y).floor() + 1.0 >= grid.height as f64
 }
 
+const MAX_TRANSPORT_FILTER_STAGES: usize = 8;
+
+fn canonical_transport_filter(name: &[u8]) -> Option<&'static [u8]> {
+    match name {
+        b"FlateDecode" | b"Fl" => Some(b"FlateDecode"),
+        b"ASCII85Decode" | b"A85" => Some(b"ASCII85Decode"),
+        b"ASCIIHexDecode" | b"AHx" => Some(b"ASCIIHexDecode"),
+        _ => None,
+    }
+}
+
+fn image_filters<'a>(document: &'a Document, dictionary: &'a Dictionary) -> Option<Vec<&'a [u8]>> {
+    match dictionary_value(document, dictionary, &[b"Filter", b"F"]) {
+        None | Some(Object::Null) => Some(Vec::new()),
+        Some(Object::Name(name)) => Some(vec![name.as_slice()]),
+        Some(Object::Array(values)) => values
+            .iter()
+            .map(|value| {
+                document
+                    .resolved(value)
+                    .ok()
+                    .and_then(|object| object.as_name().ok())
+            })
+            .collect(),
+        Some(_) => None,
+    }
+}
+
+fn resolve_decode_parms(document: &Document, params: &Dictionary) -> Dictionary {
+    let mut resolved = Dictionary::new();
+    for (key, value) in params {
+        if let Ok(object) = document.resolved(value) {
+            resolved.set(key.clone(), object.clone());
+        }
+    }
+    resolved
+}
+
+fn decode_transport_stages<'a>(
+    document: &Document,
+    stream: &'a lopdf::Stream,
+    filters: &[&[u8]],
+    params: &[Option<&Dictionary>],
+) -> Result<std::borrow::Cow<'a, [u8]>> {
+    if filters.is_empty() {
+        if stream.content.len() > MAX_DECOMPRESSED_PDF_STREAM_BYTES {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                "image stream exceeds the decode budget",
+            ));
+        }
+        return Ok(std::borrow::Cow::Borrowed(stream.content.as_slice()));
+    }
+    let mut current: std::borrow::Cow<'a, [u8]> =
+        std::borrow::Cow::Borrowed(stream.content.as_slice());
+    for (&filter, &stage_parms) in filters.iter().zip(params.iter()) {
+        let Some(canonical) = canonical_transport_filter(filter) else {
+            return Err("unexpected non-transport filter stage".into());
+        };
+        let mut dict = Dictionary::new();
+        dict.set("Filter", Object::Name(canonical.to_vec()));
+        if let Some(parms) = stage_parms {
+            dict.set(
+                "DecodeParms",
+                Object::Dictionary(resolve_decode_parms(document, parms)),
+            );
+        }
+        let stage = lopdf::Stream::new(dict, current.into_owned());
+        let decoded = crate::load_policy::decompressed_stream_with_limit(
+            &stage,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        )
+        .map_err(|error| match error {
+            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }) => {
+                domain_error(
+                    NativeErrorCode::TooLarge,
+                    "image stream exceeds the decode budget",
+                )
+            }
+            other => format!("image stream is not decodable: {other}").into(),
+        })?;
+        current = std::borrow::Cow::Owned(decoded);
+    }
+    Ok(current)
+}
+
 /// An image XObject as a kernel paint, or why the kernel cannot draw it.
 fn image_paint(
     document: &Document,
     stream: &lopdf::Stream,
+    scope: &ResourceScope<'_>,
     placement: [f64; 6],
-    fill: Option<[u8; 3]>,
+    fill: Option<FillColor>,
     max_pixels: u64,
     compatibility: &mut SampleCompatibility,
 ) -> Result<std::result::Result<scan_primitives::source_raster::Paint, &'static str>> {
@@ -1133,17 +1331,30 @@ fn image_paint(
     let (stencil, bits) = image_bits(document, dictionary, 8);
     // A JPEG 2000 stream carries its own precision, which its decoder maps to
     // 8-bit samples; the dictionary's BitsPerComponent is optional and unused.
-    let jpx = match dictionary_value(document, dictionary, &[b"Filter", b"F"]) {
-        Some(Object::Name(name)) => name == b"JPXDecode",
-        Some(Object::Array(filters)) => {
-            matches!(filters.as_slice(), [Object::Name(name)] if name == b"JPXDecode")
-        }
-        _ => false,
-    };
+    let jpx = image_filters(document, dictionary).is_some_and(|filters| {
+        let transport_count = filters
+            .iter()
+            .take_while(|name| canonical_transport_filter(name).is_some())
+            .count();
+        transport_count <= MAX_TRANSPORT_FILTER_STAGES
+            && matches!(filters[transport_count..], [b"JPXDecode"])
+    });
     let bits = if jpx && !stencil { 8 } else { bits };
     if stencil {
-        let Some(fill) = fill else {
-            return Ok(Err("stencil fill color is not gray or RGB"));
+        let fill = match fill {
+            Some(FillColor::Gray(rgb)) => {
+                if has_default_color_space(document, scope, b"DefaultGray", b"DeviceGray") {
+                    return Ok(Err("page remaps DeviceGray with DefaultGray"));
+                }
+                rgb
+            }
+            Some(FillColor::Rgb(rgb)) => {
+                if has_default_color_space(document, scope, b"DefaultRGB", b"DeviceRGB") {
+                    return Ok(Err("page remaps DeviceRGB with DefaultRGB"));
+                }
+                rgb
+            }
+            None => return Ok(Err("stencil fill color is not gray or RGB")),
         };
         let inverted = match decode_polarity(document, dictionary, 1) {
             Some(inverted) => inverted,
@@ -1167,8 +1378,18 @@ fn image_paint(
     let components = match dictionary_value(document, dictionary, &[b"ColorSpace", b"CS"])
         .and_then(|object| object.as_name().ok())
     {
-        Some(b"DeviceGray" | b"G") => 1,
-        Some(b"DeviceRGB" | b"RGB") => 3,
+        Some(b"DeviceGray" | b"G") => {
+            if has_default_color_space(document, scope, b"DefaultGray", b"DeviceGray") {
+                return Ok(Err("page remaps DeviceGray with DefaultGray"));
+            }
+            1
+        }
+        Some(b"DeviceRGB" | b"RGB") => {
+            if has_default_color_space(document, scope, b"DefaultRGB", b"DeviceRGB") {
+                return Ok(Err("page remaps DeviceRGB with DefaultRGB"));
+            }
+            3
+        }
         _ => return Ok(Err("image color space is not DeviceGray or DeviceRGB")),
     };
     if !(bits == 8 || (bits == 1 && components == 1)) {
@@ -1278,8 +1499,9 @@ fn interpolate(dictionary: &Dictionary) -> bool {
         .unwrap_or(false)
 }
 
-/// An image stream's samples before Decode, through the one filter the scan
-/// kernel admits for it, or `None` for a filter it does not.
+/// An image stream's samples before Decode, through an optional bounded chain
+/// of leading transport filters (`FlateDecode`, `ASCII85Decode`, `ASCIIHexDecode`)
+/// and the image codec the scan kernel admits, or `None` for an unsupported chain.
 fn image_samples(
     document: &Document,
     stream: &lopdf::Stream,
@@ -1289,8 +1511,8 @@ fn image_samples(
     compatibility: &mut SampleCompatibility,
 ) -> Result<Option<evb_image_codecs::pdf_image_samples::DecodedSamples>> {
     use evb_image_codecs::pdf_image_samples::{
-        decode_ccitt_g4, decode_dct, decode_dct_rust, decode_jbig2_generic, decode_jpx,
-        DecodedSamples,
+        decode_ccitt_g4, decode_dct, decode_dct_rust_with_color_transform, decode_jbig2_generic,
+        decode_jpx, jpeg_adobe_app14_color_transform, DecodedSamples,
     };
 
     let dictionary = &stream.dict;
@@ -1310,41 +1532,46 @@ fn image_samples(
             "image exceeds the raster pixel budget",
         ));
     }
-    let filters: Vec<&[u8]> = match dictionary_value(document, dictionary, &[b"Filter", b"F"]) {
-        None => Vec::new(),
-        Some(Object::Name(name)) => vec![name.as_slice()],
-        Some(Object::Array(values)) => match values
-            .iter()
-            .map(|value| value.as_name().ok())
-            .collect::<Option<Vec<_>>>()
-        {
-            Some(names) => names,
-            None => return Ok(None),
-        },
-        Some(_) => return Ok(None),
+    let Some(filters) = image_filters(document, dictionary) else {
+        return Ok(None);
     };
-    let parameters =
-        dictionary_value(document, dictionary, &[b"DecodeParms", b"DP"]).and_then(|object| {
-            match object {
-                Object::Array(values) => values
-                    .first()
-                    .and_then(|value| document.resolved(value).ok()),
-                other => Some(other),
+    let stage_params: Vec<Option<&Dictionary>> =
+        match dictionary_value(document, dictionary, &[b"DecodeParms", b"DP"]) {
+            None | Some(Object::Null) => vec![None; filters.len()],
+            Some(Object::Dictionary(dict)) if filters.len() == 1 => vec![Some(dict)],
+            Some(Object::Array(values)) if values.len() == filters.len() => {
+                let mut parsed = Vec::with_capacity(values.len());
+                for value in values {
+                    match document.resolved(value) {
+                        Ok(Object::Dictionary(dict)) => parsed.push(Some(dict)),
+                        Ok(Object::Null) | Err(_) => parsed.push(None),
+                        Ok(_) => return Ok(None),
+                    }
+                }
+                parsed
             }
-        });
+            Some(_) => return Ok(None),
+        };
+    let transport_count = filters
+        .iter()
+        .take_while(|name| canonical_transport_filter(name).is_some())
+        .count();
+    if transport_count > MAX_TRANSPORT_FILTER_STAGES {
+        return Ok(None);
+    }
+    let transport_filters = &filters[..transport_count];
+    let transport_params = &stage_params[..transport_count];
+    let codec_filters = &filters[transport_count..];
+    let codec_params = stage_params.get(transport_count).copied().flatten();
     let parameter = |key: &[u8]| {
-        parameters
-            .and_then(|object| object.as_dict().ok())
+        codec_params
             .and_then(|parameters| parameters.get(key).ok())
             .and_then(|object| document.resolved(object).ok())
     };
-    let samples = match filters.as_slice() {
-        [] | [b"FlateDecode" | b"Fl"] => {
-            let data = crate::load_policy::plain_stream_with_limit(
-                stream,
-                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-            )
-            .map_err(|error| format!("image stream is not decodable: {error}"))?;
+    let samples = match codec_filters {
+        [] => {
+            let data =
+                decode_transport_stages(document, stream, transport_filters, transport_params)?;
             let stride = (width as usize * components * usize::from(bits)).div_ceil(8);
             if data.len() < stride * height as usize {
                 return Err("image stream is shorter than its size".into());
@@ -1365,9 +1592,16 @@ fn image_samples(
             let columns = parameter(b"Columns")
                 .and_then(|object| object.as_i64().ok())
                 .unwrap_or(1728);
-            let rows = parameter(b"Rows")
-                .and_then(|object| object.as_i64().ok())
-                .unwrap_or(i64::from(height));
+            let rows = match parameter(b"Rows") {
+                None | Some(Object::Null) => 0,
+                Some(object) => match object.as_i64() {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                },
+            };
+            // Per ISO 32000-1 Table 11, /Rows 0 means the image height is taken
+            // from the image dictionary until EOFB or stream end.
+            let effective_rows = if rows == 0 { i64::from(height) } else { rows };
             let black_is_1 = parameter(b"BlackIs1")
                 .and_then(|object| object.as_bool().ok())
                 .unwrap_or(false);
@@ -1377,38 +1611,62 @@ fn image_samples(
             if k >= 0
                 || aligned
                 || columns != i64::from(width)
-                || rows != i64::from(height)
+                || effective_rows != i64::from(height)
                 || bits != 1
             {
                 return Ok(None);
             }
+            let payload =
+                decode_transport_stages(document, stream, transport_filters, transport_params)?;
             Some(decode_ccitt_g4(
-                &stream.content,
-                width,
-                height,
-                black_is_1,
-                max_pixels,
+                &payload, width, height, black_is_1, max_pixels,
             )?)
         }
         [b"JBIG2Decode"] => {
-            if parameter(b"JBIG2Globals").is_some() || bits != 1 {
+            let has_globals = codec_params
+                .and_then(|parameters| parameters.get(b"JBIG2Globals").ok())
+                .is_some_and(|raw| !matches!(document.resolved(raw), Ok(Object::Null)));
+            if has_globals || bits != 1 {
                 return Ok(None);
             }
+            let payload =
+                decode_transport_stages(document, stream, transport_filters, transport_params)?;
             // The decoder covers the generic-region streams scans carry; a
             // valid stream outside that subset is drawn by the general renderer.
-            decode_jbig2_generic(&stream.content, width, height, max_pixels).ok()
+            decode_jbig2_generic(&payload, width, height, max_pixels).ok()
         }
         [b"DCTDecode" | b"DCT"] if bits == 8 => {
-            // libjpeg applies the stream's own color transform; a PDF
-            // override of it is decoded without that guarantee.
-            if components == 3 && parameter(b"ColorTransform").is_some() {
-                decode_dct_rust(&stream.content, width, height, 3, max_pixels)?
+            let color_transform = match parameter(b"ColorTransform") {
+                None | Some(Object::Null) => None,
+                Some(object) => match object.as_i64() {
+                    Ok(value) => Some(value),
+                    Err(_) => return Ok(None),
+                },
+            };
+            let payload =
+                decode_transport_stages(document, stream, transport_filters, transport_params)?;
+            // Per ISO 32000-1 Table 13, an Adobe APP14 marker overrides PDF
+            // /ColorTransform, and /ColorTransform is ignored for 1-component images.
+            if components == 3
+                && color_transform.is_some()
+                && jpeg_adobe_app14_color_transform(&payload).is_none()
+            {
+                decode_dct_rust_with_color_transform(
+                    &payload,
+                    width,
+                    height,
+                    3,
+                    color_transform,
+                    max_pixels,
+                )?
             } else {
-                decode_dct(&stream.content, width, height, components as u8, max_pixels)?
+                decode_dct(&payload, width, height, components as u8, max_pixels)?
             }
         }
         [b"JPXDecode"] if bits == 8 => {
-            decode_jpx(&stream.content, width, height, components as u8, max_pixels)?
+            let payload =
+                decode_transport_stages(document, stream, transport_filters, transport_params)?;
+            decode_jpx(&payload, width, height, components as u8, max_pixels)?
         }
         _ => None,
     };
@@ -1591,6 +1849,206 @@ mod tests {
                 row("mask", 2000, 1000, 1, foreground_id.0, 720),
             ],
         );
+    }
+
+    #[test]
+    fn inventories_indirect_form_matrix_identically_to_direct_matrix() {
+        let build_nested = |indirect_outer_matrix: bool, bad_matrix: bool| {
+            let (mut document, page_id) = create_test_document();
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 200,
+                    "Height" => 400,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                Vec::new(),
+            ));
+            let inner_scale_y = document.add_object(Object::Real(2.0 / 3.0));
+            let inner_matrix: Object = if indirect_outer_matrix {
+                vec![
+                    2.into(),
+                    0.into(),
+                    0.into(),
+                    inner_scale_y.into(),
+                    0.into(),
+                    0.into(),
+                ]
+                .into()
+            } else {
+                vec![
+                    2.into(),
+                    0.into(),
+                    0.into(),
+                    Object::Real(2.0 / 3.0),
+                    0.into(),
+                    0.into(),
+                ]
+                .into()
+            };
+            let inner_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 25.into(), 100.into()],
+                    "Matrix" => inner_matrix,
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Im0" => image_id}},
+                },
+                b"q 25 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+            ));
+            let outer_matrix: Object = if bad_matrix {
+                document
+                    .add_object(vec![2.into(), 0.into(), 0.into()])
+                    .into()
+            } else if indirect_outer_matrix {
+                let scale_x = document.add_object(Object::Integer(2));
+                let scale_y = document.add_object(Object::Integer(3));
+                document
+                    .add_object(vec![
+                        scale_x.into(),
+                        0.into(),
+                        0.into(),
+                        scale_y.into(),
+                        0.into(),
+                        0.into(),
+                    ])
+                    .into()
+            } else {
+                vec![2.into(), 0.into(), 0.into(), 3.into(), 0.into(), 0.into()].into()
+            };
+            let outer_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 50.into(), 67.into()],
+                    "Matrix" => outer_matrix,
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Fx0" => inner_form_id}},
+                },
+                b"/Fx0 Do".to_vec(),
+            ));
+            let content_id =
+                document.add_object(Stream::new(Dictionary::new(), b"/Fx0 Do".to_vec()));
+            let page = document.get_dictionary_mut(page_id).unwrap();
+            page.set("MediaBox", vec![0.into(), 0.into(), 100.into(), 200.into()]);
+            page.set(
+                "Resources",
+                dictionary! {"XObject" => dictionary! {"Fx0" => outer_form_id}},
+            );
+            page.set("Contents", content_id);
+            (document, page_id, image_id)
+        };
+
+        let (direct_doc, direct_page, direct_img) = build_nested(false, false);
+        let (indirect_doc, indirect_page, indirect_img) = build_nested(true, false);
+        let (bad_doc, bad_page, _) = build_nested(false, true);
+
+        let direct = page_raster_inventory(&direct_doc, direct_page, 1 << 20).unwrap();
+        let indirect = page_raster_inventory(&indirect_doc, indirect_page, 1 << 20).unwrap();
+        let bad = page_raster_inventory(&bad_doc, bad_page, 1 << 20).unwrap();
+
+        assert!(direct.complete);
+        assert!(indirect.complete);
+        assert_eq!(
+            direct.uses,
+            vec![RasterUse {
+                kind: "image",
+                width_px: 200,
+                height_px: 400,
+                bits_per_component: 8,
+                object_number: direct_img.0,
+                x_ppi: 144,
+                y_ppi: 144,
+            }]
+        );
+        assert_eq!(
+            indirect.uses,
+            vec![RasterUse {
+                kind: "image",
+                width_px: 200,
+                height_px: 400,
+                bits_per_component: 8,
+                object_number: indirect_img.0,
+                x_ppi: 144,
+                y_ppi: 144,
+            }]
+        );
+        assert!(!bad.complete);
+        assert!(bad.uses.is_empty());
+
+        // Equivalent indirect /Matrix on an annotation appearance matches direct placement.
+        let build_annot = |indirect: bool| {
+            let (mut document, page_id) = create_test_document();
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 200,
+                    "Height" => 400,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                Vec::new(),
+            ));
+            let inner_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 25.into(), 100.into()],
+                    "Matrix" => vec![2.into(), 0.into(), 0.into(), Object::Real(2.0 / 3.0), 0.into(), 0.into()],
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Im0" => image_id}},
+                },
+                b"q 25 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+            ));
+            let matrix_obj: Object = if indirect {
+                document
+                    .add_object(vec![
+                        2.into(),
+                        0.into(),
+                        0.into(),
+                        3.into(),
+                        0.into(),
+                        0.into(),
+                    ])
+                    .into()
+            } else {
+                vec![2.into(), 0.into(), 0.into(), 3.into(), 0.into(), 0.into()].into()
+            };
+            let appearance_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 50.into(), 67.into()],
+                    "Matrix" => matrix_obj,
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Fx0" => inner_form_id}},
+                },
+                b"/Fx0 Do".to_vec(),
+            ));
+            let annot_id = document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Stamp",
+                "Rect" => vec![0.into(), 0.into(), 50.into(), 100.into()],
+                "AP" => dictionary! {"N" => appearance_id},
+            });
+            let content_id = document.add_object(Stream::new(Dictionary::new(), Vec::new()));
+            let page = document.get_dictionary_mut(page_id).unwrap();
+            page.set("Contents", content_id);
+            page.set("Annots", vec![annot_id.into()]);
+            (document, page_id)
+        };
+        let (annot_direct_doc, annot_direct_page) = build_annot(false);
+        let (annot_indirect_doc, annot_indirect_page) = build_annot(true);
+        let annot_direct =
+            page_raster_inventory(&annot_direct_doc, annot_direct_page, 1 << 20).unwrap();
+        let annot_indirect =
+            page_raster_inventory(&annot_indirect_doc, annot_indirect_page, 1 << 20).unwrap();
+        assert!(annot_direct.complete && annot_indirect.complete);
+        assert_eq!(annot_direct.uses.len(), 1);
+        assert_eq!(annot_direct.uses[0].x_ppi, 288);
+        assert_eq!(annot_direct.uses[0].y_ppi, 289);
+        assert_eq!(annot_indirect.uses[0].x_ppi, 288);
+        assert_eq!(annot_indirect.uses[0].y_ppi, 289);
     }
 
     #[test]
@@ -2007,5 +2465,592 @@ mod tests {
             failures.len(),
             failures.join("\n")
         );
+    }
+
+    fn scan_request_72() -> ScanRasterRequest {
+        ScanRasterRequest {
+            page_number: 1,
+            dpi: 72.0,
+            scale_to: None,
+            render_box: ScanRasterBox::CropBox,
+            include_annotations: false,
+            slice: None,
+            max_pixels: 1 << 20,
+        }
+    }
+
+    fn single_image_document(
+        image_dict: Dictionary,
+        image_bytes: Vec<u8>,
+        content: &[u8],
+        extra_resources: Dictionary,
+    ) -> (Document, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let image_id = document.add_object(Stream::new(image_dict, image_bytes));
+        let content_id = document.add_object(Stream::new(Dictionary::new(), content.to_vec()));
+        let mut resources = extra_resources;
+        resources.set("XObject", dictionary! { "Scan" => image_id });
+        let page = document.get_dictionary_mut(page_id).unwrap();
+        page.set("MediaBox", vec![0.into(), 0.into(), 200.into(), 200.into()]);
+        page.set("Resources", resources);
+        page.set("Contents", content_id);
+        (document, page_id)
+    }
+
+    fn encode_solid_red_jpeg_16x16() -> Vec<u8> {
+        let mut encoded = Vec::new();
+        let encoder = jpeg_encoder::Encoder::new(&mut encoded, 95);
+        let pixels = [255u8, 0, 0].repeat(16 * 16);
+        encoder
+            .encode(&pixels, 16, 16, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        encoded
+    }
+
+    fn with_adobe_app14_marker(jpeg: &[u8], transform: u8) -> Vec<u8> {
+        let mut out = Vec::with_capacity(jpeg.len() + 16);
+        out.extend_from_slice(&jpeg[..2]);
+        out.extend_from_slice(&[
+            0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
+            0x00, transform,
+        ]);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    fn ascii85_encode(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for chunk in data.chunks(4) {
+            if chunk.len() == 4 && chunk == [0, 0, 0, 0] {
+                out.push(b'z');
+                continue;
+            }
+            let mut padded = [0u8; 4];
+            padded[..chunk.len()].copy_from_slice(chunk);
+            let mut value = u32::from_be_bytes(padded);
+            let mut digits = [0u8; 5];
+            for digit in digits.iter_mut().rev() {
+                *digit = (value % 85) as u8 + b'!';
+                value /= 85;
+            }
+            out.extend_from_slice(&digits[..chunk.len() + 1]);
+        }
+        out.extend_from_slice(b"~>");
+        out
+    }
+
+    fn ascii_hex_encode(data: &[u8]) -> Vec<u8> {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut out = Vec::with_capacity(data.len() * 2 + 1);
+        for &byte in data {
+            out.push(HEX[(byte >> 4) as usize]);
+            out.push(HEX[(byte & 0x0F) as usize]);
+        }
+        out.push(b'>');
+        out
+    }
+
+    #[test]
+    fn rejects_default_color_spaces_and_catalog_output_intents() {
+        let rgb_dict = || {
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            }
+        };
+        let cal_rgb = Object::Array(vec![
+            Object::Name(b"CalRGB".to_vec()),
+            dictionary! {
+                "WhitePoint" => vec![0.9505.into(), 1.into(), 1.089.into()],
+                "Gamma" => vec![4.into(), 4.into(), 4.into()],
+            }
+            .into(),
+        ]);
+        let cal_gray = Object::Array(vec![
+            Object::Name(b"CalGray".to_vec()),
+            dictionary! {
+                "WhitePoint" => vec![0.9505.into(), 1.into(), 1.089.into()],
+                "Gamma" => 2.2,
+            }
+            .into(),
+        ]);
+        let paint_full = b"q 200 0 0 200 0 0 cm /Scan Do Q";
+
+        // Control without /DefaultRGB renders exact.
+        let (control, _) = single_image_document(
+            rgb_dict(),
+            vec![0x88, 0xA0, 0xFF],
+            paint_full,
+            Dictionary::new(),
+        );
+        match render_scan_cleanup_raster(&control, scan_request_72()).unwrap() {
+            ScanRaster::Raster {
+                rgb,
+                compatibility: SampleCompatibility::Exact,
+                ..
+            } => assert_eq!(&rgb[..3], &[0x88, 0xA0, 0xFF]),
+            other => panic!("expected exact control raster, got {other:?}"),
+        }
+
+        // /DefaultRGB on page /Resources /ColorSpace refuses DeviceRGB image.
+        let (default_rgb, _) = single_image_document(
+            rgb_dict(),
+            vec![0x88, 0xA0, 0xFF],
+            paint_full,
+            dictionary! { "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb.clone() } },
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&default_rgb, scan_request_72()),
+            Ok(ScanRaster::Unsupported(
+                "page remaps DeviceRGB with DefaultRGB"
+            ))
+        ));
+
+        // /DefaultGray does NOT affect a DeviceRGB image, but DOES affect a DeviceGray image.
+        let (default_gray_on_rgb, _) = single_image_document(
+            rgb_dict(),
+            vec![0x88, 0xA0, 0xFF],
+            paint_full,
+            dictionary! { "ColorSpace" => dictionary! { "DefaultGray" => cal_gray.clone() } },
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&default_gray_on_rgb, scan_request_72()),
+            Ok(ScanRaster::Raster {
+                compatibility: SampleCompatibility::Exact,
+                ..
+            })
+        ));
+        let (default_gray_on_gray, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0x80],
+            paint_full,
+            dictionary! { "ColorSpace" => dictionary! { "DefaultGray" => cal_gray.clone() } },
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&default_gray_on_gray, scan_request_72()),
+            Ok(ScanRaster::Unsupported(
+                "page remaps DeviceGray with DefaultGray"
+            ))
+        ));
+
+        // /DefaultRGB applies to an RGB-filled stencil (`rg`), and /DefaultGray to a gray-filled stencil (`g`).
+        let stencil_dict = || {
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ImageMask" => true,
+                "BitsPerComponent" => 1,
+            }
+        };
+        let (rgb_stencil, _) = single_image_document(
+            stencil_dict(),
+            vec![0x00],
+            b"q 0.5 0.2 0.8 rg 200 0 0 200 0 0 cm /Scan Do Q",
+            dictionary! { "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb } },
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&rgb_stencil, scan_request_72()),
+            Ok(ScanRaster::Unsupported(
+                "page remaps DeviceRGB with DefaultRGB"
+            ))
+        ));
+        let (gray_stencil, _) = single_image_document(
+            stencil_dict(),
+            vec![0x00],
+            b"q 0.5 g 200 0 0 200 0 0 cm /Scan Do Q",
+            dictionary! { "ColorSpace" => dictionary! { "DefaultGray" => cal_gray } },
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&gray_stencil, scan_request_72()),
+            Ok(ScanRaster::Unsupported(
+                "page remaps DeviceGray with DefaultGray"
+            ))
+        ));
+
+        // Explicit /DefaultRGB null or identity /DeviceRGB stays exact.
+        let (identity_default, _) = single_image_document(
+            rgb_dict(),
+            vec![0x88, 0xA0, 0xFF],
+            paint_full,
+            dictionary! { "ColorSpace" => dictionary! { "DefaultRGB" => "DeviceRGB", "DefaultGray" => Object::Null } },
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&identity_default, scan_request_72()),
+            Ok(ScanRaster::Raster {
+                compatibility: SampleCompatibility::Exact,
+                ..
+            })
+        ));
+
+        // Non-device catalog /OutputIntents refuses the page.
+        let (mut with_intent, _) = single_image_document(
+            rgb_dict(),
+            vec![0x88, 0xA0, 0xFF],
+            paint_full,
+            Dictionary::new(),
+        );
+        let profile_id =
+            with_intent.add_object(Stream::new(dictionary! { "N" => 3 }, vec![0u8; 16]));
+        let catalog_id = with_intent
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let mut catalog = with_intent.catalog().unwrap().clone();
+        catalog.set(
+            "OutputIntents",
+            vec![dictionary! {
+                "Type" => "OutputIntent",
+                "S" => "GTS_PDFA1",
+                "OutputConditionIdentifier" => Object::string_literal("sRGB"),
+                "DestOutputProfile" => profile_id,
+            }
+            .into()],
+        );
+        with_intent
+            .objects
+            .insert(catalog_id, Object::Dictionary(catalog));
+        assert!(matches!(
+            render_scan_cleanup_raster(&with_intent, scan_request_72()),
+            Ok(ScanRaster::Unsupported("document has output intents"))
+        ));
+
+        // Empty /OutputIntents [] still renders exact.
+        let mut empty_intent = with_intent;
+        let mut catalog = empty_intent.catalog().unwrap().clone();
+        catalog.set("OutputIntents", Vec::<Object>::new());
+        empty_intent
+            .objects
+            .insert(catalog_id, Object::Dictionary(catalog));
+        assert!(matches!(
+            render_scan_cleanup_raster(&empty_intent, scan_request_72()),
+            Ok(ScanRaster::Raster {
+                compatibility: SampleCompatibility::Exact,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn honors_dct_color_transform_and_app14_precedence_in_scan_raster() {
+        let jfif_red = encode_solid_red_jpeg_16x16();
+        let paint_full = b"q 200 0 0 200 0 0 cm /Scan Do Q";
+        let jpeg_doc = |bytes: Vec<u8>, decode_parms: Option<Dictionary>| {
+            let mut dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "DCTDecode",
+            };
+            if let Some(parms) = decode_parms {
+                dict.set("DecodeParms", parms);
+            }
+            single_image_document(dict, bytes, paint_full, Dictionary::new()).0
+        };
+
+        // ColorTransform 0 without APP14: raw YCbCr components (~76, 85, 255), near compatibility.
+        let ct0_doc = jpeg_doc(
+            jfif_red.clone(),
+            Some(dictionary! { "ColorTransform" => 0 }),
+        );
+        match render_scan_cleanup_raster(&ct0_doc, scan_request_72()).unwrap() {
+            ScanRaster::Raster {
+                rgb,
+                compatibility: SampleCompatibility::Near,
+                ..
+            } => {
+                let px = &rgb[(100 * 200 + 100) * 3..(100 * 200 + 100) * 3 + 3];
+                assert!(
+                    (70..=82).contains(&px[0]) && (79..=91).contains(&px[1]) && px[2] > 245,
+                    "expected raw YCbCr pixel, got {px:?}"
+                );
+            }
+            other => panic!("expected near raster for ColorTransform 0, got {other:?}"),
+        }
+
+        // ColorTransform 1 without APP14: converted RGB red (~254, 0, 0), near compatibility.
+        let ct1_doc = jpeg_doc(
+            jfif_red.clone(),
+            Some(dictionary! { "ColorTransform" => 1 }),
+        );
+        match render_scan_cleanup_raster(&ct1_doc, scan_request_72()).unwrap() {
+            ScanRaster::Raster {
+                rgb,
+                compatibility: SampleCompatibility::Near,
+                ..
+            } => {
+                let px = &rgb[(100 * 200 + 100) * 3..(100 * 200 + 100) * 3 + 3];
+                assert!(px[0] > 240 && px[1] < 10 && px[2] < 10, "got {px:?}");
+            }
+            other => panic!("expected near raster for ColorTransform 1, got {other:?}"),
+        }
+
+        // Adobe APP14 transform=1 overrides PDF ColorTransform 0 -> red.
+        let app14_doc = jpeg_doc(
+            with_adobe_app14_marker(&jfif_red, 1),
+            Some(dictionary! { "ColorTransform" => 0 }),
+        );
+        match render_scan_cleanup_raster(&app14_doc, scan_request_72()).unwrap() {
+            ScanRaster::Raster { rgb, .. } => {
+                let px = &rgb[(100 * 200 + 100) * 3..(100 * 200 + 100) * 3 + 3];
+                assert!(
+                    px[0] > 240 && px[1] < 10 && px[2] < 10,
+                    "APP14=1 must override ColorTransform 0, got {px:?}"
+                );
+            }
+            other => panic!("expected raster when APP14 overrides ColorTransform, got {other:?}"),
+        }
+
+        // Invalid ColorTransform without APP14 returns Unsupported.
+        let bad_ct_doc = jpeg_doc(jfif_red, Some(dictionary! { "ColorTransform" => 2 }));
+        assert!(matches!(
+            render_scan_cleanup_raster(&bad_ct_doc, scan_request_72()),
+            Ok(ScanRaster::Unsupported("image filter is not supported"))
+        ));
+    }
+
+    #[test]
+    fn decodes_ccitt_rows_zero_and_transport_filter_chains_and_refuses_jbig2_globals() {
+        let paint_full = b"q 200 0 0 200 0 0 cm /Scan Do Q";
+
+        // CCITT Group 4 with /Rows 0 (and omitted /Rows) matches /Rows 8 exactly.
+        let g4_white = vec![0xFF, 0x00, 0x10, 0x01];
+        let ccitt_doc = |rows: Option<i64>| {
+            let mut parms = dictionary! { "K" => -1, "Columns" => 32 };
+            if let Some(rows) = rows {
+                parms.set("Rows", rows);
+            }
+            single_image_document(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 32,
+                    "Height" => 8,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1,
+                    "Filter" => "CCITTFaxDecode",
+                    "DecodeParms" => parms,
+                },
+                g4_white.clone(),
+                paint_full,
+                Dictionary::new(),
+            )
+            .0
+        };
+        let ScanRaster::Raster {
+            rgb: expected_ccitt,
+            compatibility: SampleCompatibility::Exact,
+            ..
+        } = render_scan_cleanup_raster(&ccitt_doc(Some(8)), scan_request_72()).unwrap()
+        else {
+            panic!("expected exact CCITT /Rows 8 raster");
+        };
+        for rows in [Some(0), None] {
+            match render_scan_cleanup_raster(&ccitt_doc(rows), scan_request_72()).unwrap() {
+                ScanRaster::Raster {
+                    rgb,
+                    compatibility: SampleCompatibility::Exact,
+                    ..
+                } => assert_eq!(rgb, expected_ccitt),
+                other => panic!("expected exact CCITT /Rows {rows:?} raster, got {other:?}"),
+            }
+        }
+
+        // Flate + ASCIIHex + CCITT chain with paired DecodeParms.
+        let mut flate_g4_stream = Stream::new(Dictionary::new(), g4_white.clone());
+        flate_g4_stream.compress().unwrap();
+        let hex_flate_g4 = ascii_hex_encode(&flate_g4_stream.content);
+        let (chained_ccitt, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 32,
+                "Height" => 8,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+                "Filter" => vec![
+                    Object::Name(b"ASCIIHexDecode".to_vec()),
+                    Object::Name(b"FlateDecode".to_vec()),
+                    Object::Name(b"CCITTFaxDecode".to_vec()),
+                ],
+                "DecodeParms" => vec![
+                    Object::Null,
+                    Object::Null,
+                    dictionary! { "K" => -1, "Columns" => 32, "Rows" => 0 }.into(),
+                ],
+            },
+            hex_flate_g4,
+            paint_full,
+            Dictionary::new(),
+        );
+        match render_scan_cleanup_raster(&chained_ccitt, scan_request_72()).unwrap() {
+            ScanRaster::Raster {
+                rgb,
+                compatibility: SampleCompatibility::Exact,
+                ..
+            } => assert_eq!(rgb, expected_ccitt),
+            other => panic!("expected exact chained CCITT raster, got {other:?}"),
+        }
+
+        // [/FlateDecode /DCTDecode] and [/ASCII85Decode /DCTDecode] match direct /DCTDecode.
+        let red_jpeg = encode_solid_red_jpeg_16x16();
+        let (direct_dct, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "DCTDecode",
+            },
+            red_jpeg.clone(),
+            paint_full,
+            Dictionary::new(),
+        );
+        let ScanRaster::Raster {
+            rgb: expected_dct, ..
+        } = render_scan_cleanup_raster(&direct_dct, scan_request_72()).unwrap()
+        else {
+            panic!("expected direct DCT raster");
+        };
+
+        let mut flate_dct_stream = Stream::new(Dictionary::new(), red_jpeg.clone());
+        flate_dct_stream.compress().unwrap();
+        let (flate_dct, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => vec![
+                    Object::Name(b"FlateDecode".to_vec()),
+                    Object::Name(b"DCTDecode".to_vec()),
+                ],
+            },
+            flate_dct_stream.content,
+            paint_full,
+            Dictionary::new(),
+        );
+        match render_scan_cleanup_raster(&flate_dct, scan_request_72()).unwrap() {
+            ScanRaster::Raster { rgb, .. } => assert_eq!(rgb, expected_dct),
+            other => panic!("expected Flate+DCT raster, got {other:?}"),
+        }
+
+        let (a85_dct, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => vec![
+                    Object::Name(b"ASCII85Decode".to_vec()),
+                    Object::Name(b"DCTDecode".to_vec()),
+                ],
+            },
+            ascii85_encode(&red_jpeg),
+            paint_full,
+            Dictionary::new(),
+        );
+        match render_scan_cleanup_raster(&a85_dct, scan_request_72()).unwrap() {
+            ScanRaster::Raster { rgb, .. } => assert_eq!(rgb, expected_dct),
+            other => panic!("expected ASCII85+DCT raster, got {other:?}"),
+        }
+
+        // Mismatched DecodeParms array length and excessive transport depth fall back cleanly.
+        let (mismatched_parms, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => vec![
+                    Object::Name(b"ASCII85Decode".to_vec()),
+                    Object::Name(b"DCTDecode".to_vec()),
+                ],
+                "DecodeParms" => vec![Object::Null],
+            },
+            ascii85_encode(&red_jpeg),
+            paint_full,
+            Dictionary::new(),
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&mismatched_parms, scan_request_72()),
+            Ok(ScanRaster::Unsupported("image filter is not supported"))
+        ));
+
+        let (too_deep, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+                "Filter" => vec![Object::Name(b"FlateDecode".to_vec()); MAX_TRANSPORT_FILTER_STAGES + 1],
+            },
+            vec![0u8],
+            paint_full,
+            Dictionary::new(),
+        );
+        assert!(matches!(
+            render_scan_cleanup_raster(&too_deep, scan_request_72()),
+            Ok(ScanRaster::Unsupported("image filter is not supported"))
+        ));
+
+        // JBIG2Globals (L-74b) stays unsupported.
+        let (mut jbig2_globals, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 9,
+                "Height" => 7,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 1,
+                "Filter" => "JBIG2Decode",
+            },
+            vec![0u8; 8],
+            paint_full,
+            Dictionary::new(),
+        );
+        let globals_id = jbig2_globals.add_object(Stream::new(Dictionary::new(), vec![0u8; 4]));
+        for object in jbig2_globals.objects.values_mut() {
+            if let Ok(stream) = object.as_stream_mut() {
+                if stream.dict.get(b"Subtype").and_then(Object::as_name).ok()
+                    == Some(b"Image".as_slice())
+                {
+                    stream
+                        .dict
+                        .set("DecodeParms", dictionary! { "JBIG2Globals" => globals_id });
+                }
+            }
+        }
+        assert!(matches!(
+            render_scan_cleanup_raster(&jbig2_globals, scan_request_72()),
+            Ok(ScanRaster::Unsupported("image filter is not supported"))
+        ));
     }
 }

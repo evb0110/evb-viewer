@@ -125,6 +125,16 @@ export function mapPdfAnnotationParseEntity(entry: TPdfAnnotationParseEntity, se
 }
 
 export function mapPdfAnnotationParseForeign(entry: Extract<IPdfAnnotationParseEntry, {kind: 'foreign'}>): IPdfForeignAnnotationRecord {
+    if ('inlineKey' in entry) {
+        return {
+            kind: 'foreign',
+            pageIndex: entry.pageIndex,
+            subtype: entry.subtype,
+            name: entry.name,
+            inlineKey: entry.inlineKey,
+            reason: entry.reason,
+        };
+    }
     return {
         kind: 'foreign',
         pageIndex: entry.pageIndex,

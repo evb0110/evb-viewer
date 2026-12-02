@@ -29,7 +29,14 @@ import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDo
 
 const driverMocks = vi.hoisted(() => ({
     runBrowserDjvuConversion: vi.fn(async (_source: TDocumentRef, _output: TDocumentRef) => ({success: true})),
-    layoutPdfForPrint: vi.fn(async () => ({data: new Uint8Array()})),
+    layoutPdfForPrint: vi.fn(async () => ({
+        data: new Uint8Array(),
+        pageCount: 1,
+        report: {
+            omittedAnnotationCount: 0,
+            warnings: [],
+        },
+    })),
     cancel: vi.fn(async (_jobId: TJobId) => true),
     cleanupTemp: vi.fn(async (_path: TDocumentRef) => undefined),
     createDocumentProjectionSession: vi.fn((options: unknown) => options),
@@ -628,7 +635,14 @@ describe('DjVu print layout cancellation storage', () => {
         const {prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
         const {browserDjvuCapability} = await import('@app/platform/browser-api/browserDjvuCapability');
         const layoutStarted = Promise.withResolvers<undefined>();
-        const layout = Promise.withResolvers<{data: Uint8Array<ArrayBuffer>}>();
+        const layout = Promise.withResolvers<{
+            data: Uint8Array<ArrayBuffer>;
+            pageCount: number;
+            report: {
+                omittedAnnotationCount: number;
+                warnings: never[];
+            };
+        }>();
         let convertedPath: TDocumentRef | null = null;
         let printResult: Awaited<ReturnType<typeof prepareBrowserDjvuPrint>> | null = null;
         driverMocks.runBrowserDjvuConversion.mockImplementationOnce(async (_source, output) => {
@@ -674,7 +688,14 @@ describe('DjVu print layout cancellation storage', () => {
             }),
         ]);
         controller.abort();
-        layout.resolve({data: new TextEncoder().encode('%PDF-laid-out')});
+        layout.resolve({
+            data: new TextEncoder().encode('%PDF-laid-out'),
+            pageCount: 1,
+            report: {
+                omittedAnnotationCount: 0,
+                warnings: [],
+            },
+        });
         expect(await outcome).toMatchObject({name: 'AbortError'});
         expect(convertedPath).not.toBeNull();
         expect(printResult).toMatchObject({

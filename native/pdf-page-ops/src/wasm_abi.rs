@@ -206,6 +206,9 @@ abi! {
         // FILE_REQUEST_HEADER framing over source 0: appends remove-crop
         // revision to host sink for one-based `pages`.
         OP_REMOVE_CROP_FILE = 43 => "removeCropFile";
+        // FILE_REQUEST_HEADER framing over source 0: appends native page-tree
+        // repair revision to host sink. Answers WRITTEN_HEADER.
+        OP_REPAIR_PAGE_TREE_FILE = 44 => "repairPageTreeFile";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {
@@ -287,7 +290,7 @@ fn generated_typescript_is_current() {
 
 #[cfg(test)]
 fn generated_wire_schema() -> String {
-    use crate::conformance::PdfConformanceFacts;
+    use crate::conformance::{PdfConformanceFacts, PdfaMetadataReason};
     use crate::decrypt::{
         DecryptOutcome, DecryptOutcomeReport, DECRYPT_OUTCOME_FORMAT,
         DECRYPT_OUTCOME_SCHEMA_VERSION,
@@ -295,6 +298,10 @@ fn generated_wire_schema() -> String {
     use crate::page_sizes::{
         PAGE_SIZES_SIDECAR_CHUNK_BYTES, PAGE_SIZES_SIDECAR_FORMAT,
         PAGE_SIZES_SIDECAR_SCHEMA_VERSION,
+    };
+    use crate::print_layout::{
+        PrintAnnotationOmissionReason, PrintLayoutReport, PrintLayoutWarning,
+        MAX_PRINT_LAYOUT_WARNING_SAMPLES,
     };
     use crate::AnnotationIdentityBinding;
 
@@ -318,6 +325,8 @@ fn generated_wire_schema() -> String {
         is_tagged: false,
         has_acro_form: false,
         has_xfa: false,
+        pdfa_level: None,
+        pdfa_metadata_reason: PdfaMetadataReason::Absent,
     })
     .unwrap();
     assert_exact_keys(
@@ -328,9 +337,22 @@ fn generated_wire_schema() -> String {
             "isTagged",
             "hasAcroForm",
             "hasXfa",
+            "pdfaLevel",
+            "pdfaMetadataReason",
         ],
         "PdfConformanceFacts",
     );
+    assert!(conformance_json["pdfaLevel"].is_null());
+    assert_eq!(conformance_json["pdfaMetadataReason"], "absent");
+    for (reason, wire) in [
+        (PdfaMetadataReason::Present, "present"),
+        (PdfaMetadataReason::Absent, "absent"),
+        (PdfaMetadataReason::NoClaim, "no-claim"),
+        (PdfaMetadataReason::TooLarge, "too-large"),
+        (PdfaMetadataReason::Malformed, "malformed"),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), wire);
+    }
 
     let decrypt_opened_json = serde_json::to_value(DecryptOutcomeReport {
         format: DECRYPT_OUTCOME_FORMAT.to_string(),
@@ -451,6 +473,54 @@ fn generated_wire_schema() -> String {
         "AnnotationDeleteEffects",
     );
 
+    let print_layout_report = serde_json::to_value(PrintLayoutReport {
+        omitted_annotation_count: 1,
+        warnings: vec![PrintLayoutWarning::AnnotationAppearanceOmitted {
+            page_number: 1,
+            annotation_index: 2,
+            reason: PrintAnnotationOmissionReason::UnsupportedWidget,
+        }],
+    })
+    .unwrap();
+    assert_exact_keys(
+        &print_layout_report,
+        &["omittedAnnotationCount", "warnings"],
+        "PrintLayoutReport",
+    );
+    assert_exact_keys(
+        &print_layout_report["warnings"][0],
+        &["code", "pageNumber", "annotationIndex", "reason"],
+        "PrintLayoutWarning",
+    );
+    assert_eq!(
+        print_layout_report["warnings"][0]["code"],
+        "annotation-appearance-omitted"
+    );
+    for (reason, wire) in [
+        (
+            PrintAnnotationOmissionReason::UnsupportedWidget,
+            "unsupported-widget",
+        ),
+        (
+            PrintAnnotationOmissionReason::AmbiguousWidgetState,
+            "ambiguous-widget-state",
+        ),
+        (
+            PrintAnnotationOmissionReason::UnsupportedAnnotation,
+            "unsupported-annotation",
+        ),
+        (
+            PrintAnnotationOmissionReason::InvalidGeometry,
+            "invalid-geometry",
+        ),
+        (
+            PrintAnnotationOmissionReason::InvalidAppearance,
+            "invalid-appearance",
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), wire);
+    }
+
     format!(
         "// Generated from evb-pdf-page-ops Rust wire structs; do not edit.\n\
          // Regenerate with `EVB_UPDATE_GENERATED=1 cargo test --manifest-path native/Cargo.toml -p evb-pdf-page-ops generated_wire_schema`.\n\n\
@@ -458,13 +528,17 @@ fn generated_wire_schema() -> String {
          export const PDF_DECRYPT_OUTCOME_SCHEMA_VERSION = {DECRYPT_OUTCOME_SCHEMA_VERSION} as const;\n\
          export const PDF_PAGE_SIZES_SIDECAR_FORMAT = '{PAGE_SIZES_SIDECAR_FORMAT}' as const;\n\
          export const PDF_PAGE_SIZES_SIDECAR_SCHEMA_VERSION = {PAGE_SIZES_SIDECAR_SCHEMA_VERSION} as const;\n\
-         export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = {PAGE_SIZES_SIDECAR_CHUNK_BYTES} as const;\n\n\
+         export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = {PAGE_SIZES_SIDECAR_CHUNK_BYTES} as const;\n\
+         export const PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES = {MAX_PRINT_LAYOUT_WARNING_SAMPLES} as const;\n\n\
+         export type TPdfaMetadataReasonWire = 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';\n\n\
          export interface IPdfConformanceFactsWire {{\n\
          \x20   isSigned: boolean;\n\
          \x20   isEncrypted: boolean;\n\
          \x20   isTagged: boolean;\n\
          \x20   hasAcroForm: boolean;\n\
          \x20   hasXfa: boolean;\n\
+         \x20   pdfaLevel: string | null;\n\
+         \x20   pdfaMetadataReason: TPdfaMetadataReasonWire;\n\
          }}\n\n\
          export type TPdfDecryptOutcomeWire =\n\
          \x20   | {{\n\
@@ -495,6 +569,7 @@ fn generated_wire_schema() -> String {
          \x20       identityBindings: IPdfAnnotationIdentityBindingWire[];\n\
          \x20       annotationDeleteEffects: IPdfAnnotationDeleteEffectsWire;\n\
          \x20   }};\n\n\
+         export type TPdfAppendAdmissionRepairKindWire = 'xref' | 'page-tree';\n\n\
          export type TPdfAppendAdmissionVerdictWire = 'appendable' | 'repairable' | 'limited' | 'unverified';\n\n\
          export type TPdfDesktopAppendAdmissionWire =\n\
          \x20   | {{\n\
@@ -502,9 +577,31 @@ fn generated_wire_schema() -> String {
          \x20       reason: null;\n\
          \x20   }}\n\
          \x20   | {{\n\
-         \x20       verdict: Exclude<TPdfAppendAdmissionVerdictWire, 'appendable'>;\n\
+         \x20       verdict: 'repairable';\n\
+         \x20       repairKind: TPdfAppendAdmissionRepairKindWire;\n\
          \x20       reason: string;\n\
-         \x20   }};\n"
+         \x20   }}\n\
+         \x20   | {{\n\
+         \x20       verdict: 'limited' | 'unverified';\n\
+         \x20       reason: string;\n\
+         \x20   }};\n\n\
+         export type TPdfPrintAnnotationOmissionReasonWire =\n\
+         \x20   | 'unsupported-widget'\n\
+         \x20   | 'ambiguous-widget-state'\n\
+         \x20   | 'unsupported-annotation'\n\
+         \x20   | 'invalid-geometry'\n\
+         \x20   | 'invalid-appearance';\n\n\
+         export interface IPdfPrintAnnotationAppearanceOmittedWarningWire {{\n\
+         \x20   code: 'annotation-appearance-omitted';\n\
+         \x20   pageNumber: number;\n\
+         \x20   annotationIndex: number;\n\
+         \x20   reason: TPdfPrintAnnotationOmissionReasonWire;\n\
+         }}\n\n\
+         export type TPdfPrintLayoutWarningWire = IPdfPrintAnnotationAppearanceOmittedWarningWire;\n\n\
+         export interface IPdfPrintLayoutReportWire {{\n\
+         \x20   omittedAnnotationCount: number;\n\
+         \x20   warnings: TPdfPrintLayoutWarningWire[];\n\
+         }}\n"
     )
 }
 

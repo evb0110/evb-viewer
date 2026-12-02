@@ -442,23 +442,29 @@ describe('Electron E2E, compact page labels through structural operations', () =
         for (const variant of ['duplicate', 'unreadable'] as const) {
             const pdfPath = await createMultiPageTextFixturePdf(`page-refusal-${variant}-${Date.now()}.pdf`, 3);
             const pdf = await PDFDocument.load(await readFile(pdfPath));
-            pdf.catalog.set(
-                PDFName.of('PageLabels'),
-                pdf.context.obj({
-                    Nums:
-                        variant === 'duplicate'
-                            ? [
-                                  0,
-                                  pdf.context.obj({S: 'r'}),
-                                  0,
-                                  pdf.context.obj({
-                                      S: 'r',
-                                      P: PDFString.of('x-'),
-                                  }),
-                              ]
-                            : [0, pdf.context.obj({S: 'UnreadableStyle'})],
-                }),
-            );
+            if (variant === 'duplicate') {
+                pdf.catalog.set(
+                    PDFName.of('PageLabels'),
+                    pdf.context.obj({
+                        Nums: [
+                            0,
+                            pdf.context.obj({S: 'r'}),
+                            0,
+                            pdf.context.obj({
+                                S: 'r',
+                                P: PDFString.of('x-'),
+                            }),
+                        ],
+                    }),
+                );
+            } else {
+                // Malformed single entries are skipped tolerantly (L-30); exceeding the number-tree depth budget fails unreadable.
+                let deep = pdf.context.register(pdf.context.obj({Nums: [0, pdf.context.obj({S: 'r'})]}));
+                for (let depth = 0; depth < 260; depth += 1) {
+                    deep = pdf.context.register(pdf.context.obj({Kids: [deep]}));
+                }
+                pdf.catalog.set(PDFName.of('PageLabels'), deep);
+            }
             pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
             pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
             await writeFile(pdfPath, await pdf.save());

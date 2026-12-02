@@ -245,10 +245,8 @@
 fn print_annotation_appearance(document: &Document) -> Option<Vec<u8>> {
     let page_id = *document.get_pages().values().next().unwrap();
     let resources = document.get_dictionary(page_id).unwrap().get(b"Resources").unwrap();
-    let form_id = resources.as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().get(b"P0").unwrap().as_reference().unwrap();
-    let form = document.get_object(form_id).unwrap().as_stream().unwrap();
-    let names = form.dict.get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").ok()?;
-    let appearance_id = names.as_dict().unwrap().get(b"PrintAnnot0").ok()?.as_reference().unwrap();
+    let xobjects = resources.as_dict().unwrap().get(b"XObject").ok()?.as_dict().ok()?;
+    let appearance_id = xobjects.get(b"PrintAnnot0").ok()?.as_reference().unwrap();
     Some(document.get_object(appearance_id).unwrap().as_stream().unwrap().decompressed_content().unwrap())
 }
 
@@ -274,7 +272,7 @@ fn print_annotation_appearance(document: &Document) -> Option<Vec<u8>> {
         };
         let pages = document.get_pages().len() as u32;
         let mut ranges = match document.catalog().unwrap().get(b"PageLabels") {
-            Ok(tree) => read_page_label_ranges(document, tree).unwrap(),
+            Ok(tree) => read_page_label_ranges(document, tree, pages).unwrap(),
             Err(_) => Vec::new(),
         };
         add_implicit_default_page_label_range(&mut ranges, pages);
@@ -297,8 +295,9 @@ fn print_annotation_appearance(document: &Document) -> Option<Vec<u8>> {
 
     /// The `/Nums` keys of a document's label tree: where its ranges start.
     fn page_label_starts(document: &Document) -> Vec<u32> {
+        let pages = document.get_pages().len() as u32;
         let tree = document.catalog().unwrap().get(b"PageLabels").unwrap();
-        read_page_label_ranges(document, tree)
+        read_page_label_ranges(document, tree, pages)
             .unwrap()
             .iter()
             .map(|range| range.page_index)

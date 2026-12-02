@@ -410,7 +410,7 @@ describe('WASM memory high-water release', () => {
         let held!: () => void;
         const holding = new Promise<void>((resolve) => void (held = resolve));
         // A byte request takes the engine, then waits for its caller before entering it.
-        const request = tryRunBrowserPageOpsWithWasm('decrypt', {data: Uint8Array.of(1), password: ''}, async () => {
+        const request = tryRunBrowserPageOpsWithWasm('decrypt', {source: new Blob([Uint8Array.of(1)]), password: ''}, async () => {
             held();
             await admitted;
         });

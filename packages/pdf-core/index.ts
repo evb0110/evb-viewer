@@ -151,6 +151,37 @@ export type {
     IPdfNativeValidationOptions,
     TPdfNativeMutationSetNativeToolPayload,
 } from '@contracts/nativePdfMutations';
-export {buildTiffImageIfd, encodeTiffIfds, getTiffValueCount, measureTiffIfdSize} from '@pdf-core/tiffEncoding';
+export {
+    buildTiffImageIfd,
+    encodeTiffIfds,
+    getTiffValueCount,
+    measureTiffIfdSize,
+    readTiffResolutionDpi,
+    rewriteTiffResolutionDpi,
+} from '@pdf-core/tiffEncoding';
 export type {ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
+export {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
+export {
+    buildCanonicalCropSaveMutationsPayload,
+    buildPopplerPageRenderArgs,
+    groupConsecutivePopplerRenderPlans,
+    normalizePdfPageRotation,
+    normalizePdfUserUnit,
+    resolvePdfPhysicalPageSize,
+    resolvePdfRasterDimensions,
+    resolvePopplerPageRenderPlan,
+    scalePdfDpiForPoppler,
+    scalePdfSourceDpiForUserUnit,
+} from '@pdf-core/popplerPageGeometry';
+export type {
+    IPdfPageBoxGeometry,
+    IPdfPhysicalPageSize,
+    IPdfRasterDimensions,
+    IPdfRawCropMargins,
+    IPopplerBatchablePage,
+    IPopplerPageRenderPlan,
+    IPopplerPixelSlice,
+    TPdfPageQuarterRotation,
+    TPopplerPageRenderKind,
+} from '@pdf-core/popplerPageGeometry';
 export {normalizePrintPageNumbers, shouldPrintPageMetricsDirectly} from '@pdf-core/printPageSelection';

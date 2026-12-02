@@ -54,22 +54,42 @@ pub(crate) fn split_form_with_copy(
     }
     form.set("Fields", roots);
     if let Ok(order) = source_form.get(b"CO") {
-        let order = source
-            .resolved(order)?
-            .as_array()?
-            .iter()
-            .filter_map(|field| {
-                field
-                    .as_reference()
-                    .ok()
-                    .and_then(|id| fields.get(&id))
-                    .copied()
-                    .map(Object::Reference)
-            })
-            .collect::<Vec<_>>();
-        form.set("CO", order);
+        let resolved = match source.resolved(order) {
+            Ok(Object::Null) => None,
+            Ok(resolved) => Some(resolved),
+            Err(_) if is_dangling_co_ref(source, order) => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(resolved) = resolved {
+            let order = resolved
+                .as_array()?
+                .iter()
+                .filter_map(|field| {
+                    field
+                        .as_reference()
+                        .ok()
+                        .and_then(|id| fields.get(&id))
+                        .copied()
+                        .map(Object::Reference)
+                })
+                .collect::<Vec<_>>();
+            form.set("CO", order);
+        }
     }
     Ok(Some(form))
+}
+
+fn is_dangling_co_ref<'a>(source: &'a Document, mut object: &'a Object) -> bool {
+    for _ in 0..128 {
+        let Ok(object_id) = object.as_reference() else {
+            return false;
+        };
+        let Some(next) = source.stored_object(object_id) else {
+            return true;
+        };
+        object = next;
+    }
+    false
 }
 
 /// Whether `field`, an entry of a form's /Fields, is a field. qpdf ignores an

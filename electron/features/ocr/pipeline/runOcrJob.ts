@@ -34,13 +34,10 @@ import {prepareOcrPageRasterFile} from '@electron/features/ocr/pipeline/tryPrepr
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
 import {
     buildPopplerEnv,
-    createOcrRasterRenderLimits,
-    estimateOcrRasterBytes,
-    OCR_UNMEASURED_RASTER_BYTES,
+    planOcrPageRaster,
     preparePdfForPoppler,
     renderOcrPageBatchToPpm,
     renderOcrPageToPpm,
-    resolveOcrRasterRenderKey,
     type IPreparedPopplerPdf,
 } from '@electron/features/ocr/pipeline/popplerStage';
 import {readAvailableScratchBytes, resolveRasterBudgetBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
@@ -50,7 +47,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {getOcrConcurrency} from '@electron/utils/concurrency';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
-import {createOcrPageSizeSource} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import {createOcrPageSizeSource, readPhysicalOcrSourceDpi} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
 import {
     claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
@@ -319,13 +316,6 @@ async function recognizeOcrJobPages(stage: {
                           return null;
                       })
                     : null;
-            const sourceDpiByPage = new Map<number, number>();
-            for (const pageNumber of pageNumbers) {
-                const raster = await sourceDpi?.getPageRaster(pageNumber);
-                if (raster !== undefined) {
-                    sourceDpiByPage.set(pageNumber, raster.dpi);
-                }
-            }
             publish(batchFirstPage, batchOffset, {phase: 'page-size-probing'});
             let pageSizeProbe = await pageSizeSource.read(popplerSourcePdfPath, pageNumbers);
             if (
@@ -340,8 +330,9 @@ async function recognizeOcrJobPages(stage: {
                 pageSizeWarningReported = true;
             }
             const {pageSizes} = pageSizeProbe;
+            const {sourceDpiByPage, documentDpi} = await readPhysicalOcrSourceDpi(sourceDpi, pageSizes, pageNumbers);
             const {lanes, cleanupThreads} = getOcrPageConcurrency(targetPages.length, paths, options);
-            const extractionDpi = resolveOcrExtractionDpi(sourceDpi?.documentDpi ?? options.renderDpi);
+            const extractionDpi = resolveOcrExtractionDpi(documentDpi ?? options.renderDpi);
             const retainedUnprovenRasterPaths = new Set<string>();
             const pendingRasterRemovals = new Set<Promise<void>>();
 
@@ -385,15 +376,11 @@ async function recognizeOcrJobPages(stage: {
             // while other languages run.
             const renderPlans = pagesToRecognize.map((page) => {
                 const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
-                const pageSize = pageSizes.get(page.pageNumber);
-                const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
-                const renderKey = resolveOcrRasterRenderKey(limits, dpi);
+                const {renderKey, ...raster} = planOcrPageRaster(pageSizes.get(page.pageNumber), dpi);
                 return {
                     pageNumber: page.pageNumber,
-                    dpi,
-                    limits,
+                    ...raster,
                     renderKey: renderKey === null ? null : `${renderKey} ${getOcrEngineLanguageKey(page.languages)}`,
-                    rasterBytes: limits === undefined || renderKey === null ? 0 : estimateOcrRasterBytes(limits),
                 };
             });
             const rasterBatchByPage = new Map<number, (typeof renderPlans)[number][]>();
@@ -437,7 +424,8 @@ async function recognizeOcrJobPages(stage: {
                         paths,
                         log,
                         sourcePdfPath: popplerSourcePdfPath,
-                        dpi: rasterBatch[0]!.dpi,
+                        dpi: rasterBatch[0]!.popplerDpi,
+                        ...(rasterBatch[0]!.renderBox === undefined ? {} : {renderBox: rasterBatch[0]!.renderBox}),
                         popplerEnv,
                         targets,
                         brokerOwnerId: `ocr:${job.jobId}`,
@@ -480,18 +468,32 @@ async function recognizeOcrJobPages(stage: {
             const renderPage = async (pageNumber: number, dpi: number, pageSignal: AbortSignal) => {
                 let renderedPath: string | undefined;
                 try {
+                    const plan = planOcrPageRaster(pageSizes.get(pageNumber), dpi);
                     const rasterBatch = rasterBatchByPage.get(pageNumber);
-                    if (rasterBatch && rasterBatch[0]!.dpi === dpi && (await renderRasterBatch(rasterBatch, pageSignal))) {
+                    if (
+                        rasterBatch &&
+                        rasterBatch[0]!.popplerDpi === plan.popplerDpi &&
+                        (await renderRasterBatch(rasterBatch, pageSignal))
+                    ) {
                         renderedPath = takePrefetchedRaster(pageNumber);
                     }
                     if (renderedPath === undefined) {
                         renderedPath = join(paths.tempDir, `${sessionId}-page-${pageNumber}-${randomUUID()}.ppm`);
-                        const pageSize = pageSizes.get(pageNumber);
-                        const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
-                        // A page of unknown size holds the largest raster it may become.
-                        holdRasterBytes(pageNumber, limits === undefined ? OCR_UNMEASURED_RASTER_BYTES : estimateOcrRasterBytes(limits));
+                        holdRasterBytes(pageNumber, plan.rasterBytes);
                         await renderOcrPageToPpm(
-                            [paths, log, pageNumber, popplerSourcePdfPath, renderedPath, dpi, popplerEnv, pageSignal, undefined, limits],
+                            [
+                                paths,
+                                log,
+                                pageNumber,
+                                popplerSourcePdfPath,
+                                renderedPath,
+                                plan.popplerDpi,
+                                popplerEnv,
+                                pageSignal,
+                                plan.crop,
+                                plan.limits,
+                                plan.renderBox,
+                            ],
                             preparePopplerFallback,
                         );
                     }

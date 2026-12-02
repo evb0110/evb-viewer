@@ -24,6 +24,7 @@ import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 import {detectPageRasterFromPageSize, type IScanCleanupPageRasterSource, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {resolveScanCleanupMatchedCanvasMaxPixels, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import {resolveScanCleanupPhysicalPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 
 /**
  * Resolves the intrinsic raster's scale and origin in the logical matched
@@ -75,33 +76,18 @@ export function scanCleanupDocumentCanvasSignature(canvas: IScanCleanupDocumentC
     return JSON.stringify(canvas === null ? null : [canvas.widthPoints, canvas.heightPoints, canvas.widthPx, canvas.heightPx]);
 }
 
-function normalizeScanCleanupQuarterTurns(rotationDegrees: number) {
-    return ((Math.round(rotationDegrees / 90) % 4) + 4) % 4;
-}
-
-function orient(rect: IScanCleanupOrientedRect, quarterTurns: number): IScanCleanupOrientedRect {
-    return quarterTurns % 2 === 0
-        ? rect
-        : {
-              widthPoints: rect.heightPoints,
-              heightPoints: rect.widthPoints,
-          };
-}
-
 /**
- * The rectangle a page is presented on: its page view turned by the display
- * rotation the document carries. A landscape scan stored as a rotated portrait
- * page is a landscape rectangle here, which is what both the preview raster
- * and the assembled output actually show.
+ * The rectangle a page is presented on: its physical page view turned by the
+ * display rotation and scaled by `/UserUnit`. A landscape scan stored as a
+ * rotated portrait page is a landscape rectangle here, which is what both the
+ * preview raster and the assembled output actually show.
  */
 function resolveScanCleanupOrientedPageRect(pageSize: IPdfPageSize): IScanCleanupOrientedRect {
-    return orient(
-        {
-            widthPoints: pageSize.widthPoints,
-            heightPoints: pageSize.heightPoints,
-        },
-        normalizeScanCleanupQuarterTurns(pageSize.rotation),
-    );
+    const physical = resolveScanCleanupPhysicalPageSize(pageSize);
+    return {
+        widthPoints: physical.widthPoints,
+        heightPoints: physical.heightPoints,
+    };
 }
 
 /**

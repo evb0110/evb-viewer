@@ -156,6 +156,7 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         OP_EMBEDDED_SHAPE_INDEX => return embedded_shape_index_to_sink(&pages, tail, source_count),
         OP_CROP_FILE => return crop_file(after_page != 0, &pages, tail, source_count),
         OP_REMOVE_CROP_FILE => return remove_crop_file(&pages, tail, source_count),
+        OP_REPAIR_PAGE_TREE_FILE => return repair_page_tree_file(&pages, tail, source_count),
         OP_GET_PAGE_GEOMETRY
         | OP_PARSE_ANNOTATIONS
         | OP_READ_CATALOG
@@ -246,37 +247,10 @@ fn read_source(
             } else {
                 append_admission_of_source_desktop(HostSource(0), len)?
             };
-            let json = match admission {
-                AppendAdmission::Appendable => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "appendable" })
-                    } else {
-                        serde_json::json!({ "verdict": "appendable", "reason": null })
-                    }
-                }
-                AppendAdmission::Repairable(reason) => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "repairable" })
-                    } else {
-                        serde_json::json!({ "verdict": "repairable", "reason": reason })
-                    }
-                }
-                AppendAdmission::Limited(reason) => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "limited" })
-                    } else {
-                        serde_json::json!({ "verdict": "limited", "reason": reason })
-                    }
-                }
-                AppendAdmission::Unverified(reason) => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "unverified" })
-                    } else {
-                        serde_json::json!({ "verdict": "unverified", "reason": reason })
-                    }
-                }
-            };
-            encode_bytes(RESPONSE_JSON, serde_json::to_vec(&json)?)
+            encode_bytes(
+                RESPONSE_JSON,
+                serde_json::to_vec(&append_admission_json(admission))?,
+            )
         }
         OP_PARSE_ANNOTATIONS => encode_bytes(
             RESPONSE_ANNOTATION_PARSE,
@@ -313,24 +287,19 @@ fn read_source(
             let with_markers = (after_page & CONFORMANCE_FLAG_WITH_MARKERS) != 0;
             let markers_only = (after_page & CONFORMANCE_FLAG_MARKERS_ONLY) != 0;
             if markers_only && (strict || with_markers) {
-                return Err("pdf-conformance --markers-only cannot be combined with --strict or --with-markers".into());
+                return Err(
+                    "pdf-conformance --markers-only cannot be combined with --strict or --with-markers"
+                        .into(),
+                );
             }
-            if markers_only {
-                let markers = scan_pdf_marker_evidence(&HostSource(0), len, false)?;
-                return encode_bytes(RESPONSE_JSON, serde_json::to_vec(&markers)?);
-            }
-            let source = if strict {
-                SourcePdf::open_strict_verify(HostSource(0), len)?
+            let payload = if markers_only {
+                serde_json::to_vec(&scan_pdf_marker_evidence(&HostSource(0), len, false)?)?
             } else {
-                SourcePdf::open_conformance(HostSource(0), len)?
-            };
-            let facts = pdf_conformance_facts(&source.document)?;
-            let payload = if with_markers {
-                let (bytes, source_len) = source.raw_source();
-                let markers = scan_pdf_marker_evidence(bytes, source_len, facts.is_encrypted)?;
-                serde_json::to_vec(&facts.with_markers(markers))?
-            } else {
-                serde_json::to_vec(&facts)?
+                serde_json::to_vec(&pdf_conformance_facts_from_source(
+                    &HostSource(0),
+                    len,
+                    strict,
+                )?)?
             };
             encode_bytes(RESPONSE_JSON, payload)
         }
@@ -600,63 +569,34 @@ fn remove_crop_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec
     Ok(written_response(page_count, SINK_LEN.get()))
 }
 
+fn repair_page_tree_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
+        return Err("repair-page-tree takes one source and no other input".into());
+    }
+    let len = host_source_len(0)?;
+    let page_count = repair_page_tree_to_source(HostSource(0), len, |revision| {
+        append_to_source_file(len, revision)
+    })?;
+    Ok(written_response(page_count, SINK_LEN.get()))
+}
+
 fn print_layout_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
     if source_count != 1 {
         return Err("print-layout takes one source".into());
     }
-    let options =
-        std::str::from_utf8(tail).map_err(|_| "Print layout options must be UTF-8 text")?;
-    let (view_mode, orientation) = options
-        .split_once(' ')
-        .ok_or("Print layout options need a view mode and an orientation")?;
-    let parsed_view = PrintViewMode::parse(view_mode)?;
-    let parsed_orientation = PrintOrientation::parse(orientation)?;
     let len = host_source_len(0)?;
-    if pages.is_empty()
-        && (parsed_view, parsed_orientation) == (PrintViewMode::Single, PrintOrientation::Auto)
-    {
-        SINK_LEN.set(0);
-        let (pages_out, changed) =
-            print_layout::write_print_appearances_to_source(HostSource(0), len, |revision| {
-                append_to_source_file(len, revision)
-            })?;
-        return Ok(written_response(
-            pages_out,
-            if changed { SINK_LEN.get() } else { 0 },
-        ));
-    }
-    if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF input exceeds the print-layout byte ceiling",
-        ));
-    }
-    let len_usize = usize::try_from(len)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(len_usize).map_err(|_| {
-        domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF input exceeds available memory",
-        )
-    })?;
-    data.resize(len_usize, 0);
-    HostSource(0)
-        .read_at(0, &mut data)
-        .map_err(io_domain_error)?;
-    let mut document = load_pdf_bytes_with_policy(&data, PRINT_LAYOUT_LOAD_POLICY)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let selected = if pages.is_empty() { None } else { Some(pages) };
-    build_print_layout(&mut document, selected, parsed_view, parsed_orientation)?;
-    let pages_out = page_count(&document);
     SINK_LEN.set(0);
-    let mut writer = io::BufWriter::with_capacity(1 << 20, HostSink);
-    document
-        .save_to(&mut writer)
-        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
-    writer
-        .into_inner()
-        .map_err(|error| io_domain_error(error.into_error()))?;
-    Ok(written_response(pages_out, SINK_LEN.get()))
+    let (pages_out, wrote, report) = print_layout::print_layout_to_source(
+        HostSource(0),
+        len,
+        pages,
+        tail,
+        |revision| append_to_source_file(len, revision),
+        HostSink,
+    )?;
+    let mut response = written_response(pages_out, if wrote { SINK_LEN.get() } else { 0 });
+    response.extend(report);
+    Ok(response)
 }
 
 /// Appends the searchable text layer the JSON instructions in `payload`

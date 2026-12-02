@@ -13,6 +13,7 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import {
     resolveSourceDpi,
+    scaleScanCleanupDpiForPoppler,
     type IRunScanCleanupPipelineDependencies,
     type IRunScanCleanupPipelineRequest,
     type IScanCleanupWorkerPaths,
@@ -247,7 +248,7 @@ export async function runLosslessScanCleanup(
                 plan.pageNumber,
                 preparedPdfPath,
                 inputPath,
-                analysisDpi,
+                scaleScanCleanupDpiForPoppler(analysisDpi, pageSize.userUnit),
                 undefined,
                 signal,
                 undefined,

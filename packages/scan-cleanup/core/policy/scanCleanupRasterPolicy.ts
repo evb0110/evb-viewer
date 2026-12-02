@@ -2,13 +2,18 @@ import {isRecord} from '@contracts/runtimeGuards';
 import {
     detectPageRasterFromPageSize,
     detectSourceDpiFromPageSizes,
+    normalizeScanCleanupUserUnit,
+    scaleDetectedPageRasterForUserUnit,
+    scaleScanCleanupSourceDpiForUserUnit,
     type IPdfPageSize,
+    type IScanCleanupPageRasterSource,
     type IScanCleanupRasterRenderLimits,
 } from '@evb/scan-cleanup/core/types';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import type {IScanCleanupAlternateViewInput} from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
 import type {IScanCleanupManifestPageFacts} from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
 import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
+import type {IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
 
 /*
  * Page geometry and raster resolution, decided from a page's geometry record
@@ -80,6 +85,22 @@ export function resolveScanCleanupBilevelEnlargementPixels(
 }
 
 /**
+ * The page view's presented physical size in PDF points (1/72 inch), applying
+ * both display rotation and `/UserUnit`. Shared across analysis, preview,
+ * conversion, matched canvases, and detail admission on desktop and browser.
+ */
+export function resolveScanCleanupPhysicalPageSize(pageSize: Pick<IPdfPageSize, 'widthPoints' | 'heightPoints' | 'rotation' | 'userUnit'>) {
+    const userUnit = normalizeScanCleanupUserUnit(pageSize.userUnit);
+    const swapsAxes = Math.abs(Math.round(pageSize.rotation / 90)) % 2 === 1;
+    return {
+        widthPoints: (swapsAxes ? pageSize.heightPoints : pageSize.widthPoints) * userUnit,
+        heightPoints: (swapsAxes ? pageSize.widthPoints : pageSize.heightPoints) * userUnit,
+        userUnit,
+        swapsAxes,
+    };
+}
+
+/**
  * The DPI of one page's canonical analysis plane. Detection classifies a page
  * on it, and preview and final cleanup route the same page on it, so it is a
  * function of the page's geometry record alone, which every stage reads from
@@ -95,8 +116,12 @@ export function resolveScanCleanupAnalysisDpi(pageSize: IPdfPageSize | undefined
         sourceDpi !== undefined && Number.isFinite(sourceDpi) && sourceDpi >= 1
             ? Math.min(DETECTION_DPI, Math.floor(sourceDpi))
             : DETECTION_DPI;
-    const pageArea = (pageSize?.widthPoints ?? 0) * (pageSize?.heightPoints ?? 0);
-    if (pageSize === undefined || !Number.isFinite(pageArea) || pageArea <= 0) {
+    if (pageSize === undefined) {
+        return dpi;
+    }
+    const physical = resolveScanCleanupPhysicalPageSize(pageSize);
+    const pageArea = physical.widthPoints * physical.heightPoints;
+    if (!Number.isFinite(pageArea) || pageArea <= 0) {
         return dpi;
     }
     dpi = Math.max(
@@ -104,7 +129,7 @@ export function resolveScanCleanupAnalysisDpi(pageSize: IPdfPageSize | undefined
         Math.min(
             dpi,
             Math.floor(72 * Math.sqrt(SCAN_CLEANUP_RASTER_MAX_PIXELS / pageArea)),
-            Math.floor((72 * SCAN_CLEANUP_MAX_DIMENSION_PX) / Math.max(pageSize.widthPoints, pageSize.heightPoints)),
+            Math.floor((72 * SCAN_CLEANUP_MAX_DIMENSION_PX) / Math.max(physical.widthPoints, physical.heightPoints)),
         ),
     );
     // Rendered dimensions round up, so the closed form can overshoot by a row.
@@ -147,7 +172,8 @@ export function resolvePreviewProcessingDpi({
 }
 
 export function resolvePagePreviewDpi(pageSize: IPdfPageSize, requestedDpi: number) {
-    const pageAreaPoints = pageSize.widthPoints * pageSize.heightPoints;
+    const physical = resolveScanCleanupPhysicalPageSize(pageSize);
+    const pageAreaPoints = physical.widthPoints * physical.heightPoints;
     if (!Number.isFinite(pageAreaPoints) || pageAreaPoints <= 0) {
         return requestedDpi;
     }
@@ -218,13 +244,73 @@ export function resolveScanCleanupRasterRenderLimits(
             scaleToFitPx,
         };
     }
-    const swapsAxes = Math.abs(Math.round(pageSize.rotation / 90)) % 2 === 1;
+    const physical = resolveScanCleanupPhysicalPageSize(pageSize);
     return {
-        expectedWidthPx: crop?.width ?? Math.max(1, Math.ceil(((swapsAxes ? pageSize.heightPoints : pageSize.widthPoints) * dpi) / 72)),
-        expectedHeightPx: crop?.height ?? Math.max(1, Math.ceil(((swapsAxes ? pageSize.widthPoints : pageSize.heightPoints) * dpi) / 72)),
+        expectedWidthPx: crop?.width ?? Math.max(1, Math.ceil((physical.widthPoints * dpi) / 72)),
+        expectedHeightPx: crop?.height ?? Math.max(1, Math.ceil((physical.heightPoints * dpi) / 72)),
         maxPixels,
         maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
     };
+}
+
+/** The admitted pixel count of a page raster at physical `dpi`, capped by `maxPixels`. */
+export function resolveScanCleanupPageRasterPixels(pageSize: IPdfPageSize, dpi: number, maxPixels: number) {
+    const {expectedWidthPx, expectedHeightPx} = resolveScanCleanupRasterRenderLimits(pageSize, dpi, maxPixels);
+    return Math.min(maxPixels, expectedWidthPx * expectedHeightPx);
+}
+
+/** Converts one browser page-ops raster use into a physical-DPI raster row. */
+export function toPhysicalScanCleanupRasterRow(
+    pageNumber: number,
+    use: {
+        kind: string;
+        widthPx: number;
+        heightPx: number;
+        bitsPerComponent: number;
+        objectNumber: number;
+        xPpi: number;
+        yPpi: number;
+    },
+    userUnit?: number,
+): IScanCleanupRasterRow {
+    return {
+        pageNumber,
+        type: use.kind,
+        width: use.widthPx,
+        height: use.heightPx,
+        bitsPerComponent: use.bitsPerComponent,
+        objectId: use.objectNumber,
+        xPpi: scaleScanCleanupSourceDpiForUserUnit(use.xPpi, userUnit),
+        yPpi: scaleScanCleanupSourceDpiForUserUnit(use.yPpi, userUnit),
+    };
+}
+
+/**
+ * Wraps a raw `pdfimages` page raster source so per-page and document DPIs are
+ * divided by each page's `/UserUnit` using a sparse non-unit map.
+ */
+export function withPhysicalPageRasterSource(
+    source: IScanCleanupPageRasterSource,
+    userUnitByPage: ReadonlyMap<number, number>,
+    options: {
+        documentDpiOverride?: number | null | undefined;
+        live?: boolean;
+    } = {},
+): IScanCleanupPageRasterSource {
+    if (userUnitByPage.size === 0 && !options.live) {
+        return source;
+    }
+    const wrapped = Object.create(source) as IScanCleanupPageRasterSource;
+    if (options.documentDpiOverride !== undefined) {
+        Object.defineProperty(wrapped, 'documentDpi', {
+            configurable: true,
+            enumerable: true,
+            value: options.documentDpiOverride,
+        });
+    }
+    wrapped.getPageRaster = async (pageNumber) =>
+        scaleDetectedPageRasterForUserUnit(await source.getPageRaster(pageNumber), userUnitByPage.get(pageNumber));
+    return wrapped;
 }
 
 export function invalidPdfPageNumbering(reason: string) {

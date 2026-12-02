@@ -5,7 +5,7 @@ use super::*;
 /// Missing, unknown, beveled and inset styles use a solid border. Empty dash
 /// arrays are solid; invalid negative or all-zero patterns fall back to solid.
 /// Cloud effects use a plain border, with the shape's RD applied by geometry.
-pub(super) fn border_dash(
+pub(crate) fn border_dash(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
 ) -> Option<Vec<f64>> {
@@ -101,7 +101,7 @@ pub(crate) fn annotation_inner_rect(
     })
 }
 
-pub(super) fn rectangle_appearance(
+pub(crate) fn rectangle_appearance(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
     subtype: &[u8],
@@ -140,7 +140,7 @@ pub(super) fn rectangle_appearance(
 }
 
 /// Four Bézier curves approximating the ellipse inscribed in the given radii.
-pub(super) fn ellipse_path((cx, cy): (f64, f64), (rx, ry): (f64, f64)) -> String {
+pub(crate) fn ellipse_path((cx, cy): (f64, f64), (rx, ry): (f64, f64)) -> String {
     const KAPPA: f64 = 0.552_284_75;
     let (kx, ky) = (rx * KAPPA, ry * KAPPA);
     format!(

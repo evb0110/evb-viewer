@@ -96,6 +96,25 @@ function createCompleteness(overrides: Partial<IAnnotationInventoryCompleteness>
 }
 
 describe('PdfAnnotationCommentsList incomplete inventory', () => {
+    it('announces full document annotation parse failure with polite live-region copy', () => {
+        const {readNotice} = mountCommentsList({
+            inventory: createCompleteness({
+                omissions: ['document-parse-failure'],
+                scannedPageCount: 0,
+                totalPageCount: 2,
+                failedPageCount: 0,
+            }),
+        });
+
+        const notice = readNotice();
+        expect(notice).not.toBeNull();
+        expect(notice?.getAttribute('role')).toBe('status');
+        expect(notice?.getAttribute('aria-live')).toBe('polite');
+        expect(notice?.textContent).toContain('annotations.inventoryIncompleteTitle');
+        expect(notice?.textContent).toContain('annotations.inventoryIncompleteDocumentParseFailure');
+        expect(notice?.textContent).not.toContain('annotations.inventoryIncompleteUnreadablePages');
+    });
+
     it('announces unreadable pages with accessible live-region copy', () => {
         const {readNotice} = mountCommentsList({inventory: createCompleteness()});
 

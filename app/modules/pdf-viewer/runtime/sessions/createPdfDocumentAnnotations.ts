@@ -178,10 +178,11 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
     );
     // The store and PDF.js document a read last settled for. A store no read
     // has settled for is loading, not empty; a later read reconciles what it lists.
-    const read = shallowRef<{store: AnnotationStore; document: TPdfDocumentView['pdfDocument']['value']} | null>(null);
+    const read = shallowRef<{store: AnnotationStore; document: TPdfDocumentView['pdfDocument']['value']; failed?: boolean} | null>(null);
     const commentsStatus = computed<TAnnotationCommentsStatus>(() =>
         options.source.value && read.value?.store === application.value.store ? 'ready' : 'loading',
     );
+    const parseFailed = computed(() => Boolean(options.source.value && read.value?.store === application.value.store && read.value.failed));
     // A rotation re-projects its pages' geometry: they paint once the store is
     // read for the document the view shows. The plan is not reactive; the read
     // and document comparison come first so callers track them.
@@ -238,14 +239,15 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         const abortController = new AbortController();
         const targetStore = application.value.store;
         const identity = documentIdentity.value;
-        const isCurrent = () =>
-            !abortController.signal.aborted &&
+        const isSameDocumentContext = () =>
             documentIdentity.value === identity &&
             application.value.store === targetStore &&
             documentSession.pdfDocument.value === document &&
             documentSession.captureFence().documentVersion === fence.documentVersion &&
             options.documentRevisionToken.value === revision &&
             selectedParsePath() === parsePath;
+        const isCurrent = () => !abortController.signal.aborted && isSameDocumentContext();
+        let fullReadFailed = false;
         const promise = (async () => {
             const expectedRevisionToken =
                 revision ??
@@ -340,6 +342,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 return true;
             } catch (error) {
                 if (isCurrent() && isBrowserFullReadTooLargeError(error)) {
+                    fullReadFailed = true;
                     presentNoticeToast({
                         tone: 'warning',
                         title: t('errors.browser.annotationsUnavailable'),
@@ -348,6 +351,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 } else if (isCurrent()) {
                     // A worker reset means the page is leaving; nothing failed.
                     if (!isBrowserWorkerResetError(error)) {
+                        fullReadFailed = true;
                         BrowserLogger.warn('annotations', 'Failed to import writer PDF annotations', error);
                     }
                     cancelWriterParse();
@@ -363,9 +367,11 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         };
         void promise.finally(() => {
             if (targetStore === application.value.store) {
+                const publishFailure = fullReadFailed && isSameDocumentContext();
                 read.value = {
                     store: targetStore,
                     document,
+                    ...(publishFailure ? {failed: true} : {}),
                 };
             }
         });
@@ -472,6 +478,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
         entitiesByPage,
         comments,
         commentsStatus,
+        parseFailed,
         deletedAnnotationIds,
         paintsPage,
         textBoxDrafts,

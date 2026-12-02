@@ -9,6 +9,7 @@ export const DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA = v.object({
         'source-changed',
         'invalid-pdf',
         'empty-pdf',
+        'no-pages',
         'not-found',
         'invalid-djvu',
         'not-djvu',

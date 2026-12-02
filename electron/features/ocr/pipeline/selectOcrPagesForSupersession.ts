@@ -11,6 +11,7 @@ import {getErrorMessage} from '@electron/utils/error';
 
 const TEXT_PROBE_TIMEOUT_MS = 2 * 60 * 1000;
 const TEXT_PROBE_MAX_STDOUT_BYTES = 64 * 1024 * 1024;
+const TEXT_PROBE_MAX_BATCH_PAGES = 256;
 
 async function extractPageTextForClassification(input: {
     sourcePdfPath: string;
@@ -35,7 +36,7 @@ async function extractPageTextForClassification(input: {
     const orderedPages = Array.from(new Set(input.pageNumbers)).sort((left, right) => left - right);
     for (const range of groupContiguousPages(orderedPages)) {
         const rangeLength = range.lastPage - range.firstPage + 1;
-        for (const pageBatch of iterateOcrPageRanges(rangeLength)) {
+        for (const pageBatch of iterateOcrPageRanges(rangeLength, TEXT_PROBE_MAX_BATCH_PAGES)) {
             const firstPage = range.firstPage + pageBatch.firstPage - 1;
             const lastPage = range.firstPage + pageBatch.lastPage - 1;
             if (input.pdftotextBinary === undefined) {

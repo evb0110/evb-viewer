@@ -909,6 +909,7 @@ export default {
         openNote: 'Abrir Nota',
         delete: 'Excluir',
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
+        inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, portanto suas anotações não aparecem nesta lista.',
         inventoryIncompleteScanLimit:
             'Este documento é grande demais para ser verificado por completo, portanto faltam algumas anotações nesta lista.',
@@ -1224,6 +1225,11 @@ export default {
         reducedResolutionTitle: 'Resolução de impressão reduzida por segurança de memória',
         reducedResolutionDescription:
             'Imprimindo {pages} páginas com resolução reduzida para manter o navegador dentro dos limites de memória. Para resolução máxima, imprima intervalos de páginas menores.',
+        omittedAnnotationsTitle: 'Algumas anotações não puderam ser impressas',
+        omittedAnnotationsDescription: plural({
+            one: '{count} anotação sem aparência imprimível foi omitida desta impressão composta.',
+            other: '{count} anotações sem aparência imprimível foram omitidas desta impressão composta.',
+        }),
     },
     menu: {
         noRecentFiles: 'Sem Arquivos Recentes',
@@ -1664,6 +1670,8 @@ export default {
         collapse: 'Recolher marcador',
         expand: 'Expandir marcador',
         untitled: 'Marcador Sem Título',
+        remoteDocumentTarget: 'Documento remoto: {target}',
+        launchTarget: 'Arquivo externo: {target}',
         actions: 'Ações de marcadores',
         topLevelOnly: 'Apenas nível superior',
         expandAll: 'Expandir todos os marcadores',
@@ -1963,6 +1971,7 @@ export default {
             changedWhileOpening: 'O arquivo foi alterado enquanto era aberto. Abra-o novamente.',
             invalid: 'O arquivo está danificado ou não é um documento compatível.',
             emptyPdf: 'O arquivo PDF está vazio (0 bytes)',
+            noPages: 'Este PDF não tem páginas.',
             save: 'Falha ao salvar arquivo',
             originalSavedOtherKept:
                 'O PDF foi alterado em outro programa durante o salvamento. A versão que estava no disco logo antes do seu salvamento foi mantida ao lado como {path}. Suas alterações continuam abertas aqui; use “Salvar Como” para mantê-las.',
@@ -1971,6 +1980,11 @@ export default {
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
+            xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
+            xfaFormUnsupportedDescription:
+                'Este PDF usa um formulário XFA dinâmico que o EVB Viewer não consegue exibir. Apenas suas páginas estáticas alternativas são mostradas.',
+            xfaHybridFormUnsupportedDescription:
+                'Este PDF inclui recursos de formulário XFA dinâmico que o EVB Viewer não consegue exibir. Os campos de formulário padrão continuam visíveis, mas o comportamento XFA dinâmico não está disponível.',
         },
         save: {
             validation: 'O documento não passou na verificação de validade, então nada foi gravado.',
@@ -2000,7 +2014,8 @@ export default {
             tooLargeForEdit:
                 'Este PDF é grande demais para o EVB Viewer adicionar esta edição. Suas alterações continuam abertas aqui, mas "Salvar como" e "Reparar PDF e salvar" têm o mesmo limite, então nenhuma forma de salvar consegue gravá-las neste arquivo.',
             unencryptedTitle: 'Salvar sem proteção por senha?',
-            unencryptedDescription: 'Este PDF foi aberto com uma senha. Ao salvá-lo, será criada uma cópia sem proteção por senha.',
+            unencryptedDescription:
+                'Este PDF foi aberto com uma senha ou restrições do documento. Ao salvá-lo, será criada uma cópia sem criptografia e sem proteção por senha, e as restrições de impressão, cópia e modificação do documento não serão mantidas.',
             unencryptedDontShowAgain: 'Não mostrar este aviso novamente',
             unencryptedContinue: 'Continuar',
         },

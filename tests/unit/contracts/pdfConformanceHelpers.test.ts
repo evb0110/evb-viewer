@@ -1,4 +1,9 @@
-import {resolveQpdfValidationTimeoutMs, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
+import {
+    getQpdfRewriteArgs,
+    parseQpdfPageCount,
+    resolveQpdfValidationTimeoutMs,
+    shouldKeepPdfOptimizationCandidate,
+} from '@pdf-core/qpdfCommands';
 import {
     getPdfLosslessOptimizationSkipReason,
     scanPdfMarkerEvidence,
@@ -153,13 +158,14 @@ describe('PDF conformance contract helpers', () => {
         ]);
     });
 
-    it('lets markers widen structural encryption facts and carry PDF/A, never signing', () => {
+    it('uses authoritative structural encryption and PDF/A facts without marker OR-ing', () => {
         const structuralFacts = {
             isSigned: false,
             isEncrypted: false,
             isTagged: true,
             hasAcroForm: true,
             hasXfa: false,
+            pdfaLevel: null,
         };
 
         expect(createPdfConformanceProfile(structuralFacts)).toEqual({
@@ -169,7 +175,8 @@ describe('PDF conformance contract helpers', () => {
             saveRestrictions: ['tagged_pdf_requires_structure_preservation'],
         });
         expect(
-            createPdfConformanceProfile(structuralFacts, {
+            createPdfConformanceProfile({
+                ...structuralFacts,
                 isEncrypted: true,
                 pdfaLevel: 'PDF/A-2B',
             }),
@@ -188,17 +195,14 @@ describe('PDF conformance contract helpers', () => {
     });
 
     it('reads an empty signature field as unsigned for Save and Optimize alike', () => {
-        const emptySignatureField = new TextEncoder().encode('<< /FT /Sig /T (Signature1) >> << /Type /Sig >>');
-        const profile = createPdfConformanceProfile(
-            {
-                isSigned: false,
-                isEncrypted: false,
-                isTagged: false,
-                hasAcroForm: true,
-                hasXfa: false,
-            },
-            scanPdfMarkerEvidence(emptySignatureField),
-        );
+        const profile = createPdfConformanceProfile({
+            isSigned: false,
+            isEncrypted: false,
+            isTagged: false,
+            hasAcroForm: true,
+            hasXfa: false,
+            pdfaLevel: null,
+        });
 
         expect(profile.isSigned).toBe(false);
         expect(profile.saveRestrictions).toEqual([]);
@@ -215,5 +219,23 @@ describe('PDF conformance contract helpers', () => {
 
         expect(detectPdfaLevelFromPdfText(pdfaText)).toBe('PDF/A-2B');
         expect(hasPdfEncryptMarkersInPdfText(pdfaText)).toBe(true);
+    });
+
+    it('preserves stream data in qpdf rewrite args without preserving unreferenced objects', () => {
+        const args = getQpdfRewriteArgs('/in.pdf', '/out.pdf');
+        expect(args).toEqual(['--stream-data=preserve', '/in.pdf', '/out.pdf']);
+        expect(args).not.toContain('--preserve-unreferenced');
+    });
+
+    it('distinguishes true 0 page count from positive counts and malformed qpdf output', () => {
+        expect(parseQpdfPageCount('0\n')).toBe(0);
+        expect(parseQpdfPageCount('1')).toBe(1);
+        expect(parseQpdfPageCount('42\r\n')).toBe(42);
+        expect(parseQpdfPageCount('00')).toBeNull();
+        expect(parseQpdfPageCount('01')).toBeNull();
+        expect(parseQpdfPageCount('-1')).toBeNull();
+        expect(parseQpdfPageCount('1.5')).toBeNull();
+        expect(parseQpdfPageCount('not-a-number')).toBeNull();
+        expect(parseQpdfPageCount('')).toBeNull();
     });
 });

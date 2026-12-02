@@ -61,6 +61,7 @@ export const OPERATION_CODES = {
     embeddedShapeIndex: 41,
     cropFile: 42,
     removeCropFile: 43,
+    repairPageTreeFile: 44,
 } as const;
 
 export const REQUEST_HEADER = {

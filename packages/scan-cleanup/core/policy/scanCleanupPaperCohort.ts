@@ -1,4 +1,5 @@
 import type {IScanCleanupSourcePageMetadata} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {normalizeScanCleanupUserUnit} from '@evb/scan-cleanup/core/types';
 
 /**
  * Which paper size a document mostly is.
@@ -183,21 +184,22 @@ export function resolveScanCleanupInkReferenceHeightPoints(sheets: IScanCleanupP
     return resolveScanCleanupDominantPaperRect(sheets)?.heightPoints ?? sheets.tallestHeightPoints;
 }
 
-/** A source sheet as the reader sees it, turned by its display rotation. */
+/** A source sheet as the reader sees it, turned by its display rotation and scaled by `/UserUnit`. */
 export function resolveScanCleanupSheetRect(
-    metadata: Pick<IScanCleanupSourcePageMetadata, 'widthPoints' | 'heightPoints' | 'rotation'> | undefined,
+    metadata: (Pick<IScanCleanupSourcePageMetadata, 'widthPoints' | 'heightPoints' | 'rotation'> & {userUnit?: number}) | undefined,
 ): IScanCleanupPaperRect | null {
     if (metadata === undefined) {
         return null;
     }
+    const userUnit = normalizeScanCleanupUserUnit(metadata.userUnit);
     const swapsAxes = ((Math.round(metadata.rotation / 90) % 2) + 2) % 2 === 1;
     return swapsAxes
         ? {
-              widthPoints: metadata.heightPoints,
-              heightPoints: metadata.widthPoints,
+              widthPoints: metadata.heightPoints * userUnit,
+              heightPoints: metadata.widthPoints * userUnit,
           }
         : {
-              widthPoints: metadata.widthPoints,
-              heightPoints: metadata.heightPoints,
+              widthPoints: metadata.widthPoints * userUnit,
+              heightPoints: metadata.heightPoints * userUnit,
           };
 }

@@ -920,6 +920,7 @@ export default {
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
+        inventoryIncompleteDocumentParseFailure: 'Vorhandene Anmerkungen konnten nicht aus dieser PDF-Datei gelesen werden.',
         inventoryIncompleteUnreadablePages: 'Einige Seiten konnten nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
         inventoryIncompleteScanLimit:
             'Dieses Dokument ist zu groß, um vollständig analysiert zu werden, daher fehlen einige Anmerkungen in dieser Liste.',
@@ -1234,6 +1235,11 @@ export default {
         reducedResolutionTitle: 'Druckauflösung zum Speicherschutz reduziert',
         reducedResolutionDescription:
             '{pages} Seiten werden mit reduzierter Auflösung gedruckt, damit der Browser im Speicherlimit bleibt. Für volle Auflösung kleinere Seitenbereiche drucken.',
+        omittedAnnotationsTitle: 'Einige Anmerkungen konnten nicht gedruckt werden',
+        omittedAnnotationsDescription: plural({
+            one: '{count} Anmerkung ohne druckbare Darstellung wurde in diesem Drucklayout ausgelassen.',
+            other: '{count} Anmerkungen ohne druckbare Darstellung wurden in diesem Drucklayout ausgelassen.',
+        }),
     },
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',
@@ -1680,6 +1686,8 @@ export default {
         collapse: 'Lesezeichen einklappen',
         expand: 'Lesezeichen ausklappen',
         untitled: 'Unbenanntes Lesezeichen',
+        remoteDocumentTarget: 'Externes Dokument: {target}',
+        launchTarget: 'Externe Datei: {target}',
         actions: 'Lesezeichen-Aktionen',
         topLevelOnly: 'Nur oberste Ebene',
         expandAll: 'Alle Lesezeichen ausklappen',
@@ -1983,6 +1991,7 @@ export default {
             changedWhileOpening: 'Die Datei wurde während des Öffnens geändert. Öffnen Sie sie erneut.',
             invalid: 'Die Datei ist beschädigt oder kein unterstütztes Dokument.',
             emptyPdf: 'Die PDF-Datei ist leer (0 Byte)',
+            noPages: 'Diese PDF-Datei enthält keine Seiten.',
             save: 'Datei konnte nicht gespeichert werden',
             originalSavedOtherKept:
                 'Die PDF-Datei wurde während des Speicherns anderweitig geändert. Die Fassung, die direkt vor Ihrem Speichern auf dem Datenträger war, wurde daneben als {path} aufbewahrt. Ihre Änderungen sind hier noch geöffnet; verwenden Sie „Speichern unter“, um sie zu behalten.',
@@ -1991,6 +2000,11 @@ export default {
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
+            xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
+            xfaFormUnsupportedDescription:
+                'Diese PDF verwendet ein dynamisches XFA-Formular, das EVB Viewer nicht anzeigen kann. Es werden nur die statischen Ausweichseiten angezeigt.',
+            xfaHybridFormUnsupportedDescription:
+                'Diese PDF enthält dynamische XFA-Formularfunktionen, die EVB Viewer nicht anzeigen kann. Standard-Formularfelder bleiben sichtbar, aber dynamisches XFA-Verhalten ist nicht verfügbar.',
         },
         save: {
             validation: 'Das Dokument hat die Gültigkeitsprüfung nicht bestanden, es wurde nichts geschrieben.',
@@ -2022,7 +2036,7 @@ export default {
                 'Diese PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
             unencryptedTitle: 'Ohne Passwortschutz speichern?',
             unencryptedDescription:
-                'Dieses PDF wurde mit einem Passwort geöffnet. Beim Speichern wird eine Kopie ohne Passwortschutz erstellt.',
+                'Dieses PDF wurde mit einem Passwort oder Dokumentbeschränkungen geöffnet. Beim Speichern wird eine unverschlüsselte Kopie ohne Passwortschutz erstellt, und die Druck-, Kopier- und Bearbeitungsbeschränkungen des Dokuments werden nicht beibehalten.',
             unencryptedDontShowAgain: 'Diese Warnung nicht mehr anzeigen',
             unencryptedContinue: 'Fortfahren',
         },

@@ -25,7 +25,8 @@ export type TAnnotationCommentsStatus = 'loading' | 'ready';
  * truncates at the same place. `page-parse-failure` is transient, so a snapshot
  * carrying it is retried once per document revision.
  */
-export type TAnnotationInventoryOmission = 'page-cap' | 'record-cap' | 'page-parse-failure' | 'annotation-name-unavailable';
+export type TAnnotationInventoryOmission =
+    'page-cap' | 'record-cap' | 'page-parse-failure' | 'document-parse-failure' | 'annotation-name-unavailable';
 
 export interface IAnnotationInventoryCompleteness {
     complete: boolean;

@@ -8,14 +8,27 @@ const runNativeToolCommandMock = vi.hoisted(() => vi.fn());
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => runNativeToolCommandMock(...args),
 }));
+vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
+    runDesktopQpdfWasm: (args: string[], options?: unknown) => runNativeToolCommandMock('/native/qpdf', args, options),
+}));
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/native/evb-pdf-page-ops'}));
 vi.mock('@electron/pdf/nativeToolPaths', () => ({getPdfNativeToolPaths: () => ({qpdf: '/native/qpdf'})}));
 
 const {normalizePdfAppendBase} = await import('@electron/pdf/pdfAppendBase');
 
-const REPAIRABLE = JSON.stringify({
+const REPAIRABLE_XREF = JSON.stringify({
     verdict: 'repairable',
+    repairKind: 'xref',
     reason: 'damaged xref',
+});
+const REPAIRABLE_PAGE_TREE = JSON.stringify({
+    verdict: 'repairable',
+    repairKind: 'page-tree',
+    reason: 'PDF page tree has repairable damage: root /Count larger than leaf count',
+});
+const APPENDABLE = JSON.stringify({
+    verdict: 'appendable',
+    reason: null,
 });
 
 describe('normalizePdfAppendBase rewrite failures', () => {
@@ -23,12 +36,14 @@ describe('normalizePdfAppendBase rewrite failures', () => {
     let sourcePath = '';
     let workingPath = '';
     let rewrittenPath = '';
+    let pageTreePath = '';
 
     beforeEach(() => {
         dir = mkdtempSync(join(tmpdir(), 'pdf-append-base-'));
         sourcePath = join(dir, 'source.pdf');
         workingPath = join(dir, 'working.pdf');
         rewrittenPath = `${workingPath}.rewritten.pdf`;
+        pageTreePath = `${workingPath}.page-tree.pdf`;
         writeFileSync(sourcePath, 'damaged');
         runNativeToolCommandMock.mockReset();
     });
@@ -43,7 +58,7 @@ describe('normalizePdfAppendBase rewrite failures', () => {
     it('refuses a source qpdf cannot rewrite as an invalid PDF and leaves no rewrite leftover', async () => {
         runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
             if (args[0] === 'append-admission') {
-                return {stdout: REPAIRABLE};
+                return {stdout: REPAIRABLE_XREF};
             }
             writeFileSync(rewrittenPath, 'partial');
             throw new Error('qpdf: unable to recover');
@@ -51,13 +66,14 @@ describe('normalizePdfAppendBase rewrite failures', () => {
 
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'invalid-pdf'});
         expect(existsSync(rewrittenPath)).toBe(false);
+        expect(existsSync(pageTreePath)).toBe(false);
         expect(existsSync(workingPath)).toBe(false);
     });
 
     it('refuses a rewrite that still cannot take an edit and removes it', async () => {
         runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
             if (args[0] === 'append-admission') {
-                return {stdout: REPAIRABLE};
+                return {stdout: REPAIRABLE_XREF};
             }
             writeFileSync(rewrittenPath, 'still damaged');
             return {stdout: ''};
@@ -65,6 +81,76 @@ describe('normalizePdfAppendBase rewrite failures', () => {
 
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'invalid-pdf'});
         expect(existsSync(rewrittenPath)).toBe(false);
+        expect(existsSync(pageTreePath)).toBe(false);
+        expect(existsSync(workingPath)).toBe(false);
+    });
+
+    it('runs native page-tree repair directly without calling qpdf for page-tree damage', async () => {
+        const calls: string[][] = [];
+        runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
+            calls.push(args);
+            if (args[0] === 'append-admission') {
+                return {stdout: args[2] === sourcePath ? REPAIRABLE_PAGE_TREE : APPENDABLE};
+            }
+            if (args[0] === 'repair-page-tree') {
+                writeFileSync(pageTreePath, 'repaired-native');
+                return {stdout: ''};
+            }
+            throw new Error(`unexpected command: ${args.join(' ')}`);
+        });
+
+        await expect(normalizePdfAppendBase(sourcePath, workingPath)).resolves.toBe(true);
+        expect(calls.map((args) => args[0])).toEqual(['append-admission', 'repair-page-tree', 'append-admission']);
+        expect(existsSync(workingPath)).toBe(true);
+        expect(existsSync(pageTreePath)).toBe(false);
+    });
+
+    it('runs bounded xref rewrite followed by native page-tree repair for mixed damage', async () => {
+        const calls: string[][] = [];
+        runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
+            calls.push(args);
+            if (args[0] === 'append-admission') {
+                if (args[2] === sourcePath) {
+                    return {stdout: REPAIRABLE_XREF};
+                }
+                if (args[2] === rewrittenPath) {
+                    return {stdout: REPAIRABLE_PAGE_TREE};
+                }
+                return {stdout: APPENDABLE};
+            }
+            if (args[0] === '--stream-data=preserve') {
+                writeFileSync(rewrittenPath, 'qpdf-rewritten');
+                return {stdout: ''};
+            }
+            if (args[0] === 'repair-page-tree') {
+                writeFileSync(pageTreePath, 'repaired-mixed');
+                return {stdout: ''};
+            }
+            throw new Error(`unexpected command: ${args.join(' ')}`);
+        });
+
+        await expect(normalizePdfAppendBase(sourcePath, workingPath)).resolves.toBe(true);
+        expect(calls.map((args) => args[0])).toEqual([
+            'append-admission',
+            '--stream-data=preserve',
+            'append-admission',
+            'repair-page-tree',
+            'append-admission',
+        ]);
+        expect(existsSync(workingPath)).toBe(true);
+        expect(existsSync(rewrittenPath)).toBe(false);
+        expect(existsSync(pageTreePath)).toBe(false);
+    });
+
+    it('propagates typed no-pages refusal when native page-tree repair leaves zero pages', async () => {
+        runNativeToolCommandMock.mockImplementation(async (_binary: string, args: string[]) => {
+            if (args[0] === 'append-admission') {
+                return {stdout: REPAIRABLE_PAGE_TREE};
+            }
+            throw Object.assign(new Error('This PDF has no pages'), {code: 'no-pages'});
+        });
+
+        await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'no-pages'});
         expect(existsSync(workingPath)).toBe(false);
     });
 });

@@ -1,6 +1,7 @@
 use super::*;
 pub(crate) use crate::text_box_appearance::{
-    build_text_box_appearance, fit_text_box, line_origin, text_box_content,
+    build_text_box_appearance, fit_text_box, line_origin, patch_default_appearance,
+    text_box_content, TextAlignment, TextSizePolicy,
 };
 use lopdf::dictionary;
 use std::collections::hash_map::Entry;
@@ -17,15 +18,39 @@ pub(crate) struct NoteTarget {
     pub(crate) target_is_popup: bool,
 }
 
+pub(crate) fn ensure_nonzero_annotation_object_id(object_id: ObjectId, label: &str) -> Result<()> {
+    if object_id.0 == 0 {
+        return Err(format!("{label} must have a positive PDF object number").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_annotation_editable_flags(
+    document: &impl PdfObjectSource,
+    object_id: ObjectId,
+) -> Result<()> {
+    let dict = document.dictionary(object_id)?;
+    if crate::annotation_parse::annotation_is_restricted(document, dict)? {
+        return Err(format!(
+            "Annotation {}R{} has visibility or edit restrictions",
+            object_id.0, object_id.1
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_note_target(
     document: &impl PdfObjectSource,
     target_id: ObjectId,
 ) -> Result<NoteTarget> {
+    ensure_nonzero_annotation_object_id(target_id, "Note target")?;
     let target_dict = document.dictionary(target_id)?;
     let target_subtype = annotation_subtype(target_dict);
     if target_subtype == "popup" {
         let parent_id = annotation_related_ref(target_dict, b"Parent")
             .ok_or("Popup note target is missing its Parent reference")?;
+        ensure_nonzero_annotation_object_id(parent_id, "Popup note parent target")?;
         let parent_dict = document.dictionary(parent_id)?;
         return Ok(NoteTarget {
             annotation_id: parent_id,
@@ -111,10 +136,21 @@ pub(crate) fn update_note_text(
     updates: &[NoteTextUpdate],
     modified_at: &str,
 ) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let listing = AnnotationListing::new(document);
     let mut updated_count = 0;
     for update in updates {
         let target_id = (update.object_number, update.generation_number);
-        if update_annotation_text_by_ref(document, target_id, &update.text, modified_at)? {
+        ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
+        if update_annotation_text_by_ref_with_listing(
+            document,
+            &listing,
+            target_id,
+            &update.text,
+            modified_at,
+        )? {
             updated_count += 1;
         }
     }
@@ -193,10 +229,12 @@ pub(crate) fn update_note_geometry(
     if updates.is_empty() {
         return Ok(());
     }
+    let listing = AnnotationListing::new(document);
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     for update in updates {
         let target_id = (update.object_number, update.generation_number);
+        ensure_nonzero_annotation_object_id(target_id, "Note geometry target")?;
         let target = resolve_note_target(document, target_id)?;
         if target.annotation_subtype != "text" && target.annotation_subtype != "freetext" {
             return Err(format!(
@@ -205,6 +243,7 @@ pub(crate) fn update_note_geometry(
             )
             .into());
         }
+        listing.ensure_annotation_editable(document, target.annotation_id)?;
         let source_page_id = find_note_target_page(document, &target)
             .ok_or("Note geometry target is not referenced from page Annots")?;
         let page_number = mutation_page_number(update.page_index)?;
@@ -229,6 +268,9 @@ pub(crate) fn update_note_geometry(
         let target_dict = document.dictionary_mut(target.annotation_id)?;
         let placement = (destination_page_id, pdf_rect, modified_at);
         let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
+        if marker_form {
+            attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
+        }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
             set_annotation_geometry_dict(popup_dict, destination_page_id, pdf_rect, modified_at);
@@ -276,6 +318,7 @@ where
         note_pages.push(page_id);
     }
 
+    let listing = std::cell::OnceCell::new();
     for (note, page_id) in notes.iter().zip(note_pages) {
         let page_view = resolve_page_view(document, page_id)?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
@@ -286,11 +329,19 @@ where
             .and_then(|index| index.first_text_note_named(&note_name));
 
         if let Some(annot_id) = existing {
-            let (subtype, popup_ref) = {
+            listing
+                .get_or_init(|| AnnotationListing::new(document))
+                .ensure_annotation_editable(document, annot_id)?;
+            let (subtype, popup_ref, preserve_existing_ap) = {
                 let annot_dict = document.dictionary(annot_id)?;
+                let subtype = annotation_subtype(annot_dict);
+                let preserve_existing_ap = document.requires_pdf_2_0_note_appearance()
+                    && subtype == "text"
+                    && has_valid_normal_appearance(document, annot_dict);
                 (
-                    annotation_subtype(annot_dict),
+                    subtype,
                     annotation_related_ref(annot_dict, b"Popup"),
+                    preserve_existing_ap,
                 )
             };
             let popup_ref = match popup_ref {
@@ -301,9 +352,13 @@ where
             rewrite_text_note(
                 document.dictionary_mut(annot_id)?,
                 subtype == "freetext",
+                preserve_existing_ap,
                 note_fields,
                 (page_id, popup_ref),
             );
+            if !preserve_existing_ap {
+                attach_pdf_2_0_note_appearance_to_object(document, annot_id)?;
+            }
             if document.stored_object(popup_ref).is_none() {
                 let mut popup_dict =
                     build_popup_annotation_dict(note, pdf_rect, modified_at, annot_id);
@@ -388,6 +443,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     let mut annotation_indexes = HashMap::new();
+    let listing = std::cell::OnceCell::new();
     let mut fonts = crate::text_box_font::SharedFonts::default();
     for editor in editors {
         let page_number = mutation_page_number(editor.page_index)?;
@@ -407,6 +463,11 @@ pub(crate) fn upsert_text_boxes_with_counter(
                 .get(&page_id)
                 .and_then(|index| index.first_free_text_named(&name))
         });
+        if let Some(annotation_ref) = target {
+            listing
+                .get_or_init(|| AnnotationListing::new(document))
+                .ensure_annotation_editable(document, annotation_ref)?;
+        }
         if let Some(original) = &editor.original_appearance {
             let current = target
                 .map(|id| document.dictionary(id).cloned())
@@ -515,6 +576,7 @@ pub(crate) fn validate_text_box_targets(
         return Ok(());
     }
     let pages = PageLookup::new(document, document.located_pages())?;
+    let listing = std::cell::OnceCell::new();
     let mut indexes = HashMap::new();
     for editor in &mutations.text_boxes {
         let page_id = pages.page_id(document, mutation_page_number(editor.page_index)?)?;
@@ -558,6 +620,9 @@ pub(crate) fn validate_text_box_targets(
         if annotation_subtype(dict) != "freetext" {
             return Err("Imported FreeText target is not a FreeText annotation".into());
         }
+        listing
+            .get_or_init(|| AnnotationListing::new(document))
+            .ensure_annotation_editable(document, id)?;
         crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
@@ -635,110 +700,6 @@ pub(crate) fn validate_text_box_rect(
     Ok(rect)
 }
 
-pub(crate) fn tokenize_default_appearance(bytes: &[u8]) -> Vec<(usize, usize)> {
-    let mut tokens = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        let start = index;
-        match bytes[index] {
-            b'(' => {
-                index += 1;
-                let mut depth = 1usize;
-                while index < bytes.len() && depth > 0 {
-                    match bytes[index] {
-                        b'\\' => index = index.saturating_add(2).min(bytes.len()),
-                        b'(' => {
-                            depth += 1;
-                            index += 1;
-                        }
-                        b')' => {
-                            depth = depth.saturating_sub(1);
-                            index += 1;
-                        }
-                        _ => index += 1,
-                    }
-                }
-            }
-            b'<' => {
-                index += 1;
-                while index < bytes.len() && bytes[index] != b'>' {
-                    index += 1;
-                }
-                if index < bytes.len() {
-                    index += 1;
-                }
-            }
-            b'[' | b']' | b'>' => index += 1,
-            _ => {
-                while index < bytes.len()
-                    && !bytes[index].is_ascii_whitespace()
-                    && !matches!(bytes[index], b'[' | b']' | b'<' | b'>')
-                {
-                    index += 1;
-                }
-            }
-        }
-        tokens.push((start, index));
-    }
-    tokens
-}
-
-fn patch_default_appearance(existing: Option<&[u8]>, font_size: f64, color: [f64; 3]) -> Vec<u8> {
-    let mut bytes = existing.unwrap_or_default().to_vec();
-    let tokens = tokenize_default_appearance(&bytes);
-    let mut replacements = Vec::<(usize, usize, Vec<u8>)>::new();
-    let mut replaced_tf = false;
-    for (index, &(start, end)) in tokens.iter().enumerate() {
-        let token = &bytes[start..end];
-        // A fill operator's index is one less than its operand count.
-        let fill = [b"g".as_slice(), b"", b"rg", b"k"]
-            .iter()
-            .position(|o| *o == token);
-        if token == b"Tf" {
-            // A malformed size operand is replaced too, so readers take the
-            // size the appearance draws rather than an earlier number.
-            let operand = index.checked_sub(1).and_then(|i| tokens.get(i));
-            if let Some(&(size_start, size_end)) = operand.filter(|(at, _)| bytes[*at] != b'/') {
-                replacements.push((
-                    size_start,
-                    size_end,
-                    number_to_content(font_size).into_bytes(),
-                ));
-                replaced_tf = true;
-            }
-        } else if let Some(first) = fill.and_then(|count| index.checked_sub(count + 1)) {
-            // Every fill colour goes: the one appended below is the one drawn.
-            let operands_are_numbers = tokens[first..index].iter().all(|&(start, end)| {
-                std::str::from_utf8(&bytes[start..end])
-                    .ok()
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .is_some_and(f64::is_finite)
-            });
-            if operands_are_numbers {
-                let from = first
-                    .checked_sub(1)
-                    .map_or(0, |previous| tokens[previous].1);
-                replacements.push((from, end, Vec::new()));
-            }
-        }
-    }
-    replacements.sort_unstable_by_key(|(start, _, _)| *start);
-    for (start, end, replacement) in replacements.into_iter().rev() {
-        bytes.splice(start..end, replacement);
-    }
-    if !replaced_tf {
-        bytes.extend_from_slice(format!(" /Helv {} Tf", number_to_content(font_size)).as_bytes());
-    }
-    bytes.extend_from_slice(format!(" {} rg", format_operands(&color)).as_bytes());
-    bytes.trim_ascii_start().to_vec()
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn set_text_box_fields(
     dict: &mut Dictionary,
@@ -796,17 +757,118 @@ pub(crate) fn set_text_box_fields(
     }
 }
 
+pub(crate) fn has_valid_normal_appearance(
+    source: &impl PdfObjectSource,
+    annotation: &Dictionary,
+) -> bool {
+    let Some(appearances) = annotation
+        .get(b"AP")
+        .ok()
+        .and_then(|value| source.resolved(value).ok())
+        .and_then(|value| value.as_dict().ok())
+    else {
+        return false;
+    };
+    let Some(normal) = appearances
+        .get(b"N")
+        .ok()
+        .and_then(|value| source.resolved(value).ok())
+    else {
+        return false;
+    };
+    let Some(stream) = normal.as_stream().ok().or_else(|| {
+        let state = annotation
+            .get(b"AS")
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .and_then(|value| value.as_name().ok())?;
+        normal
+            .as_dict()
+            .ok()?
+            .get(state)
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .and_then(|value| value.as_stream().ok())
+    }) else {
+        return false;
+    };
+    let Some(bbox) = stream
+        .dict
+        .get(b"BBox")
+        .ok()
+        .and_then(|value| annotation_numbers(source, value))
+        .filter(|values| values.len() == 4)
+    else {
+        return false;
+    };
+    if !bbox.iter().all(|v| v.is_finite()) || bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+        return false;
+    }
+    if let Ok(matrix) = stream.dict.get(b"Matrix") {
+        let Some(m) = annotation_numbers(source, matrix).filter(|values| values.len() == 6) else {
+            return false;
+        };
+        if !m.iter().all(|v| v.is_finite()) || m[0] * m[3] - m[1] * m[2] == 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn attach_pdf_2_0_note_appearance_to_dict(
+    document: &mut impl PdfObjectStore,
+    annotation: &mut Dictionary,
+) {
+    if !document.requires_pdf_2_0_note_appearance() {
+        return;
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, annotation) else {
+        return;
+    };
+    let appearance_ref = document.add_object(stream);
+    annotation.set(
+        "AP",
+        dictionary! {
+            "N" => Object::Reference(appearance_ref),
+        },
+    );
+}
+
+fn attach_pdf_2_0_note_appearance_to_object(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+) -> Result<()> {
+    if !document.requires_pdf_2_0_note_appearance() {
+        return Ok(());
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, document.dictionary(object_id)?)
+    else {
+        return Ok(());
+    };
+    let appearance_ref = document.add_object(stream);
+    document.dictionary_mut(object_id)?.set(
+        "AP",
+        dictionary! {
+            "N" => Object::Reference(appearance_ref),
+        },
+    );
+    Ok(())
+}
+
 /// Rewrites an existing note, or a legacy FreeText marker, in canonical form.
 fn rewrite_text_note(
     dict: &mut Dictionary,
     marker: bool,
+    preserve_ap: bool,
     (note, note_name, pdf_rect, modified_at): (&TextNote, &str, PdfRect, &str),
     (page_id, popup_ref): (ObjectId, ObjectId),
 ) {
     if marker {
         convert_free_text_marker_to_text(dict, pdf_rect, modified_at);
     } else {
-        dict.remove(b"AP");
+        if !preserve_ap {
+            dict.remove(b"AP");
+        }
         dict.remove(b"DA");
     }
     set_text_note_annotation_fields(dict, note, note_name, pdf_rect, modified_at);
@@ -821,14 +883,30 @@ fn write_text_note_pair(
     page_id: ObjectId,
     (annot_ref, popup_ref): (ObjectId, ObjectId),
 ) {
-    let existing = |id| document.dictionary(id).ok().cloned();
-    let mut annot_dict = existing(annot_ref)
+    let recovered_annot = document.dictionary(annot_ref).ok().cloned();
+    let preserved_ap = recovered_annot
+        .as_ref()
+        .filter(|dict| {
+            document.requires_pdf_2_0_note_appearance()
+                && annotation_subtype(dict) == "text"
+                && has_valid_normal_appearance(document, dict)
+        })
+        .and_then(|dict| dict.get(b"AP").ok().cloned());
+    let mut annot_dict = recovered_annot
         .unwrap_or_else(|| build_text_note_annotation_dict(note, note_name, pdf_rect, modified_at));
     convert_free_text_marker_to_text(&mut annot_dict, pdf_rect, modified_at);
     set_text_note_annotation_fields(&mut annot_dict, note, note_name, pdf_rect, modified_at);
     annot_dict.set("P", Object::Reference(page_id));
     annot_dict.set("Popup", Object::Reference(popup_ref));
-    let mut popup_dict = existing(popup_ref)
+    if let Some(appearance) = preserved_ap {
+        annot_dict.set("AP", appearance);
+    } else {
+        attach_pdf_2_0_note_appearance_to_dict(document, &mut annot_dict);
+    }
+    let mut popup_dict = document
+        .dictionary(popup_ref)
+        .ok()
+        .cloned()
         .unwrap_or_else(|| build_popup_annotation_dict(note, pdf_rect, modified_at, annot_ref));
     set_popup_annotation_fields(&mut popup_dict, note, pdf_rect, modified_at, annot_ref);
     popup_dict.set("P", Object::Reference(page_id));
@@ -1108,7 +1186,11 @@ pub(crate) fn build_page_annotation_index(
                 false
             };
         if subtype == "text" || marker_form {
-            if annotation_related_ref(dictionary, b"IRT").is_some() {
+            if crate::annotation_parse::classify_annotation_relationship(document, dictionary)
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 continue;
             }
             let Some(note_name) = read_annotation_name(dictionary) else {
@@ -1208,10 +1290,36 @@ pub(crate) fn update_annotation_text_by_ref(
     text: &str,
     modified_at: &str,
 ) -> Result<bool> {
+    ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
+    let listing = AnnotationListing::new(document);
+    update_annotation_text_by_ref_with_listing(document, &listing, target_id, text, modified_at)
+}
+
+fn update_annotation_text_by_ref_with_listing(
+    document: &mut impl PdfObjectStore,
+    listing: &AnnotationListing,
+    target_id: ObjectId,
+    text: &str,
+    modified_at: &str,
+) -> Result<bool> {
+    ensure_nonzero_annotation_object_id(target_id, "Note text update target")?;
     let target = match resolve_note_target(document, target_id) {
         Ok(target) => target,
         Err(_) => return Ok(false),
     };
+    let subtype = annotation_subtype_name(document, document.dictionary(target.annotation_id)?);
+    if !matches!(
+        crate::annotation_parse::parsed_annotation_subtype(&subtype),
+        "Text" | "FreeText" | "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
+    ) {
+        return Err(format!(
+            "Annotation text target {}R{} has unsupported subtype /{subtype}",
+            target.annotation_id.0, target.annotation_id.1
+        )
+        .into());
+    }
+    listing.ensure_annotation_editable(document, target.annotation_id)?;
+    let mut converted_legacy_marker = false;
     if target.annotation_subtype == "freetext"
         && is_free_text_note_marker_candidate(document, document.dictionary(target.annotation_id)?)
     {
@@ -1228,6 +1336,7 @@ pub(crate) fn update_annotation_text_by_ref(
                         pdf_rect,
                         modified_at,
                     );
+                    converted_legacy_marker = true;
                 }
             }
         }
@@ -1247,6 +1356,9 @@ pub(crate) fn update_annotation_text_by_ref(
         if popup_id != target_id {
             set_annotation_object_contents(document, popup_id, text, modified_at)?;
         }
+    }
+    if converted_legacy_marker {
+        attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
     }
     Ok(true)
 }
@@ -1273,10 +1385,66 @@ pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, mo
     set_annotation_modified_at(dict, modified_at);
 }
 
-/// Decodes any PDF text string: UTF-16BE or UTF-8 by BOM, otherwise
-/// PDFDocEncoding. Callers share this so one string decodes the same everywhere.
+/// Decodes any PDF text string: UTF-8, UTF-16BE, or UTF-16LE by BOM, otherwise
+/// PDFDocEncoding. Strips UTF-8 BOMs and ISO 32000-1 §7.9.2.2 language escape
+/// sequences; drops an odd trailing byte and replaces lone surrogates in UTF-16.
+/// Callers share this so one string decodes the same everywhere.
 pub(crate) fn pdf_string_to_text(object: &Object) -> Option<String> {
-    lopdf::decode_text_string(object).ok()
+    let Object::String(bytes, _) = object else {
+        return None;
+    };
+    let decoded = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        strip_pdf_language_escapes(&String::from_utf8_lossy(rest))
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        strip_pdf_language_escapes(&decode_pdf_utf16(rest, true))
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        strip_pdf_language_escapes(&decode_pdf_utf16(rest, false))
+    } else {
+        lopdf::decode_text_string(object).ok()?
+    };
+    Some(decoded)
+}
+
+fn decode_pdf_utf16(bytes: &[u8], big_endian: bool) -> String {
+    let units = bytes.chunks_exact(2).map(|pair| {
+        if big_endian {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        }
+    });
+    char::decode_utf16(units)
+        .map(|result| result.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+fn strip_pdf_language_escapes(text: &str) -> String {
+    if !text.contains('\u{001B}') {
+        return text.to_string();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('\u{001B}') {
+        output.push_str(&rest[..start]);
+        let after_open = &rest[start + 1..];
+        if let Some(end) = after_open.find('\u{001B}') {
+            let tag = &after_open[..end];
+            let valid_tag = tag.len() >= 2
+                && tag.as_bytes()[0].is_ascii_alphabetic()
+                && tag.as_bytes()[1].is_ascii_alphabetic()
+                && tag
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+            if valid_tag {
+                rest = &after_open[end + 1..];
+                continue;
+            }
+        }
+        output.push('\u{001B}');
+        rest = after_open;
+    }
+    output.push_str(rest);
+    output
 }
 
 /// A PDF text string in UTF-16BE, written as hexadecimal.
@@ -1500,42 +1668,168 @@ mod tests {
     }
 
     #[test]
-    fn default_appearance_tokenizer_clamps_a_trailing_escape() {
-        let bytes = b"(unterminated\\";
-        let tokens = tokenize_default_appearance(bytes);
+    fn default_appearance_parser_handles_trailing_escape_and_stray_delimiter() {
+        let escaped = b"(unterminated\\";
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(escaped).unwrap();
+        assert_eq!(parsed.da.size, None);
+        assert_eq!(parsed.da.fill, None);
 
-        assert_eq!(tokens, vec![(0, bytes.len())]);
+        let stray = b"> /Helv 16 Tf .8 0 .2 rg";
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(stray).unwrap();
+        assert_eq!(parsed.da.font.as_deref(), Some(b"Helv".as_slice()));
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.8, 0.0, 0.2]));
     }
 
     #[test]
-    fn default_appearance_tokenizer_advances_past_a_stray_closing_delimiter() {
-        let bytes = b"> /Helv 16 Tf";
-        let tokens = tokenize_default_appearance(bytes);
-
-        assert_eq!(
-            tokens
-                .iter()
-                .map(|&(start, end)| &bytes[start..end])
-                .collect::<Vec<_>>(),
-            vec![b">".as_slice(), b"/Helv", b"16", b"Tf"]
-        );
-    }
-
-    #[test]
-    fn patch_default_appearance_replaces_a_size_that_is_not_numeric() {
+    fn patch_default_appearance_repairs_malformed_size_and_preserves_comments_and_raw_names() {
         let patched = patch_default_appearance(
             Some(b"/Helv 22 Tf 0.2 0.4 0.6 rg /Helv nope Tf"),
             16.0,
             [0.1, 0.2, 0.3],
         );
-        assert_eq!(patched, b"/Helv 16 Tf /Helv 16 Tf 0.1 0.2 0.3 rg");
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert!(!parsed.has_malformed_tf);
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
+
         let patched = patch_default_appearance(Some(b"/Helv Tf"), 16.0, [0.1, 0.2, 0.3]);
-        assert_eq!(patched, b"/Helv Tf /Helv 16 Tf 0.1 0.2 0.3 rg");
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert_eq!(parsed.da.font.as_deref(), Some(b"Helv".as_slice()));
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
+
+        let commented = b"/Courier#2DBold 16 Tf .8 0 .2 rg % /Missing 40 Tf 0 1 0 rg";
+        let patched = patch_default_appearance(Some(commented), 18.0, [0.1, 0.2, 0.3]);
+        let text = String::from_utf8_lossy(&patched);
+        assert!(text.contains("/Courier#2DBold 18 Tf"), "{text}");
+        assert!(
+            text.contains("% /Missing 40 Tf 0 1 0 rg\n0.1 0.2 0.3 rg"),
+            "{text}"
+        );
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert_eq!(parsed.da.font.as_deref(), Some(b"Courier-Bold".as_slice()));
+        assert_eq!(parsed.da.size, Some(18.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
     }
 
     #[test]
-    fn patch_default_appearance_does_not_replace_a_malformed_color_operand() {
+    fn patch_default_appearance_keeps_malformed_color_operands_and_sets_effective_fill() {
         let patched = patch_default_appearance(Some(b"/Helv 12 Tf 0 0 rg"), 16.0, [0.1, 0.2, 0.3]);
-        assert_eq!(patched, b"/Helv 16 Tf 0 0 rg 0.1 0.2 0.3 rg");
+        assert!(String::from_utf8_lossy(&patched).contains("0 0 rg"));
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
+    }
+
+    #[test]
+    fn pdf_string_to_text_decodes_all_track3_encodings_and_strips_boms_and_language_escapes() {
+        let pdf_str = |bytes: Vec<u8>| Object::String(bytes, StringFormat::Hexadecimal);
+
+        // 1. PDFDocEncoding high range (0x80..0x9F) matching PDF.js
+        let doc_bytes: Vec<u8> = (0x80..0x9F).collect();
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(doc_bytes)).as_deref(),
+            Some("•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž")
+        );
+
+        // 2. UTF-16BE with BMP + CJK + supplementary emoji
+        let mut be_bytes = vec![0xFE, 0xFF];
+        for unit in "BE 日本 😀".encode_utf16() {
+            be_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(be_bytes)).as_deref(),
+            Some("BE 日本 😀")
+        );
+
+        // 3. Odd-length UTF-16BE drops the trailing byte
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFE, 0xFF, 0x00, b'A', 0x41])).as_deref(),
+            Some("A")
+        );
+
+        // 4. ISO 32000-1 §7.9.2.2 language escapes (language + country code, language-only, chained)
+        let mut escape_bytes = vec![0xFE, 0xFF];
+        for unit in "A\u{001B}enUS\u{001B}B".encode_utf16() {
+            escape_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(escape_bytes)).as_deref(),
+            Some("AB")
+        );
+        let mut multi_escape = vec![0xFE, 0xFF];
+        for unit in
+            "\u{001B}en\u{001B}Hello \u{001B}jaJP\u{001B}世界\u{001B}fr-CA\u{001B}".encode_utf16()
+        {
+            multi_escape.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(multi_escape)).as_deref(),
+            Some("Hello 世界")
+        );
+
+        // 5. UTF-16LE with BMP + CJK + supplementary emoji, odd trailing byte, and lone surrogate
+        let mut le_bytes = vec![0xFF, 0xFE];
+        for unit in "LE 日本 😀".encode_utf16() {
+            le_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(le_bytes)).as_deref(),
+            Some("LE 日本 😀")
+        );
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFF, 0xFE, b'A', 0x00, 0x42])).as_deref(),
+            Some("A")
+        );
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFF, 0xFE, b'A', 0x00, 0x00, 0xD8])).as_deref(),
+            Some("A\u{FFFD}")
+        );
+
+        // 6. PDF 2.0 UTF-8 BOM stripped (plus language escape in UTF-8)
+        let mut utf8_bytes = vec![0xEF, 0xBB, 0xBF];
+        utf8_bytes.extend_from_slice("UTF8 日本 😀".as_bytes());
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(utf8_bytes)).as_deref(),
+            Some("UTF8 日本 😀")
+        );
+        let mut utf8_escaped = vec![0xEF, 0xBB, 0xBF];
+        utf8_escaped.extend_from_slice(b"X\x1benUS\x1bY");
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(utf8_escaped)).as_deref(),
+            Some("XY")
+        );
+
+        // 7. PDFDocEncoding control bytes (windows fixture)
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(b"caf\xe9\x92\x96".to_vec())).as_deref(),
+            Some("café™Œ")
+        );
+
+        // 8. Lone high surrogate in UTF-16BE replaced with U+FFFD
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFE, 0xFF, 0x00, b'A', 0xD8, 0x00])).as_deref(),
+            Some("A\u{FFFD}")
+        );
+
+        // Edge cases: unterminated escape, stray ESC before valid escape, non-string object
+        let mut unterminated = vec![0xFE, 0xFF];
+        for unit in "foo\u{001B}bar".encode_utf16() {
+            unterminated.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(unterminated)).as_deref(),
+            Some("foo\u{001B}bar")
+        );
+        let mut stray_then_valid = vec![0xFE, 0xFF];
+        for unit in "foo\u{001B}\u{001B}enUS\u{001B}bar".encode_utf16() {
+            stray_then_valid.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(stray_then_valid)).as_deref(),
+            Some("foo\u{001B}bar")
+        );
+        assert_eq!(pdf_string_to_text(&Object::Null), None);
     }
 }

@@ -691,3 +691,161 @@ it('admits exact native text-box source descriptors and bounded original appeara
         }),
     ).toThrow();
 });
+
+describe('WS-12a annotation parse contract extensions (L-56 transparent stroke & L-62a inline foreign)', () => {
+    const baseShape = {
+        kind: 'shape' as const,
+        pageIndex: 0,
+        objectNumber: 12,
+        generationNumber: 0,
+        name: 'shape-12',
+        author: null,
+        createdAt: null,
+        modifiedAt: null,
+        stableKey: null,
+        pdfSubtype: 'Square' as const,
+        type: 'rectangle' as const,
+        x: 0.1,
+        y: 0.2,
+        width: 0.3,
+        height: 0.2,
+        x2: null,
+        y2: null,
+        color: 'transparent',
+        fillColor: '#00ff00',
+        opacity: 1,
+        strokeWidth: 2,
+        points: null,
+        strokes: null,
+        lineStartStyle: null,
+        lineEndStyle: null,
+    };
+
+    it('admits transparent stroke color for shapes only while keeping non-shape and fill colors strict RGB', () => {
+        const decoded = decodeEntries({entries: [baseShape]});
+        expect(decoded.entries[0]).toMatchObject({
+            kind: 'shape',
+            color: 'transparent',
+            fillColor: '#00ff00',
+        });
+
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        ...baseShape,
+                        fillColor: 'transparent',
+                    },
+                ],
+            }),
+        ).toThrow(/8-bit RGB color/iu);
+
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        kind: 'highlight',
+                        pageIndex: 0,
+                        objectNumber: 14,
+                        generationNumber: 0,
+                        name: 'hl-14',
+                        author: null,
+                        createdAt: null,
+                        modifiedAt: null,
+                        subtype: 'Highlight',
+                        quadPoints: [
+                            {
+                                left: 0.1,
+                                top: 0.2,
+                                width: 0.3,
+                                height: 0.1,
+                            },
+                        ],
+                        color: 'transparent',
+                        opacity: 0.5,
+                        contents: '',
+                    },
+                ],
+            }),
+        ).toThrow(/8-bit RGB color/iu);
+    });
+
+    it('admits mutually exclusive indirect and inline foreign locations and rejects object 0 or mixed keys', () => {
+        const indirect = {
+            kind: 'foreign' as const,
+            pageIndex: 0,
+            objectNumber: 5,
+            generationNumber: 1,
+            name: 'group-primary',
+            subtype: 'Text',
+            reason: 'Annotation is the primary of an annotation group',
+        };
+        const inline = {
+            kind: 'foreign' as const,
+            pageIndex: 2,
+            inlineKey: 'inline:2:1',
+            name: 'inline-note',
+            subtype: 'Text',
+            reason: 'Inline annotation dictionary is read-only',
+        };
+        const decoded = decodeEntries({entries: [indirect, inline]});
+        expect(decoded.entries).toEqual([indirect, inline]);
+
+        // Zero object number must be rejected on both foreign and entity records.
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        ...indirect,
+                        objectNumber: 0,
+                    },
+                ],
+            }),
+        ).toThrow();
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        ...baseShape,
+                        objectNumber: 0,
+                    },
+                ],
+            }),
+        ).toThrow();
+
+        // Mixing objectNumber/generationNumber with inlineKey must be rejected.
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        ...inline,
+                        objectNumber: 5,
+                        generationNumber: 0,
+                    },
+                ],
+            }),
+        ).toThrow();
+
+        // Mismatched pageIndex vs inlineKey or malformed inlineKey must be rejected.
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        ...inline,
+                        inlineKey: 'inline:0:1',
+                    },
+                ],
+            }),
+        ).toThrow();
+        expect(() =>
+            decodeEntries({
+                entries: [
+                    {
+                        ...inline,
+                        inlineKey: '0R0',
+                    },
+                ],
+            }),
+        ).toThrow();
+    });
+});

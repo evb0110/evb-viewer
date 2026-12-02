@@ -35,6 +35,8 @@ pub enum NativeErrorCode {
     CorruptXref,
     #[error("unsupported-filter")]
     UnsupportedFilter,
+    #[error("no-pages")]
+    NoPages,
     #[error("invalid-request")]
     InvalidRequest,
     #[error("io")]
@@ -174,6 +176,7 @@ mod tests {
             NativeErrorCode::TooLarge,
             NativeErrorCode::CorruptXref,
             NativeErrorCode::UnsupportedFilter,
+            NativeErrorCode::NoPages,
             NativeErrorCode::InvalidRequest,
         ] {
             let error = NativeError::new(code, "localized detail");

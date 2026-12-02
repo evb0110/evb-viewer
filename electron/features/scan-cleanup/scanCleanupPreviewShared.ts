@@ -43,6 +43,7 @@ import type {
     IPdfMrcLayers,
     IScanCleanupDetectionResultStore,
     IScanCleanupPageRasterSource,
+    TScanCleanupRunCommand,
 } from '@evb/scan-cleanup/core/types';
 import {chainJobBrokerRunContext, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
 
@@ -407,6 +408,9 @@ export interface IScanCleanupPreviewDependencies {
     resolvePageOpsBinary: () => string | null;
     getTempDir: () => string;
     getPdftoppmBinary: () => string;
+    getPdfinfoBinary?: () => string;
+    getQpdfBinary?: () => string;
+    runCommand?: TScanCleanupRunCommand;
     detectSourceDpi?: (
         sourcePdfPath: string,
         pageNumber: number,
@@ -475,12 +479,15 @@ export type IScanCleanupRasterDependencies = Pick<
     | 'getSourceStatIdentity'
     | 'fileSystem'
 > &
-    Partial<Pick<IScanCleanupPreviewDependencies, 'renderPagePpm'>>;
+    Partial<Pick<IScanCleanupPreviewDependencies, 'renderPagePpm' | 'getPdfinfoBinary' | 'getQpdfBinary' | 'runCommand'>>;
 
 export type IScanCleanupDetectionOwnerDependencies = Pick<
     IScanCleanupPreviewDependencies,
     | 'runWithDetectionLease'
     | 'getPdftoppmBinary'
+    | 'getPdfinfoBinary'
+    | 'getQpdfBinary'
+    | 'runCommand'
     | 'fileSystem'
     | 'resolveRasterAdmissionPolicy'
     | 'getTempDir'
@@ -525,6 +532,9 @@ export type IScanCleanupRenderingDependencies = Pick<
     | 'resolveBinary'
     | 'runSidecar'
     | 'getPdftoppmBinary'
+    | 'getPdfinfoBinary'
+    | 'getQpdfBinary'
+    | 'runCommand'
     | 'renderPage'
     | 'renderPagePpm'
     | 'getPageCount'

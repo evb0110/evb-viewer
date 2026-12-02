@@ -217,13 +217,20 @@ pub(crate) fn layout_with_fonts(
     )
 }
 
-pub(crate) fn layout_simple(text: &str, width: f64, size: f64, advances: &[f64; 128]) -> Vec<Line> {
+pub(crate) fn layout_simple(
+    text: &str,
+    width: f64,
+    size: f64,
+    font: &crate::text_box_font::SimpleFont,
+) -> Vec<Line> {
     wrap(text, width, Some(Level::ltr()), |text, _, _, range| {
         let text = &text[range];
         // Spaces hanging at the line's end are not measured, as the wrap measures it.
-        let visible = text.trim_end_matches([' ', '\t']).bytes();
+        let visible = text.trim_end_matches([' ', '\t']);
         let width = visible
-            .map(|c| advances[usize::from(c)] * size / 1000.0)
+            .chars()
+            .filter_map(|c| font.encoding.encode_char(c))
+            .map(|code| font.advances[usize::from(code)] * size / 1000.0)
             .sum();
         Line {
             text: text.to_string(),

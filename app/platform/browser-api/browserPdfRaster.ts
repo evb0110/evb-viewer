@@ -3,6 +3,7 @@ import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
 import {BROWSER_PDF_RENDER_TILE_PX as RENDER_TILE_PX, type IBrowserPdfRasterTiles} from '@contracts/browserPdfRaster';
 import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
+import {normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 
 export interface IBrowserPdfRasterOptions {
     annotationMode: number;
@@ -41,10 +42,10 @@ export interface IBrowserPdfBoxRaster {
 }
 
 /**
- * A page box in PDF user space at `dpi`, under the page's rotation and
- * without UserUnit: the raster Poppler renders, whose size the desktop page
- * record predicts from the box's points alone. The page's own viewport maps
- * the box, so a MediaBox wider than the page view paints the same way.
+ * A page box in PDF user space at physical `dpi`, under the page's rotation and
+ * `/UserUnit`: the physical raster Poppler renders with effective DPI `dpi * userUnit`.
+ * PDF.js applies `/UserUnit` inside `getViewport({scale: dpi / 72})`, and the optional
+ * detail `region` is translated relative to the chosen box origin.
  */
 export function createBrowserPdfBoxRaster(
     page: IPdfPage,
@@ -53,24 +54,50 @@ export function createBrowserPdfBoxRaster(
         yPoints: number;
         widthPoints: number;
         heightPoints: number;
+        userUnit?: number;
     },
     dpi: number,
+    region?: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    },
 ): IBrowserPdfBoxRaster {
-    const userUnit = page.getViewport({scale: 1}).userUnit || 1;
-    const viewport = page.getViewport({scale: dpi / PDF_POINTS_PER_INCH / userUnit});
+    const viewport = page.getViewport({scale: dpi / PDF_POINTS_PER_INCH});
+    const userUnit = normalizePdfUserUnit(box.userUnit ?? viewport.userUnit);
     const corners = [
         [box.xPoints, box.yPoints],
         [box.xPoints + box.widthPoints, box.yPoints + box.heightPoints],
     ].map(([x, y]) => viewport.convertToViewportPoint(x!, y!));
     const xs = corners.map((point) => point[0]!);
     const ys = corners.map((point) => point[1]!);
-    const swapsAxes = Math.abs(Math.round(viewport.rotation / 90)) % 2 === 1;
+    const originX = Math.round(Math.min(...xs));
+    const originY = Math.round(Math.min(...ys));
+    if (region !== undefined) {
+        return {
+            viewport,
+            x: originX + region.x,
+            y: originY + region.y,
+            width: region.width,
+            height: region.height,
+        };
+    }
+    const {widthPx, heightPx} = resolvePdfRasterDimensions(
+        {
+            widthPoints: box.widthPoints,
+            heightPoints: box.heightPoints,
+            rotation: viewport.rotation,
+            userUnit,
+        },
+        dpi,
+    );
     return {
         viewport,
-        x: Math.round(Math.min(...xs)),
-        y: Math.round(Math.min(...ys)),
-        width: Math.max(1, Math.ceil(((swapsAxes ? box.heightPoints : box.widthPoints) * dpi) / PDF_POINTS_PER_INCH)),
-        height: Math.max(1, Math.ceil(((swapsAxes ? box.widthPoints : box.heightPoints) * dpi) / PDF_POINTS_PER_INCH)),
+        x: originX,
+        y: originY,
+        width: widthPx,
+        height: heightPx,
     };
 }
 

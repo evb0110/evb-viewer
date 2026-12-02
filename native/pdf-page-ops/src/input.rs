@@ -263,10 +263,10 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
     {
         return Err("Invalid shape style or bounds".into());
     }
-    if shape.color.trim().is_empty()
-        || shape.color.eq_ignore_ascii_case("transparent")
-        || shape.color.eq_ignore_ascii_case("none")
-        || parse_pdf_color(Some(&shape.color)).is_none()
+    if !is_transparent_shape_color(&shape.color)
+        && (shape.color.trim().is_empty()
+            || shape.color.eq_ignore_ascii_case("none")
+            || parse_pdf_color(Some(&shape.color)).is_none())
     {
         return Err("Invalid shape color".into());
     }

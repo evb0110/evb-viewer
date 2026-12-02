@@ -2,9 +2,13 @@
 //! Retained links carry source indexes until all output pages have identities.
 
 use super::*;
-use crate::catalog::{read_number_tree, CatalogWalkState};
+use crate::catalog::{
+    add_implicit_default_page_label_range, page_label_dictionary, read_page_label_ranges,
+};
 use crate::internal_destinations::{
-    remap_internal_destination, resolve_destination, NamedDestinations,
+    collect_remapped_name_tree_dests, collect_remapped_outline, deref_local,
+    emit_remapped_outlines, remap_action_root, remap_open_action, remap_resolved_destination,
+    split_destination_in_view, NamedDestinations,
 };
 use crate::split_catalog::SplitCatalog;
 use lopdf::dictionary;
@@ -85,19 +89,14 @@ pub(crate) fn prepare_retained(
 }
 
 /// The annotation's destination as an explicit array, with its page reference
-/// and resolved values, when it names a page object.
+/// and resolved values, when it names a local page of the source document.
 fn explicit_retained_destination(
     source: &Document,
     annotation: &Dictionary,
 ) -> Option<(ObjectId, Vec<Object>)> {
     let destination = annotation_destination(source, annotation)?;
-    let array = resolve_destination(source, &destination).ok()??;
-    let page_id = array.first()?.as_reference().ok()?;
-    let mut explicit = vec![Object::Reference(page_id)];
-    for value in &array[1..] {
-        explicit.push(source.dereference(value).ok()?.1.clone());
-    }
-    Some((page_id, explicit))
+    let resolved = NamedDestinations::new(source).resolve_local(&destination)?;
+    Some((resolved.page_id, resolved.to_pdf_array(resolved.page_id)))
 }
 
 /// The output plan over the output document. A retained destination names its
@@ -410,83 +409,74 @@ pub(crate) fn remap_split_catalog(
     pages: &[OverlayPage<'_>],
 ) -> Result<()> {
     let source_catalog = source.catalog()?;
+    catalog.remove(b"PageLabels");
     if let Ok(labels) = source_catalog.get(b"PageLabels") {
-        let mut ranges = Vec::new();
-        read_number_tree(source, labels, 0, &mut CatalogWalkState::new(), &mut ranges)?;
-        ranges.sort_by_key(|(index, _)| *index);
-        let source_indices = page_index_by_id(&source.get_pages());
+        let source_pages = source.get_pages();
+        let source_count = u32::try_from(source_pages.len())?;
+        let mut ranges = read_page_label_ranges(source, labels, source_count)?;
+        add_implicit_default_page_label_range(&mut ranges, source_count);
+        let source_indices = page_index_by_id(&source_pages);
         let mut nums = Vec::with_capacity(pages.len() * 2);
         for page in pages {
-            let source_index = i64::try_from(source_indices[&page.0])?;
-            let matched = ranges
-                .partition_point(|(start, _)| *start <= source_index)
-                .checked_sub(1)
-                .map(|index| &ranges[index]);
-            let mut label = match matched {
-                Some((start, value)) => {
-                    let mut label = source.resolved(value)?.as_dict()?.clone();
-                    if label.has(b"S") {
-                        let number = label
-                            .get(b"St")
-                            .ok()
-                            .map(|value| -> Result<i64> { Ok(source.resolved(value)?.as_i64()?) })
-                            .transpose()?
-                            .unwrap_or(1);
-                        label.set(
-                            "St",
-                            number
-                                .checked_add(source_index - start)
-                                .ok_or("Page label number overflow")?,
-                        );
-                    }
-                    label
-                }
-                None => dictionary! {"S" => "D", "St" => source_index + 1},
+            let source_index = u32::try_from(source_indices[&page.0])?;
+            let range = &ranges[ranges.partition_point(|r| r.page_index <= source_index) - 1];
+            let start_number = if range.style.is_some() {
+                range
+                    .start
+                    .unwrap_or(1)
+                    .checked_add(source_index - range.page_index)
+                    .ok_or("Page label number overflow")?
+            } else {
+                1
             };
-            // Materialize scalar label entries, not source number-tree identities.
-            for key in [b"S".as_slice(), b"P", b"St"] {
-                if let Ok(value) = label.get(key) {
-                    label.set(key, source.resolved(value)?.clone());
-                }
-            }
+            let output_range = PageLabelRange {
+                start_page: u32::try_from(page.2.output_page_index)? + 1,
+                style: range.style.clone(),
+                prefix: range.prefix.clone().unwrap_or_default(),
+                start_number,
+            };
             nums.extend([
                 Object::Integer(i64::try_from(page.2.output_page_index)?),
-                label.into(),
+                page_label_dictionary(&output_range),
             ]);
         }
         catalog.set("PageLabels", dictionary! {"Nums" => nums});
     }
     let remap = split_destination_mapper(source, pages);
-    if let Ok(dests) = source_catalog.get(b"Dests") {
+    catalog.remove(b"Dests");
+    if let Some(dests) = source_catalog
+        .get(b"Dests")
+        .ok()
+        .and_then(|d| deref_local(source, d))
+        .and_then(|d| d.as_dict().ok())
+    {
         let mut mapped = Dictionary::new();
-        for (key, destination) in source.resolved(dests)?.as_dict()?.iter() {
+        for (key, destination) in dests.iter() {
             if let Some(destination) = remap(destination)? {
                 mapped.set(key.clone(), destination);
             }
         }
         catalog.set("Dests", mapped);
     }
-    if let Ok(names) = source_catalog.get(b"Names") {
+    catalog.remove(b"Names");
+    if let Some(source_names) = source_catalog
+        .get(b"Names")
+        .ok()
+        .and_then(|n| deref_local(source, n))
+        .and_then(|n| n.as_dict().ok())
+    {
         let mut names = match kind {
-            SplitCatalog::Source => source.resolved(names)?.as_dict()?.clone(),
+            SplitCatalog::Source => source_names.clone(),
             SplitCatalog::Assembly => {
                 let mut dests = Dictionary::new();
-                if let Ok(tree) = source.resolved(names)?.as_dict()?.get(b"Dests") {
+                if let Ok(tree) = source_names.get(b"Dests") {
                     dests.set("Dests", tree.clone());
                 }
                 dests
             }
         };
-        if let Ok(tree) = names.get(b"Dests") {
-            let mut pairs = Vec::new();
-            split_destination_names(
-                source,
-                tree,
-                &remap,
-                &mut pairs,
-                &mut CatalogWalkState::new(),
-                0,
-            )?;
+        if let Ok(tree) = names.get(b"Dests").cloned() {
+            let pairs = collect_remapped_name_tree_dests(source, &tree, &mut |dest| remap(dest))?;
             if pairs.is_empty() {
                 names.remove(b"Dests");
             } else {
@@ -495,26 +485,25 @@ pub(crate) fn remap_split_catalog(
         }
         catalog.set("Names", names);
     }
+    catalog.remove(b"Outlines");
     if let Ok(outlines) = source_catalog.get(b"Outlines") {
-        split_outlines(source, target, outlines, &remap)?;
-        catalog.set("Outlines", outlines.clone());
+        if let Some(tree) =
+            collect_remapped_outline(source, outlines, &mut |dest| remap(dest), &mut |value| {
+                Ok(value.clone())
+            })?
+        {
+            if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true) {
+                catalog.set("Outlines", Object::Reference(root_id));
+            }
+        }
     }
     if let Some(action) = catalog.remove(b"OpenAction") {
-        let action = source.resolved(&action)?.clone();
-        if let Object::Dictionary(mut action) = action {
-            if goto_destination(source, &action).is_some() {
-                remap_split_navigation(source, &mut action, b"D", &remap)?;
-            }
-            if !action
-                .get(b"S")
-                .and_then(Object::as_name)
-                .is_ok_and(|kind| kind == b"GoTo")
-                || action.has(b"D")
-            {
-                catalog.set("OpenAction", action);
-            }
-        } else if let Some(destination) = remap(&action)? {
-            catalog.set("OpenAction", destination);
+        if let Some(remapped) =
+            remap_open_action(source, &action, &mut |dest| remap(dest), &mut |value| {
+                Ok(value.clone())
+            })?
+        {
+            catalog.set("OpenAction", remapped);
         }
     }
     Ok(())
@@ -532,206 +521,17 @@ pub(crate) fn split_destination_mapper<'a>(
     }
     let names = NamedDestinations::new(source);
     move |destination| {
-        let Some(array) = names.resolve(destination)? else {
+        let Some(resolved) = names.resolve_local(destination) else {
             return Ok(None);
         };
-        let target = array.first().ok_or("Missing destination page")?;
-        if matches!(target, Object::Null) {
-            return Ok(None);
-        }
-        let id = target.as_reference()?;
-        let Some(outputs) = by_source.get(&id) else {
+        let Some(outputs) = by_source.get(&resolved.page_id) else {
             return Ok(None);
         };
-        match outputs
+        Ok(outputs
             .iter()
-            .find(|page| split_destination_in_view(source, &array, page))
-        {
-            Some(page) => remap_internal_destination(source, array, page),
-            None => Ok(None),
-        }
+            .find(|page| split_destination_in_view(&resolved, page))
+            .and_then(|page| remap_resolved_destination(&resolved, page)))
     }
-}
-
-/// Whole-page targets choose the first surviving output. Coordinates select
-/// the first output containing the point, including repeated source pages.
-fn split_destination_in_view(source: &Document, array: &[Object], page: &OverlayPage<'_>) -> bool {
-    let number = |index: usize| {
-        array
-            .get(index)
-            .and_then(|value| source.resolved(value).ok())
-            .and_then(|value| value.as_float().ok())
-            .map(f64::from)
-    };
-    let mode = array
-        .get(1)
-        .and_then(|value| source.resolved(value).ok())
-        .and_then(|value| value.as_name().ok());
-    let (x, y) = match mode {
-        Some(b"XYZ") => (number(2), number(3)),
-        Some(b"FitH" | b"FitBH") => (None, number(2)),
-        Some(b"FitV" | b"FitBV") => (number(2), None),
-        Some(b"FitR") => (
-            number(2).zip(number(4)).map(|(a, b)| (a + b) / 2.0),
-            number(3).zip(number(5)).map(|(a, b)| (a + b) / 2.0),
-        ),
-        _ => (None, None),
-    };
-    if page.2.unmapped_geometry {
-        return x.is_none() && y.is_none();
-    }
-    let (matrix, view) = match page.2.source_region {
-        Some(region) => match validate_crop_rect(region.rect) {
-            Ok(view) => (region.matrix, view),
-            Err(_) => return false,
-        },
-        None => (page.2.matrix, page.3),
-    };
-    let term = |factor: f64, coordinate: Option<f64>| {
-        if factor == 0.0 {
-            Some(0.0)
-        } else {
-            coordinate.map(|value| factor * value)
-        }
-    };
-    let tx = term(matrix[0], x)
-        .zip(term(matrix[2], y))
-        .map(|(a, b)| a + b + matrix[4]);
-    let ty = term(matrix[1], x)
-        .zip(term(matrix[3], y))
-        .map(|(a, b)| a + b + matrix[5]);
-    tx.is_none_or(|x| x >= view.x1 && x <= view.x2)
-        && ty.is_none_or(|y| y >= view.y1 && y <= view.y2)
-}
-
-fn split_destination_names(
-    source: &Document,
-    node: &Object,
-    remap: &impl Fn(&Object) -> Result<Option<Object>>,
-    pairs: &mut Vec<Object>,
-    state: &mut CatalogWalkState,
-    depth: usize,
-) -> Result<()> {
-    if depth >= 256 || !state.enter(node) {
-        return Err("Split destination name tree exceeds catalog traversal limits".into());
-    }
-    let node = source.resolved(node)?.as_dict()?;
-    if let Ok(names) = node.get(b"Names") {
-        for pair in source.resolved(names)?.as_array()?.chunks_exact(2) {
-            if pairs.len() >= MAX_COLLECTION_ITEMS * 2 {
-                return Err("Split destination name tree exceeds catalog entry limit".into());
-            }
-            if let Some(destination) = remap(&pair[1])? {
-                pairs.extend([source.resolved(&pair[0])?.clone(), destination]);
-            }
-        }
-    }
-    if let Ok(kids) = node.get(b"Kids") {
-        for kid in source.resolved(kids)?.as_array()? {
-            split_destination_names(source, kid, remap, pairs, state, depth + 1)?;
-        }
-    }
-    Ok(())
-}
-
-fn remap_navigation_action(
-    source: &Document,
-    object: &Object,
-    remap: &impl Fn(&Object) -> Result<Option<Object>>,
-    active: &mut HashSet<ObjectId>,
-    visited: &mut usize,
-    depth: usize,
-) -> Result<Option<Object>> {
-    if depth >= 256 || *visited >= crate::catalog::CATALOG_WALK_NODE_LIMIT {
-        return Err(
-            "Split action chain contains a cycle or exceeds catalog traversal limits".into(),
-        );
-    }
-    *visited += 1;
-    let reference = object.as_reference().ok();
-    if let Some(id) = reference {
-        if !active.insert(id) {
-            return Err(
-                "Split action chain contains a cycle or exceeds catalog traversal limits".into(),
-            );
-        }
-    }
-    let result = (|| {
-        let resolved = source.resolved(object)?;
-        if matches!(resolved, Object::Null) {
-            return Ok(None);
-        }
-        let mut action = resolved.as_dict()?.clone();
-        let mut next_actions = Vec::new();
-        if let Some(next) = action.remove(b"Next") {
-            match source.resolved(&next)? {
-                Object::Array(items) => {
-                    for item in items {
-                        if let Some(remapped) = remap_navigation_action(
-                            source,
-                            item,
-                            remap,
-                            active,
-                            visited,
-                            depth + 1,
-                        )? {
-                            next_actions.push(remapped);
-                        }
-                    }
-                }
-                _ => {
-                    if let Some(remapped) =
-                        remap_navigation_action(source, &next, remap, active, visited, depth + 1)?
-                    {
-                        next_actions.push(remapped);
-                    }
-                }
-            }
-        }
-        let keep = if goto_destination(source, &action).is_some() {
-            // A structure destination names an element whose /Pg reaches a
-            // source page the output may not hold; /D alone keeps the target.
-            action.remove(b"SD");
-            match remap(action.get(b"D")?)? {
-                Some(destination) => {
-                    action.set("D", destination);
-                    true
-                }
-                None => false,
-            }
-        } else {
-            true
-        };
-        if !keep {
-            let mut iter = next_actions.into_iter();
-            let Some(first) = iter.next() else {
-                return Ok(None);
-            };
-            let rest: Vec<Object> = iter.collect();
-            if rest.is_empty() {
-                return Ok(Some(first));
-            }
-            let mut promoted = first.as_dict()?.clone();
-            let mut merged = match promoted.remove(b"Next") {
-                Some(Object::Array(existing)) => existing,
-                Some(existing) => vec![existing],
-                None => Vec::new(),
-            };
-            merged.extend(rest);
-            promoted.set("Next", Object::Array(merged));
-            return Ok(Some(Object::Dictionary(promoted)));
-        }
-        match next_actions.len() {
-            0 => {}
-            1 => action.set("Next", next_actions.pop().unwrap()),
-            _ => action.set("Next", Object::Array(next_actions)),
-        }
-        Ok(Some(Object::Dictionary(action)))
-    })();
-    if let Some(id) = reference {
-        active.remove(&id);
-    }
-    result
 }
 
 pub(crate) fn remap_split_navigation(
@@ -746,65 +546,14 @@ pub(crate) fn remap_split_navigation(
         }
     }
     if let Ok(action) = node.get(b"A").cloned() {
-        let mut active = HashSet::new();
-        let mut visited = 0;
-        match remap_navigation_action(source, &action, remap, &mut active, &mut visited, 0)? {
+        match remap_action_root(source, &action, &mut |dest| remap(dest), &mut |value| {
+            Ok(value.clone())
+        })? {
             Some(remapped) => node.set("A", remapped),
             None => {
                 node.remove(b"A");
             }
         }
-    }
-    Ok(())
-}
-
-// An outline node keeps the keys the spec defines, except /SE: it names a
-// structure element whose /Pg reaches source pages the output does not hold.
-const OUTLINE_VALUES: [&[u8]; 7] = [b"Type", b"Title", b"Count", b"C", b"F", b"Dest", b"A"];
-const OUTLINE_LINKS: [&[u8]; 5] = [b"Parent", b"Prev", b"Next", b"First", b"Last"];
-
-/// Rebuilds the outline the root reaches through /First and /Next. Nothing
-/// outside that walk reaches the output through the outline: a link to an
-/// unwalked node is dropped, and unknown keys are not copied.
-fn split_outlines(
-    source: &Document,
-    target: &mut Document,
-    root: &Object,
-    remap: &impl Fn(&Object) -> Result<Option<Object>>,
-) -> Result<()> {
-    let mut stack = vec![root.clone()];
-    let mut state = CatalogWalkState::new();
-    let mut nodes = Vec::new();
-    while let Some(object) = stack.pop() {
-        if !state.enter(&object) {
-            return Err("Split outlines contain a cycle or exceed catalog traversal limits".into());
-        }
-        let id = object.as_reference()?;
-        let node = source.get_dictionary(id)?;
-        for key in [b"First".as_slice(), b"Next"] {
-            if let Ok(child) = node.get(key) {
-                stack.push(child.clone());
-            }
-        }
-        nodes.push((id, node));
-    }
-    let reached = nodes.iter().map(|(id, _)| *id).collect::<HashSet<_>>();
-    for (id, node) in nodes {
-        let mut rebuilt = Dictionary::new();
-        for key in OUTLINE_VALUES {
-            if let Ok(value) = node.get(key) {
-                rebuilt.set(key, value.clone());
-            }
-        }
-        for key in OUTLINE_LINKS {
-            if let Ok(Object::Reference(link)) = node.get(key) {
-                if reached.contains(link) {
-                    rebuilt.set(key, Object::Reference(*link));
-                }
-            }
-        }
-        remap_split_navigation(source, &mut rebuilt, b"Dest", remap)?;
-        target.set_object(id, rebuilt);
     }
     Ok(())
 }
@@ -1004,10 +753,10 @@ mod tests {
             .unwrap();
         assert_eq!(out_nums.len(), page_count * 2);
 
-        // Index 0 & 1: implicit default "D" with St = 1 and St = 2.
+        // Index 0 & 1: implicit default "D" with St = 1 (omitted per spec) and St = 2.
         let label0 = out_nums[1].as_dict().unwrap();
         assert_eq!(label0.get(b"S").unwrap().as_name().unwrap(), b"D");
-        assert_eq!(label0.get(b"St").unwrap().as_i64().unwrap(), 1);
+        assert!(label0.get(b"St").is_err());
         let label1 = out_nums[3].as_dict().unwrap();
         assert_eq!(label1.get(b"S").unwrap().as_name().unwrap(), b"D");
         assert_eq!(label1.get(b"St").unwrap().as_i64().unwrap(), 2);
@@ -1017,12 +766,12 @@ mod tests {
         assert_eq!(label2.get(b"S").unwrap().as_name().unwrap(), b"R");
         assert_eq!(label2.get(b"St").unwrap().as_i64().unwrap(), 10);
 
-        // Last page: exact prefix & start.
+        // Last page: exact prefix & default start 1 (omitted per spec).
         let last_label = out_nums[(page_count - 1) * 2 + 1].as_dict().unwrap();
         assert_eq!(
-            last_label.get(b"P").unwrap().as_str().unwrap(),
-            format!("P{}-", page_count - 1).as_bytes()
+            lopdf::decode_text_string(last_label.get(b"P").unwrap()).unwrap(),
+            format!("P{}-", page_count - 1)
         );
-        assert_eq!(last_label.get(b"St").unwrap().as_i64().unwrap(), 1);
+        assert!(last_label.get(b"St").is_err());
     }
 }

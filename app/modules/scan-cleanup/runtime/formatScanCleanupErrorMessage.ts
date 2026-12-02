@@ -9,6 +9,7 @@ const SCAN_CLEANUP_ERROR_MESSAGE_KEYS = {
     'too-large': 'scanCleanup.errors.tooLarge',
     'corrupt-xref': 'scanCleanup.errors.corruptXref',
     'unsupported-filter': 'scanCleanup.errors.unsupportedFilter',
+    'no-pages': 'errors.file.noPages',
     'invalid-request': 'scanCleanup.errors.invalidRequest',
     io: 'scanCleanup.errors.io',
     timeout: 'scanCleanup.errors.timeout',

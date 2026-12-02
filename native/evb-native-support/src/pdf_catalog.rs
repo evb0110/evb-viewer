@@ -432,10 +432,6 @@ where
     .deserialize(deserializer)
 }
 
-fn clamp_u32(value: u32, min: u32, max: u32) -> u32 {
-    value.max(min).min(max)
-}
-
 fn normalize_page_label_style(style: Option<&str>) -> Option<String> {
     match style {
         Some("D" | "R" | "r" | "A" | "a") => style.map(ToOwned::to_owned),
@@ -444,13 +440,19 @@ fn normalize_page_label_style(style: Option<&str>) -> Option<String> {
     }
 }
 
-pub fn normalize_page_label_range(range: &PageLabelRange, total_pages: u32) -> PageLabelRange {
-    PageLabelRange {
-        start_page: clamp_u32(range.start_page.max(1), 1, total_pages),
+pub fn normalize_page_label_range(
+    range: &PageLabelRange,
+    total_pages: u32,
+) -> Option<PageLabelRange> {
+    if total_pages == 0 || range.start_page == 0 || range.start_page > total_pages {
+        return None;
+    }
+    Some(PageLabelRange {
+        start_page: range.start_page,
         style: normalize_page_label_style(range.style.as_deref()),
         prefix: range.prefix.clone(),
         start_number: range.start_number.max(1),
-    }
+    })
 }
 
 pub fn normalize_page_label_ranges(
@@ -463,8 +465,9 @@ pub fn normalize_page_label_ranges(
 
     let mut deduped = std::collections::BTreeMap::new();
     for range in ranges {
-        let normalized = normalize_page_label_range(range, total_pages);
-        deduped.insert(normalized.start_page, normalized);
+        if let Some(normalized) = normalize_page_label_range(range, total_pages) {
+            deduped.insert(normalized.start_page, normalized);
+        }
     }
     deduped.entry(1).or_insert_with(|| PageLabelRange {
         start_page: 1,
@@ -713,13 +716,19 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_page_label_ranges_by_page_and_adds_default() {
+    fn normalizes_page_label_ranges_drops_out_of_bounds_and_adds_default() {
         let ranges = normalize_page_label_ranges(
             &[
                 PageLabelRange {
                     start_page: 0,
                     style: Some("invalid".to_string()),
-                    prefix: "front-".to_string(),
+                    prefix: "zero-".to_string(),
+                    start_number: 0,
+                },
+                PageLabelRange {
+                    start_page: 2,
+                    style: Some("invalid".to_string()),
+                    prefix: "mid-".to_string(),
                     start_number: 0,
                 },
                 PageLabelRange {
@@ -732,10 +741,37 @@ mod tests {
             4,
         );
 
+        assert_eq!(ranges.len(), 2);
         assert_eq!(ranges[0].start_page, 1);
         assert_eq!(ranges[0].style.as_deref(), Some("D"));
+        assert_eq!(ranges[0].prefix, "");
         assert_eq!(ranges[0].start_number, 1);
-        assert_eq!(ranges[1].start_page, 4);
+        assert_eq!(ranges[1].start_page, 2);
+        assert_eq!(ranges[1].style.as_deref(), Some("D"));
+        assert_eq!(ranges[1].prefix, "mid-");
+        assert_eq!(ranges[1].start_number, 1);
+
+        // labels-past-end.pdf: 2-page PDF with [1: D/1, 6: "Late "]; page 2 keeps "2".
+        let past_end = normalize_page_label_ranges(
+            &[
+                PageLabelRange {
+                    start_page: 1,
+                    style: Some("D".to_string()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+                PageLabelRange {
+                    start_page: 6,
+                    style: None,
+                    prefix: "Late ".to_string(),
+                    start_number: 1,
+                },
+            ],
+            2,
+        );
+        assert_eq!(past_end.len(), 1);
+        assert_eq!(past_end[0].start_page, 1);
+        assert!(is_implicit_default_page_labels(&past_end, 2));
     }
 
     #[test]

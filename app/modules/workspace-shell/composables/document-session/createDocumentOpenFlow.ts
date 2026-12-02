@@ -316,7 +316,8 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         }
         const registeredRasterDisplayProfile = consumeRegisteredPdfRasterDisplayProfile(result.originalPath, result.workingPath);
         const rasterDisplayProfile = options.rasterDisplayProfile ?? registeredRasterDisplayProfile;
-        const usesOriginalBacking = !result.isGenerated && !result.recoveryDirtyBaseline && !result.wasEncrypted;
+        const usesOriginalBacking =
+            !result.isGenerated && !result.recoveryDirtyBaseline && !result.wasEncrypted && !result.requiresSaveAsOnFirstSave;
         const job = await loadPdfFromPath(result.workingPath, {
             originalPath: result.originalPath,
             markDirty: result.isGenerated === true || result.recoveryDirtyBaseline === true,
@@ -341,7 +342,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             state.recoveryDirtyBaseline.value = true;
             state.isDirty.value = true;
         }
-        state.requiresSaveAsOnFirstSave.value = !!result.isGenerated;
+        state.requiresSaveAsOnFirstSave.value = result.isGenerated === true || result.requiresSaveAsOnFirstSave === true;
         state.pdfRasterDisplayProfile.value = rasterDisplayProfile;
         releaseDocumentOpenWorkingCopyRetention(result);
         return {

@@ -37,7 +37,8 @@ vi.mock('@electron/features/ocr/pipeline/selectOcrPagesForSupersession', () => (
 vi.mock('@electron/pdf/sourceDpiDetection', () => ({
     detectSourceDpiDetails: mocks.detectSourceDpiDetails,
 }));
-vi.mock('@electron/features/ocr/pipeline/pdfPageSizeProbe', () => ({
+vi.mock('@electron/features/ocr/pipeline/pdfPageSizeProbe', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
     createOcrPageSizeSource: mocks.createOcrPageSizeSource,
 }));
 vi.mock('@electron/features/ocr/pipeline/popplerStage', async (importOriginal) => ({

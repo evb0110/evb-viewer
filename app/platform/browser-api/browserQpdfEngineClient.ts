@@ -9,7 +9,11 @@ import {
     type TBrowserQpdfEngineRequest,
 } from '@contracts/browserQpdfEngine';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
+import {isAbortError} from '@contracts/isAbortError';
+import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
 import {SerializableError} from '@contracts/serializableError';
+import {BrowserLogger} from '@app/utils/browserLogger';
 import {
     BrowserQpdfEngineTimeoutError,
     BrowserQpdfEngineUnavailableError,
@@ -152,7 +156,7 @@ export function runBrowserQpdfCommand(
     );
 }
 
-async function readAppendAdmissionVerdict(input: Uint8Array | Blob, options: IBrowserQpdfRequestOptions) {
+async function readAppendAdmission(input: Uint8Array | Blob, options: IBrowserQpdfRequestOptions): Promise<TPdfAppendAdmission> {
     const source = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>]);
     if (source.size === 0 || source.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
         throw new SerializableError({
@@ -189,13 +193,78 @@ async function readAppendAdmissionVerdict(input: Uint8Array | Blob, options: IBr
             message: result.error.message,
         });
     }
-    return result.verdict;
+    return result;
+}
+
+async function repairBrowserPdfPageTree(source: Blob, options: IBrowserQpdfRequestOptions): Promise<Blob> {
+    let result;
+    try {
+        result = await runBrowserPageOpsWorkerRequest(
+            'repairPageTree',
+            {source},
+            {
+                requireWorker: true,
+                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+            },
+        );
+    } catch (error) {
+        if (options.signal?.aborted) {
+            throw error;
+        }
+        if (error instanceof BrowserPageOpsWorkerUnavailableError) {
+            throw new BrowserQpdfEngineUnavailableError(error.message);
+        }
+        throw new SerializableError({
+            code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
+            message: getErrorMessage(error),
+        });
+    }
+    if (isBrowserPageOpsWasmFailure(result)) {
+        if (result.error.code === 'no-pages') {
+            throw new DocumentOpenRefusalError('no-pages', result.error.message);
+        }
+        if (result.error.code === 'io' || result.error.code === 'timeout') {
+            throw new BrowserQpdfEngineUnavailableError(result.error.message);
+        }
+        throw new SerializableError({
+            code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
+            message: result.error.message,
+        });
+    }
+    return result.data.byteLength > 0 ? new Blob([source, result.data as Uint8Array<ArrayBuffer>], {type: 'application/pdf'}) : source;
+}
+
+/**
+ * Translates open-time append-base normalization errors into either a no-write
+ * fallback (when browser engines are unavailable) or a typed open refusal.
+ */
+export function handleNormalizeBrowserAppendBaseError(error: unknown, fileName: string): null {
+    if (isBrowserQpdfEngineUnavailableError(error)) {
+        BrowserLogger.warn('working-copy', 'The qpdf engine is unavailable; the PDF opens without append admission', {
+            error: getErrorMessage(error),
+        });
+        return null;
+    }
+    if (error instanceof DocumentOpenRefusalError) {
+        throw new DocumentOpenRefusalError(error.code, error.message, {
+            cause: error,
+            fileName,
+        });
+    }
+    if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed) {
+        throw new DocumentOpenRefusalError('invalid-pdf', `PDF rewrite failed: ${getErrorMessage(error)}`, {
+            cause: error,
+            fileName,
+        });
+    }
+    throw error;
 }
 
 /**
  * Desktop's open-time append admission and repair: judges the PDF in the shared
- * page-ops worker (eliminating a duplicate `evb-pdf-page-ops.wasm` instance
- * inside the qpdf worker), and spawns qpdf only when the verdict is `repairable`.
+ * page-ops worker, spawns qpdf only for `xref` damage, and runs native
+ * page-tree repair in the page-ops worker for `page-tree` damage.
  */
 export async function normalizeBrowserPdfAppendBase(
     input: Uint8Array | Blob,
@@ -205,30 +274,123 @@ export async function normalizeBrowserPdfAppendBase(
     if (!canUseBrowserWorker()) {
         throw new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker');
     }
-    const verdict = await readAppendAdmissionVerdict(input, options);
-    if (verdict !== 'repairable') {
+    const initialSource = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>], {type: 'application/pdf'});
+    const initialAdmission = await readAppendAdmission(initialSource, options);
+    if (initialAdmission.verdict !== 'repairable') {
         return {
-            verdict,
+            verdict: initialAdmission.verdict,
             output: null,
             stderr: '',
         };
     }
-    const rewrite = await runBrowserQpdfCommand('rewrite', input, options);
-    if (rewrite.output === null) {
-        throw new SerializableError({
-            code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
-            message: `qpdf exited with code ${rewrite.exitCode}: ${rewrite.stderr.trim()}`,
-        });
+
+    let currentBlob = initialSource;
+    let currentAdmission: TPdfAppendAdmission = initialAdmission;
+    let stderr = '';
+    let ranNativeRepair = false;
+
+    if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
+        const rewrite = await runBrowserQpdfCommand('rewrite', currentBlob, options);
+        if (rewrite.output === null) {
+            throw new SerializableError({
+                code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
+                message: `qpdf exited with code ${rewrite.exitCode}: ${rewrite.stderr.trim()}`,
+            });
+        }
+        stderr = rewrite.stderr;
+        currentBlob = new Blob([rewrite.output as Uint8Array<ArrayBuffer>], {type: 'application/pdf'});
+        currentAdmission = await readAppendAdmission(currentBlob, options);
+        if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
+            throw new SerializableError({
+                code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
+                message: 'The rewritten PDF still cannot take an edit',
+            });
+        }
     }
-    if ((await readAppendAdmissionVerdict(rewrite.output, options)) === 'repairable') {
+
+    if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'page-tree') {
+        currentBlob = await repairBrowserPdfPageTree(currentBlob, options);
+        ranNativeRepair = true;
+        currentAdmission = await readAppendAdmission(currentBlob, options);
+    }
+
+    if (currentAdmission.verdict === 'repairable') {
         throw new SerializableError({
             code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
             message: 'The rewritten PDF still cannot take an edit',
         });
     }
+    if (ranNativeRepair && currentAdmission.verdict === 'limited') {
+        throw new SerializableError({
+            code: BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed,
+            message: currentAdmission.reason,
+        });
+    }
     return {
-        verdict,
-        output: rewrite.output,
-        stderr: rewrite.stderr,
+        verdict: 'repairable',
+        output: currentBlob,
+        stderr,
     };
+}
+
+function isNonRecoverableConformanceError(error: unknown) {
+    if (error instanceof BrowserPageOpsWorkerUnavailableError || isBrowserQpdfEngineUnavailableError(error)) {
+        return true;
+    }
+    const code = error instanceof SerializableError ? error.code : undefined;
+    return code === 'too-large' || code === 'native-unavailable' || code === 'io' || code === 'timeout';
+}
+
+async function readBrowserPdfStructuralSignature(source: Blob, options: IBrowserQpdfRequestOptions) {
+    const facts = await runBrowserPageOpsWorkerRequest(
+        'conformance',
+        {source},
+        {
+            dedicated: true,
+            requireWorker: true,
+            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+        },
+    );
+    return facts.isSigned;
+}
+
+/**
+ * Structural pre-rewrite signature probe matching desktop's
+ * `analyzePdfConformancePath(..., {markerEvidence: 'structural-only'})`:
+ * reads structural `isSigned`, retries once on `conformance-repair` output when
+ * xref damage prevents direct indexing, and fails closed (`true`) when the probe
+ * is inconclusive so a signed original is never overwritten in place.
+ */
+export async function probeBrowserPdfSignedOrInconclusive(
+    input: Uint8Array | Blob,
+    options: IBrowserQpdfRequestOptions = {},
+): Promise<boolean> {
+    options.signal?.throwIfAborted();
+    const source = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>]);
+    if (source.size === 0) {
+        return true;
+    }
+    try {
+        return await readBrowserPdfStructuralSignature(source, options);
+    } catch (error) {
+        if (options.signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
+        if (isNonRecoverableConformanceError(error) || source.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+            return true;
+        }
+    }
+    try {
+        const repaired = await runBrowserQpdfCommand('conformance-repair', source, options);
+        if (repaired.output === null || repaired.output.byteLength === 0) {
+            return true;
+        }
+        return await readBrowserPdfStructuralSignature(new Blob([repaired.output as Uint8Array<ArrayBuffer>]), options);
+    } catch (error) {
+        if (options.signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
+        return true;
+    }
 }

@@ -460,6 +460,9 @@ const inventoryNoticeDetails = computed(() => {
     }
 
     const details: string[] = [];
+    if (completeness.omissions.includes('document-parse-failure')) {
+        details.push(t('annotations.inventoryIncompleteDocumentParseFailure'));
+    }
     if (completeness.omissions.includes('page-parse-failure')) {
         details.push(t('annotations.inventoryIncompleteUnreadablePages'));
     }

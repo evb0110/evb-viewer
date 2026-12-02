@@ -1,5 +1,10 @@
 import {PDF_NATIVE_ANNOTATION_DELETE_EFFECTS_SCHEMA} from '@contracts/nativePdfSaveReport';
 import {
+    PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES,
+    type IPdfPrintLayoutReportWire,
+    type TPdfPrintAnnotationOmissionReasonWire,
+} from '@contracts/pdfPageOpsWire.generated';
+import {
     FILE_STAT_RESULT_SCHEMA,
     type IDocumentDirectOpenRequest,
     MANAGED_TEMP_FILE_HANDLE_SCHEMA,
@@ -359,11 +364,52 @@ const documentSaveResultSchema = v.variant('ok', [
         validation: v.exactOptional(v.nullable(PDF_VALIDATION_RESULT_SCHEMA)),
     }),
 ]);
+export const PDF_PRINT_ANNOTATION_OMISSION_REASONS = [
+    'unsupported-widget',
+    'ambiguous-widget-state',
+    'unsupported-annotation',
+    'invalid-geometry',
+    'invalid-appearance',
+] as const satisfies readonly TPdfPrintAnnotationOmissionReasonWire[];
+
+export const PDF_PRINT_LAYOUT_WARNING_SCHEMA = v.strictObject({
+    code: v.literal('annotation-appearance-omitted'),
+    pageNumber: positiveSafeInteger,
+    annotationIndex: positiveSafeInteger,
+    reason: v.picklist(PDF_PRINT_ANNOTATION_OMISSION_REASONS),
+});
+
+export const PDF_PRINT_LAYOUT_REPORT_SCHEMA = v.pipe(
+    v.strictObject({
+        omittedAnnotationCount: nonNegativeSafeInteger,
+        warnings: v.pipe(v.array(PDF_PRINT_LAYOUT_WARNING_SCHEMA), v.maxLength(PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES)),
+    }),
+    v.check((value) => value.warnings.length <= value.omittedAnnotationCount),
+);
+export const PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA = v.object(
+    {
+        requestId: v.pipe(
+            v.string('print layout report event requestId must be a non-empty bounded string'),
+            v.minLength(1, 'print layout report event requestId must be a non-empty bounded string'),
+            v.maxLength(128, 'print layout report event requestId must be a non-empty bounded string'),
+            v.check((value) => parseRequestId(value) !== null, 'print layout report event requestId must be a non-empty bounded string'),
+            v.transform((value) => parseRequestId(value) as TRequestId),
+        ),
+        layoutReport: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
+    },
+    'print layout report event must be an object',
+);
+export type TPdfPrintAnnotationOmissionReason = TPdfPrintAnnotationOmissionReasonWire;
+export type TPdfPrintLayoutWarning = v.InferOutput<typeof PDF_PRINT_LAYOUT_WARNING_SCHEMA>;
+export type IPdfPrintLayoutReport = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA> & IPdfPrintLayoutReportWire;
+export type IPdfPrintLayoutReportEvent = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA>;
+
 const printResultSchema = v.object({
     success: v.boolean(),
     canceled: v.exactOptional(v.boolean()),
     error: v.exactOptional(v.string()),
     unsupportedReason: v.exactOptional(v.picklist(unsupportedReasons)),
+    layoutReport: v.exactOptional(PDF_PRINT_LAYOUT_REPORT_SCHEMA),
 });
 const nullableCountSchema = v.nullable(nonNegativeSafeInteger);
 /**

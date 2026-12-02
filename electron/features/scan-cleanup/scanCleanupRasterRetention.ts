@@ -7,7 +7,7 @@ import {resolveRasterHandoff} from '@evb/scan-cleanup/core/resolveRasterHandoff'
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import type {IDetectedPageRaster, IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
-import {detectPageRasterFromPageSize} from '@evb/scan-cleanup/core/types';
+import {detectPageRasterFromPageSize, normalizeScanCleanupUserUnit, scaleDetectedPageRasterForUserUnit} from '@evb/scan-cleanup/core/types';
 import {PREVIEW_DPI} from '@evb/scan-cleanup/core/detection';
 import {
     RAW_RASTER_RETENTION_PREFIX,
@@ -521,13 +521,21 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                               probeError = error;
                                               return undefined;
                                           });
-                            if (probed?.documentDpi !== undefined && probed.documentDpi !== null) {
-                                documentDpi = Math.max(documentDpi ?? 0, probed.documentDpi);
-                            }
                             const probedRasters =
                                 probed === undefined
                                     ? []
-                                    : await Promise.all(pageNumbers.map((pageNumber) => Promise.resolve(probed.getPageRaster(pageNumber))));
+                                    : await Promise.all(
+                                          pageNumbers.map(async (pageNumber, index) =>
+                                              scaleDetectedPageRasterForUserUnit(
+                                                  await Promise.resolve(probed.getPageRaster(pageNumber)),
+                                                  pageSizes[index]?.userUnit,
+                                              ),
+                                          ),
+                                      );
+                            const hasNonUnitPage = pageSizes.some((pageSize) => normalizeScanCleanupUserUnit(pageSize?.userUnit) !== 1);
+                            if (!hasNonUnitPage && probed?.documentDpi !== undefined && probed.documentDpi !== null) {
+                                documentDpi = Math.max(documentDpi ?? 0, probed.documentDpi);
+                            }
                             for (const [index, [, {waiter}]] of entries.entries()) {
                                 const measured = rasters[index];
                                 const structure = probedRasters[index];

@@ -6,6 +6,7 @@ use crate::annotation_parse::{
     read_annotation_date, read_annotation_rect, read_optional, read_optional_annotation_author,
     read_optional_annotation_text,
 };
+use crate::content_parse::{scan_content_tokens, ContentToken, ContentTokenKind};
 use crate::free_text_frame::{entry, free_text_frame, FreeTextFrame};
 use crate::text_box_font::{
     self, baseline_from_top, layout, Geometry, Line, FONTS, LINE_HEIGHT, PADDING_X, PADDING_Y,
@@ -14,9 +15,13 @@ use lopdf::dictionary;
 use serde::Serialize;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
+use std::ops::Range;
 
 const MAX_TEXT_BOXES: usize = 256;
 const MAX_TEXT_BOX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_DEFAULT_APPEARANCE_BYTES: usize = 64 * 1024;
+const AUTOSIZE_MIN_PT: f64 = 4.0;
+const AUTOSIZE_MAX_PT: f64 = 72.0;
 
 pub(crate) const MAX_TEXT_BOX_APPEARANCE_TEXT_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_TEXT_BOX_APPEARANCE_BYTES: usize = 16 * 1024 * 1024;
@@ -381,10 +386,10 @@ pub(crate) struct TextBoxAppearance {
     text_bounds: [f64; 4],
 }
 
-/// What a DA says, read token by token as the writer patches it: the font and
-/// size before each Tf, keeping the last well-formed size when one is
-/// malformed, and the components before the last fill and stroke operators.
-#[derive(Default)]
+/// What a DA says, read through the bounded PDF content lexer: the last
+/// complete `/Name n Tf` (keeping finite zero distinct from missing or
+/// unsupported sizes) and the active stroking/nonstroking device colors.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DefaultAppearance {
     pub(crate) font: Option<Vec<u8>>,
     pub(crate) size: Option<f64>,
@@ -393,44 +398,270 @@ pub(crate) struct DefaultAppearance {
 }
 
 impl DefaultAppearance {
-    /// The size, where EVB can draw text at it.
+    /// The fixed size, where EVB can draw text at it.
     pub(crate) fn font_size(&self) -> Option<f64> {
         self.size
             .filter(|v| v.is_finite() && *v > 0.0 && *v <= 512.0)
     }
+
+    /// Whether the last complete `Tf` explicitly declared PDF `0` autosize.
+    pub(crate) fn is_autosize(&self) -> bool {
+        self.size == Some(0.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TfSizeSpan {
+    pub(crate) span: Range<usize>,
+    pub(crate) numeric: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ParsedDefaultAppearance {
+    pub(crate) da: DefaultAppearance,
+    pub(crate) tf_size_spans: Vec<TfSizeSpan>,
+    pub(crate) has_malformed_tf: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceColorSpace {
+    Gray,
+    Rgb,
+    Cmyk,
+}
+
+impl DeviceColorSpace {
+    fn from_name(name: &[u8]) -> Option<Self> {
+        match name {
+            b"DeviceGray" => Some(Self::Gray),
+            b"DeviceRGB" => Some(Self::Rgb),
+            b"DeviceCMYK" => Some(Self::Cmyk),
+            _ => None,
+        }
+    }
+
+    fn arity(self) -> usize {
+        match self {
+            Self::Gray => 1,
+            Self::Rgb => 3,
+            Self::Cmyk => 4,
+        }
+    }
+
+    fn initial_color(self) -> Vec<f64> {
+        match self {
+            Self::Gray => vec![0.0],
+            Self::Rgb => vec![0.0, 0.0, 0.0],
+            Self::Cmyk => vec![0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+fn unit_color_operands(operands: &[&ContentToken], arity: usize) -> Option<Vec<f64>> {
+    if operands.len() != arity {
+        return None;
+    }
+    operands
+        .iter()
+        .map(|token| match token.kind {
+            ContentTokenKind::Number(value)
+                if value.is_finite() && (0.0..=1.0).contains(&value) =>
+            {
+                Some(value)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn parse_default_appearance_bytes(bytes: &[u8]) -> Option<ParsedDefaultAppearance> {
+    let tokens = scan_content_tokens(bytes, MAX_DEFAULT_APPEARANCE_BYTES).ok()?;
+    let mut parsed = ParsedDefaultAppearance::default();
+    let mut operands: Vec<&ContentToken> = Vec::new();
+    let mut nonstroking_space = Some(DeviceColorSpace::Gray);
+    let mut stroking_space = Some(DeviceColorSpace::Gray);
+
+    for (index, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            ContentTokenKind::Name(_)
+            | ContentTokenKind::Number(_)
+            | ContentTokenKind::OtherObject => {
+                operands.push(token);
+            }
+            ContentTokenKind::StrayDelimiter => {
+                operands.clear();
+            }
+            ContentTokenKind::Operator(op) => {
+                match op.as_slice() {
+                    b"Tf" => {
+                        if let [name_tok, size_tok] = operands.as_slice() {
+                            if let (ContentTokenKind::Name(font), ContentTokenKind::Number(size)) =
+                                (&name_tok.kind, &size_tok.kind)
+                            {
+                                parsed.da.font = Some(font.clone());
+                                parsed.da.size = Some(*size);
+                                parsed.tf_size_spans.push(TfSizeSpan {
+                                    span: size_tok.span.clone(),
+                                    numeric: Some(*size),
+                                });
+                            } else {
+                                parsed.has_malformed_tf = true;
+                            }
+                        } else {
+                            parsed.has_malformed_tf = true;
+                            // Preserve recognizable malformed-size repair (e.g.
+                            // `/Helv nope Tf`) for the patcher without giving
+                            // the malformed operation valid semantics.
+                            if index >= 2
+                                && matches!(tokens[index - 2].kind, ContentTokenKind::Name(_))
+                                && !matches!(
+                                    tokens[index - 1].kind,
+                                    ContentTokenKind::Name(_) | ContentTokenKind::StrayDelimiter
+                                )
+                            {
+                                parsed.tf_size_spans.push(TfSizeSpan {
+                                    span: tokens[index - 1].span.clone(),
+                                    numeric: None,
+                                });
+                            }
+                        }
+                    }
+                    b"g" => {
+                        if let Some(values) = unit_color_operands(&operands, 1) {
+                            nonstroking_space = Some(DeviceColorSpace::Gray);
+                            parsed.da.fill = Some(values);
+                        }
+                    }
+                    b"rg" => {
+                        if let Some(values) = unit_color_operands(&operands, 3) {
+                            nonstroking_space = Some(DeviceColorSpace::Rgb);
+                            parsed.da.fill = Some(values);
+                        }
+                    }
+                    b"k" => {
+                        if let Some(values) = unit_color_operands(&operands, 4) {
+                            nonstroking_space = Some(DeviceColorSpace::Cmyk);
+                            parsed.da.fill = Some(values);
+                        }
+                    }
+                    b"G" => {
+                        if let Some(values) = unit_color_operands(&operands, 1) {
+                            stroking_space = Some(DeviceColorSpace::Gray);
+                            parsed.da.stroke = Some(values);
+                        }
+                    }
+                    b"RG" => {
+                        if let Some(values) = unit_color_operands(&operands, 3) {
+                            stroking_space = Some(DeviceColorSpace::Rgb);
+                            parsed.da.stroke = Some(values);
+                        }
+                    }
+                    b"K" => {
+                        if let Some(values) = unit_color_operands(&operands, 4) {
+                            stroking_space = Some(DeviceColorSpace::Cmyk);
+                            parsed.da.stroke = Some(values);
+                        }
+                    }
+                    b"cs" => {
+                        let space = match operands.as_slice() {
+                            [name_tok] => match &name_tok.kind {
+                                ContentTokenKind::Name(name) => DeviceColorSpace::from_name(name),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        nonstroking_space = space;
+                        parsed.da.fill = space.map(DeviceColorSpace::initial_color);
+                    }
+                    b"CS" => {
+                        let space = match operands.as_slice() {
+                            [name_tok] => match &name_tok.kind {
+                                ContentTokenKind::Name(name) => DeviceColorSpace::from_name(name),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        stroking_space = space;
+                        parsed.da.stroke = space.map(DeviceColorSpace::initial_color);
+                    }
+                    b"sc" | b"scn" => {
+                        if let Some(space) = nonstroking_space {
+                            if let Some(values) = unit_color_operands(&operands, space.arity()) {
+                                parsed.da.fill = Some(values);
+                            }
+                        }
+                    }
+                    b"SC" | b"SCN" => {
+                        if let Some(space) = stroking_space {
+                            if let Some(values) = unit_color_operands(&operands, space.arity()) {
+                                parsed.da.stroke = Some(values);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                operands.clear();
+            }
+        }
+    }
+
+    Some(parsed)
+}
+
+/// Appends a PDF instruction to `/DA` on a fresh line when needed so a trailing
+/// `%` comment can never swallow it.
+pub(crate) fn append_da_instruction(da: &mut Vec<u8>, instruction: &str) {
+    if !da.is_empty() && !matches!(da.last(), Some(b'\n' | b'\r')) {
+        da.push(b'\n');
+    }
+    da.extend_from_slice(instruction.as_bytes());
+}
+
+pub(crate) fn patch_default_appearance(
+    existing: Option<&[u8]>,
+    font_size: f64,
+    color: [f64; 3],
+) -> Vec<u8> {
+    let default_da = || {
+        format!(
+            "/Helv {} Tf {} rg",
+            number_to_content(font_size),
+            format_operands(&color)
+        )
+        .into_bytes()
+    };
+    let Some(raw) = existing.filter(|bytes| !bytes.is_empty()) else {
+        return default_da();
+    };
+    let Some(parsed) = parse_default_appearance_bytes(raw) else {
+        return default_da();
+    };
+    let mut bytes = raw.to_vec();
+    let size_text = number_to_content(font_size).into_bytes();
+    for tf in parsed.tf_size_spans.iter().rev() {
+        bytes.splice(tf.span.clone(), size_text.iter().copied());
+    }
+    if parsed.tf_size_spans.is_empty() {
+        append_da_instruction(
+            &mut bytes,
+            &format!("/Helv {} Tf", number_to_content(font_size)),
+        );
+    }
+    let same_color = parsed.da.fill.as_deref().is_some_and(|fill| {
+        pdf_color_to_hex(Some(fill), "#000000") == pdf_color_to_hex(Some(&color), "#000000")
+    });
+    if !same_color {
+        append_da_instruction(&mut bytes, &format!("{} rg", format_operands(&color)));
+    }
+    bytes
 }
 
 pub(crate) fn default_appearance(
     document: &impl PdfObjectSource,
     annotation: &Dictionary,
 ) -> Option<DefaultAppearance> {
-    let da = String::from_utf8_lossy(entry(document, annotation, b"DA")?.as_str().ok()?);
-    let tokens: Vec<&str> = da.split_whitespace().collect();
-    let mut found = DefaultAppearance::default();
-    for (index, token) in tokens.iter().enumerate() {
-        // Its index is one less than the operator's component count.
-        let count = ["g", "", "rg", "k"]
-            .iter()
-            .position(|o| token.eq_ignore_ascii_case(o));
-        let components = count.and_then(|count| {
-            let operands = tokens.get(index.checked_sub(count + 1)?..index)?;
-            let values: Option<Vec<f64>> = operands.iter().map(|t| t.parse().ok()).collect();
-            values.filter(|v| v.iter().all(|c| (0.0..=1.0).contains(c)))
-        });
-        match *token {
-            "Tf" => {
-                found.size = tokens[index.saturating_sub(1)].parse().ok().or(found.size);
-                let name = tokens
-                    .get(index.wrapping_sub(2))
-                    .and_then(|t| t.strip_prefix('/'));
-                found.font = name.map(|name| name.as_bytes().to_vec()).or(found.font);
-            }
-            "g" | "rg" | "k" => found.fill = components.or(found.fill),
-            "G" | "RG" | "K" => found.stroke = components.or(found.stroke),
-            _ => {}
-        }
-    }
-    Some(found)
+    let bytes = entry(document, annotation, b"DA")?.as_str().ok()?;
+    parse_default_appearance_bytes(bytes).map(|parsed| parsed.da)
 }
 
 fn parse_default_appearance(
@@ -508,11 +739,61 @@ pub(crate) fn parse_text_box_entry(
     })
 }
 
-/// Where a fitted line starts and sits in its box. RTL lines align right, and
-/// the spaces that hang at their end fall off the start side.
-pub(crate) fn line_origin(geometry: &Geometry, line: &Line, index: usize, size: f64) -> (f64, f64) {
+/// Horizontal line alignment inside a text box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextAlignment {
+    /// Managed editor default: LTR lines align left, RTL lines align right.
+    Direction,
+    /// PDF `/Q` = 0 (or absent/invalid): left-aligned.
+    Left,
+    /// PDF `/Q` = 1: centered.
+    Center,
+    /// PDF `/Q` = 2: right-aligned.
+    Right,
+}
+
+impl TextAlignment {
+    pub(crate) fn from_pdf_quadding(quadding: Option<i64>) -> Self {
+        match quadding {
+            Some(0) => Self::Left,
+            Some(1) => Self::Center,
+            Some(2) => Self::Right,
+            _ => Self::Direction,
+        }
+    }
+}
+
+/// Font sizing mode for [`fit_text_box`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TextSizePolicy {
+    /// Use the requested fixed size if it fits; otherwise shrink in `0.01..=size`.
+    Fixed(f64),
+    /// PDF `Tf 0` autosize: fit within `4.0..=72.0` pt, keeping at least `4.0`.
+    Auto,
+}
+
+/// Where a fitted line starts and sits in its box.
+pub(crate) fn line_origin(
+    geometry: &Geometry,
+    line: &Line,
+    index: usize,
+    size: f64,
+    alignment: TextAlignment,
+) -> (f64, f64) {
     let rest = (geometry.width - 2.0 * PADDING_X * size).max(0.0) - line.width;
-    let left = PADDING_X * size + if line.rtl { rest } else { 0.0 };
+    let offset = match alignment {
+        TextAlignment::Direction => {
+            if line.rtl {
+                rest
+            } else {
+                0.0
+            }
+        }
+        TextAlignment::Left => 0.0,
+        TextAlignment::Center => rest / 2.0,
+        TextAlignment::Right => rest,
+    };
+    let left = PADDING_X * size + offset;
     let baseline = geometry.height - baseline_from_top(size) - index as f64 * LINE_HEIGHT * size;
     (left, baseline)
 }
@@ -522,12 +803,14 @@ pub(crate) fn line_origin(geometry: &Geometry, line: &Line, index: usize, size: 
 /// the cap height included, stays inside the box, which clips the appearance.
 /// Where it does not, the size shrinks until it does. The appearance and the
 /// DA, which the reopened editor reads, both use that size. Printing fits a
-/// box without an appearance the same way, with its own programs and layout.
+/// box without an appearance the same way, with its own programs and layout,
+/// and supports PDF `Tf 0` bounded autosize (`4.0..=72.0` pt).
 pub(crate) fn fit_text_box(
-    font_size: f64,
+    size_policy: TextSizePolicy,
     geometry: &Geometry,
     programs: &[&[u8]],
     lay_out: impl Fn(f64, f64) -> Vec<Line>,
+    alignment: TextAlignment,
 ) -> (f64, Vec<Line>) {
     let faces: Vec<_> = programs
         .iter()
@@ -538,9 +821,9 @@ pub(crate) fn fit_text_box(
         let lines = lines(size);
         let (width, height) = (geometry.width, geometry.height);
         let inside = |(index, line): (usize, &Line)| {
-            let (left, baseline) = line_origin(geometry, line, index, size);
-            // A simple font's line has measured advances, not outlines.
-            let measured = !line.glyphs.is_empty() || left + line.width <= width;
+            let (left, baseline) = line_origin(geometry, line, index, size, alignment);
+            // A simple font's line has measured advances, not outlines; check both horizontal edges.
+            let measured = !line.glyphs.is_empty() || (left >= 0.0 && left + line.width <= width);
             measured
                 && line.glyphs.iter().all(|glyph| {
                     let ink =
@@ -555,10 +838,23 @@ pub(crate) fn fit_text_box(
         let height = (lines.len() as f64 * LINE_HEIGHT + PADDING_Y) * size;
         (height <= geometry.height + 0.01 && lines.iter().enumerate().all(inside)).then_some(lines)
     };
-    if let Some(lines) = fit(font_size) {
-        return (font_size, lines);
-    }
-    let mut range = (0.0, font_size);
+    let (mut range, min_size) = match size_policy {
+        TextSizePolicy::Fixed(font_size) => {
+            if let Some(lines) = fit(font_size) {
+                return (font_size, lines);
+            }
+            ((0.0, font_size), 0.01)
+        }
+        TextSizePolicy::Auto => {
+            if let Some(lines) = fit(AUTOSIZE_MAX_PT) {
+                return (AUTOSIZE_MAX_PT, lines);
+            }
+            if fit(AUTOSIZE_MIN_PT).is_none() {
+                return (AUTOSIZE_MIN_PT, lines(AUTOSIZE_MIN_PT));
+            }
+            ((AUTOSIZE_MIN_PT, AUTOSIZE_MAX_PT), AUTOSIZE_MIN_PT)
+        }
+    };
     while range.1 - range.0 > 0.01 {
         let middle = (range.0 + range.1) / 2.0;
         range = if fit(middle).is_some() {
@@ -567,7 +863,7 @@ pub(crate) fn fit_text_box(
             (range.0, middle)
         };
     }
-    let size = ((range.0 * 100.0).floor() / 100.0).max(0.01);
+    let size = ((range.0 * 100.0).floor() / 100.0).max(min_size);
     (size, lines(size))
 }
 
@@ -578,6 +874,7 @@ pub(crate) fn text_box_content(
     color: &str,
     lines: &[Line],
     size: f64,
+    alignment: TextAlignment,
 ) -> String {
     let mut content = format!(
         "q\n{} cm\n0 0 {} {} re W n\nBT\n{color}\n0 Tc\n",
@@ -587,7 +884,7 @@ pub(crate) fn text_box_content(
     );
     let mut font = None;
     for (index, line) in lines.iter().enumerate() {
-        let (left, baseline) = line_origin(geometry, line, index, size);
+        let (left, baseline) = line_origin(geometry, line, index, size, alignment);
         content.push_str(&format!(
             "/Span << /ActualText <{}> >> BDC\n",
             text_box_font::unicode_hex(&line.text, true)
@@ -627,11 +924,18 @@ pub(crate) fn build_text_box_appearance(
     let geometry = FreeTextFrame::fit(frame, geometry);
     let color = editor.color.map(|component| f64::from(component) / 255.0);
     let text = |width, size| layout(&editor.text, width, size);
-    let (size, lines) = fit_text_box(editor.font_size, &geometry, &FONTS, text);
+    let (size, lines) = fit_text_box(
+        TextSizePolicy::Fixed(editor.font_size),
+        &geometry,
+        &FONTS,
+        text,
+        TextAlignment::Direction,
+    );
     let fonts = shared.resources(document, &lines);
     let color = format!("{} rg", format_operands(&color));
     let frame = frame.map_or("", |frame| &frame.content);
-    let content = frame.to_string() + &text_box_content(&geometry, &color, &lines, size);
+    let content = frame.to_string()
+        + &text_box_content(&geometry, &color, &lines, size, TextAlignment::Direction);
     let object_id = document.add_object(Stream::new(lopdf::dictionary! {
         "Type" => "XObject", "Subtype" => "Form", "FormType" => 1,
         "BBox" => rect_object(rect), "Resources" => lopdf::dictionary! {"Font" => fonts},
@@ -920,4 +1224,177 @@ pub(crate) fn near(a: PdfRect, b: PdfRect, tolerance: f64) -> bool {
     [a.x1 - b.x1, a.y1 - b.y1, a.x2 - b.x2, a.y2 - b.y2]
         .iter()
         .all(|d| d.abs() <= tolerance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_appearance_parser_handles_comments_escapes_dense_tokens_and_color_spaces() {
+        let dense =
+            parse_default_appearance_bytes(b"/Courier-Bold 16 Tf/DeviceRGB cs .8 0 .2 sc").unwrap();
+        assert_eq!(dense.da.font.as_deref(), Some(b"Courier-Bold".as_slice()));
+        assert_eq!(dense.da.size, Some(16.0));
+        assert_eq!(dense.da.fill, Some(vec![0.8, 0.0, 0.2]));
+
+        let escaped = parse_default_appearance_bytes(b"/Courier#2DBold 16 Tf .8 0 .2 rg").unwrap();
+        assert_eq!(escaped.da.font.as_deref(), Some(b"Courier-Bold".as_slice()));
+        assert_eq!(escaped.tf_size_spans.len(), 1);
+        assert_eq!(
+            &b"/Courier#2DBold 16 Tf .8 0 .2 rg"[escaped.tf_size_spans[0].span.clone()],
+            b"16"
+        );
+
+        let commented = parse_default_appearance_bytes(
+            b"/Courier-Bold 16 Tf .8 0 .2 rg % /Missing 40 Tf 0 1 0 rg\n",
+        )
+        .unwrap();
+        assert_eq!(
+            commented.da.font.as_deref(),
+            Some(b"Courier-Bold".as_slice())
+        );
+        assert_eq!(commented.da.size, Some(16.0));
+        assert_eq!(commented.da.fill, Some(vec![0.8, 0.0, 0.2]));
+
+        // Operators inside strings, arrays and dictionaries do not execute.
+        let hidden = parse_default_appearance_bytes(
+            b"/Helv 14 Tf 0.2 0.3 0.4 rg (/Bad 99 Tf 1 0 0 rg) [/Bad 88 Tf 0 1 0 rg] << /K 0 0 1 rg >>",
+        )
+        .unwrap();
+        assert_eq!(hidden.da.font.as_deref(), Some(b"Helv".as_slice()));
+        assert_eq!(hidden.da.size, Some(14.0));
+        assert_eq!(hidden.da.fill, Some(vec![0.2, 0.3, 0.4]));
+
+        // Independent stroking and nonstroking device spaces + invalidation on unsupported space.
+        let spaces = parse_default_appearance_bytes(
+            b"/Helv 12 Tf /DeviceCMYK CS 0 .5 .8 .1 SCN /DeviceRGB cs .8 0 .2 scn",
+        )
+        .unwrap();
+        assert_eq!(spaces.da.stroke, Some(vec![0.0, 0.5, 0.8, 0.1]));
+        assert_eq!(spaces.da.fill, Some(vec![0.8, 0.0, 0.2]));
+
+        let invalidated = parse_default_appearance_bytes(
+            b"/Helv 12 Tf /DeviceRGB CS 0 0 1 SC 0 1 0 rg /CustomCS cs 1 0 0 scn",
+        )
+        .unwrap();
+        assert_eq!(invalidated.da.fill, None);
+        assert_eq!(invalidated.da.stroke, Some(vec![0.0, 0.0, 1.0]));
+
+        // Zero size is distinct from missing and negative/invalid sizes.
+        let zero = parse_default_appearance_bytes(b"/Helv 0 Tf 0 g").unwrap();
+        assert!(zero.da.is_autosize());
+        assert_eq!(zero.da.font_size(), None);
+        let negative = parse_default_appearance_bytes(b"/Helv -4 Tf 0 g").unwrap();
+        assert!(!negative.da.is_autosize());
+        assert_eq!(negative.da.font_size(), None);
+
+        // Input > 64 KiB and excessive nesting are rejected cleanly.
+        let huge = vec![b' '; MAX_DEFAULT_APPEARANCE_BYTES + 1];
+        assert!(parse_default_appearance_bytes(&huge).is_none());
+        let deep = vec![b'['; 200];
+        assert!(parse_default_appearance_bytes(&deep).is_none());
+    }
+
+    #[test]
+    fn patch_default_appearance_keeps_same_canonical_color_and_starts_appends_on_new_line() {
+        let cmyk = b"/Courier#2DBold 16 Tf .25 .3 .45 .1 k";
+        let same_hex = pdf_color_to_hex(Some(&[0.25, 0.3, 0.45, 0.1]), "#000000");
+        let r = u8::from_str_radix(&same_hex[1..3], 16).unwrap();
+        let g = u8::from_str_radix(&same_hex[3..5], 16).unwrap();
+        let b = u8::from_str_radix(&same_hex[5..7], 16).unwrap();
+        let color = [
+            f64::from(r) / 255.0,
+            f64::from(g) / 255.0,
+            f64::from(b) / 255.0,
+        ];
+        let patched = patch_default_appearance(Some(cmyk), 14.0, color);
+        assert_eq!(patched, b"/Courier#2DBold 14 Tf .25 .3 .45 .1 k");
+
+        let recolored = patch_default_appearance(
+            Some(b"/Courier-Bold 16 Tf/DeviceRGB cs .8 0 .2 sc % trailing"),
+            14.0,
+            [0.0, 0.0, 1.0],
+        );
+        assert_eq!(
+            recolored,
+            b"/Courier-Bold 14 Tf/DeviceRGB cs .8 0 .2 sc % trailing\n0 0 1 rg"
+        );
+    }
+
+    #[test]
+    fn fit_text_box_checks_both_edges_for_right_alignment_and_bounds_autosize() {
+        let geometry = text_box_font::geometry(
+            PdfRect {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 40.0,
+                y2: 20.0,
+            },
+            0,
+            0,
+        )
+        .unwrap();
+        let mut advances = [600.0; 256];
+        advances[usize::from(b'W')] = 1000.0;
+        let simple = text_box_font::SimpleFont {
+            encoding: crate::text_box_font::SimpleFontEncoding::Ascii,
+            advances,
+        };
+        // A 5-char unbreakable token "WWWWW" at 16pt is 80pt wide (> 40pt box).
+        // Right alignment must shrink so left >= 0, not only left + width <= width.
+        let (size, lines) = fit_text_box(
+            TextSizePolicy::Fixed(16.0),
+            &geometry,
+            &[],
+            |w, s| text_box_font::layout_simple("WWWWW", w, s, &simple),
+            TextAlignment::Right,
+        );
+        assert!(size < 8.0, "right-aligned overflow must shrink, got {size}");
+        for (idx, line) in lines.iter().enumerate() {
+            let (left, _) = line_origin(&geometry, line, idx, size, TextAlignment::Right);
+            assert!(left >= -1e-6 && left + line.width <= geometry.width + 1e-6);
+        }
+
+        // Huge box caps autosize at 72 pt; tiny box floors at 4 pt.
+        let huge = text_box_font::geometry(
+            PdfRect {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 600.0,
+                y2: 400.0,
+            },
+            0,
+            0,
+        )
+        .unwrap();
+        let (capped, _) = fit_text_box(
+            TextSizePolicy::Auto,
+            &huge,
+            &[],
+            |w, s| text_box_font::layout_simple("Hi", w, s, &simple),
+            TextAlignment::Left,
+        );
+        assert_eq!(capped, 72.0);
+
+        let tiny = text_box_font::geometry(
+            PdfRect {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 12.0,
+                y2: 8.0,
+            },
+            0,
+            0,
+        )
+        .unwrap();
+        let (floored, _) = fit_text_box(
+            TextSizePolicy::Auto,
+            &tiny,
+            &[],
+            |w, s| text_box_font::layout_simple("Long overflowing label text", w, s, &simple),
+            TextAlignment::Left,
+        );
+        assert_eq!(floored, 4.0);
+    }
 }

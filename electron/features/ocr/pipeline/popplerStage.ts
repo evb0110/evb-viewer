@@ -14,6 +14,7 @@ import {
 } from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {buildPdftoppmRenderArgs, createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import type {IScanCleanupRasterRenderLimits, TScanCleanupRenderPage} from '@evb/scan-cleanup/core/types';
+import {resolvePopplerPageRenderPlan, scalePdfDpiForPoppler, type IPopplerPixelSlice} from '@pdf-core/popplerPageGeometry';
 export {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 
 const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
@@ -110,7 +111,11 @@ export function createOcrRasterRenderLimits(pageSize: IOcrPageSizeInches, dpi: n
  * share a batch (unknown or oversized geometry renders and fails alone).
  * Pages with one key render the same pixels alone or in one batch.
  */
-export function resolveOcrRasterRenderKey(limits: IScanCleanupRasterRenderLimits | undefined, dpi: number) {
+export function resolveOcrRasterRenderKey(
+    limits: IScanCleanupRasterRenderLimits | undefined,
+    dpi: number,
+    renderBox?: 'auto' | 'cropbox' | 'mediabox',
+) {
     if (
         limits === undefined ||
         limits.scaleToFitPx !== undefined ||
@@ -120,7 +125,73 @@ export function resolveOcrRasterRenderKey(limits: IScanCleanupRasterRenderLimits
     ) {
         return null;
     }
-    return buildPdftoppmRenderArgs({dpi, annotations: OCR_RASTER_ANNOTATIONS}).join(' ');
+    return buildPdftoppmRenderArgs({dpi, renderBox, annotations: OCR_RASTER_ANNOTATIONS}).join(' ');
+}
+
+export interface IOcrPageRasterPlan {
+    popplerDpi: number;
+    limits: IScanCleanupRasterRenderLimits | undefined;
+    crop: IPopplerPixelSlice | undefined;
+    renderBox: 'cropbox' | 'mediabox' | undefined;
+    renderKey: string | null;
+    rasterBytes: number;
+}
+
+/**
+ * Resolves the Poppler render arguments, limits, batch key, and scratch estimate
+ * for one OCR page at physical `dpi`. Media slices, oversized pages, and unknown
+ * geometry receive a null batch key so they render alone with their exact bounds.
+ */
+export function planOcrPageRaster(pageSize: IOcrPageSizeInches | undefined, dpi: number): IOcrPageRasterPlan {
+    if (pageSize === undefined) {
+        return {
+            popplerDpi: dpi,
+            limits: undefined,
+            crop: undefined,
+            renderBox: undefined,
+            renderKey: null,
+            rasterBytes: OCR_UNMEASURED_RASTER_BYTES,
+        };
+    }
+    if (pageSize.geometry !== undefined) {
+        const plan = resolvePopplerPageRenderPlan(pageSize.geometry, dpi);
+        const limits: IScanCleanupRasterRenderLimits = {
+            expectedWidthPx: plan.widthPx,
+            expectedHeightPx: plan.heightPx,
+            maxPixels: OCR_MAX_RASTER_PIXELS,
+            maxDimensionPx: OCR_MAX_RASTER_DIMENSION_PX,
+        };
+        const rasterBytes = estimateOcrRasterBytes(limits);
+        if (plan.kind === 'media-slice' || plan.kind === 'fractional-crop') {
+            return {
+                popplerDpi: plan.popplerDpi,
+                limits,
+                crop: plan.kind === 'media-slice' ? plan.slice : plan.fallbackSlice,
+                renderBox: 'mediabox',
+                renderKey: null,
+                rasterBytes,
+            };
+        }
+        const renderBox = plan.kind === 'mediabox' ? 'mediabox' : 'cropbox';
+        return {
+            popplerDpi: plan.popplerDpi,
+            limits,
+            crop: undefined,
+            renderBox,
+            renderKey: resolveOcrRasterRenderKey(limits, plan.popplerDpi, renderBox),
+            rasterBytes,
+        };
+    }
+    const popplerDpi = scalePdfDpiForPoppler(dpi, pageSize.userUnit);
+    const limits = createOcrRasterRenderLimits(pageSize, dpi);
+    return {
+        popplerDpi,
+        limits,
+        crop: undefined,
+        renderBox: undefined,
+        renderKey: resolveOcrRasterRenderKey(limits, popplerDpi),
+        rasterBytes: estimateOcrRasterBytes(limits),
+    };
 }
 
 /** The bytes of a page's Poppler PPM, for scratch and memory admission. */
@@ -154,6 +225,7 @@ export async function renderOcrPageBatchToPpm(input: {
     log: TWorkerLog;
     sourcePdfPath: string;
     dpi: number;
+    renderBox?: 'auto' | 'cropbox' | 'mediabox';
     popplerEnv: NodeJS.ProcessEnv | undefined;
     targets: readonly IScanCleanupRasterBatchTarget[];
     brokerOwnerId: string;
@@ -178,6 +250,7 @@ export async function renderOcrPageBatchToPpm(input: {
         (brokerRun) =>
             renderRasterBatch({
                 dpi: input.dpi,
+                ...(input.renderBox === undefined ? {} : {renderBox: input.renderBox}),
                 log: input.log,
                 pdftoppmBinary: input.paths.pdftoppmBinary,
                 signal: input.signal,

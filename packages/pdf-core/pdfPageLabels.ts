@@ -222,7 +222,10 @@ export function normalizePageLabelRanges(ranges: readonly IDocumentPageLabelRang
     const deduped = new Map<number, IDocumentPageLabelRange>();
 
     for (const range of ranges) {
-        const startPage = clamp(toPositiveInt(range.startPage, 1), 1, normalizedTotalPages);
+        if (!Number.isSafeInteger(range.startPage) || range.startPage < 1 || range.startPage > normalizedTotalPages) {
+            continue;
+        }
+        const startPage = range.startPage;
         const style = normalizeStyle(range.style);
         const prefix = typeof range.prefix === 'string' ? range.prefix : '';
         const startNumber = toPositiveInt(range.startNumber, 1);

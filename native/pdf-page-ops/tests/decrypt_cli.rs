@@ -1,3 +1,6 @@
+#[path = "../../test-support/external_tool.rs"]
+mod external_tool;
+
 use lopdf::{
     dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, StringFormat,
 };
@@ -493,4 +496,370 @@ fn decrypt_opens_hybrid_xref_with_a_shared_predecessor() {
     let _ = remove_file(input);
     let _ = remove_file(&output);
     let _ = remove_file(format!("{}.decrypt.json", output.display()));
+}
+
+fn page_engine_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/page-engine")
+        .join(name)
+}
+
+fn qpdf_path() -> PathBuf {
+    external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf")
+}
+
+fn assert_qpdf_check_exit_zero(pdf: &Path, label: &str) {
+    let check = Command::new(qpdf_path())
+        .arg("--check")
+        .arg(pdf)
+        .output()
+        .unwrap();
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "{label}: qpdf --check failed ({:?}):\nstdout: {}\nstderr: {}",
+        check.status.code(),
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn decrypt_aes_strf_identity_matches_qpdf_strings_byte_for_byte() {
+    let input = page_engine_fixture("aes-strf-identity.pdf");
+    let evb_output = path("aes-strf-identity-evb", "pdf");
+    let qpdf_output = path("aes-strf-identity-qpdf", "pdf");
+    let password_file = path("aes-strf-identity-pw", "txt");
+    let sidecar_path = evb_output.parent().unwrap().join(format!(
+        "{}.decrypt.json",
+        evb_output.file_name().unwrap().to_string_lossy()
+    ));
+    write_password_file(&password_file, "reader", false);
+
+    let result = run_decrypt(&input, &evb_output, Some(&password_file));
+    assert!(
+        result.status.success(),
+        "decrypt failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_qpdf_check_exit_zero(&evb_output, "aes-strf-identity");
+
+    let qpdf_decrypt = Command::new(qpdf_path())
+        .args(["--decrypt", "--password=reader"])
+        .arg(&input)
+        .arg(&qpdf_output)
+        .output()
+        .unwrap();
+    assert!(
+        qpdf_decrypt.status.success(),
+        "qpdf --decrypt failed: {}",
+        String::from_utf8_lossy(&qpdf_decrypt.stderr)
+    );
+
+    let evb_doc = Document::load(&evb_output).unwrap();
+    let qpdf_doc = Document::load(&qpdf_output).unwrap();
+    let evb_lang = evb_doc
+        .catalog()
+        .unwrap()
+        .get(b"Lang")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let qpdf_lang = qpdf_doc
+        .catalog()
+        .unwrap()
+        .get(b"Lang")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(evb_lang, b"en-US");
+    assert_eq!(evb_lang, qpdf_lang);
+
+    for file in [evb_output, qpdf_output, password_file, sidecar_path] {
+        let _ = remove_file(file);
+    }
+}
+
+#[test]
+fn decrypt_refuses_aes_eff_identity_with_unsupported_filter_and_no_output() {
+    let input = page_engine_fixture("aes-eff-identity.pdf");
+    let output = path("aes-eff-identity-out", "pdf");
+    let password_file = path("aes-eff-identity-pw", "txt");
+    let sidecar_path = output.parent().unwrap().join(format!(
+        "{}.decrypt.json",
+        output.file_name().unwrap().to_string_lossy()
+    ));
+    write_password_file(&password_file, "reader", false);
+
+    let result = run_decrypt(&input, &output, Some(&password_file));
+    let envelope = error_envelope(&result);
+    assert_eq!(envelope["code"], "unsupported-filter");
+    assert!(!output.exists());
+    assert!(!sidecar_path.exists());
+
+    let _ = remove_file(password_file);
+}
+
+#[test]
+fn decrypt_accepts_aes_crypt_named_and_refuses_crypt_chain_and_default() {
+    let named_input = page_engine_fixture("aes-crypt-named.pdf");
+    let evb_output = path("aes-crypt-named-evb", "pdf");
+    let qpdf_output = path("aes-crypt-named-qpdf", "pdf");
+    let password_file = path("aes-crypt-pw", "txt");
+    let sidecar_path = evb_output.parent().unwrap().join(format!(
+        "{}.decrypt.json",
+        evb_output.file_name().unwrap().to_string_lossy()
+    ));
+    write_password_file(&password_file, "reader", false);
+
+    let result = run_decrypt(&named_input, &evb_output, Some(&password_file));
+    assert!(
+        result.status.success(),
+        "aes-crypt-named failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_qpdf_check_exit_zero(&evb_output, "aes-crypt-named");
+
+    let qpdf_decrypt = Command::new(qpdf_path())
+        .args(["--decrypt", "--password=reader"])
+        .arg(&named_input)
+        .arg(&qpdf_output)
+        .output()
+        .unwrap();
+    assert!(
+        qpdf_decrypt.status.success(),
+        "qpdf --decrypt failed: {}",
+        String::from_utf8_lossy(&qpdf_decrypt.stderr)
+    );
+
+    let evb_doc = Document::load(&evb_output).unwrap();
+    let qpdf_doc = Document::load(&qpdf_output).unwrap();
+    let evb_page = *evb_doc.get_pages().get(&1).unwrap();
+    let qpdf_page = *qpdf_doc.get_pages().get(&1).unwrap();
+    let evb_content = evb_doc.get_page_content(evb_page);
+    let qpdf_content = qpdf_doc.get_page_content(qpdf_page);
+    assert_eq!(evb_content, qpdf_content);
+
+    for refused_fixture in ["aes-crypt-chain.pdf", "aes-crypt-default.pdf"] {
+        let input = page_engine_fixture(refused_fixture);
+        let output = path(&format!("{refused_fixture}-out"), "pdf");
+        let sidecar = output.parent().unwrap().join(format!(
+            "{}.decrypt.json",
+            output.file_name().unwrap().to_string_lossy()
+        ));
+        let result = run_decrypt(&input, &output, Some(&password_file));
+        let envelope = error_envelope(&result);
+        assert_eq!(
+            envelope["code"], "unsupported-filter",
+            "{refused_fixture}: {envelope}"
+        );
+        assert!(!output.exists(), "{refused_fixture} wrote output");
+        assert!(!sidecar.exists(), "{refused_fixture} wrote sidecar");
+    }
+
+    for file in [evb_output, qpdf_output, password_file, sidecar_path] {
+        let _ = remove_file(file);
+    }
+}
+
+#[test]
+fn decrypt_outputs_pass_qpdf_check_exit_zero_for_classic_and_xref_stream_inputs() {
+    for (label, xref_type) in [
+        ("classic", lopdf::xref::XrefType::CrossReferenceTable),
+        ("xref-stream", lopdf::xref::XrefType::CrossReferenceStream),
+    ] {
+        let mut document = Document::with_version("1.5");
+        document.reference_table.cross_reference_type = xref_type;
+        document.trailer.set(
+            "ID",
+            Object::Array(vec![
+                Object::String((1u8..=16).collect(), StringFormat::Literal),
+                Object::String((1u8..=16).rev().collect(), StringFormat::Literal),
+            ]),
+        );
+        let pages_id = document.new_object_id();
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            "Resources" => dictionary! {},
+        });
+        document.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            },
+        );
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog_id);
+        let encryption_state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &document,
+            owner_password: "owner-secret",
+            user_password: USER_PASSWORD,
+            key_length: 128,
+            permissions: Permissions::all(),
+        })
+        .unwrap();
+        document.encrypt(&encryption_state).unwrap();
+        let mut encrypted = Vec::new();
+        document.save_to(&mut encrypted).unwrap();
+
+        let input = path(&format!("l79-{label}-input"), "pdf");
+        let output = path(&format!("l79-{label}-output"), "pdf");
+        let password_file = path(&format!("l79-{label}-pw"), "txt");
+        let sidecar = output.parent().unwrap().join(format!(
+            "{}.decrypt.json",
+            output.file_name().unwrap().to_string_lossy()
+        ));
+        write(&input, encrypted).unwrap();
+        write_password_file(&password_file, USER_PASSWORD, false);
+
+        let result = run_decrypt(&input, &output, Some(&password_file));
+        assert!(
+            result.status.success(),
+            "{label} decrypt failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_qpdf_check_exit_zero(&output, label);
+
+        for file in [input, output, password_file, sidecar] {
+            let _ = remove_file(file);
+        }
+    }
+}
+
+#[test]
+fn decode_parms_array_fixtures_run_page_ops_and_print_layout_matches_qpdf() {
+    let instructions = path("decode-parms-split-instructions", "json");
+    write(
+        &instructions,
+        r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":1,"height":1}}]}]}"#,
+    )
+    .unwrap();
+
+    for fixture_name in [
+        "xref-png-array.pdf",
+        "xref-chain-png.pdf",
+        "obj-png-array.pdf",
+        "obj-chain-png.pdf",
+        "content-png-array.pdf",
+    ] {
+        let input = page_engine_fixture(fixture_name);
+        let admission = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+            .args(["append-admission", "--input"])
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(
+            admission.status.success(),
+            "{fixture_name} append-admission failed: {}",
+            String::from_utf8_lossy(&admission.stderr)
+        );
+        let verdict: Value = serde_json::from_slice(&admission.stdout).unwrap();
+        assert_eq!(verdict["verdict"], "appendable", "{fixture_name}");
+
+        let geometry = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+            .args(["page-geometry", "--page", "1", "--input"])
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(
+            geometry.status.success(),
+            "{fixture_name} page-geometry failed: {}",
+            String::from_utf8_lossy(&geometry.stderr)
+        );
+
+        let split_out = path(&format!("{fixture_name}-split"), "pdf");
+        let split = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+            .args(["split-pages", "--input"])
+            .arg(&input)
+            .arg("--output")
+            .arg(&split_out)
+            .arg("--instructions-file")
+            .arg(&instructions)
+            .output()
+            .unwrap();
+        assert!(
+            split.status.success(),
+            "{fixture_name} split-pages failed: {}",
+            String::from_utf8_lossy(&split.stderr)
+        );
+        assert_qpdf_check_exit_zero(&split_out, &format!("{fixture_name} split"));
+
+        let print_out = path(&format!("{fixture_name}-print"), "pdf");
+        let print = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+            .args([
+                "print-layout",
+                "--view-mode",
+                "facing",
+                "--orientation",
+                "portrait",
+                "--input",
+            ])
+            .arg(&input)
+            .arg("--output")
+            .arg(&print_out)
+            .output()
+            .unwrap();
+        assert!(
+            print.status.success(),
+            "{fixture_name} print-layout failed: {}",
+            String::from_utf8_lossy(&print.stderr)
+        );
+        assert_qpdf_check_exit_zero(&print_out, &format!("{fixture_name} print-layout"));
+
+        if fixture_name == "content-png-array.pdf" {
+            // Compare composed-print form stream content bytes against qpdf's
+            // filtered stream data for the source content stream (object 4).
+            let qpdf_stream = Command::new(qpdf_path())
+                .args(["--show-object=4", "--filtered-stream-data"])
+                .arg(&input)
+                .output()
+                .unwrap();
+            assert!(
+                qpdf_stream.status.success(),
+                "qpdf --filtered-stream-data failed: {}",
+                String::from_utf8_lossy(&qpdf_stream.stderr)
+            );
+            let composed = Document::load(&print_out).unwrap();
+            let form_stream = composed
+                .objects
+                .values()
+                .find_map(|object| match object {
+                    Object::Stream(stream)
+                        if stream
+                            .dict
+                            .get(b"Subtype")
+                            .and_then(Object::as_name)
+                            .is_ok_and(|name| name == b"Form") =>
+                    {
+                        Some(stream)
+                    }
+                    _ => None,
+                })
+                .expect("composed print output must embed page 1 as a Form XObject");
+            let form_bytes = form_stream.decompressed_content().unwrap();
+            // `embed_page_as_form` wraps the decoded page content in `q\n...\nQ\n`.
+            let inner = form_bytes
+                .strip_prefix(b"q\n")
+                .and_then(|rest| rest.strip_suffix(b"\nQ\n"))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "unexpected form wrapper: {:?}",
+                        String::from_utf8_lossy(&form_bytes)
+                    )
+                });
+            assert_eq!(inner, qpdf_stream.stdout.as_slice());
+        }
+
+        let _ = remove_file(split_out);
+        let _ = remove_file(print_out);
+    }
+
+    let _ = remove_file(instructions);
 }

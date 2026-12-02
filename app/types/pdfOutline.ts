@@ -4,6 +4,20 @@ import type {TDocumentBookmarkDisplayMode} from '@app/modules/document-viewer/pu
 export type TBookmarkDisplayMode = TDocumentBookmarkDisplayMode;
 export type TBookmarkDropPosition = 'before' | 'after' | 'child';
 
+export type TBookmarkExternalAction =
+    | {
+          readonly kind: 'uri';
+          readonly url: string;
+      }
+    | {
+          readonly kind: 'gotor';
+          readonly target: string | null;
+      }
+    | {
+          readonly kind: 'launch';
+          readonly target: string | null;
+      };
+
 export interface IBookmarkItem {
     title: IPdfBookmarkEntry['title'];
     pageIndex: IPdfBookmarkEntry['pageIndex'];

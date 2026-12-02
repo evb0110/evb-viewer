@@ -98,7 +98,12 @@ fn write_sparse_five_gib_pdf(path: &Path) -> u64 {
         &mut offsets,
         b"3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Resources<<>>/Contents 4 0 R>>\nendobj\n",
     );
-    for object_number in 4..4 + SPARSE_STREAM_COUNT {
+    write_object(
+        &mut file,
+        &mut offsets,
+        b"4 0 obj\n<</Length 24>>\nstream\n0 0 1 rg 0 0 10 10 re f\nendstream\nendobj\n",
+    );
+    for object_number in 5..5 + SPARSE_STREAM_COUNT {
         offsets.push(file.stream_position().unwrap());
         file.write_all(
             format!("{object_number} 0 obj\n<</Length {SPARSE_STREAM_BYTES}>>\nstream\n")
@@ -114,7 +119,7 @@ fn write_sparse_five_gib_pdf(path: &Path) -> u64 {
 
     let xref_offset = file.stream_position().unwrap();
     assert!(xref_offset > u64::from(u32::MAX));
-    let xref_size = 4 + SPARSE_STREAM_COUNT;
+    let xref_size = 5 + SPARSE_STREAM_COUNT;
     file.write_all(format!("xref\n0 {xref_size}\n0000000000 65535 f \n").as_bytes())
         .unwrap();
     for offset in offsets {

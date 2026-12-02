@@ -6,7 +6,10 @@ use lopdf::{
     dictionary, DecompressError, Error as LopdfError,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, rc::Rc};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    rc::Rc,
+};
 
 const MAX_TEXT_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OBJECT_GRAPH_DEPTH: usize = 128;
@@ -14,6 +17,199 @@ const MAX_DEDUP_FONT_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// Caps total object-graph visits while fingerprinting a font so an acyclic
 /// diamond DAG in an untrusted `/EVBOcr_*` font cannot cause exponential work.
 const MAX_FONT_GRAPH_NODES: usize = 4_096;
+/// A legal `/Contents` is a stream or an array of streams, and either of those
+/// — and every entry of the array — may be reached through an indirect
+/// reference. Four levels is past every shape PDF defines and stops a document
+/// whose arrays point at each other from recursing without end; lopdf's own
+/// dereference limit stops a chain of references before that.
+const MAX_CONTENTS_NESTING: usize = 4;
+const MAX_CONTENTS_STREAMS: usize = 10_000;
+const MAX_CONTENTS_NODES: usize = 65_536;
+
+/// One ordered leaf entry discovered while traversing a page's `/Contents`.
+pub(crate) enum PageContentItem<'a> {
+    Indirect(ObjectId),
+    Inline(&'a Stream),
+    Unresolved(ObjectId),
+}
+
+/// Traverses a page's `/Contents` entry in display order with bounded nesting,
+/// cycle detection across indirect arrays, and bounded total visits.
+pub(crate) fn collect_page_contents<'a>(
+    document: &'a Document,
+    page: &'a Dictionary,
+) -> Result<Vec<PageContentItem<'a>>> {
+    let Ok(contents) = page.get(b"Contents") else {
+        return Ok(Vec::new());
+    };
+    let mut items = Vec::new();
+    let mut active = HashSet::new();
+    let mut visited = 0usize;
+    collect_page_content_object(document, contents, &mut items, &mut active, &mut visited, 0)?;
+    Ok(items)
+}
+
+fn collect_page_content_object<'a>(
+    document: &'a Document,
+    object: &'a Object,
+    items: &mut Vec<PageContentItem<'a>>,
+    active: &mut HashSet<ObjectId>,
+    visited: &mut usize,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_CONTENTS_NESTING {
+        return Err("PDF page Contents entry is nested past any legal shape".into());
+    }
+    *visited += 1;
+    if *visited > MAX_CONTENTS_NODES {
+        return Err("PDF page Contents entry exceeds the traversal limit".into());
+    }
+    let object_id = match object {
+        Object::Null => return Ok(()),
+        Object::Stream(stream) => {
+            if items.len() >= MAX_CONTENTS_STREAMS {
+                return Err("PDF page Contents entry exceeds the stream count limit".into());
+            }
+            items.push(PageContentItem::Inline(stream));
+            return Ok(());
+        }
+        Object::Array(children) => {
+            for child in children {
+                collect_page_content_object(document, child, items, active, visited, depth + 1)?;
+            }
+            return Ok(());
+        }
+        Object::Reference(object_id) => *object_id,
+        _ => return Err("PDF page Contents entry has an unsupported type".into()),
+    };
+    if active.contains(&object_id) {
+        return Err("PDF page Contents entry contains a cycle".into());
+    }
+    match document.dereference(object) {
+        Ok((_, Object::Null)) => {}
+        Ok((resolved_id, Object::Stream(_))) => {
+            if items.len() >= MAX_CONTENTS_STREAMS {
+                return Err("PDF page Contents entry exceeds the stream count limit".into());
+            }
+            items.push(PageContentItem::Indirect(resolved_id.unwrap_or(object_id)));
+        }
+        Ok((resolved_id, Object::Array(children))) => {
+            if let Some(resolved_id) = resolved_id {
+                if resolved_id != object_id && active.contains(&resolved_id) {
+                    return Err("PDF page Contents entry contains a cycle".into());
+                }
+            }
+            active.insert(object_id);
+            let inserted_resolved = resolved_id
+                .filter(|&id| id != object_id)
+                .map(|id| (id, active.insert(id)));
+            let result: Result<()> = (|| {
+                for child in children {
+                    collect_page_content_object(
+                        document,
+                        child,
+                        items,
+                        active,
+                        visited,
+                        depth + 1,
+                    )?;
+                }
+                Ok(())
+            })();
+            if let Some((id, true)) = inserted_resolved {
+                active.remove(&id);
+            }
+            active.remove(&object_id);
+            result?;
+        }
+        Err(LopdfError::ObjectNotFound(_)) => {
+            if items.len() >= MAX_CONTENTS_STREAMS {
+                return Err("PDF page Contents entry exceeds the stream count limit".into());
+            }
+            items.push(PageContentItem::Unresolved(object_id));
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => return Err("PDF page Contents entry has an unsupported type".into()),
+    }
+    Ok(())
+}
+
+fn decode_stream_strict(document: &Document, stream: &Stream, max_bytes: usize) -> Option<Vec<u8>> {
+    match stream.dict.get(b"Filter") {
+        Err(_) => (stream.content.len() <= max_bytes).then(|| stream.content.clone()),
+        Ok(filter) => {
+            let resolved_filter = document.resolved(filter).ok()?;
+            match resolved_filter {
+                Object::Null => (stream.content.len() <= max_bytes).then(|| stream.content.clone()),
+                Object::Array(items) if items.is_empty() => {
+                    (stream.content.len() <= max_bytes).then(|| stream.content.clone())
+                }
+                Object::Name(_) | Object::Array(_) => {
+                    let has_indirect_filter = matches!(filter, Object::Reference(_))
+                        || matches!(
+                            resolved_filter,
+                            Object::Array(items)
+                                if items.iter().any(|item| matches!(item, Object::Reference(_)))
+                        )
+                        || matches!(stream.dict.get(b"DecodeParms"), Ok(Object::Reference(_)));
+                    if has_indirect_filter {
+                        let mut transient = stream.clone();
+                        let resolved = match resolved_filter {
+                            Object::Name(name) => Object::Name(name.clone()),
+                            Object::Array(items) => Object::Array(
+                                items
+                                    .iter()
+                                    .map(|item| {
+                                        document
+                                            .resolved(item)
+                                            .ok()
+                                            .and_then(|value| value.as_name().ok())
+                                            .map(|name| Object::Name(name.to_vec()))
+                                    })
+                                    .collect::<Option<Vec<_>>>()?,
+                            ),
+                            _ => return None,
+                        };
+                        transient.dict.set("Filter", resolved);
+                        if let Ok(parms) = stream.dict.get(b"DecodeParms") {
+                            if matches!(parms, Object::Reference(_)) {
+                                transient
+                                    .dict
+                                    .set("DecodeParms", document.resolved(parms).ok()?.clone());
+                            }
+                        }
+                        decompressed_stream_with_limit(&transient, max_bytes).ok()
+                    } else {
+                        decompressed_stream_with_limit(stream, max_bytes).ok()
+                    }
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Decodes an ordered list of page content streams within `max_bytes`, failing
+/// closed (`None`) on unresolved references or declared-filter decode errors.
+pub(crate) fn decode_page_contents_strict(
+    document: &Document,
+    items: &[PageContentItem<'_>],
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    let mut content = Vec::new();
+    for item in items {
+        let stream = match item {
+            PageContentItem::Indirect(id) => document.get_object(*id).ok()?.as_stream().ok()?,
+            PageContentItem::Inline(stream) => stream,
+            PageContentItem::Unresolved(_) => return None,
+        };
+        let remaining = max_bytes.saturating_sub(content.len());
+        let decoded = decode_stream_strict(document, stream, remaining)?;
+        content.extend_from_slice(&decoded);
+        content.push(b'\n');
+    }
+    Some(content)
+}
 
 /// Computes a canonical SHA-256 fingerprint of a font object graph, resolving
 /// indirect references through `document` and reading unread base streams
@@ -236,8 +432,11 @@ pub(crate) fn page_fonts(
     document: &Document,
     page_id: ObjectId,
 ) -> Result<BTreeMap<Vec<u8>, Object>> {
-    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
     let mut fonts = BTreeMap::new();
+    if let Ok(resources) = page_resources(document, page_id) {
+        collect_fonts_from_resources(document, &resources, &mut fonts);
+    }
+    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
     // A nearer resource dictionary shadows the inherited one with the same name.
     for resource_id in inherited_resource_ids.into_iter().rev() {
         if let Ok(resources) = document.get_dictionary(resource_id) {
@@ -265,33 +464,161 @@ pub(crate) fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<Op
             }
         }
     }
+    if let Ok(resources) = page_resources(document, page_id) {
+        if let Ok(xobjects) = resources.get(b"XObject") {
+            if let Ok((_, Object::Dictionary(xobjects))) = document.dereference(xobjects) {
+                return Ok(Some(xobjects.clone()));
+            }
+        }
+    }
     Ok(None)
 }
 
 pub(crate) fn page_resources(document: &Document, page_id: ObjectId) -> Result<Dictionary> {
-    // Incremental page dictionaries live in `new_document`, while their
-    // preserved `/Parent` points into the base document. Resolve a direct
-    // `/Resources` value before walking parents so materialized pages do not
-    // require copying the entire base page tree into the new revision.
-    if let Ok(page) = document.get_dictionary(page_id) {
-        if let Ok(resources) = page.get(b"Resources") {
-            if let Ok((_, resources)) = document.dereference(resources) {
-                if let Ok(resources) = resources.as_dict() {
-                    return Ok(resources.clone());
-                }
-            }
+    let Some(resources) = resolve_inherited_object(document, page_id, b"Resources")? else {
+        return Ok(Dictionary::new());
+    };
+    Ok(document.resolved(resources)?.as_dict()?.clone())
+}
+
+enum PageExtGStates {
+    None,
+    Valid(Dictionary),
+    Malformed,
+}
+
+fn page_ext_g_states(document: &Document, page_id: ObjectId) -> PageExtGStates {
+    let Ok(resources) = page_resources(document, page_id) else {
+        return PageExtGStates::Malformed;
+    };
+    let Ok(entry) = resources.get(b"ExtGState") else {
+        return PageExtGStates::None;
+    };
+    match document.resolved(entry) {
+        Ok(Object::Null) => PageExtGStates::None,
+        Ok(Object::Dictionary(dict)) => PageExtGStates::Valid(dict.clone()),
+        _ => PageExtGStates::Malformed,
+    }
+}
+
+enum ExtGStateFont {
+    NoFont,
+    Font {
+        font: Object,
+        font_id: Option<ObjectId>,
+        size: f64,
+    },
+    Unpreservable(String),
+}
+
+fn resolve_ext_g_state_font(
+    document: &Document,
+    ext_g_states: &PageExtGStates,
+    gs_name: &[u8],
+) -> ExtGStateFont {
+    let states = match ext_g_states {
+        PageExtGStates::None => return ExtGStateFont::NoFont,
+        PageExtGStates::Malformed => {
+            return ExtGStateFont::Unpreservable(
+                "overlay-text source page /ExtGState resource dictionary is malformed".into(),
+            );
+        }
+        PageExtGStates::Valid(dict) => dict,
+    };
+    let Ok(entry) = states.get(gs_name) else {
+        return ExtGStateFont::NoFont;
+    };
+    let gs_dict = match document.resolved(entry) {
+        Ok(Object::Null) => return ExtGStateFont::NoFont,
+        Ok(Object::Dictionary(dict)) => dict,
+        _ => {
+            return ExtGStateFont::Unpreservable(format!(
+                "overlay-text source /ExtGState /{} is not a dictionary",
+                String::from_utf8_lossy(gs_name)
+            ));
+        }
+    };
+    let Ok(font_entry) = gs_dict.get(b"Font") else {
+        return ExtGStateFont::NoFont;
+    };
+    let items = match document.resolved(font_entry) {
+        Ok(Object::Null) => return ExtGStateFont::NoFont,
+        Ok(Object::Array(items)) if items.len() == 2 => items,
+        _ => {
+            return ExtGStateFont::Unpreservable(format!(
+                "overlay-text source /ExtGState /{} has a malformed /Font entry",
+                String::from_utf8_lossy(gs_name)
+            ));
+        }
+    };
+    let Some(size) = document
+        .resolved(&items[1])
+        .ok()
+        .and_then(|value| object_to_f64(value).ok())
+    else {
+        return ExtGStateFont::Unpreservable(format!(
+            "overlay-text source /ExtGState /{} /Font size is invalid",
+            String::from_utf8_lossy(gs_name)
+        ));
+    };
+    let Ok((resolved_id, resolved_font)) = document.dereference(&items[0]) else {
+        return ExtGStateFont::Unpreservable(format!(
+            "overlay-text source /ExtGState /{} /Font reference cannot be resolved",
+            String::from_utf8_lossy(gs_name)
+        ));
+    };
+    let Ok(font_dict) = resolved_font.as_dict() else {
+        return ExtGStateFont::Unpreservable(format!(
+            "overlay-text source /ExtGState /{} /Font target is not a dictionary",
+            String::from_utf8_lossy(gs_name)
+        ));
+    };
+    if let Ok(kind) = font_dict.get(b"Type") {
+        let valid_type = document.resolved(kind).ok().is_some_and(|value| {
+            matches!(value, Object::Null) || value.as_name().ok() == Some(b"Font")
+        });
+        if !valid_type {
+            return ExtGStateFont::Unpreservable(format!(
+                "overlay-text source /ExtGState /{} /Font target is not a /Font dictionary",
+                String::from_utf8_lossy(gs_name)
+            ));
         }
     }
-    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
-    if let Some(resources) = direct_resources {
-        return Ok(resources.clone());
+    let has_subtype = font_dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_name().ok())
+        .is_some();
+    if !has_subtype {
+        return ExtGStateFont::Unpreservable(format!(
+            "overlay-text source /ExtGState /{} /Font target has no valid /Subtype",
+            String::from_utf8_lossy(gs_name)
+        ));
     }
-    for resource_id in inherited_resource_ids {
-        if let Ok(resources) = document.get_dictionary(resource_id) {
-            return Ok(resources.clone());
+    let font = match resolved_id {
+        Some(id) => Object::Reference(id),
+        None => items[0].clone(),
+    };
+    ExtGStateFont::Font {
+        font,
+        font_id: resolved_id,
+        size,
+    }
+}
+
+fn unique_gs_font_name(
+    source_fonts: Option<&BTreeMap<Vec<u8>, Object>>,
+    used_fonts: &BTreeMap<Vec<u8>, Object>,
+) -> Vec<u8> {
+    for index in 1_u32.. {
+        let candidate = format!("EvbGsFont{index}").into_bytes();
+        let in_source = source_fonts.is_some_and(|fonts| fonts.contains_key(&candidate));
+        if !in_source && !used_fonts.contains_key(&candidate) {
+            return candidate;
         }
     }
-    Ok(Dictionary::new())
+    unreachable!("u32 ExtGState font-name namespace is exhausted")
 }
 
 enum FontMetrics {
@@ -1228,11 +1555,24 @@ fn clone_direct<F: Fn(&Object) -> Result<Option<Object>>>(
     }
 }
 
+pub(crate) struct ExtractedTextOperations {
+    pub(crate) operations: Vec<ContentOperation>,
+    /// Fonts referenced by emitted `Tf` operators: either from `/Resources /Font`
+    /// or scoped entries synthesized from `/Resources /ExtGState /Font`.
+    pub(crate) fonts: BTreeMap<Vec<u8>, Object>,
+    /// `Tf` font names that were absent from `/Resources /Font`.
+    pub(crate) missing_fonts: BTreeSet<Vec<u8>>,
+    /// True if a `Tf` or `gs` operator could not preserve its font cleanly.
+    pub(crate) unpreservable_font: bool,
+    /// True if any text-showing operator executed with no active resolved font.
+    pub(crate) show_without_font: bool,
+}
+
 pub(crate) fn text_operations(
     source: &Document,
     page_id: ObjectId,
     filter: Option<(TextMatrix, PdfRect)>,
-) -> Result<(Vec<ContentOperation>, HashSet<Vec<u8>>)> {
+) -> Result<ExtractedTextOperations> {
     let bytes = crate::page_content_with_limit(source, page_id, MAX_TEXT_CONTENT_BYTES)
         .map_err(|error| match error {
             LopdfError::Decompress(DecompressError::MemoryLimitExceeded { limit }) => {
@@ -1246,15 +1586,29 @@ pub(crate) fn text_operations(
             error => Box::new(error) as Box<dyn Error>,
         })?;
     let content = parse_content(&bytes)??;
+    text_operations_from_content(source, page_id, content, filter)
+}
+
+pub(crate) fn text_operations_from_content(
+    source: &Document,
+    page_id: ObjectId,
+    content: Content,
+    filter: Option<(TextMatrix, PdfRect)>,
+) -> Result<ExtractedTextOperations> {
     let strict = filter.is_some();
     let source_fonts = if strict {
         Some(page_fonts(source, page_id)?)
     } else {
         page_fonts(source, page_id).ok()
     };
+    let mut ext_g_states: Option<PageExtGStates> = None;
+    let mut gs_font_names: HashMap<ObjectId, Vec<u8>> = HashMap::new();
     let mut parsed_fonts = HashMap::new();
     let mut operations = Vec::new();
-    let mut fonts = HashSet::new();
+    let mut fonts = BTreeMap::new();
+    let mut missing_fonts = BTreeSet::new();
+    let mut unpreservable_font = false;
+    let mut show_without_font = false;
     let mut in_text = false;
     let mut graphics = TextMatrix::IDENTITY;
     let mut graphics_stack = Vec::new();
@@ -1353,6 +1707,69 @@ pub(crate) fn text_operations(
                 }
                 operations.push(operation);
             }
+            // General graphics state can select a font via `/ExtGState /Font`.
+            // Emit an explicit `Tf` with a scoped `/Font` resource instead of
+            // copying `gs`, which would also carry opacity and blend state.
+            "gs" => {
+                let gs_name = match operation.operands.as_slice() {
+                    [Object::Name(name)] => Some(name.as_slice()),
+                    _ => None,
+                };
+                let Some(gs_name) = gs_name else {
+                    text.font_name = None;
+                    text.font = None;
+                    if strict {
+                        return Err("overlay-text source has a malformed gs operator".into());
+                    }
+                    unpreservable_font = true;
+                    continue;
+                };
+                let states = ext_g_states.get_or_insert_with(|| page_ext_g_states(source, page_id));
+                match resolve_ext_g_state_font(source, states, gs_name) {
+                    ExtGStateFont::NoFont => {}
+                    ExtGStateFont::Font {
+                        font,
+                        font_id,
+                        size,
+                    } => {
+                        let scoped_name = if let Some(id) = font_id {
+                            if let Some(existing) = gs_font_names.get(&id) {
+                                existing.clone()
+                            } else {
+                                let name = unique_gs_font_name(source_fonts.as_ref(), &fonts);
+                                gs_font_names.insert(id, name.clone());
+                                name
+                            }
+                        } else {
+                            unique_gs_font_name(source_fonts.as_ref(), &fonts)
+                        };
+                        text.font_name = Some(scoped_name.clone());
+                        text.font = None;
+                        text.font_size = size;
+                        if strict {
+                            text.font =
+                                Some(parsed_font(&mut parsed_fonts, source, &scoped_name, &font)?);
+                        } else if let Ok(parsed) =
+                            parsed_font(&mut parsed_fonts, source, &scoped_name, &font)
+                        {
+                            text.font = Some(parsed);
+                        }
+                        fonts.insert(scoped_name.clone(), font);
+                        operations.push(ContentOperation::new(
+                            "Tf",
+                            vec![Object::Name(scoped_name), number_object(size)],
+                        ));
+                    }
+                    ExtGStateFont::Unpreservable(reason) => {
+                        text.font_name = None;
+                        text.font = None;
+                        if strict {
+                            return Err(reason.into());
+                        }
+                        unpreservable_font = true;
+                    }
+                }
+            }
             "BT" if !in_text => {
                 if strict && !operation.operands.is_empty() {
                     return Err("overlay-text BT operator has operands".into());
@@ -1383,24 +1800,27 @@ pub(crate) fn text_operations(
                 operations.push(ContentOperation::new("Tr", vec![3.into()]));
             }
             "Tf" => {
-                let parsed = operation
-                    .operands
-                    .first()
-                    .and_then(|value| value.as_name().ok())
-                    .zip(
+                let parsed = (operation.operands.len() == 2)
+                    .then(|| {
                         operation
                             .operands
-                            .get(1)
-                            .and_then(|value| object_to_f64(value).ok()),
-                    );
-                if strict && (operation.operands.len() != 2 || parsed.is_none()) {
+                            .first()
+                            .and_then(|value| value.as_name().ok())
+                            .zip(
+                                operation
+                                    .operands
+                                    .get(1)
+                                    .and_then(|value| object_to_f64(value).ok()),
+                            )
+                    })
+                    .flatten();
+                if strict && parsed.is_none() {
                     return Err("overlay-text source has a malformed Tf operator".into());
                 }
                 if let Some((name, size)) = parsed {
-                    text.font_name = Some(name.to_vec());
                     // An unresolvable font must not inherit the previous one's metrics.
                     text.font = None;
-                    fonts.insert(name.to_vec());
+                    text.font_size = size;
                     if strict {
                         let source_fonts = source_fonts
                             .as_ref()
@@ -1412,17 +1832,26 @@ pub(crate) fn text_operations(
                             )
                         })?;
                         text.font = Some(parsed_font(&mut parsed_fonts, source, name, font)?);
-                        text.font_size = size;
-                    } else if let Some(source_fonts) = &source_fonts {
-                        if let Some(font) = source_fonts.get(name) {
-                            if let Ok(font) = parsed_font(&mut parsed_fonts, source, name, font) {
-                                text.font = Some(font);
-                            }
+                        text.font_name = Some(name.to_vec());
+                        fonts.insert(name.to_vec(), font.clone());
+                    } else if let Some(font) =
+                        source_fonts.as_ref().and_then(|fonts| fonts.get(name))
+                    {
+                        if let Ok(parsed) = parsed_font(&mut parsed_fonts, source, name, font) {
+                            text.font = Some(parsed);
                         }
+                        text.font_name = Some(name.to_vec());
+                        fonts.insert(name.to_vec(), font.clone());
+                    } else {
+                        text.font_name = None;
+                        missing_fonts.insert(name.to_vec());
                     }
-                    text.font_size = size;
+                    operations.push(operation);
+                } else {
+                    text.font_name = None;
+                    text.font = None;
+                    unpreservable_font = true;
                 }
-                operations.push(operation);
             }
             "TL" => {
                 let value = operation
@@ -1486,6 +1915,9 @@ pub(crate) fn text_operations(
                 operations.push(operation);
             }
             "Tj" | "TJ" if in_text => {
+                if text.font_name.is_none() {
+                    show_without_font = true;
+                }
                 let values = match (operation.operator.as_str(), operation.operands.as_slice()) {
                     ("Tj", [value @ Object::String(..)]) => Some(std::slice::from_ref(value)),
                     ("TJ", [Object::Array(values)]) => Some(values.as_slice()),
@@ -1513,6 +1945,9 @@ pub(crate) fn text_operations(
                 }
             }
             "'" if in_text => {
+                if text.font_name.is_none() {
+                    show_without_font = true;
+                }
                 text.next_line();
                 if strict {
                     if operation.operands.len() != 1 {
@@ -1533,6 +1968,9 @@ pub(crate) fn text_operations(
                 }
             }
             "\"" if in_text => {
+                if text.font_name.is_none() {
+                    show_without_font = true;
+                }
                 text.next_line();
                 if strict {
                     if operation.operands.len() != 3 {
@@ -1617,7 +2055,13 @@ pub(crate) fn text_operations(
     if strict && !graphics_stack.is_empty() {
         return Err("overlay-text source has an unmatched q operator".into());
     }
-    Ok((operations, fonts))
+    Ok(ExtractedTextOperations {
+        operations,
+        fonts,
+        missing_fonts,
+        unpreservable_font,
+        show_without_font,
+    })
 }
 
 pub(crate) fn unique_font_name(existing: &Dictionary, source_name: &[u8]) -> Vec<u8> {
@@ -1659,7 +2103,13 @@ pub(crate) fn append_text_layer(
         .then(|| resolve_page_view(target, target_page_id))
         .transpose()?
         .map(|target_view| (TextMatrix::from_values(matrix), target_view));
-    let (mut operations, used_fonts) = match text_operations(source, source_page_id, filter) {
+    let ExtractedTextOperations {
+        mut operations,
+        fonts: used_fonts,
+        missing_fonts,
+        unpreservable_font,
+        ..
+    } = match text_operations(source, source_page_id, filter) {
         Ok(result) => result,
         Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
         Err(error) => return Err(error),
@@ -1676,12 +2126,24 @@ pub(crate) fn append_text_layer(
     {
         return Ok(None);
     }
+    if let Some(source_name) = missing_fonts.into_iter().next() {
+        let reason = format!(
+            "overlay-text source page font /{} is missing from Resources",
+            String::from_utf8_lossy(&source_name)
+        );
+        if filter_to_output_page {
+            return Ok(Some(reason));
+        }
+        return Err(reason.into());
+    }
+    if unpreservable_font {
+        let reason = "overlay-text source page ExtGState /Font cannot be preserved".to_string();
+        if filter_to_output_page {
+            return Ok(Some(reason));
+        }
+        return Err(reason.into());
+    }
     let placement = placement_cm(matrix)?;
-    let source_fonts = match page_fonts(source, source_page_id) {
-        Ok(fonts) => fonts,
-        Err(error) if filter_to_output_page => return Ok(Some(error.to_string())),
-        Err(error) => return Err(error),
-    };
     let mut resources = page_resources(target, target_page_id)?;
     let mut target_fonts = resources
         .get(b"Font")
@@ -1691,22 +2153,12 @@ pub(crate) fn append_text_layer(
         .unwrap_or_default();
     let mut renamed = HashMap::new();
     let mut staged_copied = copied.clone();
-    for source_name in used_fonts {
-        let Some(source_font) = source_fonts.get(&source_name) else {
-            let reason = format!(
-                "overlay-text source page font /{} is missing from Resources",
-                String::from_utf8_lossy(&source_name)
-            );
-            if filter_to_output_page {
-                return Ok(Some(reason));
-            }
-            return Err(reason.into());
-        };
+    for (source_name, source_font) in used_fonts {
         let target_name = unique_font_name(&target_fonts, &source_name);
         let font_entry = match clone_object_graph(
             source,
             target,
-            source_font,
+            &source_font,
             &mut staged_copied,
             (&[], &|_| Ok(None)),
             &|_, _| Ok(()),

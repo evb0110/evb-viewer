@@ -117,10 +117,19 @@ class FakeWorker {
                 id: requestId,
                 type: request.type,
                 ok: true,
-                data: {
-                    data: new Uint8Array([2]),
-                    pageCount: 1,
-                },
+                data:
+                    request.type === 'decrypt'
+                        ? {
+                              format: 'evb-pdf-decrypt',
+                              schemaVersion: 1,
+                              outcome: 'opened',
+                              wasEncrypted: false,
+                              revision: null,
+                          }
+                        : {
+                              data: new Uint8Array([2]),
+                              pageCount: 1,
+                          },
             }),
         );
     }
@@ -445,7 +454,7 @@ describe('browserPageOpsWorkerClient', () => {
     it('owns an unexpected worker failure and carries one receipt through rejection', async () => {
         FakeWorker.autoRespond = false;
         const request = runBrowserPageOpsWorkerRequest('decrypt', {
-            data: new Uint8Array([1]),
+            source: new Blob([new Uint8Array([1])]),
             password: '',
         });
         await vi.advanceTimersByTimeAsync(0);
@@ -514,7 +523,7 @@ describe('browserPageOpsWorkerClient', () => {
         // Desktop's two minutes plus a second per MiB: 130 s for 10 MiB.
         const uncancellable = settle(
             runBrowserPageOpsWorkerRequest('decrypt', {
-                data: new Uint8Array(10 * 1024 * 1024),
+                source: new Blob([new Uint8Array(10 * 1024 * 1024)]),
                 password: '',
             }),
         );
@@ -528,7 +537,7 @@ describe('browserPageOpsWorkerClient', () => {
             runBrowserPageOpsWorkerRequest(
                 'decrypt',
                 {
-                    data: new Uint8Array([1]),
+                    source: new Blob([new Uint8Array([1])]),
                     password: '',
                 },
                 {signal: controller.signal},
@@ -635,7 +644,7 @@ describe('browserPageOpsWorkerClient', () => {
 
     it('does not report an idle worker termination', async () => {
         const result = runBrowserPageOpsWorkerRequest('decrypt', {
-            data: new Uint8Array([1]),
+            source: new Blob([new Uint8Array([1])]),
             password: '',
         });
         const terminateSpy = vi.spyOn(FakeWorker.prototype, 'terminate');
@@ -688,7 +697,7 @@ describe('browserPageOpsWorkerClient', () => {
         const yielded = Promise.withResolvers<undefined>();
         browserYield.held = yielded.promise;
         const outcome = runBrowserPageOpsWorkerRequest('decrypt', {
-            data: Uint8Array.of(1),
+            source: new Blob([Uint8Array.of(1)]),
             password: '',
         }).catch((error: unknown) => error);
         await vi.advanceTimersByTimeAsync(0);
@@ -738,7 +747,7 @@ describe('browserPageOpsWorkerClient', () => {
         vi.resetModules();
         const {runBrowserPageOpsWorkerRequest: runColdRequest} = await import('@app/platform/browser-api/browserPageOpsWorkerClient');
         const outcome = runColdRequest('decrypt', {
-            data: Uint8Array.of(1),
+            source: new Blob([Uint8Array.of(1)]),
             password: '',
         }).catch((error: unknown) => error);
         await vi.advanceTimersByTimeAsync(0);
@@ -876,7 +885,7 @@ describe('browserPageOpsWorkerClient', () => {
                     ? appearanceRequest()
                     : type === 'decrypt'
                       ? {
-                            data: input,
+                            source: new Blob([input]),
                             password: 'transient',
                         }
                       : {
@@ -885,7 +894,7 @@ describe('browserPageOpsWorkerClient', () => {
                             viewMode: 'facing' as const,
                             orientation: 'landscape' as const,
                         };
-            const canceled = runBrowserPageOpsWorkerRequest(type, payload, {signal: controller.signal});
+            const canceled = runBrowserPageOpsWorkerRequest(type, payload as never, {signal: controller.signal});
             await vi.advanceTimersByTimeAsync(0);
             const sibling = runBrowserPageOpsWorkerRequest('getPageGeometry', {
                 source: new Blob([new Uint8Array([4])]),
@@ -1111,6 +1120,10 @@ describe('browserPageOpsWorkerClient', () => {
                     data: {
                         data: new Uint8Array([4]),
                         pageCount: 1,
+                        report: {
+                            omittedAnnotationCount: 0,
+                            warnings: [],
+                        },
                     },
                 });
             }
@@ -1139,7 +1152,7 @@ describe('browserPageOpsWorkerClient', () => {
             },
         ]) {
             const request = runBrowserPageOpsWorkerRequest('decrypt', {
-                data: new Uint8Array([1]),
+                source: new Blob([new Uint8Array([1])]),
                 password: '',
             });
             await vi.advanceTimersByTimeAsync(0);

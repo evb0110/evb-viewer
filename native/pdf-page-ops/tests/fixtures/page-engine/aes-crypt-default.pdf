@@ -1,0 +1,33 @@
+%PDF-1.7
+%рсту
+1 0 obj
+<< /Pages 2 0 R /Type /Catalog >>
+endobj
+2 0 obj
+<< /Count 1 /Kids [ 3 0 R ] /Type /Pages >>
+endobj
+3 0 obj
+<< /Contents 4 0 R /MediaBox [ 0 0 200 200 ] /Parent 2 0 R /Resources << >> /Type /Page >>
+endobj
+4 0 obj
+<< /Length 25 /Filter /Crypt >>
+stream
+0 0 0 rg 10 10 30 40 re f
+endstream
+endobj
+5 0 obj
+<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >> /Filter /Standard /Length 128 /O <0cb58749c5346569e765906caf64e4429a4c20d6e996fdef963e9b5080f9e083> /OE <> /P -4 /R 4 /StmF /StdCF /StrF /StdCF /U <9c917a73c91cb8e0aa9cc6bac29824a40021446990b9e4114071a4d9104984c1> /UE <> /V 4 >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000123 00000 n 
+0000000229 00000 n 
+0000000319 00000 n 
+trailer
+<< /Root 1 0 R /Size 6 /ID [<0123456789abcdef0123456789abcdef><79fbda323041b613e279b5f9e5a67585>] /Encrypt 5 0 R >>
+startxref
+632
+%%EOF

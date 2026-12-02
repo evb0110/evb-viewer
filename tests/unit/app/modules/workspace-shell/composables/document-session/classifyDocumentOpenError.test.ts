@@ -61,6 +61,7 @@ describe('classifyDocumentOpenError', () => {
         ['source-changed', 'errors.file.changedWhileOpening'],
         ['invalid-pdf', 'errors.file.invalid'],
         ['empty-pdf', 'errors.file.emptyPdf'],
+        ['no-pages', 'errors.file.noPages'],
         ['invalid-djvu', 'errors.file.invalidDjvu'],
         ['djvu-components-required', 'errors.file.djvuComponentsRequired'],
         ['djvu-raster-limit', 'errors.file.djvuRasterLimit'],

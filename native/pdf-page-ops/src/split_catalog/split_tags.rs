@@ -1,6 +1,85 @@
 //! Keeps unchanged structure graphs or reports their removal at publication.
 use super::*;
 
+struct SplitStructureTarget<'a> {
+    source: &'a Document,
+    target: &'a mut Document,
+    pages: &'a mut [SplitOutputPage],
+    identities: HashMap<ObjectId, ObjectId>,
+}
+
+impl SplitStructureTarget<'_> {
+    fn update_object_key(&mut self, id: ObjectId, dict_key: &[u8], value: Option<i64>) {
+        if dict_key == b"StructParents" {
+            if let Some(page) = self.pages.iter_mut().find(|page| page.id == id) {
+                match value {
+                    Some(k) => page.page.set(dict_key.to_vec(), k),
+                    None => {
+                        page.page.remove(dict_key);
+                    }
+                }
+                return;
+            }
+        }
+        if !self.target.objects.contains_key(&id) {
+            let Some(existing) = self.source.objects.get(&id) else {
+                return;
+            };
+            let existing_val = match existing {
+                Object::Dictionary(d) => d.get(dict_key).ok().and_then(|v| v.as_i64().ok()),
+                Object::Stream(s) => s.dict.get(dict_key).ok().and_then(|v| v.as_i64().ok()),
+                _ => return,
+            };
+            if existing_val == value {
+                return;
+            }
+            self.target.objects.insert(id, existing.clone());
+        }
+        if let Some(obj) = self.target.objects.get_mut(&id) {
+            let dict = match obj {
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &mut s.dict,
+                _ => return,
+            };
+            match value {
+                Some(k) => dict.set(dict_key.to_vec(), k),
+                None => {
+                    dict.remove(dict_key);
+                }
+            }
+        }
+    }
+}
+
+impl StructureTarget for SplitStructureTarget<'_> {
+    fn new_object_id(&mut self) -> ObjectId {
+        self.target.new_object_id()
+    }
+
+    fn set_object(&mut self, id: ObjectId, object: Object) {
+        self.target.set_object(id, object);
+    }
+
+    fn set_owner_struct_parents(&mut self, id: ObjectId, key: Option<i64>) {
+        self.update_object_key(id, b"StructParents", key);
+    }
+
+    fn set_owner_struct_parent(&mut self, id: ObjectId, key: Option<i64>) {
+        self.update_object_key(id, b"StructParent", key);
+    }
+
+    fn clone_metadata(&mut self, _source_index: usize, object: Object) -> Result<Object> {
+        crate::text_layer::clone_object_graph(
+            self.source,
+            self.target,
+            &object,
+            &mut self.identities,
+            (&[], &|_| Ok(None)),
+            &|_, _| Ok(()),
+        )
+    }
+}
+
 pub(super) fn split_tags(
     source: &Document,
     target: &mut Document,
@@ -38,31 +117,59 @@ pub(super) fn split_tags(
                     && split_annotation_matrix(page.transform) == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
             });
     if safe_tags {
-        if let Ok(root) = source_catalog.get(b"StructTreeRoot") {
+        if source_catalog.has(b"StructTreeRoot") {
+            let all_source_pages: Vec<ObjectId> = source_pages.values().copied().collect();
+            let retained_pages: HashMap<ObjectId, ObjectId> =
+                pages.iter().map(|page| (page.source_id, page.id)).collect();
             // Painted streams keep their source identities in both PDF writers.
-            // Structure nodes are cloned so Pg/OBJR references can be remapped.
-            let mut identities = source
+            let mut retained_objects: HashMap<ObjectId, ObjectId> = source
                 .objects
                 .iter()
                 .filter_map(|(id, object)| {
                     matches!(object, Object::Stream(_)).then_some((*id, *id))
                 })
-                .collect::<HashMap<_, _>>();
-            identities.extend(pages.iter().map(|page| (page.source_id, page.id)));
-            identities.extend(
-                annotations
-                    .iter()
-                    .filter_map(|(source, copies)| copies.first().map(|(_, id)| (*source, *id))),
+                .collect();
+            retained_objects.extend(retained_pages.iter().map(|(&s, &t)| (s, t)));
+            retained_objects.extend(
+                annotations.iter().filter_map(|(src_id, copies)| {
+                    copies.first().map(|(_, copy)| (*src_id, *copy))
+                }),
             );
-            let root = crate::text_layer::clone_object_graph(
+            let identities = retained_objects.clone();
+            let struct_source = StructureSource {
+                source_index: 0,
+                document: source,
+                all_source_pages: &all_source_pages,
+                retained_pages,
+                retained_objects,
+            };
+            let mut split_target = SplitStructureTarget {
                 source,
                 target,
-                root,
-                &mut identities,
-                (&[], &|_| Ok(None)),
-                &|_, _| Ok(()),
-            )?;
-            catalog.set("StructTreeRoot", root);
+                pages,
+                identities,
+            };
+            let mut decode_stream =
+                |_source_index: usize, stream_id: ObjectId, max_bytes: usize| -> Result<Vec<u8>> {
+                    let stream = source.get_object(stream_id)?.as_stream()?;
+                    Ok(crate::load_policy::decompressed_stream_with_limit(
+                        stream, max_bytes,
+                    )?)
+                };
+            let rebuilt =
+                rebuild_structure_tree(&[struct_source], &mut split_target, &mut decode_stream)?;
+            if let Some(root_id) = rebuilt.struct_tree_root {
+                catalog.set("StructTreeRoot", root_id);
+                if let Some(mark_info) = rebuilt.mark_info {
+                    catalog.set("MarkInfo", mark_info);
+                } else {
+                    catalog.remove(b"MarkInfo");
+                }
+            } else {
+                catalog.remove(b"StructTreeRoot");
+                catalog.remove(b"MarkInfo");
+                println!("{}", serde_json::json!({"accessibilityTagsRemoved": true}));
+            }
         }
     } else {
         catalog.remove(b"StructTreeRoot");

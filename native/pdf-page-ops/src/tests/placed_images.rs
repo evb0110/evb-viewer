@@ -712,3 +712,551 @@ fn editing_a_stamp_preserves_shared_appearance_and_raster_pixels_in_both_writers
         }
     }
 }
+
+fn solid_rgb_jpeg(width: u16, height: u16, rgb: [u8; 3]) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * 3);
+    for _ in 0..(usize::from(width) * usize::from(height)) {
+        pixels.extend_from_slice(&rgb);
+    }
+    let mut encoded = Vec::new();
+    jpeg_encoder::Encoder::new(&mut encoded, 100)
+        .encode(&pixels, width, height, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    encoded
+}
+
+fn parse_ppm_pixel(ppm: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let mut pos = 0usize;
+    let mut tokens = Vec::with_capacity(4);
+    while tokens.len() < 4 {
+        while pos < ppm.len() && ppm[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos < ppm.len() && ppm[pos] == b'#' {
+            while pos < ppm.len() && ppm[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        let start = pos;
+        while pos < ppm.len() && !ppm[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        tokens.push(std::str::from_utf8(&ppm[start..pos]).unwrap());
+    }
+    assert_eq!(tokens[0], "P6");
+    let width: usize = tokens[1].parse().unwrap();
+    let height: usize = tokens[2].parse().unwrap();
+    assert!(x < width && y < height, "pixel ({x},{y}) outside {width}x{height}");
+    let data = &ppm[pos + 1..];
+    let offset = (y * width + x) * 3;
+    [data[offset], data[offset + 1], data[offset + 2]]
+}
+
+fn build_nested_managed_stamp_document(
+    rgb: [u8; 3],
+) -> (Document, ObjectId, ObjectId, ObjectId, ObjectId, ObjectId, Vec<u8>) {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let contents_id = doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+    let jpeg = solid_rgb_jpeg(16, 16, rgb);
+    let image_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 16,
+            "Height" => 16,
+            "BitsPerComponent" => 8,
+            "ColorSpace" => "DeviceRGB",
+            "Filter" => "DCTDecode",
+        },
+        jpeg.clone(),
+    ));
+    let inner_form_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Photo" => image_id },
+            },
+        },
+        b"/Photo Do\n".to_vec(),
+    ));
+    let outer_form_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 60.into(), 30.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Nested" => inner_form_id },
+            },
+        },
+        b"q 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec(),
+    ));
+    let stamp_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![40.into(), 110.into(), 100.into(), 140.into()],
+        "AP" => dictionary! { "N" => outer_form_id },
+        "EVBPlacedImage" => true,
+        "NM" => Object::string_literal("nested-stamp"),
+        "F" => 4,
+    });
+    doc.set_object(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Contents" => contents_id,
+            "Resources" => Dictionary::new(),
+            "Annots" => vec![Object::Reference(stamp_id)],
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    (doc, page_id, stamp_id, outer_form_id, inner_form_id, image_id, jpeg)
+}
+
+#[test]
+fn nested_managed_stamp_moves_resizes_reuses_image_and_renders_at_new_coordinates() {
+    let (mut doc, _page_id, stamp_id, outer_form_id, _inner_form_id, image_id, jpeg) =
+        build_nested_managed_stamp_document([220, 20, 20]);
+    let pdf_path = temp_pdf_path("nested-managed-stamp");
+    let _cleanup = PlacedImageContinuationCleanup {
+        pdf_path: pdf_path.clone(),
+    };
+    doc.save(&pdf_path).unwrap();
+
+    // Parse through the indexed structural loader (unread base streams materialized
+    // via dictionary-only discovery before content verification).
+    let file_bytes = read(&pdf_path).unwrap();
+    let indexed_ndjson = annotation_parse_from_source(
+        file_bytes.as_slice(),
+        file_bytes.len() as u64,
+        ANNOTATION_PARSE_CHUNK_BYTES,
+    )
+    .unwrap();
+    let indexed_records: Vec<serde_json::Value> = std::str::from_utf8(&indexed_ndjson)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let indexed_stamp = indexed_records
+        .iter()
+        .filter_map(|record| record.get("entries")?.as_array())
+        .flatten()
+        .find(|entry| entry.get("kind").and_then(|v| v.as_str()) == Some("stamp"))
+        .unwrap_or_else(|| panic!("expected indexed stamp entry, got {indexed_records:?}"));
+    assert_eq!(indexed_stamp["image"]["objectNumber"], u64::from(image_id.0));
+
+    let parsed = collect_parsed_annotations(&Document::load(&pdf_path).unwrap(), "D:20261202120000Z")
+        .unwrap();
+    let stamp = match parsed.as_slice() {
+        [PdfAnnotationParseEntry::Stamp(stamp)] => stamp,
+        other => panic!("expected editable nested stamp, got {other:?}"),
+    };
+    assert_eq!(stamp.object_number, u64::from(stamp_id.0));
+    assert_eq!(stamp.image.object_number, u64::from(image_id.0));
+    assert_eq!(stamp.image.byte_length, jpeg.len() as u64);
+    assert_eq!(stamp.image.sha256, sha256_hex(&jpeg));
+    assert!((stamp.rect.left - 0.2).abs() < 1e-6);
+    assert!((stamp.rect.top - 0.3).abs() < 1e-6);
+    assert!((stamp.rect.width - 0.3).abs() < 1e-6);
+    assert!((stamp.rect.height - 0.15).abs() < 1e-6);
+    assert_eq!(stamp.rotation, 0.0);
+
+    // Move and resize through the real incremental append entry point.
+    let update: PlacedImageGeometryUpdate = serde_json::from_value(serde_json::json!({
+        "pageIndex": 0,
+        "stableKey": "nested-stamp",
+        "x": 0.50,
+        "y": 0.55,
+        "width": 0.40,
+        "height": 0.25,
+        "rotationDegrees": 0,
+        "sourceImage": stamp.image,
+    }))
+    .unwrap();
+    append_native_mutations(
+        &pdf_path,
+        &pdf_path,
+        &NativeMutationsFile {
+            placed_image_geometry_updates: vec![update],
+            ..Default::default()
+        },
+        "D:20261202120100Z",
+    )
+    .unwrap();
+
+    // Reopen, confirm image reuse and updated geometry, and verify pixels with pdftoppm.
+    let reopened = Document::load(&pdf_path).unwrap();
+    assert_eq!(
+        placed_image_appearance_refs(&reopened, stamp_id),
+        Some((outer_form_id, image_id))
+    );
+    let reparsed = collect_parsed_annotations(&reopened, "D:20261202120100Z").unwrap();
+    let moved = match reparsed.as_slice() {
+        [PdfAnnotationParseEntry::Stamp(stamp)] => stamp,
+        other => panic!("expected reparsed moved stamp, got {other:?}"),
+    };
+    assert_eq!(moved.image.object_number, u64::from(image_id.0));
+    assert_eq!(moved.image.sha256, sha256_hex(&jpeg));
+    assert!((moved.rect.left - 0.50).abs() < 1e-6);
+    assert!((moved.rect.top - 0.55).abs() < 1e-6);
+    assert!((moved.rect.width - 0.40).abs() < 1e-6);
+    assert!((moved.rect.height - 0.25).abs() < 1e-6);
+
+    let rendered = std::process::Command::new("pdftoppm")
+        .args(["-singlefile", "-r", "72"])
+        .arg(&pdf_path)
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    // Old Rect [40 110 100 140] on 200x200 page -> top-down center (70, 75) must now be white.
+    let old_pixel = parse_ppm_pixel(&rendered.stdout, 70, 75);
+    assert!(
+        old_pixel[0] > 240 && old_pixel[1] > 240 && old_pixel[2] > 240,
+        "old stamp coordinates should be white, got {old_pixel:?}"
+    );
+    // New Rect [100 40 180 90] on 200x200 page -> top-down center (140, 135) must now be red.
+    let new_pixel = parse_ppm_pixel(&rendered.stdout, 140, 135);
+    assert!(
+        new_pixel[0] > 180 && new_pixel[1] < 60 && new_pixel[2] < 60,
+        "new stamp coordinates should be red, got {new_pixel:?}"
+    );
+}
+
+#[test]
+fn nested_stamp_sharing_intermediate_form_preserves_sibling_on_edit() {
+    let _cleanup = PlacedImageTestCleanup;
+    for append in [false, true] {
+        for raster in [false, true] {
+            for share_top_form in [false, true] {
+                let (mut source, page_id, edited_id, outer_form_id, inner_form_id, image_id, _) =
+                    build_nested_managed_stamp_document([220, 20, 20]);
+                let sibling_ap_id = if share_top_form {
+                    outer_form_id
+                } else {
+                    source.add_object(Stream::new(
+                        dictionary! {
+                            "Type" => "XObject",
+                            "Subtype" => "Form",
+                            "BBox" => vec![0.into(), 0.into(), 60.into(), 30.into()],
+                            "Resources" => dictionary! {
+                                "XObject" => dictionary! { "Nested" => inner_form_id },
+                            },
+                        },
+                        b"q 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec(),
+                    ))
+                };
+                let sibling_id = source.add_object(dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Stamp",
+                    "Rect" => vec![120.into(), 110.into(), 180.into(), 140.into()],
+                    "AP" => dictionary! { "N" => sibling_ap_id },
+                    "EVBPlacedImage" => true,
+                    "NM" => Object::string_literal("sibling-nested-stamp"),
+                    "F" => 4,
+                });
+                source.get_dictionary_mut(page_id).unwrap().set(
+                    "Annots",
+                    vec![Object::Reference(edited_id), Object::Reference(sibling_id)],
+                );
+                let orig_image_bytes = source
+                    .get_object(image_id)
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .content
+                    .clone();
+                let orig_inner_bytes = source
+                    .get_object(inner_form_id)
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .content
+                    .clone();
+                let mutation = if raster {
+                    let replacement = solid_rgb_jpeg(16, 16, [20, 200, 40]);
+                    let mut image = placed_jpeg_mutation();
+                    write(&image.bytes_path, &replacement).unwrap();
+                    image.byte_length = replacement.len() as u64;
+                    image.sha256 = sha256_hex(&replacement);
+                    image.stable_key = Some("nested-stamp".into());
+                    image.x = 0.1;
+                    image.y = 0.6;
+                    image.width = 0.3;
+                    image.height = 0.15;
+                    image.rotation_degrees = Some(0.0);
+                    NativeMutationsFile {
+                        placed_images: vec![image],
+                        ..Default::default()
+                    }
+                } else {
+                    let update: PlacedImageGeometryUpdate =
+                        serde_json::from_value(serde_json::json!({
+                            "pageIndex": 0,
+                            "stableKey": "nested-stamp",
+                            "x": 0.1,
+                            "y": 0.6,
+                            "width": 0.3,
+                            "height": 0.15,
+                            "rotationDegrees": 0,
+                        }))
+                        .unwrap();
+                    NativeMutationsFile {
+                        placed_image_geometry_updates: vec![update],
+                        ..Default::default()
+                    }
+                };
+                let saved = recovery_save(source, &mutation, append);
+                assert_eq!(
+                    placed_image_appearance_refs(&saved, sibling_id),
+                    Some((sibling_ap_id, image_id)),
+                    "sibling refs changed: append={append}, raster={raster}, share_top_form={share_top_form}"
+                );
+                assert_eq!(
+                    saved.get_object(image_id).unwrap().as_stream().unwrap().content,
+                    orig_image_bytes,
+                    "shared image was overwritten: append={append}, raster={raster}, share_top_form={share_top_form}"
+                );
+                assert_eq!(
+                    saved.get_object(inner_form_id).unwrap().as_stream().unwrap().content,
+                    orig_inner_bytes
+                );
+                if share_top_form {
+                    let (edited_ap, _) = placed_image_appearance_refs(&saved, edited_id).unwrap();
+                    assert_ne!(
+                        edited_ap, sibling_ap_id,
+                        "shared outer Form must copy-on-write"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
+    let assert_foreign_and_refused = |label: &str, mut doc: Document| {
+        let parsed = collect_parsed_annotations(&doc, "D:20261202120000Z").unwrap();
+        assert!(
+            matches!(parsed.as_slice(), [PdfAnnotationParseEntry::Foreign(_)]),
+            "{label}: expected Foreign at parse time, got {parsed:?}"
+        );
+        let update: PlacedImageGeometryUpdate = serde_json::from_value(serde_json::json!({
+            "pageIndex": 0,
+            "stableKey": "nested-stamp",
+            "x": 0.4,
+            "y": 0.4,
+            "width": 0.3,
+            "height": 0.15,
+            "rotationDegrees": 0,
+        }))
+        .unwrap();
+        let mutation = NativeMutationsFile {
+            placed_image_geometry_updates: vec![update],
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert!(
+            append_native_mutations_to_bytes(&bytes, &mutation, "D:20261202120100Z").is_err(),
+            "{label}: incremental append must refuse geometry mutation"
+        );
+        assert!(
+            apply_native_mutations(&mut doc, &mutation, "D:20261202120100Z").is_err(),
+            "{label}: full rewrite must refuse geometry mutation"
+        );
+    };
+
+    // 1. Sibling draw (extra filled rectangle beside Do)
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(outer_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content = b"q 1 0 0 rg 0 0 10 10 re f 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec();
+        assert_foreign_and_refused("sibling-draw", doc);
+    }
+
+    // 2. Multiple XObjects in Resources
+    {
+        let (mut doc, _, _, _, inner_id, image_id, _) =
+            build_nested_managed_stamp_document([200, 0, 0]);
+        let inner = doc.get_object_mut(inner_id).unwrap().as_stream_mut().unwrap();
+        inner.dict.set(
+            "Resources",
+            dictionary! {
+                "XObject" => dictionary! { "Photo" => image_id, "Extra" => image_id },
+            },
+        );
+        assert_foreign_and_refused("multiple-xobjects", doc);
+    }
+
+    // 3. Nested mask (SMask on terminal image under nested Form chain)
+    {
+        let (mut doc, _, _, _, _, image_id, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        let mask_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 16,
+                "Height" => 16,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceGray",
+            },
+            vec![128u8; 256],
+        ));
+        doc.get_object_mut(image_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .dict
+            .set("SMask", mask_id);
+        assert_foreign_and_refused("nested-smask", doc);
+    }
+
+    // 4. Transparency group on Form
+    {
+        let (mut doc, _, _, _, inner_id, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(inner_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .dict
+            .set(
+                "Group",
+                dictionary! { "Type" => "Group", "S" => "Transparency" },
+            );
+        assert_foreign_and_refused("transparency-group", doc);
+    }
+
+    // 5. Clipping operators in content stream
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(outer_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content = b"q 0 0 30 30 re W n 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec();
+        assert_foreign_and_refused("clipping-operator", doc);
+    }
+
+    // 6. BBox clipping (transformed image extends outside inner Form BBox)
+    {
+        let (mut doc, _, _, _, inner_id, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(inner_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .dict
+            .set("BBox", vec![0.into(), 0.into(), 0.5_f32.into(), 1.into()]);
+        assert_foreign_and_refused("bbox-clipping", doc);
+    }
+
+    // 7. Extra paint state (gs)
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(outer_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content = b"q /GS1 gs 60 0 0 30 0 0 cm /Nested Do Q\n".to_vec();
+        assert_foreign_and_refused("extra-paint-state", doc);
+    }
+
+    // 8. Skewed / sheared matrix
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(outer_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content = b"q 60 0 15 30 0 0 cm /Nested Do Q\n".to_vec();
+        assert_foreign_and_refused("skewed-matrix", doc);
+    }
+
+    // 9. Flipped matrix (negative determinant)
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(outer_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content = b"q -60 0 0 30 60 0 cm /Nested Do Q\n".to_vec();
+        assert_foreign_and_refused("flipped-matrix", doc);
+    }
+
+    // 10. Unbalanced q/Q
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(outer_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content = b"q 60 0 0 30 0 0 cm /Nested Do\n".to_vec();
+        assert_foreign_and_refused("unbalanced-q", doc);
+    }
+
+    // 11. Form XObject cycle
+    {
+        let (mut doc, _, _, outer_id, inner_id, _, _) =
+            build_nested_managed_stamp_document([200, 0, 0]);
+        doc.get_object_mut(inner_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .dict
+            .set(
+                "Resources",
+                dictionary! {
+                    "XObject" => dictionary! { "Loop" => outer_id },
+                },
+            );
+        assert_foreign_and_refused("form-cycle", doc);
+    }
+
+    // 12. Unread base stream Form must never be mistaken for an empty Form
+    {
+        let (mut doc, _, _, outer_id, _, _, _) = build_nested_managed_stamp_document([200, 0, 0]);
+        let mut dict = doc
+            .get_object(outer_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .dict
+            .clone();
+        dict.set("Length", 32);
+        doc.set_object(outer_id, Object::Stream(Stream::with_position(dict, 0)));
+        let parsed = collect_parsed_annotations(&doc, "D:20261202120000Z").unwrap();
+        assert!(
+            matches!(
+                parsed.as_slice(),
+                [PdfAnnotationParseEntry::Foreign(foreign)]
+                if foreign.reason.contains("unavailable")
+            ),
+            "unread Form must report unavailable stream, got {parsed:?}"
+        );
+    }
+}

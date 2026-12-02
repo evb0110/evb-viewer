@@ -1088,29 +1088,65 @@ describe('browser page-ops WASM fast path', () => {
         expect(rendered.data.byteLength).toBe(0);
     });
 
-    it('decrypts an encrypted PDF through WASM operation 9 with the correct password', async () => {
+    it('decrypts an encrypted PDF through Blob-backed OP_DECRYPT_FILE with the correct password and opens plaintext without rewriting', async () => {
         const encryptedPdf = await readPasswordProtectedPdf();
         const wasm = await loadWasmRunner();
 
         const result = await wasm.run('decrypt', {
-            data: encryptedPdf,
+            source: new Blob([encryptedPdf]),
             password: 'frame-secret',
         });
 
-        assertSuccessfulWasmMutation(result);
+        expect(result).toMatchObject({
+            format: 'evb-pdf-decrypt',
+            schemaVersion: 1,
+            outcome: 'rewritten',
+            wasEncrypted: true,
+        });
+        if (!('outcome' in result) || result.outcome !== 'rewritten') {
+            throw new Error('Expected rewritten decrypt outcome');
+        }
         expect(result.data).not.toEqual(encryptedPdf);
-        expect(result.pageCount).toBe(1);
         const opened = await PDFDocument.load(result.data);
         expect(opened.getPageCount()).toBe(1);
+
+        // Plaintext PDF with literal `/Encrypt` comment bytes reports `opened` without rewriting.
+        const commentParts = [
+            '%PDF-1.7\n',
+            '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+            '2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n',
+            '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>\nendobj\n',
+            '4 0 obj\n<< /Length 12 >>\nstream\n% /Encrypt\n\nendstream\nendobj\n',
+        ];
+        const offsets: number[] = [];
+        let cursor = commentParts[0]!.length;
+        for (let i = 1; i < commentParts.length; i += 1) {
+            offsets.push(cursor);
+            cursor += commentParts[i]!.length;
+        }
+        const commentPdf = new TextEncoder().encode(
+            `${commentParts.join('')}xref\n0 5\n0000000000 65535 f \n${offsets.map((off) => `${String(off).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${cursor}\n%%EOF\n`,
+        );
+        const plainResult = await wasm.run('decrypt', {
+            source: new Blob([commentPdf]),
+            password: '',
+        });
+        expect(plainResult).toEqual({
+            format: 'evb-pdf-decrypt',
+            schemaVersion: 1,
+            outcome: 'opened',
+            wasEncrypted: false,
+            revision: null,
+        });
         expect(wasm.fetchMock).toHaveBeenCalledOnce();
     });
 
-    it('reports a typed password failure through WASM operation 9', async () => {
+    it('reports a typed password failure through Blob-backed OP_DECRYPT_FILE', async () => {
         const encryptedPdf = await readPasswordProtectedPdf();
         const wasm = await loadWasmRunner();
 
         const result = await wasm.run('decrypt', {
-            data: encryptedPdf,
+            source: new Blob([encryptedPdf]),
             password: 'wrong-password',
         });
 
@@ -1432,6 +1468,8 @@ describe('browser page-ops WASM fast path', () => {
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            pdfaLevel: null,
+            pdfaMetadataReason: 'absent',
         });
 
         const mergedResult = await wasm.structure({kind: 'merge'}, [sourcePdf, secondPdf]);
@@ -1684,6 +1722,42 @@ describe('browser page-ops WASM fast path', () => {
             orientation: 'auto',
         });
         expect(facing.pageCount).toBe(2);
+        expect(facing.report).toEqual({
+            omittedAnnotationCount: 0,
+            warnings: [],
+        });
+
+        // An unsupported printable Choice widget without /AP emits a typed omission warning
+        // across the browser WASM RESPONSE_REPORTED_PDF contract without aborting layout.
+        const widgetDoc = await PDFDocument.create();
+        const widgetPage = widgetDoc.addPage([240, 180]);
+        const choiceWidgetRef = widgetDoc.context.register(
+            widgetDoc.context.obj({
+                Type: 'Annot',
+                Subtype: 'Widget',
+                FT: 'Ch',
+                T: PDFString.of('combo'),
+                Rect: [20, 20, 120, 40],
+                F: 4,
+            }),
+        );
+        widgetPage.node.set(PDFName.of('Annots'), widgetDoc.context.obj([choiceWidgetRef]));
+        const warned = await core.layoutPdfForPrint(await widgetDoc.save(), {
+            viewMode: 'single',
+            orientation: 'landscape',
+        });
+        expect(warned.pageCount).toBe(1);
+        expect(warned.report).toEqual({
+            omittedAnnotationCount: 1,
+            warnings: [
+                {
+                    code: 'annotation-appearance-omitted',
+                    pageNumber: 1,
+                    annotationIndex: 1,
+                    reason: 'unsupported-widget',
+                },
+            ],
+        });
     });
 
     it('rejects unknown writer instruction fields instead of silently stripping them', () => {
@@ -2155,7 +2229,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toEqual({
@@ -2185,7 +2259,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toEqual({
@@ -2220,7 +2294,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toEqual({
@@ -2253,7 +2327,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toMatchObject({
@@ -2291,7 +2365,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toMatchObject({
@@ -2303,7 +2377,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toMatchObject({status: 'failed'});
@@ -2340,7 +2414,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toMatchObject({
@@ -2352,7 +2426,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toMatchObject({
@@ -2386,7 +2460,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: basePdf,
+                source: new Blob([basePdf]),
                 password: '',
             }),
         ).resolves.toMatchObject({
@@ -2432,12 +2506,20 @@ describe('browser page-ops WASM fast path', () => {
                     throw new Error('Writer failed');
                 }
                 if (outcome === 'success') {
-                    const output = new Uint8Array(13);
+                    const report = new TextEncoder().encode(
+                        JSON.stringify({
+                            format: 'evb-pdf-decrypt',
+                            schemaVersion: 1,
+                            outcome: 'opened',
+                            wasEncrypted: false,
+                            revision: null,
+                        }),
+                    );
+                    const output = new Uint8Array(8 + report.byteLength);
                     const view = new DataView(output.buffer);
-                    view.setUint32(0, 1, true);
-                    view.setUint32(4, 1, true);
-                    view.setUint32(8, 1, true);
-                    output[12] = 2;
+                    view.setUint32(0, 5, true);
+                    view.setUint32(4, report.byteLength, true);
+                    output.set(report, 8);
                     new Uint8Array(wasm.exports.memory.buffer, 4096, output.length).set(output);
                     wasm.exports.evb_pdf_page_ops_output_ptr.mockReturnValue(4096);
                     wasm.exports.evb_pdf_page_ops_output_len.mockReturnValue(output.length);
@@ -2458,14 +2540,17 @@ describe('browser page-ops WASM fast path', () => {
             });
             const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
             const result = await tryRunBrowserPageOpsWithWasm('decrypt', {
-                data: new Uint8Array([1]),
+                source: new Blob([new Uint8Array([1])]),
                 password,
             });
             expect(result).toMatchObject(
                 outcome === 'success'
                     ? {
-                          data: new Uint8Array([2]),
-                          pageCount: 1,
+                          format: 'evb-pdf-decrypt',
+                          schemaVersion: 1,
+                          outcome: 'opened',
+                          wasEncrypted: false,
+                          revision: null,
                       }
                     : {status: 'failed'},
             );
@@ -2630,11 +2715,15 @@ describe('browser page-ops WASM fast path', () => {
         const {evictCachedBrowserPageOpsDocument} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
         const verdict = await wasm.run('appendAdmission', {source: new Blob([pdf.slice()])});
-        expect(verdict).toEqual({verdict: 'appendable'});
+        expect(verdict).toEqual({verdict: 'appendable', reason: null});
 
         const latin1 = Buffer.from(pdf).toString('latin1');
         const damaged = new Uint8Array(Buffer.from(`${latin1.slice(0, latin1.lastIndexOf('startxref'))}startxref\n9\n%%EOF\n`, 'latin1'));
-        expect(await wasm.run('appendAdmission', {source: new Blob([damaged])})).toEqual({verdict: 'repairable'});
+        expect(await wasm.run('appendAdmission', {source: new Blob([damaged])})).toEqual({
+            verdict: 'repairable',
+            repairKind: 'xref',
+            reason: expect.any(String),
+        });
 
         const scanPdf = new Uint8Array(
             await readFile(join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb/input.pdf')),
@@ -2774,5 +2863,78 @@ describe('browser page-ops WASM fast path', () => {
             vi.unstubAllGlobals();
             evictCachedBrowserPageOpsDocument('doc-high-water-throw:rev-1');
         }
+    });
+
+    it('repairs eligible page-tree defects natively via repairPageTree and refuses sole-freed-kid as no-pages', async () => {
+        const buildClassicPdf = (objects: Array<[number, string]>, freeIds: number[] = []) => {
+            const chunks: string[] = ['%PDF-1.7\n'];
+            let offset = chunks[0]!.length;
+            const maxNum = Math.max(...objects.map(([n]) => n), ...freeIds, 0);
+            const offsets = new Map<number, number>();
+            for (const [num, body] of objects) {
+                offsets.set(num, offset);
+                const chunk = `${num} 0 obj\n${body}\nendobj\n`;
+                chunks.push(chunk);
+                offset += chunk.length;
+            }
+            const xrefOffset = offset;
+            const size = maxNum + 1;
+            const xrefLines = [`xref\n0 ${size}\n0000000000 65535 f \n`];
+            for (let num = 1; num < size; num += 1) {
+                if (freeIds.includes(num)) {
+                    xrefLines.push('0000000000 00001 f \n');
+                } else {
+                    const objOffset = offsets.get(num);
+                    xrefLines.push(objOffset === undefined ? '0000000000 65535 f \n' : `${String(objOffset).padStart(10, '0')} 00000 n \n`);
+                }
+            }
+            chunks.push(...xrefLines, `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+            return new TextEncoder().encode(chunks.join(''));
+        };
+
+        const wasm = await loadWasmRunner();
+
+        // count-over -> repairable(page-tree) -> repairPageTree returns incremental tail -> composed Blob is appendable.
+        const countOverBytes = buildClassicPdf([
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [2, '<< /Type /Pages /Kids [3 0 R] /Count 3 >>'],
+            [3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>'],
+        ]);
+        const countOverBlob = new Blob([countOverBytes]);
+        expect(await wasm.run('appendAdmission', {source: countOverBlob})).toEqual({
+            verdict: 'repairable',
+            repairKind: 'page-tree',
+            reason: expect.stringContaining('root /Count'),
+        });
+        const repaired = await wasm.run('repairPageTree', {source: countOverBlob});
+        expect(isBrowserPageOpsWasmFailure(repaired)).toBe(false);
+        if (!isBrowserPageOpsWasmFailure(repaired)) {
+            expect(repaired.pageCount).toBe(1);
+            expect(repaired.data.byteLength).toBeGreaterThan(0);
+            const composed = new Blob([countOverBlob, repaired.data as Uint8Array<ArrayBuffer>]);
+            expect(await wasm.run('appendAdmission', {source: composed})).toEqual({
+                verdict: 'appendable',
+                reason: null,
+            });
+        }
+
+        // L-26 sole freed kid -> repairable(page-tree) -> repairPageTree fails with typed `no-pages`.
+        const soleFreeBytes = buildClassicPdf(
+            [
+                [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+                [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            ],
+            [3],
+        );
+        const soleFreeBlob = new Blob([soleFreeBytes]);
+        expect(await wasm.run('appendAdmission', {source: soleFreeBlob})).toEqual({
+            verdict: 'repairable',
+            repairKind: 'page-tree',
+            reason: expect.stringContaining('invalid or null'),
+        });
+        expect(await wasm.run('repairPageTree', {source: soleFreeBlob})).toEqual({
+            status: 'failed',
+            error: expect.objectContaining({code: 'no-pages'}),
+        });
     });
 });

@@ -35,6 +35,7 @@ export const PDF_REVISION_OPTIONS_SCHEMA = v.pipe(
 export const PDF_SAVE_AS_OPTIONS_SCHEMA = v.object({
     optimizeLossless: v.exactOptional(v.boolean()),
     stagedOutput: v.exactOptional(v.message(TYPED_STAGED_ARTIFACT_SCHEMA, 'invalid PDF save-as staged output')),
+    forbidOverwriteOriginal: v.exactOptional(v.literal(true)),
 });
 
 const identityBindingsSchema = v.pipe(

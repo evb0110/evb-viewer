@@ -157,19 +157,44 @@ pub(crate) fn write_indirect_object(
     id: ObjectId,
     object: &Object,
 ) -> Result<()> {
+    write_indirect_object_inner(out, id, object, None)
+}
+
+/// Like `write_indirect_object`, preserving original source spellings for
+/// unchanged real numbers in reserialized dictionaries.
+pub(crate) fn write_indirect_object_with_spelling<'a>(
+    out: &mut impl Write,
+    id: ObjectId,
+    object: &Object,
+    spelling: impl Fn(&[u8], f32) -> Option<&'a str>,
+) -> Result<()> {
+    let mut path = Vec::new();
+    let mut lookup = SpellingLookup {
+        path: &mut path,
+        lookup: &spelling,
+    };
+    write_indirect_object_inner(out, id, object, Some(&mut lookup))
+}
+
+fn write_indirect_object_inner(
+    out: &mut impl Write,
+    id: ObjectId,
+    object: &Object,
+    spelling: Option<&mut SpellingLookup<'_, '_>>,
+) -> Result<()> {
     writeln!(out, "{} {} obj", id.0, id.1)?;
     if let Object::Stream(stream) = object {
         write_stream_dictionary(
             out,
             &stream.dict,
             i64::try_from(stream.content.len())?,
-            None,
+            spelling,
         )?;
         out.write_all(b"stream\n")?;
         out.write_all(&stream.content)?;
         out.write_all(b"\nendstream")?;
     } else {
-        write_object(out, object, None)?;
+        write_object(out, object, spelling)?;
     }
     out.write_all(b"\nendobj\n")?;
     Ok(())

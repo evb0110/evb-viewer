@@ -1344,7 +1344,7 @@ describe('provisional search matches', () => {
 describe('multi-window OCR visibility session', () => {
     const pdfPath = () => join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
 
-    it('reuses one WASM visibility session across >2048 pages, reports progress, and closes cleanly', async () => {
+    it('reuses one WASM visibility session across >1024 pages in 4-window loads, reports progress, and closes cleanly', async () => {
         const totalPages = 4_500;
         for (let page = 1; page <= totalPages; page += 1) {
             fake.pageTexts.set(page, `Page ${page}`);
@@ -1364,8 +1364,8 @@ describe('multi-window OCR visibility session', () => {
 
         const inspectCalls = fake.visibilityCalls.filter((call) => call.closeSession === null);
         const closeCalls = fake.visibilityCalls.filter((call) => call.closeSession !== null);
-        expect(inspectCalls).toHaveLength(3);
-        expect(inspectCalls.map((call) => call.pageCount)).toEqual([2048, 2048, 404]);
+        expect(inspectCalls).toHaveLength(5);
+        expect(inspectCalls.map((call) => call.pageCount)).toEqual([1024, 1024, 1024, 1024, 404]);
         const sessionId = inspectCalls[0]?.sessionId;
         expect(sessionId).toBeTruthy();
         expect(inspectCalls.every((call) => call.sessionId === sessionId)).toBe(true);

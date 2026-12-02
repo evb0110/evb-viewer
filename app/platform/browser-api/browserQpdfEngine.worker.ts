@@ -13,6 +13,7 @@ import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker'
 import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {
     getQpdfCheckArgs,
+    getQpdfConformanceRepairArgs,
     getQpdfLosslessRewriteArgs,
     getQpdfPageCountArgs,
     getQpdfRewriteArgs,
@@ -82,8 +83,9 @@ const COMMAND_ARGS: Record<TBrowserQpdfCommand, () => string[]> = {
     'page-count': () => getQpdfPageCountArgs(INPUT_PATH),
     rewrite: () => getQpdfRewriteArgs(INPUT_PATH, OUTPUT_PATH),
     'lossless-rewrite': () => getQpdfLosslessRewriteArgs(INPUT_PATH, OUTPUT_PATH),
+    'conformance-repair': () => getQpdfConformanceRepairArgs(INPUT_PATH, OUTPUT_PATH),
 };
-const WRITING_COMMANDS: ReadonlySet<TBrowserQpdfCommand> = new Set(['rewrite', 'lossless-rewrite']);
+const WRITING_COMMANDS: ReadonlySet<TBrowserQpdfCommand> = new Set(['rewrite', 'lossless-rewrite', 'conformance-repair']);
 
 class EngineUnavailableError extends Error {}
 

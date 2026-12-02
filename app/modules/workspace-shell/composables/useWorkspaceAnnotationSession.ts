@@ -53,19 +53,32 @@ export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessi
     });
     const annotationComments = documentAnnotations.comments;
     const annotationCommentsStatus = documentAnnotations.commentsStatus;
-    // Unknown (null) until the store has read the whole document.
+    // Unknown (null) until the store has read the whole document or a full read settled in failure.
     const annotationInventory = computed<IAnnotationInventoryCompleteness | null>(() => {
         void documentAnnotations.entities.value;
         const pages = pdfDocument.value?.numPages ?? 0;
-        return pdfDocument.value && documentAnnotations.application.value.store.readWholeDocument
-            ? {
-                  complete: true,
-                  omissions: [],
-                  scannedPageCount: pages,
-                  totalPageCount: pages,
-                  failedPageCount: 0,
-              }
-            : null;
+        if (!pdfDocument.value) {
+            return null;
+        }
+        if (documentAnnotations.application.value.store.readWholeDocument) {
+            return {
+                complete: true,
+                omissions: [],
+                scannedPageCount: pages,
+                totalPageCount: pages,
+                failedPageCount: 0,
+            };
+        }
+        if (documentAnnotations.parseFailed.value) {
+            return {
+                complete: false,
+                omissions: ['document-parse-failure'],
+                scannedPageCount: 0,
+                totalPageCount: pages,
+                failedPageCount: 0,
+            };
+        }
+        return null;
     });
 
     function markAnnotationSaved() {

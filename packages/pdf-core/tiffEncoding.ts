@@ -180,3 +180,129 @@ export function splitTiffPageDescriptorsForClassicLimit<TPage extends ITiffImage
     }
     return groups;
 }
+
+function readTiffByteOrder(bytes: Uint8Array): boolean | null {
+    if (bytes.byteLength < 8) {
+        return null;
+    }
+    const littleEndian = bytes[0] === 0x49 && bytes[1] === 0x49 ? true : bytes[0] === 0x4d && bytes[1] === 0x4d ? false : null;
+    if (littleEndian === null) {
+        return null;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return view.getUint16(2, littleEndian) === 42 ? littleEndian : null;
+}
+
+/**
+ * Rewrites XResolution (282), YResolution (283), and ResolutionUnit (296 = inches)
+ * in every IFD of a classic TIFF buffer. Returns null when any IFD lacks in-place
+ * rational resolution tags so the caller can fall back to re-encoding.
+ */
+export function rewriteTiffResolutionDpi(tiffBytes: Uint8Array, dpi: number): Uint8Array | null {
+    if (!Number.isFinite(dpi) || dpi <= 0) {
+        return null;
+    }
+    const littleEndian = readTiffByteOrder(tiffBytes);
+    if (littleEndian === null) {
+        return null;
+    }
+    const output = tiffBytes.slice();
+    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+    const rounded = Math.round(dpi);
+    const isInteger = Math.abs(dpi - rounded) <= 1e-6;
+    const numerator = isInteger ? Math.max(1, rounded) : Math.max(1, Math.round(dpi * 10_000));
+    const denominator = isInteger ? 1 : 10_000;
+    const visited = new Set<number>();
+    let ifdOffset = view.getUint32(4, littleEndian);
+    if (ifdOffset === 0) {
+        return null;
+    }
+    while (ifdOffset !== 0) {
+        if (visited.has(ifdOffset) || ifdOffset + 2 > output.byteLength) {
+            return null;
+        }
+        visited.add(ifdOffset);
+        const entryCount = view.getUint16(ifdOffset, littleEndian);
+        const nextIfdPointerOffset = ifdOffset + 2 + entryCount * 12;
+        if (nextIfdPointerOffset + 4 > output.byteLength) {
+            return null;
+        }
+        let rewroteX = false;
+        let rewroteY = false;
+        for (let index = 0; index < entryCount; index += 1) {
+            const entryOffset = ifdOffset + 2 + index * 12;
+            const tag = view.getUint16(entryOffset, littleEndian);
+            const type = view.getUint16(entryOffset + 2, littleEndian);
+            const count = view.getUint32(entryOffset + 4, littleEndian);
+            if ((tag === 282 || tag === 283) && type === 5 && count >= 1) {
+                const valueOffset = view.getUint32(entryOffset + 8, littleEndian);
+                if (valueOffset + 8 > output.byteLength) {
+                    return null;
+                }
+                view.setUint32(valueOffset, numerator, littleEndian);
+                view.setUint32(valueOffset + 4, denominator, littleEndian);
+                if (tag === 282) {
+                    rewroteX = true;
+                } else {
+                    rewroteY = true;
+                }
+            } else if (tag === 296 && type === 3 && count >= 1) {
+                view.setUint16(entryOffset + 8, 2, littleEndian);
+            }
+        }
+        if (!rewroteX || !rewroteY) {
+            return null;
+        }
+        ifdOffset = view.getUint32(nextIfdPointerOffset, littleEndian);
+    }
+    return output;
+}
+
+/** Reads the first IFD's DPI density from a classic TIFF buffer, or null when absent. */
+export function readTiffResolutionDpi(tiffBytes: Uint8Array): {xDpi: number; yDpi: number} | null {
+    const littleEndian = readTiffByteOrder(tiffBytes);
+    if (littleEndian === null) {
+        return null;
+    }
+    const view = new DataView(tiffBytes.buffer, tiffBytes.byteOffset, tiffBytes.byteLength);
+    const ifdOffset = view.getUint32(4, littleEndian);
+    if (ifdOffset === 0 || ifdOffset + 2 > tiffBytes.byteLength) {
+        return null;
+    }
+    const entryCount = view.getUint16(ifdOffset, littleEndian);
+    if (ifdOffset + 2 + entryCount * 12 > tiffBytes.byteLength) {
+        return null;
+    }
+    let xRaw: number | null = null;
+    let yRaw: number | null = null;
+    let unit = 2;
+    for (let index = 0; index < entryCount; index += 1) {
+        const entryOffset = ifdOffset + 2 + index * 12;
+        const tag = view.getUint16(entryOffset, littleEndian);
+        const type = view.getUint16(entryOffset + 2, littleEndian);
+        const count = view.getUint32(entryOffset + 4, littleEndian);
+        if ((tag === 282 || tag === 283) && type === 5 && count >= 1) {
+            const valueOffset = view.getUint32(entryOffset + 8, littleEndian);
+            if (valueOffset + 8 > tiffBytes.byteLength) {
+                return null;
+            }
+            const numerator = view.getUint32(valueOffset, littleEndian);
+            const denominator = view.getUint32(valueOffset + 4, littleEndian);
+            if (denominator === 0) {
+                return null;
+            }
+            if (tag === 282) {
+                xRaw = numerator / denominator;
+            } else {
+                yRaw = numerator / denominator;
+            }
+        } else if (tag === 296 && type === 3 && count >= 1) {
+            unit = view.getUint16(entryOffset + 8, littleEndian);
+        }
+    }
+    if (xRaw === null || yRaw === null || xRaw <= 0 || yRaw <= 0) {
+        return null;
+    }
+    const multiplier = unit === 3 ? 2.54 : unit === 2 ? 1 : 0;
+    return multiplier > 0 ? {xDpi: xRaw * multiplier, yDpi: yRaw * multiplier} : null;
+}

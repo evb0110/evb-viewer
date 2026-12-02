@@ -53,7 +53,6 @@ import {
     resolvePagePreviewDpi,
     resolvePreviewProcessingDpi,
     resolveScanCleanupAnalysisDpi,
-    resolveScanCleanupRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
@@ -240,7 +239,12 @@ export async function renderPageRaster(
         }
         throw error;
     });
-    if (rendered !== null && !isBrowserPageOpsWasmFailure(rendered) && 'width' in rendered.report) {
+    if (
+        rendered !== null &&
+        !isBrowserPageOpsWasmFailure(rendered) &&
+        'width' in rendered.report &&
+        rendered.report.compatibility === 'exact'
+    ) {
         const {width, height} = rendered.report;
         if (width > SCAN_CLEANUP_MAX_DIMENSION_PX || height > SCAN_CLEANUP_MAX_DIMENSION_PX) {
             throw tooLarge(width, height);
@@ -254,28 +258,22 @@ export async function renderPageRaster(
     signal.throwIfAborted();
     const page = await source.pdf.getPage(pageSize.pageNumber);
     try {
-        const box = createBrowserPdfBoxRaster(page, pageSize, dpi);
-        const painted = await renderBrowserPdfRaster(page, box.viewport, signal, {
+        const {viewport, ...box} = createBrowserPdfBoxRaster(page, pageSize, dpi, region);
+        const painted = await renderBrowserPdfRaster(page, viewport, signal, {
             annotationMode: AnnotationMode.DISABLE,
             maxPixels,
             maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
-            region: region === undefined ? box : {x: box.x + region.x, y: box.y + region.y, width: region.width, height: region.height},
+            region: box,
             tooLarge,
         });
         const ppm =
             painted.image instanceof Uint8Array
                 ? toTransferableUint8Array(painted.image)
                 : (await runBrowserScanCleanupWorkerRequest('assemble-raster', {image: painted.image}, signal)).ppm;
-        return cacheRaster({ppm, width: region?.width ?? box.width, height: region?.height ?? box.height, dpi});
+        return cacheRaster({ppm, width: box.width, height: box.height, dpi});
     } finally {
         page.cleanup();
     }
-}
-
-/** The pixels of the raster `renderPageRaster` paints of a page view, which size the engine memory it takes. */
-export function pageRasterPixels(pageSize: IPdfPageSize, dpi: number, maxPixels: number) {
-    const {expectedWidthPx, expectedHeightPx} = resolveScanCleanupRasterRenderLimits(pageSize, dpi, maxPixels);
-    return Math.min(maxPixels, expectedWidthPx * expectedHeightPx);
 }
 
 /** The page's compact-layer facts, as desktop reads them from pdfimages. */
@@ -317,13 +315,7 @@ export interface IBrowserScanCleanupPreviewRendering {
     base: IBrowserScanCleanupPreviewBase | null;
 }
 
-/**
- * Renders one page of the workspace preview as desktop's preview renderer
- * does: the original at the base preview resolution, streamed as soon as it
- * is painted, then each output's cleaned composite, or a detail tile over a
- * base this session already rendered. Every decision is the shared policy's;
- * only the rasters (PDF.js instead of Poppler) and the engine host differ.
- */
+/** Renders one workspace preview page or detail tile using the shared preview policy. */
 export async function renderBrowserScanCleanupWorkspacePreview(
     input: IRenderBrowserScanCleanupPreviewInput,
 ): Promise<IBrowserScanCleanupPreviewRendering> {

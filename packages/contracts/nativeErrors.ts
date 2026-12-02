@@ -9,6 +9,7 @@ export const NATIVE_ERROR_CODES = [
     'too-large',
     'corrupt-xref',
     'unsupported-filter',
+    'no-pages',
     'invalid-request',
     'io',
     'timeout',
