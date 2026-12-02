@@ -46,7 +46,8 @@ import type {
 } from '@contracts/scan-cleanup/nativeWire.generated';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {detectPageRasterFromPageSize, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import {detectPageRasterFromPageSize, type IPdfPageSize, type IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import {buildScanCleanupPreviewCanvasAccumulator} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     PREVIEW_DPI,
     resolvePagePreviewDpi,
@@ -76,8 +77,6 @@ import {
     type IScanCleanupManifestPageFacts,
 } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
 import {
-    addScanCleanupDocumentCanvasPage,
-    createScanCleanupDocumentCanvasAccumulator,
     resolveScanCleanupDocumentCanvasDpi,
     resolveScanCleanupDocumentCanvasFromAccumulator,
     resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
@@ -302,20 +301,13 @@ function readDocumentFacts(source: IBrowserScanCleanupSource, pageSize: IPdfPage
     return resolveScanCleanupPreviewPageFacts(facts.seal(), pageSize);
 }
 
-function provisionalCanvasAccumulator(source: IBrowserScanCleanupSource, request: IScanCleanupPreviewRequest) {
-    const accumulator = createScanCleanupDocumentCanvasAccumulator();
-    for (const page of source.pageSizes) {
-        addScanCleanupDocumentCanvasPage(accumulator, page, request.options, request.layoutByPage?.[String(page.pageNumber)]);
-    }
-    return accumulator;
-}
-
 export interface IRenderBrowserScanCleanupPreviewInput {
     request: IScanCleanupPreviewRequest;
     source: IBrowserScanCleanupSource;
     signal: AbortSignal;
     /** The base preview of this page under the same identity, for a detail request. */
     base: IBrowserScanCleanupPreviewBase | null;
+    detectionResultStore?: IScanCleanupDetectionResultStore;
     emitRaw: (event: IScanCleanupRawPreviewEvent) => void;
 }
 
@@ -366,7 +358,9 @@ export async function renderBrowserScanCleanupWorkspacePreview(
         pageSourceDpi = sourceDpiCandidate;
         pagePreviewRenderDpi = resolvePagePreviewDpi(pageSize, previewDpi);
     }
-    const accumulator = request.options.matchPageSize ? provisionalCanvasAccumulator(source, request) : null;
+    const accumulator = request.options.matchPageSize
+        ? await buildScanCleanupPreviewCanvasAccumulator(source.pageSizes, request, input.detectionResultStore, signal)
+        : null;
     const documentCanvas =
         accumulator === null
             ? null

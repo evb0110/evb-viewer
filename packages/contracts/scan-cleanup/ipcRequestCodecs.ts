@@ -613,6 +613,8 @@ const previewRequestSchema = v.pipe(
         softAlphaForegroundRecommendation: v.exactOptional(v.boolean()),
         layoutByPage: v.exactOptional(layoutByPageSchema),
         layoutDetectionComplete: v.exactOptional(v.message(v.boolean(), 'invalid scan-cleanup preview request')),
+        detectionResultStoreId: v.exactOptional(ownerTextSchema(SCAN_CLEANUP_INPUT_MAX_ID_BYTES, 'detection result store id')),
+        pagePlanEvidenceByPage: v.exactOptional(pagePlanMapSchema),
         pagePlanEvidence: v.exactOptional(pagePlanEvidenceSchema),
         /** The page view detection accepted with that plan, when it was not the CropBox. */
         sourcePageMetadata: v.exactOptional(sourcePageMetadataSchema),

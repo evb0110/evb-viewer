@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest';
+import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IScanCleanupOptions, IScanCleanupPageOverride, TScanCleanupLayoutByPage} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     addScanCleanupDocumentCanvasObservedPage,
@@ -8,6 +9,7 @@ import {
     resolveScanCleanupDocumentCanvasRenderDpi,
     resolveScanCleanupDocumentCanvas,
     resolveScanCleanupDocumentCanvasFromAccumulator,
+    resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
     resolveMatchedCanvasResamplePagesFromStore,
     resolveScanCleanupMatchedCanvasPlacement,
     resolveScanCleanupOutputPageRect,
@@ -997,6 +999,7 @@ describe('scan cleanup document canvas', () => {
     describe('lossless pages that cannot keep their pixels', () => {
         const losslessOptions = {
             ...options,
+            crop: false,
             preserveOriginalQuality: true,
         };
         const mixedScale = [
@@ -1128,6 +1131,142 @@ describe('scan cleanup document canvas', () => {
                     rasterDetectionAvailable: true,
                 }),
             ).rejects.toThrow('Scan cleanup page-size store returned 3 pages for 2 document pages');
+        });
+    });
+
+    describe('cropped matched page size', () => {
+        const croppedOptions: IScanCleanupOptions = {
+            ...options,
+            crop: true,
+            matchPageSize: true,
+            marginsMm: {
+                leftMm: 2,
+                topMm: 2,
+                rightMm: 2,
+                bottomMm: 2,
+            },
+        };
+        const marginPt = (4 * 72) / 25.4;
+
+        it('matches resulting cropped page size to the largest crop plus margins instead of original paper', () => {
+            const pages = [
+                page({
+                    pageNumber: 1,
+                    widthPoints: 513.12,
+                    heightPoints: 683.04,
+                }),
+                page({
+                    pageNumber: 2,
+                    widthPoints: 513.12,
+                    heightPoints: 683.04,
+                }),
+                page({
+                    pageNumber: 3,
+                    widthPoints: 513.12,
+                    heightPoints: 683.04,
+                }),
+            ];
+            const layoutByPage: TScanCleanupLayoutByPage = {
+                '1': 'single-uncut-page',
+                '2': 'single-uncut-page',
+                '3': 'single-uncut-page',
+            };
+            // Page 1: narrow title page; page 2: blank; page 3: full body page.
+            const evidenceByPage = {
+                '1': {
+                    pageNumber: requirePageNumber(1),
+                    rotationDegrees: 0 as const,
+                    layoutClassification: 'single-uncut-page' as const,
+                    outputs: {
+                        full: {
+                            contentBox: {
+                                xNormalized: 0.3,
+                                yNormalized: 0.1,
+                                widthNormalized: 0.4,
+                                heightNormalized: 0.75,
+                                rotationDegrees: 0 as const,
+                            },
+                        },
+                    },
+                },
+                '2': {
+                    pageNumber: requirePageNumber(2),
+                    rotationDegrees: 0 as const,
+                    layoutClassification: 'single-uncut-page' as const,
+                    outputs: {},
+                },
+                '3': {
+                    pageNumber: requirePageNumber(3),
+                    rotationDegrees: 0 as const,
+                    layoutClassification: 'single-uncut-page' as const,
+                    outputs: {
+                        full: {
+                            contentBox: {
+                                xNormalized: 0.16,
+                                yNormalized: 0.08,
+                                widthNormalized: 0.68,
+                                heightNormalized: 0.84,
+                                rotationDegrees: 0 as const,
+                            },
+                        },
+                    },
+                },
+            };
+
+            const canvas = resolveScanCleanupDocumentCanvas(pages, 150, croppedOptions, layoutByPage, undefined, evidenceByPage);
+            expect(canvas).not.toBeNull();
+            expect(canvas!.widthPoints).toBeCloseTo(513.12 * 0.68 + marginPt, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(683.04 * 0.84 + marginPt, 4);
+            expect(canvas!.widthPoints).toBeLessThan(513.12);
+            expect(canvas!.heightPoints).toBeLessThan(683.04);
+        });
+
+        it('uses manual content box overrides and falls back cleanly before crops are observed', () => {
+            const pages = [
+                page({
+                    pageNumber: 1,
+                    widthPoints: 500,
+                    heightPoints: 700,
+                }),
+                page({
+                    pageNumber: 2,
+                    widthPoints: 500,
+                    heightPoints: 700,
+                }),
+            ];
+            const accumulator = createScanCleanupDocumentCanvasAccumulator();
+            addScanCleanupDocumentCanvasPage(accumulator, pages[0]!, croppedOptions, 'single-uncut-page');
+            addScanCleanupDocumentCanvasPage(accumulator, pages[1]!, croppedOptions, 'single-uncut-page');
+            // Before any crop box has been observed, provisional preview still falls
+            // back to the observed leaf geometry so facing halves stay matched during reruns.
+            expect(resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(accumulator, 150, croppedOptions, false)).toMatchObject({
+                widthPoints: 500,
+                heightPoints: 700,
+            });
+
+            const withManualCrop: IScanCleanupOptions = {
+                ...croppedOptions,
+                pageOverrides: {
+                    '1': override({
+                        manualContentBoxes: {
+                            full: {
+                                xNormalized: 0.2,
+                                yNormalized: 0.1,
+                                widthNormalized: 0.5,
+                                heightNormalized: 0.6,
+                                rotationDegrees: 0,
+                            },
+                        },
+                    }),
+                },
+            };
+            const manualCanvas = resolveScanCleanupDocumentCanvas(pages, 150, withManualCrop, {
+                '1': 'single-uncut-page',
+                '2': 'single-uncut-page',
+            });
+            expect(manualCanvas).not.toBeNull();
+            expect(manualCanvas!.widthPoints).toBeCloseTo(500 * 0.5 + marginPt, 4);
+            expect(manualCanvas!.heightPoints).toBeCloseTo(700 * 0.6 + marginPt, 4);
         });
     });
 });

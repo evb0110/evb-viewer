@@ -1,14 +1,16 @@
 import type {IPdfPageSize, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {resolveScanCleanupRasterPageSizeStore} from '@electron/features/scan-cleanup/resolveScanCleanupRasterPageSizeStore';
+import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
 import {detectPageRasterFromPageSize} from '@evb/scan-cleanup/core/types';
+import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {accumulateScanCleanupPreviewCanvasPages} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     createScanCleanupPreviewDocumentFacts,
     type IScanCleanupPreviewDocumentFacts,
     resolveScanCleanupPreviewPageFacts,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
 import {
-    addScanCleanupDocumentCanvasPage,
     createScanCleanupDocumentCanvasAccumulator,
     type IScanCleanupDocumentCanvasAccumulator,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
@@ -205,7 +207,18 @@ export async function readBoundedPreviewGeometry(
     document: IRetainedDocument,
     store: IPdfPageSizeStore,
     totalPages: number,
-    request: Pick<IScanCleanupPreviewRequest, 'pageNumber' | 'layoutByPage' | 'options'>,
+    request: Pick<
+        IScanCleanupPreviewRequest,
+        | 'pageNumber'
+        | 'layoutByPage'
+        | 'options'
+        | 'detectionResultStoreId'
+        | 'pagePlanEvidenceByPage'
+        | 'pagePlanEvidence'
+        | 'documentRevision'
+        | 'ownerId'
+        | 'sourcePdfPath'
+    >,
     signal: AbortSignal,
 ): Promise<IBoundedPreviewGeometry> {
     const facts = await resolveScanCleanupDocumentMeasurement<IScanCleanupPreviewDocumentFacts>(
@@ -237,10 +250,23 @@ function resolvePreviewCanvas(
     document: IRetainedDocument,
     store: IPdfPageSizeStore,
     totalPages: number,
-    request: Pick<IScanCleanupPreviewRequest, 'layoutByPage' | 'options'>,
+    request: Pick<
+        IScanCleanupPreviewRequest,
+        | 'layoutByPage'
+        | 'options'
+        | 'detectionResultStoreId'
+        | 'pagePlanEvidenceByPage'
+        | 'pagePlanEvidence'
+        | 'documentRevision'
+        | 'ownerId'
+        | 'sourcePdfPath'
+    >,
     signal: AbortSignal,
 ) {
-    const signature = JSON.stringify([request.options, request.layoutByPage ?? null]);
+    const storeId = request.options.crop ? (request.detectionResultStoreId ?? null) : null;
+    const evidenceByPage = request.options.crop && storeId === null ? (request.pagePlanEvidenceByPage ?? null) : null;
+    const inlineEvidence = request.options.crop && storeId === null ? (request.pagePlanEvidence ?? null) : null;
+    const signature = JSON.stringify([request.options, request.layoutByPage ?? null, storeId, evidenceByPage, inlineEvidence]);
     const canvases = document.previewCanvasBySignature;
     const retained = canvases.get(signature);
     if (retained !== undefined) {
@@ -264,11 +290,44 @@ function resolvePreviewCanvas(
         },
         signal,
         async () => {
-            const accumulator = createScanCleanupDocumentCanvasAccumulator();
-            await forEachDocumentPage(store, totalPages, (page) =>
-                addScanCleanupDocumentCanvasPage(accumulator, page, request.options, request.layoutByPage?.[String(page.pageNumber)]),
-            );
-            return accumulator;
+            const lease =
+                storeId === null
+                    ? null
+                    : claimScanCleanupDetectionResultStore(storeId, {
+                          detectionSignature: createScanCleanupDetectionSignature(request.options),
+                          documentRevision: request.documentRevision,
+                          ownerId: request.ownerId,
+                          sourcePdfPath: request.sourcePdfPath,
+                      });
+            try {
+                const accumulator = createScanCleanupDocumentCanvasAccumulator();
+                let expectedPageNumber = 1;
+                await store.forEachChunk(async (chunk) => {
+                    signal.throwIfAborted();
+                    if (chunk.pageCount !== totalPages) {
+                        throw new Error(
+                            `Scan cleanup page-size store returned ${String(chunk.pageCount)} pages for ${String(totalPages)} document pages`,
+                        );
+                    }
+                    for (const measuredPage of chunk.pages) {
+                        if (measuredPage.pageNumber !== expectedPageNumber) {
+                            throw new Error(
+                                `Scan cleanup page-size store returned page ${String(measuredPage.pageNumber)} where page ${String(expectedPageNumber)} was expected`,
+                            );
+                        }
+                        expectedPageNumber += 1;
+                    }
+                    await accumulateScanCleanupPreviewCanvasPages(accumulator, chunk.pages, request, lease?.resultStore, signal);
+                });
+                if (expectedPageNumber - 1 !== totalPages) {
+                    throw new Error(
+                        `Scan cleanup page-size store returned ${String(expectedPageNumber - 1)} pages for ${String(totalPages)} document pages`,
+                    );
+                }
+                return accumulator;
+            } finally {
+                await lease?.release();
+            }
         },
     );
 }

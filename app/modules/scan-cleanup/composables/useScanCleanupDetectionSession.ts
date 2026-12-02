@@ -54,7 +54,7 @@ import {
     formatScanCleanupErrorMessage,
     formatScanCleanupScratchMessage,
 } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 import {
     type IScanCleanupPageReviewEvidence,
     selectScanCleanupPageReviewEvidence,
@@ -1681,6 +1681,27 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         };
     }
 
+    const pagePlanEvidenceByPage = computed<Record<string, IScanCleanupPagePlanEvidence> | undefined>(() => {
+        if (detectionResultStoreId.value !== null) {
+            return undefined;
+        }
+        const currentRecords = records.value;
+        if (currentRecords.size === 0 || currentRecords.size > SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES) {
+            return undefined;
+        }
+        const layouts = authoritativeLayoutByPage.value;
+        const selected: Record<string, IScanCleanupPagePlanEvidence> = {};
+        let count = 0;
+        for (const [pageNumber, record] of currentRecords) {
+            const evidence = record.result?.pagePlanEvidence;
+            if (evidence !== undefined && layouts.get(pageNumber) === evidence.layoutClassification) {
+                selected[String(pageNumber)] = evidence;
+                count += 1;
+            }
+        }
+        return count === 0 ? undefined : selected;
+    });
+
     return {
         activePages: computed<ReadonlySet<number>>(() => {
             if (!isDetecting.value) {
@@ -1704,6 +1725,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         detectionResultStoreId: computed(() => detectionResultStoreId.value),
         getPreviewPageEvidence,
         inkSheets,
+        pagePlanEvidenceByPage,
         placementAnchorSummary: computed(() => placementAnchorSummary.value),
         placementAnchorCalibrationError,
         placementAnchorCalibrationPending,

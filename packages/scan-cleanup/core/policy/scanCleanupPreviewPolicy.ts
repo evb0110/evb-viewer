@@ -686,6 +686,7 @@ export function scanCleanupPageNeedsMatchedResample(input: {
     layoutByPage: IScanCleanupPreviewRequest['layoutByPage'];
 }) {
     if (
+        input.options.crop ||
         !input.carriesRaster ||
         getScanCleanupPageOverride(
             input.options.pageOverrides,

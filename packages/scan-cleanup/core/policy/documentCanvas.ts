@@ -9,12 +9,14 @@ import {
 import type {
     IScanCleanupDocumentCanvasPlan,
     IScanCleanupOptions,
+    IScanCleanupPagePlanEvidence,
     TScanCleanupLayoutByPage,
     TScanCleanupLayoutClassification,
+    TScanCleanupOutputHalf,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {resolveScanCleanupPageLayout} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import {resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 import type {IScanCleanupPageRasterSource, IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
@@ -165,11 +167,95 @@ function readObservedLayout(layoutByPage: TScanCleanupLayoutByPage | undefined, 
 
 type TScanCleanupCanvasShare = 1 | 2;
 
+const POINTS_PER_MM = 72 / 25.4;
+
+function resolveProducedHalvesForShares(
+    options: IScanCleanupOptions,
+    pageNumber: number,
+    shares: number,
+): readonly TScanCleanupOutputHalf[] {
+    if (shares <= 1) {
+        return ['full'];
+    }
+    const pageOverride = getScanCleanupPageOverride(
+        options.pageOverrides,
+        requirePageNumber(pageNumber),
+        options.pageOverrideDefaults,
+        options.marginsMm,
+    );
+    const layout = resolveScanCleanupPageLayout(options.layoutMode, pageOverride.layoutOverride);
+    if (layout === 'keep-left') {
+        return ['left'];
+    }
+    if (layout === 'keep-right') {
+        return ['right'];
+    }
+    return ['left', 'right'];
+}
+
+function recordScanCleanupCroppedOutputs(
+    bucket: IScanCleanupCanvasSummaryBucket,
+    pageSize: IPdfPageSize,
+    options: IScanCleanupOptions,
+    shares: number,
+    pagePlanEvidence?: IScanCleanupPagePlanEvidence,
+) {
+    if (!options.crop) {
+        return;
+    }
+    const pageOverride = getScanCleanupPageOverride(
+        options.pageOverrides,
+        requirePageNumber(pageSize.pageNumber),
+        options.pageOverrideDefaults,
+        options.marginsMm,
+    );
+    const orientedSheet = orient(
+        resolveScanCleanupOrientedPageRect(pageSize),
+        normalizeScanCleanupQuarterTurns(pageOverride.rotationDegrees),
+    );
+    const marginsMm = resolveScanCleanupMarginsMm(options.marginsMm, pageOverride);
+    const marginWidthPoints = (marginsMm.leftMm + marginsMm.rightMm) * POINTS_PER_MM;
+    const marginHeightPoints = (marginsMm.topMm + marginsMm.bottomMm) * POINTS_PER_MM;
+    const evidenceCompatible =
+        pagePlanEvidence !== undefined &&
+        pagePlanEvidence.pageNumber === pageSize.pageNumber &&
+        pagePlanEvidence.rotationDegrees === pageOverride.rotationDegrees;
+    for (const half of resolveProducedHalvesForShares(options, pageSize.pageNumber, shares)) {
+        const manualBox = pageOverride.manualContentBoxes?.[half];
+        const detectedBox = evidenceCompatible ? pagePlanEvidence.outputs[half]?.contentBox : undefined;
+        const box = manualBox !== undefined && manualBox.rotationDegrees === pageOverride.rotationDegrees ? manualBox : detectedBox;
+        if (
+            box === undefined ||
+            !Number.isFinite(box.widthNormalized) ||
+            !Number.isFinite(box.heightNormalized) ||
+            box.widthNormalized <= 0 ||
+            box.heightNormalized <= 0
+        ) {
+            continue;
+        }
+        const widthPoints = box.widthNormalized * orientedSheet.widthPoints + marginWidthPoints;
+        const heightPoints = box.heightNormalized * orientedSheet.heightPoints + marginHeightPoints;
+        if (!Number.isFinite(widthPoints) || !Number.isFinite(heightPoints) || widthPoints <= 0 || heightPoints <= 0) {
+            continue;
+        }
+        bucket.croppedCount += 1;
+        if (widthPoints > bucket.largestCroppedWidthPoints) {
+            bucket.largestCroppedWidthPoints = widthPoints;
+        }
+        if (heightPoints > bucket.largestCroppedHeightPoints) {
+            bucket.largestCroppedHeightPoints = heightPoints;
+        }
+    }
+}
+
 export interface IScanCleanupCanvasSummaryBucket {
     count: number;
     hasContinuousTone: boolean;
     largestOutputRect: IScanCleanupOrientedRect | null;
     paperCohorts: IScanCleanupPaperCohortTally;
+    croppedCount: number;
+    largestCroppedWidthPoints: number;
+    largestCroppedHeightPoints: number;
 }
 
 /**
@@ -193,6 +279,21 @@ function createScanCleanupCanvasSummaryBucket(): IScanCleanupCanvasSummaryBucket
         hasContinuousTone: false,
         largestOutputRect: null,
         paperCohorts: createScanCleanupPaperCohortTally(),
+        croppedCount: 0,
+        largestCroppedWidthPoints: 0,
+        largestCroppedHeightPoints: 0,
+    };
+}
+
+export function cloneScanCleanupCanvasSummaryBucket(bucket: IScanCleanupCanvasSummaryBucket): IScanCleanupCanvasSummaryBucket {
+    return {
+        count: bucket.count,
+        hasContinuousTone: bucket.hasContinuousTone,
+        largestOutputRect: bucket.largestOutputRect === null ? null : {...bucket.largestOutputRect},
+        paperCohorts: mergeScanCleanupPaperCohortTallies([bucket.paperCohorts]),
+        croppedCount: bucket.croppedCount,
+        largestCroppedWidthPoints: bucket.largestCroppedWidthPoints,
+        largestCroppedHeightPoints: bucket.largestCroppedHeightPoints,
     };
 }
 
@@ -213,6 +314,7 @@ function addScanCleanupCanvasSummaryPage(
     pageSize: IPdfPageSize,
     options: IScanCleanupOptions,
     shares: number,
+    pagePlanEvidence?: IScanCleanupPagePlanEvidence,
 ) {
     bucket.count += 1;
     const outputMode =
@@ -228,6 +330,7 @@ function addScanCleanupCanvasSummaryPage(
     if (isLargerScanCleanupPaperRect(outputRect, bucket.largestOutputRect)) {
         bucket.largestOutputRect = outputRect;
     }
+    recordScanCleanupCroppedOutputs(bucket, pageSize, options, shares, pagePlanEvidence);
 }
 
 /** Add one page's geometry to the constant-size canvas summary. */
@@ -236,6 +339,7 @@ export function addScanCleanupDocumentCanvasPage(
     pageSize: IPdfPageSize,
     options: IScanCleanupOptions,
     observedLayout?: TScanCleanupLayoutClassification,
+    pagePlanEvidence?: IScanCleanupPagePlanEvidence,
 ) {
     const pageOverride = getScanCleanupPageOverride(
         options.pageOverrides,
@@ -253,15 +357,16 @@ export function addScanCleanupDocumentCanvasPage(
             pageSize,
             options,
             resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout}),
+            pagePlanEvidence,
         );
         return false;
     }
     if (observedLayout === undefined) {
         accumulator.unclassifiedAutomaticPageCount += 1;
-        addScanCleanupCanvasSummaryPage(accumulator.automaticUnclassified, pageSize, options, 1);
+        addScanCleanupCanvasSummaryPage(accumulator.automaticUnclassified, pageSize, options, 1, pagePlanEvidence);
         return true;
     }
-    addScanCleanupDocumentCanvasObservedPage(accumulator, pageSize, options, observedLayout);
+    addScanCleanupDocumentCanvasObservedPage(accumulator, pageSize, options, observedLayout, pagePlanEvidence);
     return false;
 }
 
@@ -275,6 +380,7 @@ export function addScanCleanupDocumentCanvasObservedPage(
     pageSize: IPdfPageSize,
     options: IScanCleanupOptions,
     observedLayout: TScanCleanupLayoutClassification,
+    pagePlanEvidence?: IScanCleanupPagePlanEvidence,
 ) {
     if (
         getScanCleanupPageOverride(
@@ -287,12 +393,14 @@ export function addScanCleanupDocumentCanvasObservedPage(
         return;
     }
     if (!isAutomaticLayout(options, pageSize.pageNumber)) {
+        const shares = resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout});
+        recordScanCleanupCroppedOutputs(accumulator.forced, pageSize, options, shares, pagePlanEvidence);
         return;
     }
     const shares = resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout});
     const bucket = shares === 2 ? accumulator.automaticSpread : accumulator.automaticSingle;
     accumulator.firstObservedAutomaticShare ??= shares === 2 ? 2 : 1;
-    addScanCleanupCanvasSummaryPage(bucket, pageSize, options, shares);
+    addScanCleanupCanvasSummaryPage(bucket, pageSize, options, shares, pagePlanEvidence);
 }
 
 /**
@@ -300,13 +408,45 @@ export function addScanCleanupDocumentCanvasObservedPage(
  * whole sheets beside their observed layout bucket: a page can sit in both,
  * so a vote would count it twice. Those interim answers keep the largest.
  */
-function resolveScanCleanupCanvasSummaryRect(buckets: readonly IScanCleanupCanvasSummaryBucket[], voteOnPaper: boolean) {
+function resolveScanCleanupCanvasSummaryRect(
+    buckets: readonly IScanCleanupCanvasSummaryBucket[],
+    voteOnPaper: boolean,
+    preferCroppedExtent: boolean,
+    allowUncroppedFallback: boolean,
+) {
     let largest: IScanCleanupOrientedRect | null = null;
     let hasContinuousTone = false;
+    let croppedCount = 0;
+    let largestCroppedWidthPoints = 0;
+    let largestCroppedHeightPoints = 0;
     for (const bucket of buckets) {
         hasContinuousTone ||= bucket.hasContinuousTone;
         if (bucket.largestOutputRect !== null && isLargerScanCleanupPaperRect(bucket.largestOutputRect, largest)) {
             largest = bucket.largestOutputRect;
+        }
+        croppedCount += bucket.croppedCount;
+        if (bucket.largestCroppedWidthPoints > largestCroppedWidthPoints) {
+            largestCroppedWidthPoints = bucket.largestCroppedWidthPoints;
+        }
+        if (bucket.largestCroppedHeightPoints > largestCroppedHeightPoints) {
+            largestCroppedHeightPoints = bucket.largestCroppedHeightPoints;
+        }
+    }
+    if (preferCroppedExtent) {
+        if (croppedCount > 0 && largestCroppedWidthPoints > 0 && largestCroppedHeightPoints > 0) {
+            return {
+                canvas: {
+                    widthPoints: largestCroppedWidthPoints,
+                    heightPoints: largestCroppedHeightPoints,
+                },
+                hasContinuousTone,
+            };
+        }
+        if (!allowUncroppedFallback) {
+            return {
+                canvas: null,
+                hasContinuousTone,
+            };
         }
     }
     const dominant = voteOnPaper
@@ -330,7 +470,6 @@ export function resolveScanCleanupDocumentCanvasFromAccumulator(
     layoutEvidenceComplete = false,
     rasterMaxPixels?: number,
 ): IScanCleanupDocumentCanvasPlan | null {
-    void options;
     if (accumulator.producedPageCount === 0 || !Number.isFinite(renderDpi) || renderDpi <= 0) {
         return null;
     }
@@ -350,7 +489,15 @@ export function resolveScanCleanupDocumentCanvasFromAccumulator(
                 ? [accumulator.automaticSpread, accumulator.automaticSingle]
                 : [accumulator.automaticSingle, accumulator.automaticSpread];
     }
-    return resolveScanCleanupDocumentCanvasPlanFromBuckets(buckets, renderDpi, layoutEvidenceComplete, dominantCandidates, rasterMaxPixels);
+    return resolveScanCleanupDocumentCanvasPlanFromBuckets(
+        buckets,
+        renderDpi,
+        layoutEvidenceComplete,
+        options.crop,
+        true,
+        dominantCandidates,
+        rasterMaxPixels,
+    );
 }
 
 /**
@@ -377,13 +524,23 @@ export function resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
         accumulator.firstObservedAutomaticShare === 2
             ? [accumulator.automaticSpread, accumulator.automaticSingle]
             : [accumulator.automaticSingle, accumulator.automaticSpread];
-    return resolveScanCleanupDocumentCanvasPlanFromBuckets(buckets, renderDpi, true, dominantCandidates, rasterMaxPixels);
+    return resolveScanCleanupDocumentCanvasPlanFromBuckets(
+        buckets,
+        renderDpi,
+        true,
+        options.crop,
+        true,
+        dominantCandidates,
+        rasterMaxPixels,
+    );
 }
 
 function resolveScanCleanupDocumentCanvasPlanFromBuckets(
     buckets: readonly IScanCleanupCanvasSummaryBucket[],
     renderDpi: number,
     voteOnPaper: boolean,
+    preferCroppedExtent: boolean,
+    allowUncroppedFallback: boolean,
     dominantCandidates: readonly IScanCleanupCanvasSummaryBucket[] = [],
     rasterMaxPixels?: number,
 ): IScanCleanupDocumentCanvasPlan | null {
@@ -397,7 +554,12 @@ function resolveScanCleanupDocumentCanvasPlanFromBuckets(
         return best;
     }, null);
     const selectedBuckets = dominant === null ? buckets : [...buckets, dominant];
-    const {canvas, hasContinuousTone} = resolveScanCleanupCanvasSummaryRect(selectedBuckets, voteOnPaper);
+    const {canvas, hasContinuousTone} = resolveScanCleanupCanvasSummaryRect(
+        selectedBuckets,
+        voteOnPaper,
+        preferCroppedExtent,
+        allowUncroppedFallback,
+    );
     if (canvas === null) {
         return null;
     }
@@ -444,9 +606,10 @@ export function resolveScanCleanupProvisionalDocumentCanvas(
     layoutByPage?: TScanCleanupLayoutByPage,
     layoutEvidenceComplete = false,
     rasterMaxPixels?: number,
+    pagePlanEvidenceByPage?: Partial<Record<string, IScanCleanupPagePlanEvidence>>,
 ): IScanCleanupDocumentCanvasPlan | null {
     if (layoutEvidenceComplete) {
-        return resolveScanCleanupDocumentCanvas(pageSizes, renderDpi, options, layoutByPage, rasterMaxPixels);
+        return resolveScanCleanupDocumentCanvas(pageSizes, renderDpi, options, layoutByPage, rasterMaxPixels, pagePlanEvidenceByPage);
     }
     const automaticEvidence = pageSizes.filter(
         (pageSize) =>
@@ -482,7 +645,7 @@ export function resolveScanCleanupProvisionalDocumentCanvas(
             resolveSheetShares(options, pageSize.pageNumber, layoutByPage) === dominantShares
         );
     });
-    return resolveScanCleanupDocumentCanvas(evidencedPages, renderDpi, options, layoutByPage, rasterMaxPixels);
+    return resolveScanCleanupDocumentCanvas(evidencedPages, renderDpi, options, layoutByPage, rasterMaxPixels, pagePlanEvidenceByPage);
 }
 
 /**
@@ -618,58 +781,14 @@ export function resolveScanCleanupDocumentCanvas(
     options: IScanCleanupOptions,
     layoutByPage?: TScanCleanupLayoutByPage,
     rasterMaxPixels?: number,
+    pagePlanEvidenceByPage?: Partial<Record<string, IScanCleanupPagePlanEvidence>>,
 ): IScanCleanupDocumentCanvasPlan | null {
-    // A page the user excluded is not on the sheet and must not decide its
-    // size. A page outside a partial run's scope still is: it belongs to the
-    // same document, and the run's output has to sit beside it.
-    const produced = pageSizes.filter(
-        (pageSize) =>
-            !getScanCleanupPageOverride(
-                options.pageOverrides,
-                requirePageNumber(pageSize.pageNumber),
-                options.pageOverrideDefaults,
-                options.marginsMm,
-            ).excluded,
-    );
-    if (produced.length === 0 || !Number.isFinite(renderDpi) || renderDpi <= 0) {
-        return null;
+    const accumulator = createScanCleanupDocumentCanvasAccumulator();
+    for (const pageSize of pageSizes) {
+        const key = String(pageSize.pageNumber);
+        addScanCleanupDocumentCanvasPage(accumulator, pageSize, options, layoutByPage?.[key], pagePlanEvidenceByPage?.[key]);
     }
-    const paperCohorts = createScanCleanupPaperCohortTally();
-    let largest: IScanCleanupOrientedRect | null = null;
-    for (const pageSize of produced) {
-        const shares = resolveSheetShares(options, pageSize.pageNumber, layoutByPage);
-        const rect = resolveScanCleanupOutputPageRect(pageSize, shares);
-        addScanCleanupPaperCohortRect(paperCohorts, rect, resolveProducedOutputCount(options, pageSize.pageNumber, shares));
-        if (isLargerScanCleanupPaperRect(rect, largest)) {
-            largest = rect;
-        }
-    }
-    const canvas = resolveScanCleanupDominantPaperRect(paperCohorts) ?? largest!;
-    const maxPixels = resolveCanvasMaxPixels(
-        resolveScanCleanupMatchedCanvasMaxPixels(
-            produced.map(
-                (pageSize) =>
-                    getScanCleanupPageOverride(
-                        options.pageOverrides,
-                        requirePageNumber(pageSize.pageNumber),
-                        options.pageOverrideDefaults,
-                        options.marginsMm,
-                    ).outputModeOverride ?? options.outputMode,
-            ),
-        ),
-        rasterMaxPixels,
-    );
-    const dpi = resolveCanvasDpi(canvas, renderDpi, maxPixels);
-    const plan = {
-        widthPoints: canvas.widthPoints,
-        heightPoints: canvas.heightPoints,
-        ...resolveCanvasGrid(canvas, dpi, maxPixels),
-    };
-    // A page whose paper measures as zero, negative or unreadable answers a
-    // rectangle nothing can be normalized onto — and handing the sidecar one
-    // fails the whole run. It is the same answer as a document that carries no
-    // geometry at all: no canvas, so the caller drops matching and says so.
-    return Object.values(plan).every((value) => Number.isFinite(value) && value > 0) ? plan : null;
+    return resolveScanCleanupDocumentCanvasFromAccumulator(accumulator, renderDpi, options, true, rasterMaxPixels);
 }
 
 /**
@@ -709,7 +828,7 @@ export async function resolveMatchedCanvasResamplePagesFromStore(input: {
     readLayouts?: (pageNumbers: readonly TPageNumber[]) => Promise<TScanCleanupLayoutByPage>;
 }) {
     const canvas = input.canvas;
-    if (canvas === null) {
+    if (canvas === null || input.options.crop) {
         return [];
     }
     const resampledPages: number[] = [];

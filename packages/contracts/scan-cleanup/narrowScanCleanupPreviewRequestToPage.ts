@@ -7,7 +7,10 @@ import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronA
  * keeps every page.
  */
 export function narrowScanCleanupPreviewRequestToPage<
-    TRequest extends Pick<IScanCleanupPreviewRequest, 'pageNumber' | 'options' | 'layoutByPage'>,
+    TRequest extends Pick<
+        IScanCleanupPreviewRequest,
+        'pageNumber' | 'options' | 'layoutByPage' | 'detectionResultStoreId' | 'pagePlanEvidenceByPage'
+    >,
 >(request: TRequest): TRequest {
     if (request.options.matchPageSize) {
         return request;
@@ -15,12 +18,13 @@ export function narrowScanCleanupPreviewRequestToPage<
     const pageKey = String(request.pageNumber);
     const override = request.options.pageOverrides[pageKey];
     const layout = request.layoutByPage?.[pageKey];
+    const {detectionResultStoreId: _detectionResultStoreId, pagePlanEvidenceByPage: _pagePlanEvidenceByPage, ...rest} = request;
     return {
-        ...request,
+        ...rest,
         options: {
             ...request.options,
             pageOverrides: override === undefined ? {} : {[pageKey]: override},
         },
         ...(request.layoutByPage === undefined ? {} : {layoutByPage: layout === undefined ? {} : {[pageKey]: layout}}),
-    };
+    } as TRequest;
 }

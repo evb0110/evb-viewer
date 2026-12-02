@@ -853,16 +853,25 @@ pub(crate) fn canvas_fit_for(
         .max(1);
     let paper_width_points = paper_width.max(1.0) / options.placement_dpi() * 72.0;
     let paper_height_points = paper_height.max(1.0) / options.placement_dpi() * 72.0;
-    let paper_scale =
-        (canvas.width_points / paper_width_points).min(canvas.height_points / paper_height_points);
-    // Paper rounded onto the canvas grid, against the grid itself: a page
-    // measured to the pixel of the canvas is the page the canvas was measured
-    // from, and only paper that needs more grid than there is — a sheet cut
-    // into fewer pages than the rectangle expected — is a real difference.
-    let undersized_paper = paper_width_points / canvas.width_points * canvas.width_px as f64
-        > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
-        || paper_height_points / canvas.height_points * canvas.height_px as f64
-            > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX;
+    let (paper_scale, undersized_paper) = if options.crop_content && content_detected {
+        // Cropped matched canvases match the largest cropped page plus margins
+        // rather than the uncropped source sheet. Keep cropped content at its
+        // native physical scale and let `overflow_fit` handle any oversize crop.
+        (1.0, false)
+    } else {
+        let scale = (canvas.width_points / paper_width_points)
+            .min(canvas.height_points / paper_height_points);
+        // Paper rounded onto the canvas grid, against the grid itself: a page
+        // measured to the pixel of the canvas is the page the canvas was measured
+        // from, and only paper that needs more grid than there is — a sheet cut
+        // into fewer pages than the rectangle expected — is a real difference.
+        let undersized = !options.crop_content
+            && (paper_width_points / canvas.width_points * canvas.width_px as f64
+                > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
+                || paper_height_points / canvas.height_points * canvas.height_px as f64
+                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX);
+        (scale, undersized)
+    };
     let pixel_scale = paper_scale * canvas.dpi() / options.placement_dpi();
     let scaled_width = width as f64 * pixel_scale;
     let scaled_height = height as f64 * pixel_scale;
@@ -2585,12 +2594,53 @@ mod tests {
 
         assert_eq!(left.paper_scale, right.paper_scale);
         assert!(left.content_height.abs_diff(right.content_height) <= 2);
-        assert_eq!((left.content_width, left.content_height), (876, 1_408));
-        assert_eq!((right.content_width, right.content_height), (607, 1_406));
+        assert_eq!((left.content_width, left.content_height), (876, 1_407));
+        assert_eq!((right.content_width, right.content_height), (607, 1_405));
         assert_eq!((left.left, left.top), (113, 30));
         assert_eq!((right.left, right.top), (247, 30));
         assert_eq!(canvas.width_px - left.left - left.content_width, left.left);
         assert!((canvas.width_px - right.left - right.content_width).abs_diff(right.left) <= 1);
+    }
+
+    #[test]
+    fn cropped_matched_canvas_keeps_native_scale_instead_of_downscaling_by_original_paper() {
+        let options = CleanupOptions {
+            dpi: 150.0,
+            crop_content: true,
+            match_page_size: true,
+            margins_mm: Some(crate::MarginsMm {
+                left_mm: 2.0,
+                top_mm: 2.0,
+                right_mm: 2.0,
+                bottom_mm: 2.0,
+            }),
+            ..CleanupOptions::default()
+        };
+        // Original source paper is 513.12 x 683.04 pt (1069 x 1423 px at 150 DPI),
+        // while the matched canvas is sized to the largest cropped page (360 x 590 pt).
+        let canvas = DocumentCanvas {
+            width_points: 360.0,
+            height_points: 590.0,
+            width_px: 750,
+            height_px: 1_229,
+        };
+        let placement = plan_canvas_placement_for(
+            432,
+            1_085,
+            1_069.0,
+            1_423.0,
+            true,
+            &options,
+            crate::engine::render::PageHalf::Full,
+            &canvas,
+        );
+        assert_eq!(placement.paper_scale, 1.0);
+        assert!(!placement.undersized_paper);
+        assert_eq!(
+            (placement.content_width, placement.content_height),
+            (432, 1_085)
+        );
+        assert!(canvas_placement_warning_events(placement, &canvas, true).is_empty());
     }
 
     #[test]

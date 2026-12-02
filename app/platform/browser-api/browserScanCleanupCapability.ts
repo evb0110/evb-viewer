@@ -104,6 +104,20 @@ function admitPreview<T>(claim: () => Promise<T> | T): Promise<T> {
     return claimed;
 }
 
+function clearPreviewWork(predicate: (work: IPreviewWork | IRetainedBase) => boolean, clearRetained = true) {
+    const claimed = [base, detail].filter((work): work is IPreviewWork => work !== null && predicate(work));
+    if (base !== null && predicate(base)) {
+        base = null;
+    }
+    if (detail !== null && predicate(detail)) {
+        detail = null;
+    }
+    if (clearRetained && retainedBase !== null && predicate(retainedBase)) {
+        retainedBase = null;
+    }
+    return claimed;
+}
+
 const detection = createBrowserScanCleanupDetectionOwner();
 const conversion = createBrowserScanCleanupConversionOwner(detection);
 // A closed document ends its detection and releases what its previews hold:
@@ -113,21 +127,11 @@ onBrowserWorkingCopyClose(async (ref) => {
     detection.closeSource(ref);
     conversion.closeSource(ref);
     const retiring = await admitPreview(() => {
-        const claimed = [base, detail].filter((work) => work !== null && work.ref === ref);
-        if (base?.ref === ref) {
-            base = null;
-        }
-        if (detail?.ref === ref) {
-            detail = null;
-        }
-        if (retainedBase?.ref === ref) {
-            retainedBase = null;
-        }
         if (previewSource?.ref === ref) {
             previewSource.release();
             previewSource = null;
         }
-        return claimed;
+        return clearPreviewWork((work) => work.ref === ref);
     });
     await Promise.all(retiring.map(retire));
 });
@@ -174,6 +178,7 @@ async function renderPreview(request: IScanCleanupPreviewRequest, signal: AbortS
         previewSource = borrowBrowserScanCleanupSource(ref, revision);
     }
     const borrow = borrowBrowserScanCleanupSource(ref, revision);
+    const detectionLease = detection.leasePreviewResultStore(request);
     return awaitWithAbort(borrow.opened, signal)
         .then((opened) => {
             signal.throwIfAborted();
@@ -182,6 +187,7 @@ async function renderPreview(request: IScanCleanupPreviewRequest, signal: AbortS
                 source: opened,
                 signal,
                 base: detailBase,
+                ...(detectionLease === null ? {} : {detectionResultStore: detectionLease.store}),
                 emitRaw: (event) => {
                     if (signal.aborted) {
                         return;
@@ -192,7 +198,10 @@ async function renderPreview(request: IScanCleanupPreviewRequest, signal: AbortS
                 },
             });
         })
-        .finally(() => borrow.release());
+        .finally(() => {
+            detectionLease?.release();
+            borrow.release();
+        });
 }
 
 function settled(work: IPreviewWork, requestId: TRequestId): Promise<TScanCleanupPreviewWireResult> {
@@ -325,29 +334,16 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
     },
     resolvePlacementAnchorCalibration: (request) => detection.resolvePlacementAnchorCalibration(request),
     async cancelPreview(request) {
-        const retiring = await admitPreview(() => {
-            // A navigation keeps the work for the pages it still shows, as the
-            // desktop owner does, so a visible page rescheduled while it renders
-            // joins its running render instead of starting a second one.
-            const retires = (work: IPreviewWork | IRetainedBase | null) =>
-                work !== null &&
-                work.ownerId === request.ownerId &&
-                work.ref === request.sourcePdfPath &&
-                (request.invalidateRawCache === true ||
-                    work.revision !== request.documentRevision ||
-                    !(request.retainPages ?? []).some((page) => page === work.pageNumber));
-            const claimed = [base, detail].filter(retires);
-            if (retires(base)) {
-                base = null;
-            }
-            if (retires(detail)) {
-                detail = null;
-            }
-            if (retires(retainedBase)) {
-                retainedBase = null;
-            }
-            return claimed;
-        });
+        const retiring = await admitPreview(() =>
+            clearPreviewWork(
+                (work) =>
+                    work.ownerId === request.ownerId &&
+                    work.ref === request.sourcePdfPath &&
+                    (request.invalidateRawCache === true ||
+                        work.revision !== request.documentRevision ||
+                        !(request.retainPages ?? []).some((page) => page === work.pageNumber)),
+            ),
+        );
         await Promise.all(retiring.map(retire));
         if (request.invalidateRawCache === true) {
             browserScanCleanupRasterCache.invalidateByRef(request.sourcePdfPath);
@@ -365,16 +361,7 @@ export const browserScanCleanupCapability: IScanCleanupCapability = {
     start(request) {
         // Retire any in-flight preview for this document and terminate its draining
         // worker so a conversion never stalls behind a retiring preview slot.
-        void admitPreview(() => {
-            const claimed = [base, detail].filter((work) => work !== null && work.ref === request.sourcePdfPath);
-            if (base?.ref === request.sourcePdfPath) {
-                base = null;
-            }
-            if (detail?.ref === request.sourcePdfPath) {
-                detail = null;
-            }
-            return claimed;
-        }).then(async (retiring) => {
+        void admitPreview(() => clearPreviewWork((work) => work.ref === request.sourcePdfPath, false)).then(async (retiring) => {
             await Promise.all(retiring.map(retire));
             resetDrainingBrowserScanCleanupWorkers();
         });

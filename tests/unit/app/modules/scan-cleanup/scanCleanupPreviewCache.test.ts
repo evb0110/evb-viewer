@@ -609,7 +609,23 @@ describe('scan cleanup renderer preview cache', () => {
         );
         expect(keyFor({'40': override({outputModeOverride: 'bw'})})).not.toBe(untouched);
         expect(keyFor({'40': override({outputModeOverride: 'color'})})).toBe(keyFor({'40': override({outputModeOverride: 'grayscale'})}));
-        expect(keyFor({'40': override({rotationDegrees: 90})})).toBe(untouched);
+        expect(keyFor({'40': override({rotationDegrees: 90})})).not.toBe(untouched);
+        expect(
+            keyFor({
+                '40': override({
+                    manualContentBoxes: {
+                        full: {
+                            xNormalized: 0.1,
+                            yNormalized: 0.1,
+                            widthNormalized: 0.7,
+                            heightNormalized: 0.8,
+                            rotationDegrees: 0,
+                        },
+                    },
+                }),
+            }),
+        ).not.toBe(untouched);
+        expect(keyFor({'40': override({manualSkewDegrees: 1.5})})).toBe(untouched);
 
         // The same document answers the same key whatever order its overrides
         // were recorded in.
@@ -670,7 +686,7 @@ describe('scan cleanup renderer preview cache', () => {
         // whether it is written whole or not at all.
         expect(
             scanCleanupMatchedCanvasOverridesSignature(
-                {'40': sparse({rotationDegrees: 90})},
+                {'40': sparse({manualSkewDegrees: 1.5})},
                 previewOptions.pageOverrideDefaults,
                 previewOptions.marginsMm,
             ),

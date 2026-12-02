@@ -7,6 +7,7 @@
 import type {
     IScanCleanupDetectionResult,
     IScanCleanupPlacementAnchorSummary,
+    IScanCleanupPreviewRequest,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -21,6 +22,7 @@ import {
     type IDetectedPageRaster,
     type IPdfPageSize,
     type IRunScanCleanupPipelineRequest,
+    type IScanCleanupDetectionResultStore,
     type IScanCleanupPageRasterSource,
     type TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
@@ -29,6 +31,7 @@ import {ScanCleanupContractError, ScanCleanupTooLargeError} from '@evb/scan-clea
 import {
     addScanCleanupDocumentCanvasPage,
     createScanCleanupDocumentCanvasAccumulator,
+    type IScanCleanupDocumentCanvasAccumulator,
     resolveMatchedCanvasResamplePagesFromStore,
     resolveScanCleanupDocumentCanvasDpi,
     resolveScanCleanupDocumentCanvasFromAccumulator,
@@ -201,6 +204,59 @@ export async function readDetectionResultsForPageNumbers(
     return results;
 }
 
+/** Accumulate preview canvas geometry for one chunk of source pages using stored or inline detection evidence. */
+export async function accumulateScanCleanupPreviewCanvasPages(
+    accumulator: IScanCleanupDocumentCanvasAccumulator,
+    pages: readonly IPdfPageSize[],
+    request: Pick<IScanCleanupPreviewRequest, 'options' | 'layoutByPage' | 'pagePlanEvidenceByPage' | 'pagePlanEvidence'>,
+    detectionResultStore: IScanCleanupDetectionResultStore | undefined,
+    signal: AbortSignal,
+) {
+    const detectionByPage =
+        request.options.crop && detectionResultStore !== undefined
+            ? new Map(
+                  (
+                      await readDetectionResultsForPageNumbers(
+                          detectionResultStore,
+                          pages.map((page) => page.pageNumber),
+                          signal,
+                      )
+                  ).map((result) => [result.pageNumber, result] as const),
+              )
+            : null;
+    const evidenceByPage = request.options.crop && detectionResultStore === undefined ? (request.pagePlanEvidenceByPage ?? null) : null;
+    const inlineEvidence = request.options.crop && detectionResultStore === undefined ? (request.pagePlanEvidence ?? null) : null;
+    for (const measuredPage of pages) {
+        const detectionResult = detectionByPage?.get(requirePageNumber(measuredPage.pageNumber));
+        const detectedPageMetadata = detectionResult?.sourcePageMetadata;
+        const page =
+            detectedPageMetadata?.renderBox === 'mediabox' ? detectedPageMetadata : toCropBoxPageSize(detectedPageMetadata ?? measuredPage);
+        const pagePlanEvidence =
+            detectionResult?.pagePlanEvidence ??
+            evidenceByPage?.[String(page.pageNumber)] ??
+            (inlineEvidence !== null && inlineEvidence.pageNumber === page.pageNumber ? inlineEvidence : undefined);
+        addScanCleanupDocumentCanvasPage(
+            accumulator,
+            page,
+            request.options,
+            detectionResult?.classification ?? request.layoutByPage?.[String(page.pageNumber)],
+            pagePlanEvidence,
+        );
+    }
+}
+
+/** Build a preview canvas accumulator across every page of a document. */
+export async function buildScanCleanupPreviewCanvasAccumulator(
+    pages: readonly IPdfPageSize[],
+    request: Pick<IScanCleanupPreviewRequest, 'options' | 'layoutByPage' | 'pagePlanEvidenceByPage' | 'pagePlanEvidence'>,
+    detectionResultStore: IScanCleanupDetectionResultStore | undefined,
+    signal: AbortSignal,
+) {
+    const accumulator = createScanCleanupDocumentCanvasAccumulator();
+    await accumulateScanCleanupPreviewCanvasPages(accumulator, pages, request, detectionResultStore, signal);
+    return accumulator;
+}
+
 export function buildBoundedDetectionRequestFields(
     baseRequest: IRunScanCleanupPipelineRequest,
     results: readonly IScanCleanupDetectionResult[],
@@ -348,10 +404,11 @@ export async function planScanCleanupRunQuality({
                 }
                 const pageNumber = page.pageNumber;
                 const observedLayout = detectionResult?.classification ?? request.layoutByPage?.[String(pageNumber)];
+                const pagePlanEvidence = detectionResult?.pagePlanEvidence ?? request.pagePlanEvidenceByPage?.[String(pageNumber)];
                 if (observedLayout === undefined) {
                     layoutEvidenceComplete = false;
                 }
-                if (addScanCleanupDocumentCanvasPage(documentCanvasAccumulator, page, request.options, observedLayout)) {
+                if (addScanCleanupDocumentCanvasPage(documentCanvasAccumulator, page, request.options, observedLayout, pagePlanEvidence)) {
                     unclassifiedPages.push(pageNumber);
                 }
                 const pageOverride = getScanCleanupPageOverride(
