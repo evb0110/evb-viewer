@@ -61,6 +61,27 @@ pub(super) fn render_affine_plane(
     }
 }
 
+/// Renders the colour plane clipped to the leaf's region. Enlarged bilevel
+/// output publishes no colour, so it returns `None`.
+pub(super) fn render_rgb(
+    image: Option<&RgbImage>,
+    render_plan: &ComposedRenderPlan,
+    width: usize,
+    height: usize,
+) -> Option<RgbImage> {
+    let image = image.filter(|_| !render_plan.is_enlarged())?;
+    let inverse = render_plan
+        .affine_inverse()
+        .expect("cleanup affine render plan is available");
+    Some(render_affine_rgb_in_region(
+        image,
+        width,
+        height,
+        inverse,
+        render_plan.region(),
+    ))
+}
+
 pub(in crate::engine::render) fn render_affine_gray(
     source: &GrayImage,
     width: usize,
@@ -174,6 +195,7 @@ pub(in crate::engine::render) fn render_affine_gray_in_region(
     output
 }
 
+#[cfg(test)]
 pub(in crate::engine::render) fn interior_column_span(
     starts: &[(f64, f64)],
     step_x: f64,
@@ -291,4 +313,187 @@ fn sample_bilinear_white_in_region(
     (top_row * (1.0 - fy) + bottom_row * fy)
         .round()
         .clamp(0.0, 255.0) as u8
+}
+
+#[cfg(test)]
+pub(in crate::engine::render) fn render_affine_rgb(
+    source: &RgbImage,
+    width: usize,
+    height: usize,
+    inverse: Affine,
+) -> RgbImage {
+    render_affine_rgb_in_region(
+        source,
+        width,
+        height,
+        inverse,
+        Rect::new(0.0, 0.0, source.width() as f64, source.height() as f64),
+    )
+}
+
+pub(in crate::engine::render) fn render_affine_rgb_in_region(
+    source: &RgbImage,
+    width: usize,
+    height: usize,
+    inverse: Affine,
+    region: Rect,
+) -> RgbImage {
+    let mut output = RgbImage::new(width, height, [255; 3]);
+    let source_width = source.width() as isize;
+    let source_height = source.height() as isize;
+    let left = (region.x.floor() as isize).clamp(0, source_width);
+    let right = (region.right().ceil() as isize).clamp(left, source_width);
+    let top = (region.y.floor() as isize).clamp(0, source_height);
+    let bottom = (region.bottom().ceil() as isize).clamp(top, source_height);
+    if left >= right || top >= bottom {
+        return output;
+    }
+    if let Some((translate_x, translate_y)) = integer_translation(inverse) {
+        output
+            .data_mut()
+            .par_chunks_mut(width * 3)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let source_y = y as isize + translate_y;
+                if source_y < top || source_y >= bottom {
+                    return;
+                }
+                for (x, target) in row.chunks_exact_mut(3).enumerate() {
+                    let source_x = x as isize + translate_x;
+                    if source_x >= left && source_x < right {
+                        target.copy_from_slice(&source.get(source_x as usize, source_y as usize));
+                    }
+                }
+            });
+        return output;
+    }
+    let sample_offsets = adaptive_sample_offsets(inverse);
+    let taps = sample_offsets.len();
+    let matrix = inverse.matrix;
+    let (step_x, step_y) = (matrix[0][0], matrix[1][0]);
+    let source_data = source.data();
+    let source_stride = source.width() * 3;
+    output
+        .data_mut()
+        .par_chunks_mut(width * 3)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let mut mapped = [(0.0, 0.0); MAX_SAMPLE_OFFSETS];
+            for (slot, &(offset_x, offset_y)) in mapped.iter_mut().zip(sample_offsets) {
+                let source_y = y as f64 + offset_y;
+                *slot = (
+                    matrix[0][0] * offset_x + matrix[0][1] * source_y + matrix[0][2],
+                    matrix[1][0] * offset_x + matrix[1][1] * source_y + matrix[1][2],
+                );
+            }
+            let (interior_start, interior_end) = interior_column_span_in_region(
+                &mapped[..taps],
+                step_x,
+                step_y,
+                width,
+                left,
+                right,
+                top,
+                bottom,
+            );
+            for (x, target) in row.chunks_exact_mut(3).enumerate() {
+                let interior = x >= interior_start && x < interior_end;
+                let mut sum = [0u32; 3];
+                for (sample_x, sample_y) in mapped.iter_mut().take(taps) {
+                    if interior {
+                        let position_x = *sample_x - 0.5;
+                        let position_y = *sample_y - 0.5;
+                        let column = position_x as usize;
+                        let line = position_y as usize;
+                        let fraction_x = (position_x - column as f64) as f32;
+                        let fraction_y = (position_y - line as f64) as f32;
+                        let base = line * source_stride + column * 3;
+                        let top_px = &source_data[base..base + 6];
+                        let bottom_px =
+                            &source_data[base + source_stride..base + source_stride + 6];
+                        for (channel, total) in sum.iter_mut().enumerate() {
+                            let top_value = f32::from(top_px[channel])
+                                + (f32::from(top_px[channel + 3]) - f32::from(top_px[channel]))
+                                    * fraction_x;
+                            let bottom_value = f32::from(bottom_px[channel])
+                                + (f32::from(bottom_px[channel + 3])
+                                    - f32::from(bottom_px[channel]))
+                                    * fraction_x;
+                            *total +=
+                                (top_value + (bottom_value - top_value) * fraction_y + 0.5) as u32;
+                        }
+                    } else {
+                        let sample = sample_bilinear_rgb_white_in_region(
+                            source, *sample_x, *sample_y, left, right, top, bottom,
+                        );
+                        for (channel, total) in sum.iter_mut().enumerate() {
+                            *total += u32::from(sample[channel]);
+                        }
+                    }
+                    *sample_x += step_x;
+                    *sample_y += step_y;
+                }
+                for (value, total) in target.iter_mut().zip(sum) {
+                    *value = (total / taps as u32) as u8;
+                }
+            }
+        });
+    output
+}
+
+pub(in crate::engine::render) fn sample_bilinear_rgb_white(
+    source: &RgbImage,
+    x: f64,
+    y: f64,
+) -> [u8; 3] {
+    sample_bilinear_rgb_white_in_region(
+        source,
+        x,
+        y,
+        0,
+        source.width() as isize,
+        0,
+        source.height() as isize,
+    )
+}
+
+fn sample_bilinear_rgb_white_in_region(
+    source: &RgbImage,
+    x: f64,
+    y: f64,
+    left: isize,
+    right: isize,
+    top: isize,
+    bottom: isize,
+) -> [u8; 3] {
+    let x = x - 0.5;
+    let y = y - 0.5;
+    let x0 = x.floor() as isize;
+    let y0 = y.floor() as isize;
+    let fx = x - x0 as f64;
+    let fy = y - y0 as f64;
+    let sample = |sx: isize, sy: isize| -> [u8; 3] {
+        if sx < left || sy < top || sx >= right || sy >= bottom {
+            [255; 3]
+        } else {
+            source.get(sx as usize, sy as usize)
+        }
+    };
+    let samples = [
+        sample(x0, y0),
+        sample(x0 + 1, y0),
+        sample(x0, y0 + 1),
+        sample(x0 + 1, y0 + 1),
+    ];
+    let mut output = [0u8; 3];
+    for (channel, target) in output.iter_mut().enumerate() {
+        let top_val =
+            f64::from(samples[0][channel]) * (1.0 - fx) + f64::from(samples[1][channel]) * fx;
+        let bottom_val =
+            f64::from(samples[2][channel]) * (1.0 - fx) + f64::from(samples[3][channel]) * fx;
+        *target = (top_val * (1.0 - fy) + bottom_val * fy)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    output
 }
