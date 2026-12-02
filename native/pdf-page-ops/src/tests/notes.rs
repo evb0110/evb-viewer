@@ -2295,7 +2295,13 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     assert!(da.contains("0.0667 0.0941 0.1529 rg"));
     // Its 7 pt border keeps the colour it was drawn in, the old text colour,
     // and the text fits inside it at the size the DA records.
-    assert!(da.ends_with(" 0.2 0.3 0.4 RG"), "{da}");
+    assert!(da.trim_end().ends_with("0.2 0.3 0.4 RG"), "{da}");
+    assert_eq!(
+        crate::text_box_appearance::default_appearance(&loaded, after)
+            .and_then(|parsed| parsed.stroke),
+        Some(vec![0.2, 0.3, 0.4]),
+        "{da}"
+    );
     let normal = loaded.get_object(after_ap.get(b"N").unwrap().as_reference().unwrap()).unwrap();
     let content = String::from_utf8(normal.as_stream().unwrap().decompressed_content().unwrap()).unwrap();
     assert!(content.starts_with("q 0.2 0.3 0.4 rg 20 25 140 55 re f Q\nq\n0.2 0.3 0.4 RG 7 w"), "{content}");
@@ -3181,7 +3187,13 @@ fn narrow_text_box_keeps_its_size_when_lines_end_in_spaces() {
     let geometry = crate::text_box_font::geometry(PdfRect { x1, y1, x2, y2 }, 0, 0).unwrap();
     let text = |width, size| crate::text_box_font::layout(&editor.text, width, size);
     let fonts = &crate::text_box_font::FONTS;
-    let (size, lines) = crate::annotations::fit_text_box(editor.font_size, &geometry, fonts, text);
+    let (size, lines) = crate::annotations::fit_text_box(
+        crate::annotations::TextSizePolicy::Fixed(editor.font_size),
+        &geometry,
+        fonts,
+        text,
+        crate::annotations::TextAlignment::Direction,
+    );
     assert_eq!((size, lines.len()), (22.0, 15));
 }
 

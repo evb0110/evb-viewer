@@ -528,10 +528,11 @@ fn subpoint_text_box_fit_writes_a_positive_reopenable_size() {
     .unwrap();
     let text = "Small box";
     let (size, _) = crate::annotations::fit_text_box(
-        12.0,
+        crate::annotations::TextSizePolicy::Fixed(12.0),
         &geometry,
         &crate::text_box_font::FONTS,
         |width, size| crate::text_box_font::layout(text, width, size),
+        crate::annotations::TextAlignment::Direction,
     );
     assert!(size > 0.0 && size < 1.0, "fitted size: {size}");
 

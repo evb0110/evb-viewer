@@ -1,8 +1,8 @@
 //! FreeText print synthesis, independent of editor admission.
 
 use super::*;
-use crate::annotations::line_origin;
-use crate::free_text_frame::{colour, default_appearance, free_text_frame, FreeTextFrame};
+use crate::annotations::{line_origin, TextAlignment, TextSizePolicy};
+use crate::free_text_frame::{colour, default_appearance, entry, free_text_frame, FreeTextFrame};
 use crate::text_box_font::{layout_simple, layout_with_fonts, SharedFonts, FONTS};
 
 /// The fonts of one print job: the bundled faces, then each document program
@@ -42,7 +42,14 @@ pub(super) fn missing_free_text_appearance(
     let rect =
         read_box(document, annotation, b"Rect")?.ok_or("Invalid FreeText print rectangle")?;
     let da = default_appearance(document, annotation).unwrap_or_default();
-    let size = da.font_size().unwrap_or(12.0);
+    let size_policy = if da.is_autosize() {
+        TextSizePolicy::Auto
+    } else {
+        TextSizePolicy::Fixed(da.font_size().unwrap_or(12.0))
+    };
+    let alignment = TextAlignment::from_pdf_quadding(
+        entry(document, annotation, b"Q").and_then(|v| v.as_i64().ok()),
+    );
     let font_name = da.font.unwrap_or_else(|| b"Helv".to_vec());
     let color = da.fill.unwrap_or_else(|| vec![0.0]);
     let frame = free_text_frame(document, annotation, rect);
@@ -59,28 +66,34 @@ pub(super) fn missing_free_text_appearance(
     let mut resources = Dictionary::new();
     let color = colour(&color, true);
     if let Ok(geometry) = geometry {
-        if let Some((font, advances)) = font_resources.iter().find_map(|fonts| {
+        if let Some((font, simple_font)) = font_resources.iter().find_map(|fonts| {
             let font = fonts.get(&font_name).ok()?;
-            crate::text_box_font::simple_font_advances(document, font, &text)
-                .map(|advances| (font.clone(), advances))
+            crate::text_box_font::simple_font_metrics(document, font, &text)
+                .map(|simple_font| (font.clone(), simple_font))
         }) {
             resources.set("Font", Dictionary::from_iter([("PrintText", font)]));
-            let lay_out = |width, size| layout_simple(&text, width, size, &advances);
-            let (size, lines) = crate::annotations::fit_text_box(size, &geometry, &[], lay_out);
+            let lay_out = |width, size| layout_simple(&text, width, size, &simple_font);
+            let (size, lines) =
+                crate::annotations::fit_text_box(size_policy, &geometry, &[], lay_out, alignment);
             content.push_str(&format!(
-                "q {} cm 0 0 {} {} re W n BT {color} /PrintText {size} Tf\n",
+                "q {} cm 0 0 {} {} re W n BT {color} /PrintText {} Tf\n",
                 format_operands(&geometry.matrix),
-                geometry.width,
-                geometry.height,
+                number_to_content(geometry.width),
+                number_to_content(geometry.height),
+                number_to_content(size),
             ));
             for (index, line) in lines.iter().enumerate() {
-                let (left, baseline) = line_origin(&geometry, line, index, size);
-                let text = line
-                    .text
-                    .replace('\\', "\\\\")
-                    .replace('(', "\\(")
-                    .replace(')', "\\)");
-                content.push_str(&format!("1 0 0 1 {left} {baseline} Tm ({text}) Tj\n"));
+                let (left, baseline) = line_origin(&geometry, line, index, size, alignment);
+                let encoded = simple_font
+                    .encoding
+                    .encode_str(&line.text)
+                    .unwrap_or_default();
+                let hex: String = encoded.iter().map(|byte| format!("{byte:02X}")).collect();
+                content.push_str(&format!(
+                    "1 0 0 1 {} {} Tm <{hex}> Tj\n",
+                    number_to_content(left),
+                    number_to_content(baseline),
+                ));
             }
             content.push_str("ET Q\n");
         } else {
@@ -109,14 +122,19 @@ pub(super) fn missing_free_text_appearance(
             order.extend(0..FONTS.len());
             let programs: Vec<&[u8]> = order.iter().map(|index| job.program(*index)).collect();
             let lay_out = |width, size| layout_with_fonts(&text, width, size, &programs, None);
-            let (size, mut lines) =
-                crate::annotations::fit_text_box(size, &geometry, &programs, lay_out);
+            let (size, mut lines) = crate::annotations::fit_text_box(
+                size_policy,
+                &geometry,
+                &programs,
+                lay_out,
+                alignment,
+            );
             for glyph in lines.iter_mut().flat_map(|line| &mut line.glyphs) {
                 glyph.font = order[glyph.font];
             }
             resources.set("Font", job.subsets.resources(document, &lines));
             content.push_str(&crate::annotations::text_box_content(
-                &geometry, &color, &lines, size,
+                &geometry, &color, &lines, size, alignment,
             ));
         }
     }

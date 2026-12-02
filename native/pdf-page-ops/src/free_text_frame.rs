@@ -78,12 +78,10 @@ impl FreeTextFrame {
     /// text changes colour: a DA without a stroking colour gains the one the
     /// border is drawn in. A stale /C goes.
     pub(crate) fn keep_in(&self, annotation: &mut Dictionary, da: &mut Vec<u8>) {
-        let tokens = tokenize_default_appearance(da);
-        let stroked = tokens
-            .iter()
-            .any(|&(start, end)| matches!(&da[start..end], b"G" | b"RG" | b"K"));
+        let stroked = crate::text_box_appearance::parse_default_appearance_bytes(da)
+            .is_some_and(|parsed| parsed.da.stroke.is_some());
         if let Some(border) = self.border.as_ref().filter(|_| !stroked) {
-            da.extend(format!(" {}", colour(border, false)).into_bytes());
+            crate::text_box_appearance::append_da_instruction(da, &colour(border, false));
         }
         if self.stale_fill {
             annotation.remove(b"C");

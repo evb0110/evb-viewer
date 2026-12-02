@@ -94,36 +94,81 @@ pub(super) fn embed_font_program(
     })
 }
 
-/// Retain a simple source font only when its painted advances can be measured.
-/// Otherwise both wrapping and painting use the portable Unicode font.
-pub(crate) fn simple_font_advances(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SimpleFontEncoding {
+    Ascii,
+    WinAnsi,
+}
+
+impl SimpleFontEncoding {
+    pub(crate) fn encode_char(self, c: char) -> Option<u8> {
+        if c.is_control() {
+            return None;
+        }
+        match self {
+            Self::Ascii => (c.is_ascii() && !c.is_ascii_control()).then_some(c as u8),
+            Self::WinAnsi => {
+                let encoding = lopdf::Encoding::SimpleEncoding(b"WinAnsiEncoding");
+                let mut utf8 = [0u8; 4];
+                let scalar: &str = c.encode_utf8(&mut utf8);
+                let bytes = encoding.string_to_bytes(scalar);
+                if bytes.len() != 1 {
+                    return None;
+                }
+                // ISO 32000-1 Annex D.2 Note 3 assigns 0x95 to bullet; lopdf's
+                // linear scan matches the unused 0x7F bullet alias first.
+                let code = if c == '\u{2022}' && bytes[0] == 0x7F {
+                    0x95
+                } else {
+                    bytes[0]
+                };
+                if code < 0x20 {
+                    return None;
+                }
+                let decoded = encoding.bytes_to_string(&[code]).ok()?;
+                (decoded == scalar).then_some(code)
+            }
+        }
+    }
+
+    pub(crate) fn encode_str(self, text: &str) -> Option<Vec<u8>> {
+        text.chars().map(|c| self.encode_char(c)).collect()
+    }
+}
+
+pub(crate) struct SimpleFont {
+    pub(crate) encoding: SimpleFontEncoding,
+    pub(crate) advances: [f64; 256],
+}
+
+/// Retain a simple source font only when every painted character encodes cleanly
+/// into one byte and its advance can be measured. Otherwise both wrapping and
+/// painting use the portable Unicode font.
+pub(crate) fn simple_font_metrics(
     document: &Document,
     font: &Object,
     text: &str,
-) -> Option<[f64; 128]> {
+) -> Option<SimpleFont> {
     let dictionary = document.dereference(font).ok()?.1.as_dict().ok()?;
-    if !text.is_ascii()
-        || text
-            .chars()
-            .any(|c| c.is_ascii_control() && !matches!(c, '\n' | '\r'))
-        || !matches!(
-            dictionary.get(b"Subtype").and_then(Object::as_name).ok(),
-            Some(b"Type1" | b"TrueType")
-        )
-    {
-        return None;
-    }
-    let encoding = dictionary
-        .get(b"Encoding")
-        .ok()
-        .map(|v| document.dereference(v).ok()?.1.as_name().ok())
-        .unwrap_or(Some(b"StandardEncoding"));
     if !matches!(
-        encoding,
-        Some(b"StandardEncoding" | b"WinAnsiEncoding" | b"MacRomanEncoding")
+        dictionary.get(b"Subtype").and_then(Object::as_name).ok(),
+        Some(b"Type1" | b"TrueType")
     ) {
         return None;
     }
+    let encoding_name = match dictionary.get(b"Encoding").ok() {
+        None => Some(b"StandardEncoding".as_slice()),
+        Some(value) => match document.dereference(value).ok()?.1 {
+            Object::Null => Some(b"StandardEncoding".as_slice()),
+            Object::Name(name) => Some(name.as_slice()),
+            _ => None,
+        },
+    };
+    let simple_encoding = match encoding_name {
+        Some(b"WinAnsiEncoding") => SimpleFontEncoding::WinAnsi,
+        Some(b"StandardEncoding" | b"MacRomanEncoding") => SimpleFontEncoding::Ascii,
+        _ => return None,
+    };
     let base = dictionary
         .get(b"BaseFont")
         .and_then(Object::as_name)
@@ -144,6 +189,7 @@ pub(crate) fn simple_font_advances(
         )),
         _ => None,
     };
+    let substitute_face = program.and_then(|bytes| FontRef::from_index(bytes, 0).ok());
     let widths = dictionary
         .get(b"Widths")
         .ok()
@@ -153,6 +199,10 @@ pub(crate) fn simple_font_advances(
         .ok()
         .and_then(|v| document.dereference(v).ok()?.1.as_i64().ok())
         .unwrap_or(0);
+    let last = dictionary
+        .get(b"LastChar")
+        .ok()
+        .and_then(|v| document.dereference(v).ok()?.1.as_i64().ok());
     let missing = dictionary
         .get(b"FontDescriptor")
         .ok()
@@ -160,19 +210,26 @@ pub(crate) fn simple_font_advances(
         .and_then(|d| {
             object_to_f64(document.dereference(d.get(b"MissingWidth").ok()?).ok()?.1).ok()
         });
-    let mut advances = [0.0; 128];
+    let mut advances = [0.0; 256];
     for c in text.chars().filter(|c| !matches!(c, '\n' | '\r')) {
+        let code = simple_encoding.encode_char(c)?;
         let value = if let Some(widths) = widths {
-            i64::from(c as u32)
-                .checked_sub(first)
-                .and_then(|i| usize::try_from(i).ok())
+            let code_i64 = i64::from(code);
+            let in_range = last.is_none_or(|last_char| code_i64 <= last_char);
+            in_range
+                .then(|| {
+                    code_i64
+                        .checked_sub(first)
+                        .and_then(|i| usize::try_from(i).ok())
+                })
+                .flatten()
                 .and_then(|i| widths.get(i))
                 .and_then(|v| object_to_f64(document.dereference(v).ok()?.1).ok())
                 .or(missing)?
         } else if crate::text_layer::COURIER_FONTS.contains(&base) {
             600.0
         } else {
-            let face = FontRef::from_index(program?, 0).ok()?;
+            let face = substitute_face.as_ref()?;
             f64::from(
                 face.glyph_metrics(Size::unscaled(), LocationRef::default())
                     .advance_width(face.charmap().map(c)?)?,
@@ -185,11 +242,14 @@ pub(crate) fn simple_font_advances(
         if !value.is_finite() || value < 0.0 {
             return None;
         }
-        advances[c as usize] = if widths.is_none() {
+        advances[usize::from(code)] = if widths.is_none() {
             value.round()
         } else {
             value
         };
     }
-    Some(advances)
+    Some(SimpleFont {
+        encoding: simple_encoding,
+        advances,
+    })
 }

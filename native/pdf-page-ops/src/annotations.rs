@@ -1,6 +1,7 @@
 use super::*;
 pub(crate) use crate::text_box_appearance::{
-    build_text_box_appearance, fit_text_box, line_origin, text_box_content,
+    build_text_box_appearance, fit_text_box, line_origin, patch_default_appearance,
+    text_box_content, TextAlignment, TextSizePolicy,
 };
 use lopdf::dictionary;
 use std::collections::hash_map::Entry;
@@ -685,110 +686,6 @@ pub(crate) fn validate_text_box_rect(
         return Err("FreeText editor rectangle is outside the PDF page bounds".into());
     }
     Ok(rect)
-}
-
-pub(crate) fn tokenize_default_appearance(bytes: &[u8]) -> Vec<(usize, usize)> {
-    let mut tokens = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        let start = index;
-        match bytes[index] {
-            b'(' => {
-                index += 1;
-                let mut depth = 1usize;
-                while index < bytes.len() && depth > 0 {
-                    match bytes[index] {
-                        b'\\' => index = index.saturating_add(2).min(bytes.len()),
-                        b'(' => {
-                            depth += 1;
-                            index += 1;
-                        }
-                        b')' => {
-                            depth = depth.saturating_sub(1);
-                            index += 1;
-                        }
-                        _ => index += 1,
-                    }
-                }
-            }
-            b'<' => {
-                index += 1;
-                while index < bytes.len() && bytes[index] != b'>' {
-                    index += 1;
-                }
-                if index < bytes.len() {
-                    index += 1;
-                }
-            }
-            b'[' | b']' | b'>' => index += 1,
-            _ => {
-                while index < bytes.len()
-                    && !bytes[index].is_ascii_whitespace()
-                    && !matches!(bytes[index], b'[' | b']' | b'<' | b'>')
-                {
-                    index += 1;
-                }
-            }
-        }
-        tokens.push((start, index));
-    }
-    tokens
-}
-
-fn patch_default_appearance(existing: Option<&[u8]>, font_size: f64, color: [f64; 3]) -> Vec<u8> {
-    let mut bytes = existing.unwrap_or_default().to_vec();
-    let tokens = tokenize_default_appearance(&bytes);
-    let mut replacements = Vec::<(usize, usize, Vec<u8>)>::new();
-    let mut replaced_tf = false;
-    for (index, &(start, end)) in tokens.iter().enumerate() {
-        let token = &bytes[start..end];
-        // A fill operator's index is one less than its operand count.
-        let fill = [b"g".as_slice(), b"", b"rg", b"k"]
-            .iter()
-            .position(|o| *o == token);
-        if token == b"Tf" {
-            // A malformed size operand is replaced too, so readers take the
-            // size the appearance draws rather than an earlier number.
-            let operand = index.checked_sub(1).and_then(|i| tokens.get(i));
-            if let Some(&(size_start, size_end)) = operand.filter(|(at, _)| bytes[*at] != b'/') {
-                replacements.push((
-                    size_start,
-                    size_end,
-                    number_to_content(font_size).into_bytes(),
-                ));
-                replaced_tf = true;
-            }
-        } else if let Some(first) = fill.and_then(|count| index.checked_sub(count + 1)) {
-            // Every fill colour goes: the one appended below is the one drawn.
-            let operands_are_numbers = tokens[first..index].iter().all(|&(start, end)| {
-                std::str::from_utf8(&bytes[start..end])
-                    .ok()
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .is_some_and(f64::is_finite)
-            });
-            if operands_are_numbers {
-                let from = first
-                    .checked_sub(1)
-                    .map_or(0, |previous| tokens[previous].1);
-                replacements.push((from, end, Vec::new()));
-            }
-        }
-    }
-    replacements.sort_unstable_by_key(|(start, _, _)| *start);
-    for (start, end, replacement) in replacements.into_iter().rev() {
-        bytes.splice(start..end, replacement);
-    }
-    if !replaced_tf {
-        bytes.extend_from_slice(format!(" /Helv {} Tf", number_to_content(font_size)).as_bytes());
-    }
-    bytes.extend_from_slice(format!(" {} rg", format_operands(&color)).as_bytes());
-    bytes.trim_ascii_start().to_vec()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1637,43 +1534,58 @@ mod tests {
     }
 
     #[test]
-    fn default_appearance_tokenizer_clamps_a_trailing_escape() {
-        let bytes = b"(unterminated\\";
-        let tokens = tokenize_default_appearance(bytes);
+    fn default_appearance_parser_handles_trailing_escape_and_stray_delimiter() {
+        let escaped = b"(unterminated\\";
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(escaped).unwrap();
+        assert_eq!(parsed.da.size, None);
+        assert_eq!(parsed.da.fill, None);
 
-        assert_eq!(tokens, vec![(0, bytes.len())]);
+        let stray = b"> /Helv 16 Tf .8 0 .2 rg";
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(stray).unwrap();
+        assert_eq!(parsed.da.font.as_deref(), Some(b"Helv".as_slice()));
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.8, 0.0, 0.2]));
     }
 
     #[test]
-    fn default_appearance_tokenizer_advances_past_a_stray_closing_delimiter() {
-        let bytes = b"> /Helv 16 Tf";
-        let tokens = tokenize_default_appearance(bytes);
-
-        assert_eq!(
-            tokens
-                .iter()
-                .map(|&(start, end)| &bytes[start..end])
-                .collect::<Vec<_>>(),
-            vec![b">".as_slice(), b"/Helv", b"16", b"Tf"]
-        );
-    }
-
-    #[test]
-    fn patch_default_appearance_replaces_a_size_that_is_not_numeric() {
+    fn patch_default_appearance_repairs_malformed_size_and_preserves_comments_and_raw_names() {
         let patched = patch_default_appearance(
             Some(b"/Helv 22 Tf 0.2 0.4 0.6 rg /Helv nope Tf"),
             16.0,
             [0.1, 0.2, 0.3],
         );
-        assert_eq!(patched, b"/Helv 16 Tf /Helv 16 Tf 0.1 0.2 0.3 rg");
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert!(!parsed.has_malformed_tf);
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
+
         let patched = patch_default_appearance(Some(b"/Helv Tf"), 16.0, [0.1, 0.2, 0.3]);
-        assert_eq!(patched, b"/Helv Tf /Helv 16 Tf 0.1 0.2 0.3 rg");
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert_eq!(parsed.da.font.as_deref(), Some(b"Helv".as_slice()));
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
+
+        let commented = b"/Courier#2DBold 16 Tf .8 0 .2 rg % /Missing 40 Tf 0 1 0 rg";
+        let patched = patch_default_appearance(Some(commented), 18.0, [0.1, 0.2, 0.3]);
+        let text = String::from_utf8_lossy(&patched);
+        assert!(text.contains("/Courier#2DBold 18 Tf"), "{text}");
+        assert!(
+            text.contains("% /Missing 40 Tf 0 1 0 rg\n0.1 0.2 0.3 rg"),
+            "{text}"
+        );
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert_eq!(parsed.da.font.as_deref(), Some(b"Courier-Bold".as_slice()));
+        assert_eq!(parsed.da.size, Some(18.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
     }
 
     #[test]
-    fn patch_default_appearance_does_not_replace_a_malformed_color_operand() {
+    fn patch_default_appearance_keeps_malformed_color_operands_and_sets_effective_fill() {
         let patched = patch_default_appearance(Some(b"/Helv 12 Tf 0 0 rg"), 16.0, [0.1, 0.2, 0.3]);
-        assert_eq!(patched, b"/Helv 16 Tf 0 0 rg 0.1 0.2 0.3 rg");
+        assert!(String::from_utf8_lossy(&patched).contains("0 0 rg"));
+        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&patched).unwrap();
+        assert_eq!(parsed.da.size, Some(16.0));
+        assert_eq!(parsed.da.fill, Some(vec![0.1, 0.2, 0.3]));
     }
 
     #[test]

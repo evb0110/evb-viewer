@@ -19,6 +19,69 @@ const MAX_NESTING: usize = 128;
 const STEPS_PER_BYTE: usize = 16;
 const STEP_FLOOR: usize = 1 << 16;
 
+/// A top-level PDF content-stream token with its exact raw byte span
+/// (excluding trailing whitespace and `%` comments).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ContentTokenKind {
+    Name(Vec<u8>),
+    Number(f64),
+    OtherObject,
+    Operator(Vec<u8>),
+    StrayDelimiter,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ContentToken {
+    pub(crate) kind: ContentTokenKind,
+    pub(crate) span: Range<usize>,
+}
+
+/// Walks a bounded PDF content stream (such as a FreeText `/DA` string) into
+/// span-bearing top-level tokens using [`CandidateReader`]'s lexical rules,
+/// skipping whitespace and `%` comments and keeping nested strings, arrays
+/// and dictionaries opaque.
+pub(crate) fn scan_content_tokens(bytes: &[u8], max_bytes: usize) -> Result<Vec<ContentToken>> {
+    if bytes.len() > max_bytes {
+        return Err(budget_refusal(
+            "exceeds the content token scan byte ceiling",
+        ));
+    }
+    let mut reader = CandidateReader {
+        bytes,
+        steps: bytes
+            .len()
+            .saturating_mul(STEPS_PER_BYTE)
+            .saturating_add(STEP_FLOOR),
+        inline_images: Vec::new(),
+    };
+    reader.scan_tokens()
+}
+
+fn parse_pdf_number(raw: &[u8]) -> Option<f64> {
+    let mut index = usize::from(matches!(raw.first(), Some(b'+' | b'-')));
+    let mut whole = 0usize;
+    while raw.get(index).is_some_and(u8::is_ascii_digit) {
+        whole += 1;
+        index += 1;
+    }
+    let mut fraction = 0usize;
+    if raw.get(index) == Some(&b'.') {
+        index += 1;
+        while raw.get(index).is_some_and(u8::is_ascii_digit) {
+            fraction += 1;
+            index += 1;
+        }
+    }
+    if index != raw.len() || (whole == 0 && fraction == 0) {
+        return None;
+    }
+    std::str::from_utf8(raw)
+        .ok()?
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
 /// Parses a content stream. The outer error refuses an inline image whose
 /// size lopdf cannot compute; the inner result is lopdf's own.
 pub(crate) fn parse_content(bytes: &[u8]) -> Result<lopdf::Result<Content>> {
@@ -1730,6 +1793,126 @@ impl<'a> CandidateReader<'a> {
             .ok_or_else(|| content_refusal("has truncated Flate Adler-32 trailer"))?;
         self.charge(end_rel)?;
         Ok(data + end_rel)
+    }
+
+    fn scan_tokens(&mut self) -> Result<Vec<ContentToken>> {
+        let mut tokens = Vec::new();
+        let mut position = self.space(0)?;
+        while position < self.bytes.len() {
+            let start = position;
+            let rest = self.rest(position);
+            let (kind, end) = match rest[0] {
+                b'/' => {
+                    let (decoded, end) = self.name(position)?;
+                    (ContentTokenKind::Name(decoded), end)
+                }
+                b'(' => {
+                    let end = self.literal_string(position)?.unwrap_or(self.bytes.len());
+                    (ContentTokenKind::OtherObject, end)
+                }
+                b'<' if rest.starts_with(b"<<") => {
+                    let end = self.skip_dict_bounded(position, 0)?;
+                    (ContentTokenKind::OtherObject, end)
+                }
+                b'<' => match self.hex_string(position)? {
+                    Some(end) => (ContentTokenKind::OtherObject, end),
+                    None => {
+                        self.charge(1)?;
+                        (ContentTokenKind::StrayDelimiter, position + 1)
+                    }
+                },
+                b'[' => {
+                    let end = self.skip_array_bounded(position, 0)?;
+                    (ContentTokenKind::OtherObject, end)
+                }
+                b')' | b'>' | b']' | b'{' | b'}' => {
+                    self.charge(1)?;
+                    (ContentTokenKind::StrayDelimiter, position + 1)
+                }
+                _ => {
+                    let len = rest
+                        .iter()
+                        .take_while(|byte| is_regular(**byte))
+                        .count()
+                        .max(1);
+                    self.charge(len)?;
+                    let raw = &rest[..len];
+                    let kind = if matches!(raw, b"null" | b"true" | b"false") {
+                        ContentTokenKind::OtherObject
+                    } else if let Some(number) = parse_pdf_number(raw) {
+                        ContentTokenKind::Number(number)
+                    } else {
+                        ContentTokenKind::Operator(raw.to_vec())
+                    };
+                    (kind, position + len)
+                }
+            };
+            tokens.push(ContentToken {
+                kind,
+                span: start..end,
+            });
+            position = self.space(end)?;
+        }
+        Ok(tokens)
+    }
+
+    fn skip_array_bounded(&mut self, position: usize, nesting: usize) -> Result<usize> {
+        if nesting >= MAX_NESTING {
+            return Err(budget_refusal("exceeds the structural nesting ceiling"));
+        }
+        self.charge(1)?;
+        let mut at = self.space(position + 1)?;
+        while at < self.bytes.len() {
+            if self.at(at) == Some(b']') {
+                self.charge(1)?;
+                return Ok(at + 1);
+            }
+            at = self.skip_nested_token(at, nesting + 1)?;
+            at = self.space(at)?;
+        }
+        Ok(self.bytes.len())
+    }
+
+    fn skip_dict_bounded(&mut self, position: usize, nesting: usize) -> Result<usize> {
+        if nesting >= MAX_NESTING {
+            return Err(budget_refusal("exceeds the structural nesting ceiling"));
+        }
+        self.charge(2)?;
+        let mut at = self.space(position + 2)?;
+        while at < self.bytes.len() {
+            if self.rest(at).starts_with(b">>") {
+                self.charge(2)?;
+                return Ok(at + 2);
+            }
+            at = self.skip_nested_token(at, nesting + 1)?;
+            at = self.space(at)?;
+        }
+        Ok(self.bytes.len())
+    }
+
+    fn skip_nested_token(&mut self, position: usize, nesting: usize) -> Result<usize> {
+        let rest = self.rest(position);
+        match rest.first().copied() {
+            None => Ok(self.bytes.len()),
+            Some(b'/') => Ok(self.name(position)?.1),
+            Some(b'(') => Ok(self.literal_string(position)?.unwrap_or(self.bytes.len())),
+            Some(b'<') if rest.starts_with(b"<<") => self.skip_dict_bounded(position, nesting),
+            Some(b'<') => Ok(self.hex_string(position)?.unwrap_or(position + 1)),
+            Some(b'[') => self.skip_array_bounded(position, nesting),
+            Some(b')' | b'>' | b']' | b'{' | b'}') => {
+                self.charge(1)?;
+                Ok(position + 1)
+            }
+            Some(_) => {
+                let len = rest
+                    .iter()
+                    .take_while(|byte| is_regular(**byte))
+                    .count()
+                    .max(1);
+                self.charge(len)?;
+                Ok(position + len)
+            }
+        }
     }
 }
 
