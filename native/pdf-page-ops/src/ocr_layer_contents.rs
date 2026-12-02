@@ -4,7 +4,7 @@
 //! operator, and draws a structured layer's words as the new layer.
 
 use super::*;
-use crate::page_geometry::{intersect_rect, resolve_inherited_box};
+use crate::split_pages::PdfMatrix;
 use lopdf::content::{Content, Operation as ContentOperation};
 
 pub(crate) const EVB_OCR_LAYER_BEGIN: &[u8] = b"% EVB_VIEWER_OCR_LAYER_BEGIN\n";
@@ -51,83 +51,12 @@ fn rendering_mode(operation: &ContentOperation) -> Option<i64> {
         .map(|value| value as i64)
 }
 
-const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-/// How far, in default user space units, a covering image may fall short of
-/// the page's edge: scans are placed at whole points, boxes need not be.
-const PAGE_COVER_TOLERANCE: f64 = 1.0;
-
-/// What on a page hides text drawn before it. A scanned page from some
-/// producers (Gallica, for one) paints its OCR text in a visible mode and then
-/// draws the opaque scan over the whole page; that text is as hidden as `3 Tr`
-/// text and is OCR from another app, not the document's own.
-pub(crate) struct PageCover {
-    /// Resource names of the page's opaque images: no soft mask, no mask, no
-    /// stencil, and no optional content that a reader may hide.
-    images: HashSet<Vec<u8>>,
-    /// The visible page box, the crop box within the media box.
-    visible: PdfRect,
-}
-
-impl PageCover {
-    pub(crate) fn read(document: &Document, page_id: ObjectId) -> Option<Self> {
-        let media = resolve_inherited_box(document, page_id, b"MediaBox").ok()?;
-        let visible = resolve_inherited_box(document, page_id, b"CropBox")
-            .ok()
-            .and_then(|crop| intersect_rect(crop, media))
-            .unwrap_or(media);
-        let resources = page_resources(document, page_id).ok()?;
-        let (_, xobjects) = document.dereference(resources.get(b"XObject").ok()?).ok()?;
-        let images = xobjects
-            .as_dict()
-            .ok()?
-            .iter()
-            .filter(|(_, object)| {
-                let Ok((_, Object::Stream(image))) = document.dereference(object) else {
-                    return false;
-                };
-                let dict = &image.dict;
-                dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")
-                    && !dict
-                        .get(b"ImageMask")
-                        .and_then(Object::as_bool)
-                        .unwrap_or(false)
-                    && !dict.has(b"SMask")
-                    && !dict.has(b"Mask")
-                    && !dict.has(b"OC")
-                    && dict
-                        .get(b"SMaskInData")
-                        .and_then(Object::as_i64)
-                        .unwrap_or(0)
-                        == 0
-            })
-            .map(|(name, _)| name.clone())
-            .collect::<HashSet<_>>();
-        (!images.is_empty()).then_some(Self { images, visible })
-    }
-
-    /// Whether drawing `name` under `ctm` paints an opaque image over the whole visible page.
-    fn covers(&self, name: &Object, ctm: [f64; 6]) -> bool {
-        let [a, b, c, d, e, f] = ctm;
-        // An image fills the unit square; only an axis-aligned one fills its bounds.
-        if !(b == 0.0 && c == 0.0 || a == 0.0 && d == 0.0) {
-            return false;
-        }
-        let xs = [e, e + a + c];
-        let ys = [f, f + b + d];
-        name.as_name().is_ok_and(|name| self.images.contains(name))
-            && xs[0].min(xs[1]) <= self.visible.x1.min(self.visible.x2) + PAGE_COVER_TOLERANCE
-            && xs[0].max(xs[1]) >= self.visible.x1.max(self.visible.x2) - PAGE_COVER_TOLERANCE
-            && ys[0].min(ys[1]) <= self.visible.y1.min(self.visible.y2) + PAGE_COVER_TOLERANCE
-            && ys[0].max(ys[1]) >= self.visible.y1.max(self.visible.y2) - PAGE_COVER_TOLERANCE
-    }
-}
-
 /// The graphics state `q` saves and `Q` restores that decides what text shows.
 #[derive(Clone, Copy)]
 pub(crate) struct TextPaintState {
     pub(crate) mode: i64,
     /// The current transformation matrix, `None` once a `cm` could not be read.
-    ctm: Option<[f64; 6]>,
+    ctm: Option<PdfMatrix>,
     /// No clip or `gs` is in effect, so an image draws as its dictionary says.
     plain: bool,
 }
@@ -139,7 +68,7 @@ pub(crate) struct TextPaintState {
 /// so a page the inspection offers for replacement is one the writer accepts.
 pub(crate) struct PageTextScan {
     pub(crate) mode: i64,
-    ctm: Option<[f64; 6]>,
+    ctm: Option<PdfMatrix>,
     plain: bool,
     saved: Vec<TextPaintState>,
     /// Open marked-content sequences, each true when it names optional content.
@@ -150,8 +79,8 @@ pub(crate) struct PageTextScan {
     /// stream, operation) indices: a consumer paints the page's streams as one,
     /// so a scan in one stream covers text an earlier stream showed.
     uncovered: Vec<(usize, usize)>,
-    /// The page's opaque images; without it no text counts as covered.
-    cover: Option<PageCover>,
+    /// Whether this page has XObjects that may cover earlier painted text.
+    may_cover: bool,
     /// Text painted in a mode no scan covers (4 to 6, which also clip).
     painted_uncoverable: bool,
     /// Whether text the scans read so far leave showing: uncovered text, or
@@ -170,13 +99,13 @@ impl Default for PageTextScan {
     fn default() -> Self {
         Self {
             mode: 0,
-            ctm: Some(IDENTITY),
+            ctm: Some(PdfMatrix::IDENTITY),
             plain: true,
             saved: Vec::new(),
             marked_optional: Vec::new(),
             streams: 0,
             uncovered: Vec::new(),
-            cover: None,
+            may_cover: false,
             painted_uncoverable: false,
             painted: false,
             hidden: false,
@@ -188,47 +117,24 @@ impl Default for PageTextScan {
 }
 
 impl PageTextScan {
-    /// A scan of a page's own content, which knows the opaque scans that can cover its text.
-    pub(crate) fn for_page(document: &Document, page_id: ObjectId) -> Self {
+    /// A scan of a page's own content, tracking uncovered text when the page has XObjects.
+    pub(crate) fn with_cover(may_cover: bool) -> Self {
         Self {
-            cover: PageCover::read(document, page_id),
+            may_cover,
             ..Self::default()
         }
     }
-}
 
-/// `matrix` applied before `ctm`, as `cm` concatenates it.
-fn concatenate(matrix: [f64; 6], ctm: [f64; 6]) -> [f64; 6] {
-    let [a, b, c, d, e, f] = matrix;
-    let [ca, cb, cc, cd, ce, cf] = ctm;
-    [
-        a * ca + b * cc,
-        a * cb + b * cd,
-        c * ca + d * cc,
-        c * cb + d * cd,
-        e * ca + f * cc + ce,
-        e * cb + f * cd + cf,
-    ]
-}
-
-fn read_matrix(operation: &ContentOperation) -> Option<[f64; 6]> {
-    let values = operation
-        .operands
-        .iter()
-        .map(|value| object_to_f64(value).ok().filter(|value| value.is_finite()))
-        .collect::<Option<Vec<_>>>()?;
-    <[f64; 6]>::try_from(values).ok()
-}
-
-impl PageTextScan {
     /// Reads the page's next content stream and returns the indices of its
     /// hidden text-show operations: `3 Tr` text, and painted text an opaque
-    /// scan later in the stream covers. `on_draw` receives each `Do` operand
-    /// with the rendering mode a Form XObject drawn there inherits.
+    /// scan later in the stream covers. `on_draw` receives each `Do`'s validated
+    /// single-name operand (or `None` when malformed), the rendering mode a Form
+    /// XObject drawn there inherits, and the CTM when an opaque cover check is
+    /// eligible; returning `true` confirms that draw covers the visible page.
     pub(crate) fn scan_stream(
         &mut self,
         operations: &[ContentOperation],
-        mut on_draw: impl FnMut(&Object, i64),
+        mut on_draw: impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>) -> bool,
     ) -> Vec<usize> {
         let stream = self.streams;
         self.streams += 1;
@@ -248,8 +154,9 @@ impl PageTextScan {
                 "cm" => {
                     self.ctm = self
                         .ctm
-                        .zip(read_matrix(operation))
-                        .map(|(ctm, matrix)| concatenate(matrix, ctm));
+                        .zip(PdfMatrix::from_operation(operation).filter(is_finite_pdf_matrix))
+                        .map(|(ctm, matrix)| ctm.concat(matrix))
+                        .filter(is_finite_pdf_matrix);
                 }
                 "W" | "W*" | "gs" => self.plain = false,
                 "BDC" => self.marked_optional.push(
@@ -268,32 +175,36 @@ impl PageTextScan {
                     None => self.refuse("a Tr operator is malformed"),
                 },
                 "Do" => {
-                    if let Some(name) = operation.operands.first() {
-                        let covers = self.plain
-                            && !self.marked_optional.contains(&true)
-                            && self
-                                .ctm
-                                .zip(self.cover.as_ref())
-                                .is_some_and(|(ctm, cover)| cover.covers(name, ctm));
-                        if covers && !self.uncovered.is_empty() {
-                            self.hidden = true;
-                            let mut earlier = false;
-                            for (shown_in, show) in self.uncovered.drain(..) {
-                                if shown_in == stream {
-                                    hidden.push(show);
-                                } else {
-                                    earlier = true;
-                                }
-                            }
-                            if earlier {
-                                // The writer rewrites each stream as it reads
-                                // it, so an earlier stream's text stays.
-                                self.refuse(
-                                    "an opaque scan covers text an earlier content stream shows",
-                                );
+                    let name = (operation.operands.len() == 1)
+                        .then(|| operation.operands[0].as_name().ok())
+                        .flatten();
+                    let cover_ctm = (self.may_cover
+                        && self.plain
+                        && !self.marked_optional.contains(&true)
+                        && !self.uncovered.is_empty()
+                        && name.is_some())
+                    .then_some(self.ctm)
+                    .flatten();
+                    if on_draw(name, self.mode, cover_ctm)
+                        && cover_ctm.is_some()
+                        && !self.uncovered.is_empty()
+                    {
+                        self.hidden = true;
+                        let mut earlier = false;
+                        for (shown_in, show) in self.uncovered.drain(..) {
+                            if shown_in == stream {
+                                hidden.push(show);
+                            } else {
+                                earlier = true;
                             }
                         }
-                        on_draw(name, self.mode);
+                        if earlier {
+                            // The writer rewrites each stream as it reads
+                            // it, so an earlier stream's text stays.
+                            self.refuse(
+                                "an opaque scan covers text an earlier content stream shows",
+                            );
+                        }
                     }
                 }
                 operator if is_text_show(operator) => {
@@ -304,7 +215,7 @@ impl PageTextScan {
                     } else {
                         // Modes 4 to 6 paint and clip; mode 7 only clips. A
                         // page without opaque scans has nothing to cover its text.
-                        if self.cover.is_some() && (0..=2).contains(&self.mode) {
+                        if self.may_cover && (0..=2).contains(&self.mode) {
                             self.uncovered.push((stream, index));
                         } else {
                             self.painted_uncoverable |= self.mode != 7;
@@ -312,6 +223,7 @@ impl PageTextScan {
                         self.object_other = true;
                     }
                     if self.mode >= 4 {
+                        self.plain = false;
                         self.refuse("text clipping rendering modes cannot be replaced safely");
                     }
                     if self.object_hidden && self.object_other {
@@ -341,7 +253,7 @@ impl PageTextScan {
 }
 
 pub(crate) fn read_content_stream(
-    incremental: &mut IncrementalDocument,
+    incremental: &IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     object_id: ObjectId,
 ) -> Result<Option<Vec<u8>>> {
@@ -411,7 +323,8 @@ pub(crate) fn strip_previous_ocr_text(
         ..StrippedOcrText::default()
     };
     // The page's images and boxes are those the inspection read.
-    let mut scan = PageTextScan::for_page(&incremental.previous_document, page_id);
+    let cover = PageCover::read(&incremental.previous_document, page_id);
+    let mut scan = PageTextScan::with_cover(cover.is_some());
     for content_id in content_ids {
         let Some(bytes) = read_content_stream(incremental, structural, content_id)? else {
             stripped.kept_fonts = None;
@@ -435,7 +348,14 @@ pub(crate) fn strip_previous_ocr_text(
         if let Some(fonts) = stripped.kept_fonts.as_mut() {
             fonts.extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
         }
-        let hidden = scan.scan_stream(&content.operations, |_, _| {});
+        let hidden = scan.scan_stream(&content.operations, |name, _, ctm| {
+            match (name, ctm, cover.as_ref()) {
+                (Some(name), Some(ctm), Some(cover)) => {
+                    cover.covers(incremental, structural, name, ctm)
+                }
+                _ => false,
+            }
+        });
         if let Some(reason) = scan.unsupported {
             return Err(unsupported_replacement(reason));
         }
@@ -669,10 +589,12 @@ pub(crate) fn replace_page_ocr_text(
 }
 
 /// Form XObjects nest; deeper drawing is unusual and is reported as uncertain.
-const MAX_OCR_VISIBILITY_FORM_DEPTH: usize = 16;
+pub(crate) const MAX_OCR_VISIBILITY_FORM_DEPTH: usize = 16;
 /// Decoded Form XObject content one page inspection reads before it stops
 /// and reports the rest of the page as uncertain.
 const MAX_OCR_VISIBILITY_FORM_BYTES: usize = MAX_OCR_CONTENT_STREAM_BYTES;
+/// Maximum Form visits per page under active-path recursion to bound DAG fanout.
+const MAX_OCR_VISIBILITY_FORM_VISITS: usize = 512;
 
 /// What one page shows beyond the scan of its own content: text in the Form
 /// XObjects it draws, and content that could not be read. The writer leaves
@@ -680,41 +602,60 @@ const MAX_OCR_VISIBILITY_FORM_BYTES: usize = MAX_OCR_CONTENT_STREAM_BYTES;
 /// hidden text in a form is text a replacement would keep beside the new layer.
 pub(crate) struct PageTextInspection<'a> {
     pub(crate) structural: Option<StructuralSource<'a>>,
-    /// Forms read so far, with the rendering mode each draw passed in: the
-    /// same form drawn under another mode shows its text differently.
-    pub(crate) visited: HashSet<(ObjectId, i64)>,
-    pub(crate) decoded_bytes: usize,
+    active_path: Vec<ObjectId>,
+    inspected_forms: usize,
+    decoded_bytes: usize,
     pub(crate) painted: bool,
     pub(crate) uncertain: Option<&'static str>,
 }
 
-impl PageTextInspection<'_> {
+impl<'a> PageTextInspection<'a> {
+    pub(crate) fn new(structural: Option<StructuralSource<'a>>) -> Self {
+        Self {
+            structural,
+            active_path: Vec::new(),
+            inspected_forms: 0,
+            decoded_bytes: 0,
+            painted: false,
+            uncertain: None,
+        }
+    }
+
     pub(crate) fn doubt(&mut self, reason: &'static str) {
         self.uncertain.get_or_insert(reason);
     }
 
     pub(crate) fn inspect(
         &mut self,
-        source: &mut FormInspectionSource<'_>,
+        source: &FormInspectionSource<'_>,
         resources: &Dictionary,
-        name: &Object,
+        name: &[u8],
         mode: i64,
         depth: usize,
     ) -> Result<()> {
         let document = source.document();
-        let Some(form_id) = name.as_name().ok().and_then(|name| {
-            let xobjects = resources.get(b"XObject").ok()?;
-            let (_, xobjects) = document.dereference(xobjects).ok()?;
-            xobjects.as_dict().ok()?.get(name).ok()?.as_reference().ok()
-        }) else {
+        let Some(entry) = resources
+            .get(b"XObject")
+            .ok()
+            .and_then(|xobjects| document.resolved(xobjects).ok())
+            .and_then(|xobjects| xobjects.as_dict().ok())
+            .and_then(|xobjects| xobjects.get(name).ok())
+        else {
             self.doubt("a drawn XObject could not be resolved");
             return Ok(());
         };
-        let Ok(Object::Stream(stream)) = document.get_object(form_id) else {
+        let Some((form_id, Object::Stream(stream))) = resolve_object_with_id(document, entry)
+        else {
             self.doubt("a drawn XObject could not be read");
             return Ok(());
         };
-        match stream.dict.get(b"Subtype").and_then(Object::as_name).ok() {
+        let subtype = stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|obj| document.resolved(obj).ok())
+            .and_then(|obj| obj.as_name().ok());
+        match subtype {
             Some(b"Form") => {}
             Some(b"Image") => return Ok(()),
             _ => {
@@ -722,22 +663,25 @@ impl PageTextInspection<'_> {
                 return Ok(());
             }
         }
-        if !self.visited.insert((form_id, mode)) {
+        if form_id.is_some_and(|id| self.active_path.contains(&id)) {
+            self.doubt("Form XObjects contain a reference cycle");
             return Ok(());
         }
         if depth >= MAX_OCR_VISIBILITY_FORM_DEPTH {
             self.doubt("Form XObjects are nested too deeply to inspect");
             return Ok(());
         }
+        if self.inspected_forms >= MAX_OCR_VISIBILITY_FORM_VISITS {
+            self.doubt("the page's Form XObjects exceed the inspection budget");
+            return Ok(());
+        }
+        self.inspected_forms += 1;
         // A form without its own resources uses those of the content drawing it.
         let form_resources = match stream.dict.get(b"Resources") {
-            Ok(object) => match document
-                .dereference(object)
-                .ok()
-                .and_then(|(_, obj)| obj.as_dict().ok())
-            {
-                Some(resources) => resources,
-                None => {
+            Ok(object) => match document.resolved(object).ok() {
+                Some(Object::Dictionary(dict)) => dict,
+                Some(Object::Null) => resources,
+                _ => {
                     self.doubt("a Form XObject's resources could not be read");
                     return Ok(());
                 }
@@ -745,7 +689,7 @@ impl PageTextInspection<'_> {
             Err(_) => resources,
         }
         .clone();
-        let Some(bytes) = source.read(self.structural, form_id)? else {
+        let Some(bytes) = source.read(self.structural, form_id, stream)? else {
             self.doubt("a Form XObject's content could not be read");
             return Ok(());
         };
@@ -758,11 +702,6 @@ impl PageTextInspection<'_> {
             self.doubt("a Form XObject's content could not be parsed");
             return Ok(());
         };
-        if content.operations.iter().any(|op| {
-            op.operator == "Do" && (op.operands.len() != 1 || op.operands[0].as_name().is_err())
-        }) {
-            self.doubt("a Form XObject has a malformed draw");
-        }
         // A form starts from the graphics state at its `Do` and cannot change
         // the state of the content that draws it.
         let mut scan = PageTextScan {
@@ -770,8 +709,12 @@ impl PageTextInspection<'_> {
             ..PageTextScan::default()
         };
         let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |name, mode| {
-            draws.push((name.clone(), mode))
+        scan.scan_stream(&content.operations, |draw_name, draw_mode, _| {
+            match draw_name {
+                Some(draw_name) => draws.push((draw_name.to_vec(), draw_mode)),
+                None => self.doubt("a Form XObject has a malformed draw"),
+            }
+            false
         });
         self.painted |= scan.painted;
         if scan.unsupported.is_some() && !scan.painted {
@@ -780,15 +723,21 @@ impl PageTextInspection<'_> {
         if scan.hidden {
             self.doubt("hidden text inside a Form XObject is not removed by OCR replacement");
         }
-        for (name, mode) in draws {
-            self.inspect(source, &form_resources, &name, mode, depth + 1)?;
+        if let Some(id) = form_id {
+            self.active_path.push(id);
         }
-        Ok(())
+        let result = draws.into_iter().try_for_each(|(child, child_mode)| {
+            self.inspect(source, &form_resources, &child, child_mode, depth + 1)
+        });
+        if form_id.is_some() {
+            self.active_path.pop();
+        }
+        result
     }
 }
 
 pub(crate) enum FormInspectionSource<'a> {
-    Incremental(&'a mut IncrementalDocument),
+    Incremental(&'a IncrementalDocument),
     Document(&'a Document),
 }
 
@@ -801,19 +750,14 @@ impl FormInspectionSource<'_> {
     }
 
     fn read(
-        &mut self,
+        &self,
         structural: Option<StructuralSource<'_>>,
-        id: ObjectId,
+        id: Option<ObjectId>,
+        stream: &Stream,
     ) -> Result<Option<Vec<u8>>> {
-        match self {
-            Self::Incremental(doc) => read_content_stream(doc, structural, id),
-            Self::Document(doc) => Ok(doc
-                .get_object(id)
-                .ok()
-                .and_then(|object| object.as_stream().ok())
-                .and_then(|stream| {
-                    crate::plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES).ok()
-                })),
+        match (self, id) {
+            (Self::Incremental(doc), Some(id)) => read_content_stream(doc, structural, id),
+            _ => Ok(crate::plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES).ok()),
         }
     }
 }
@@ -822,26 +766,23 @@ pub(crate) fn form_text_omission(source: &Document, page_id: ObjectId) -> Result
     let bytes = crate::page_content_with_limit(source, page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
     let content = parse_content(&bytes)??;
     let resources = page_resources(source, page_id)?;
-    if content.operations.iter().any(|op| {
-        op.operator == "Do" && (op.operands.len() != 1 || op.operands[0].as_name().is_err())
-    }) {
-        return Err("overlay-text cannot inspect a malformed XObject draw".into());
-    }
     let mut scan = PageTextScan::default();
     let mut draws = Vec::new();
-    scan.scan_stream(&content.operations, |name, mode| {
-        draws.push((name.clone(), mode))
+    let mut malformed = false;
+    scan.scan_stream(&content.operations, |name, mode, _| {
+        match name {
+            Some(name) => draws.push((name.to_vec(), mode)),
+            None => malformed = true,
+        }
+        false
     });
-    let mut inspection = PageTextInspection {
-        structural: None,
-        visited: HashSet::new(),
-        decoded_bytes: 0,
-        painted: false,
-        uncertain: None,
-    };
-    let mut source = FormInspectionSource::Document(source);
+    if malformed {
+        return Err("overlay-text cannot inspect a malformed XObject draw".into());
+    }
+    let mut inspection = PageTextInspection::new(None);
+    let source = FormInspectionSource::Document(source);
     for (name, mode) in draws {
-        inspection.inspect(&mut source, &resources, &name, mode, 0)?;
+        inspection.inspect(&source, &resources, &name, mode, 0)?;
     }
     if inspection.painted || inspection.uncertain.is_some() {
         return Err(format!(
@@ -864,8 +805,12 @@ mod tests {
         let mut scan = PageTextScan::default();
         let first = Content::decode(b"BT (a) Tj (b) Tj ET").unwrap();
         let second = Content::decode(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
-        assert!(scan.scan_stream(&first.operations, |_, _| {}).is_empty());
-        assert!(scan.scan_stream(&second.operations, |_, _| {}).is_empty());
+        assert!(scan
+            .scan_stream(&first.operations, |_, _, _| false)
+            .is_empty());
+        assert!(scan
+            .scan_stream(&second.operations, |_, _, _| false)
+            .is_empty());
         assert!(scan.painted && !scan.hidden && scan.unsupported.is_none());
         // No later scan can cover the text, so none of it waits for one.
         assert!(scan.uncovered.is_empty());

@@ -32,6 +32,8 @@ export class BrowserOcrRasterTooLargeError extends Error {
     }
 }
 
+const IDENTITY_MATRIX: TMatrix = [1, 0, 0, 1, 0, 0];
+
 function multiply(left: TMatrix, right: TMatrix): TMatrix {
     return [
         left[0] * right[0] + left[2] * right[1],
@@ -43,8 +45,23 @@ function multiply(left: TMatrix, right: TMatrix): TMatrix {
     ];
 }
 
-function isMatrix(value: unknown): value is TMatrix {
-    return Array.isArray(value) && value.length === 6 && value.every((entry) => typeof entry === 'number' && Number.isFinite(entry));
+function isTypedArray(value: unknown): value is ArrayLike<unknown> {
+    return ArrayBuffer.isView(value) && !(value instanceof DataView);
+}
+
+function readMatrix(value: unknown): TMatrix | null {
+    const entries = Array.isArray(value) ? value : isTypedArray(value) ? Array.from(value) : null;
+    if (!entries || entries.length !== 6) {
+        return null;
+    }
+    const matrix: number[] = [];
+    for (const entry of entries) {
+        if (typeof entry !== 'number' || !Number.isFinite(entry)) {
+            return null;
+        }
+        matrix.push(entry);
+    }
+    return matrix as TMatrix;
 }
 
 function imageSize(value: unknown) {
@@ -71,8 +88,9 @@ function readPageImages(operatorList: IPdfOperatorList, userUnit = 1) {
     const {OPS} = pdfjsRuntime;
     const unit = normalizePdfUserUnit(userUnit);
     const images: IPageImage[] = [];
-    const stack: TMatrix[] = [];
-    let ctm: TMatrix = [1, 0, 0, 1, 0, 0];
+    const stack: Array<TMatrix | null> = [];
+    const annotationStack: number[] = [];
+    let ctm: TMatrix | null = IDENTITY_MATRIX;
     const record = (
         size: {
             width: number;
@@ -80,6 +98,9 @@ function readPageImages(operatorList: IPdfOperatorList, userUnit = 1) {
         } | null,
         mask: boolean,
     ) => {
+        if (!ctm) {
+            return;
+        }
         const scaleX = Math.hypot(ctm[0], ctm[1]);
         const scaleY = Math.hypot(ctm[2], ctm[3]);
         if (!size || size.width <= 0 || size.height <= 0 || scaleX <= 0 || scaleY <= 0) {
@@ -100,22 +121,48 @@ function readPageImages(operatorList: IPdfOperatorList, userUnit = 1) {
                 stack.push(ctm);
                 break;
             case OPS.restore:
-                ctm = stack.pop() ?? ctm;
-                break;
-            case OPS.transform:
-                if (isMatrix(args)) {
-                    ctm = multiply(ctm, args);
+                if (stack.length > (annotationStack.at(-1) ?? -1) + 1) {
+                    ctm = stack.pop() ?? ctm;
                 }
                 break;
-            case OPS.paintFormXObjectBegin:
+            case OPS.transform: {
+                const matrix = readMatrix(args);
+                if (ctm && matrix) {
+                    ctm = multiply(ctm, matrix);
+                }
+                break;
+            }
+            case OPS.paintFormXObjectBegin: {
                 stack.push(ctm);
-                if (isMatrix(args[0])) {
-                    ctm = multiply(ctm, args[0]);
+                const matrix = readMatrix(args[0]);
+                if (ctm && matrix) {
+                    ctm = multiply(ctm, matrix);
                 }
                 break;
+            }
             case OPS.paintFormXObjectEnd:
-                ctm = stack.pop() ?? ctm;
+                if (stack.length > (annotationStack.at(-1) ?? -1) + 1) {
+                    ctm = stack.pop() ?? ctm;
+                }
                 break;
+            case OPS.beginAnnotation: {
+                annotationStack.push(stack.length);
+                stack.push(ctm);
+                const placement = readMatrix(args[2]);
+                const appearance = args[3] === undefined || args[3] === null ? IDENTITY_MATRIX : readMatrix(args[3]);
+                ctm = placement && appearance ? multiply(placement, appearance) : null;
+                break;
+            }
+            case OPS.endAnnotation: {
+                const depth = annotationStack.pop();
+                if (depth !== undefined) {
+                    if (stack.length > depth + 1) {
+                        stack.length = depth + 1;
+                    }
+                    ctm = stack.pop() ?? ctm;
+                }
+                break;
+            }
             case OPS.paintImageXObject:
                 record(
                     typeof args[1] === 'number' && typeof args[2] === 'number'

@@ -349,24 +349,64 @@ fn written_real(value: f64) -> f64 {
     single.to_string().parse().unwrap_or(value)
 }
 
-fn read_matrix(object: Option<&Object>) -> Option<Matrix> {
-    object
-        .and_then(|object| object.as_array().ok())
-        .and_then(|values| {
-            values
-                .iter()
-                .map(|value| object_number(value).map(written_real))
-                .collect::<Option<Vec<_>>>()
+fn read_matrix_values(values: &[Object], document: Option<&Document>) -> Option<Matrix> {
+    if values.len() != 6 {
+        return None;
+    }
+    let resolved = values
+        .iter()
+        .map(|value| {
+            let value = match document {
+                Some(doc) => doc.resolved(value).ok()?,
+                None => value,
+            };
+            object_number(value)
+                .filter(|number| number.is_finite())
+                .map(written_real)
         })
-        .filter(|values| values.len() == 6)
-        .map(|values| Matrix {
-            a: values[0],
-            b: values[1],
-            c: values[2],
-            d: values[3],
-            e: values[4],
-            f: values[5],
+        .collect::<Option<Vec<_>>>()?;
+    Some(Matrix {
+        a: resolved[0],
+        b: resolved[1],
+        c: resolved[2],
+        d: resolved[3],
+        e: resolved[4],
+        f: resolved[5],
+    })
+}
+
+fn read_form_matrix(document: &Document, dictionary: &Dictionary) -> Option<Matrix> {
+    let Ok(raw) = dictionary.get(b"Matrix") else {
+        return Some(Matrix::IDENTITY);
+    };
+    let resolved = document.resolved(raw).ok()?;
+    if matches!(resolved, Object::Null) {
+        return Some(Matrix::IDENTITY);
+    }
+    read_matrix_values(resolved.as_array().ok()?, Some(document))
+}
+
+fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; 4]> {
+    let array = document
+        .resolved(dictionary.get(key).ok()?)
+        .ok()?
+        .as_array()
+        .ok()?;
+    if array.len() != 4 {
+        return None;
+    }
+    let resolved = array
+        .iter()
+        .map(|value| {
+            document
+                .resolved(value)
+                .ok()
+                .and_then(object_number)
+                .filter(|number| number.is_finite())
+                .map(written_real)
         })
+        .collect::<Option<Vec<_>>>()?;
+    Some([resolved[0], resolved[1], resolved[2], resolved[3]])
 }
 
 struct InventoryWalk<'a> {
@@ -397,9 +437,7 @@ impl InventoryWalk<'_> {
                 "q" => stack.push(matrix),
                 "Q" => matrix = stack.pop().unwrap_or(base),
                 "cm" => {
-                    if let Some(values) =
-                        read_matrix(Some(&Object::Array(operation.operands.clone())))
-                    {
+                    if let Some(values) = read_matrix_values(&operation.operands, None) {
                         matrix = values.concat_onto(matrix);
                     }
                 }
@@ -512,7 +550,10 @@ impl InventoryWalk<'_> {
             return Ok(());
         }
         let document = self.document;
-        let form_matrix = read_matrix(stream.dict.get(b"Matrix").ok()).unwrap_or(Matrix::IDENTITY);
+        let Some(form_matrix) = read_form_matrix(document, &stream.dict) else {
+            self.inventory.complete = false;
+            return Ok(());
+        };
         let own_scope = stream
             .dict
             .get(b"Resources")
@@ -610,25 +651,13 @@ impl InventoryWalk<'_> {
             else {
                 continue;
             };
-            let rect = annotation
-                .get(b"Rect")
-                .ok()
-                .and_then(|object| object.as_array().ok())
-                .and_then(|values| values.iter().map(object_number).collect::<Option<Vec<_>>>())
-                .filter(|values| values.len() == 4);
-            let bbox = stream
-                .dict
-                .get(b"BBox")
-                .ok()
-                .and_then(|object| object.as_array().ok())
-                .and_then(|values| values.iter().map(object_number).collect::<Option<Vec<_>>>())
-                .filter(|values| values.len() == 4);
-            let (Some(rect), Some(bbox)) = (rect, bbox) else {
+            let rect = read_rect_values(document, annotation, b"Rect");
+            let bbox = read_rect_values(document, &stream.dict, b"BBox");
+            let form_matrix = read_form_matrix(document, &stream.dict);
+            let (Some(rect), Some(bbox), Some(form_matrix)) = (rect, bbox, form_matrix) else {
                 self.inventory.complete = false;
                 continue;
             };
-            let form_matrix =
-                read_matrix(stream.dict.get(b"Matrix").ok()).unwrap_or(Matrix::IDENTITY);
             let corners = [
                 form_matrix.transform(bbox[0], bbox[1]),
                 form_matrix.transform(bbox[2], bbox[1]),
@@ -1004,7 +1033,7 @@ fn scan_paint_program(
                 None => return Ok(Err("graphics state restore without save")),
             },
             "cm" => {
-                let Some(matrix) = read_matrix(Some(&Object::Array(operands.clone()))) else {
+                let Some(matrix) = read_matrix_values(operands, None) else {
                     return Ok(Err("unreadable transform"));
                 };
                 state.ctm = matrix.concat_onto(state.ctm);
@@ -1820,6 +1849,206 @@ mod tests {
                 row("mask", 2000, 1000, 1, foreground_id.0, 720),
             ],
         );
+    }
+
+    #[test]
+    fn inventories_indirect_form_matrix_identically_to_direct_matrix() {
+        let build_nested = |indirect_outer_matrix: bool, bad_matrix: bool| {
+            let (mut document, page_id) = create_test_document();
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 200,
+                    "Height" => 400,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                Vec::new(),
+            ));
+            let inner_scale_y = document.add_object(Object::Real(2.0 / 3.0));
+            let inner_matrix: Object = if indirect_outer_matrix {
+                vec![
+                    2.into(),
+                    0.into(),
+                    0.into(),
+                    inner_scale_y.into(),
+                    0.into(),
+                    0.into(),
+                ]
+                .into()
+            } else {
+                vec![
+                    2.into(),
+                    0.into(),
+                    0.into(),
+                    Object::Real(2.0 / 3.0),
+                    0.into(),
+                    0.into(),
+                ]
+                .into()
+            };
+            let inner_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 25.into(), 100.into()],
+                    "Matrix" => inner_matrix,
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Im0" => image_id}},
+                },
+                b"q 25 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+            ));
+            let outer_matrix: Object = if bad_matrix {
+                document
+                    .add_object(vec![2.into(), 0.into(), 0.into()])
+                    .into()
+            } else if indirect_outer_matrix {
+                let scale_x = document.add_object(Object::Integer(2));
+                let scale_y = document.add_object(Object::Integer(3));
+                document
+                    .add_object(vec![
+                        scale_x.into(),
+                        0.into(),
+                        0.into(),
+                        scale_y.into(),
+                        0.into(),
+                        0.into(),
+                    ])
+                    .into()
+            } else {
+                vec![2.into(), 0.into(), 0.into(), 3.into(), 0.into(), 0.into()].into()
+            };
+            let outer_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 50.into(), 67.into()],
+                    "Matrix" => outer_matrix,
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Fx0" => inner_form_id}},
+                },
+                b"/Fx0 Do".to_vec(),
+            ));
+            let content_id =
+                document.add_object(Stream::new(Dictionary::new(), b"/Fx0 Do".to_vec()));
+            let page = document.get_dictionary_mut(page_id).unwrap();
+            page.set("MediaBox", vec![0.into(), 0.into(), 100.into(), 200.into()]);
+            page.set(
+                "Resources",
+                dictionary! {"XObject" => dictionary! {"Fx0" => outer_form_id}},
+            );
+            page.set("Contents", content_id);
+            (document, page_id, image_id)
+        };
+
+        let (direct_doc, direct_page, direct_img) = build_nested(false, false);
+        let (indirect_doc, indirect_page, indirect_img) = build_nested(true, false);
+        let (bad_doc, bad_page, _) = build_nested(false, true);
+
+        let direct = page_raster_inventory(&direct_doc, direct_page, 1 << 20).unwrap();
+        let indirect = page_raster_inventory(&indirect_doc, indirect_page, 1 << 20).unwrap();
+        let bad = page_raster_inventory(&bad_doc, bad_page, 1 << 20).unwrap();
+
+        assert!(direct.complete);
+        assert!(indirect.complete);
+        assert_eq!(
+            direct.uses,
+            vec![RasterUse {
+                kind: "image",
+                width_px: 200,
+                height_px: 400,
+                bits_per_component: 8,
+                object_number: direct_img.0,
+                x_ppi: 144,
+                y_ppi: 144,
+            }]
+        );
+        assert_eq!(
+            indirect.uses,
+            vec![RasterUse {
+                kind: "image",
+                width_px: 200,
+                height_px: 400,
+                bits_per_component: 8,
+                object_number: indirect_img.0,
+                x_ppi: 144,
+                y_ppi: 144,
+            }]
+        );
+        assert!(!bad.complete);
+        assert!(bad.uses.is_empty());
+
+        // Equivalent indirect /Matrix on an annotation appearance matches direct placement.
+        let build_annot = |indirect: bool| {
+            let (mut document, page_id) = create_test_document();
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 200,
+                    "Height" => 400,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                Vec::new(),
+            ));
+            let inner_form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 25.into(), 100.into()],
+                    "Matrix" => vec![2.into(), 0.into(), 0.into(), Object::Real(2.0 / 3.0), 0.into(), 0.into()],
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Im0" => image_id}},
+                },
+                b"q 25 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+            ));
+            let matrix_obj: Object = if indirect {
+                document
+                    .add_object(vec![
+                        2.into(),
+                        0.into(),
+                        0.into(),
+                        3.into(),
+                        0.into(),
+                        0.into(),
+                    ])
+                    .into()
+            } else {
+                vec![2.into(), 0.into(), 0.into(), 3.into(), 0.into(), 0.into()].into()
+            };
+            let appearance_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 50.into(), 67.into()],
+                    "Matrix" => matrix_obj,
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Fx0" => inner_form_id}},
+                },
+                b"/Fx0 Do".to_vec(),
+            ));
+            let annot_id = document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Stamp",
+                "Rect" => vec![0.into(), 0.into(), 50.into(), 100.into()],
+                "AP" => dictionary! {"N" => appearance_id},
+            });
+            let content_id = document.add_object(Stream::new(Dictionary::new(), Vec::new()));
+            let page = document.get_dictionary_mut(page_id).unwrap();
+            page.set("Contents", content_id);
+            page.set("Annots", vec![annot_id.into()]);
+            (document, page_id)
+        };
+        let (annot_direct_doc, annot_direct_page) = build_annot(false);
+        let (annot_indirect_doc, annot_indirect_page) = build_annot(true);
+        let annot_direct =
+            page_raster_inventory(&annot_direct_doc, annot_direct_page, 1 << 20).unwrap();
+        let annot_indirect =
+            page_raster_inventory(&annot_indirect_doc, annot_indirect_page, 1 << 20).unwrap();
+        assert!(annot_direct.complete && annot_indirect.complete);
+        assert_eq!(annot_direct.uses.len(), 1);
+        assert_eq!(annot_direct.uses[0].x_ppi, 288);
+        assert_eq!(annot_direct.uses[0].y_ppi, 289);
+        assert_eq!(annot_indirect.uses[0].x_ppi, 288);
+        assert_eq!(annot_indirect.uses[0].y_ppi, 289);
     }
 
     #[test]

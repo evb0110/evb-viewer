@@ -1566,6 +1566,394 @@ enum EvbOcrLayerRead {
     Uncertain,
 }
 
+/// How far, in default user space units, a covering image or Form BBox may
+/// fall short of the page's edge: scans are placed at whole points, boxes need not be.
+const PAGE_COVER_TOLERANCE: f64 = 1.0;
+
+pub(crate) fn is_finite_pdf_matrix(matrix: &crate::split_pages::PdfMatrix) -> bool {
+    [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+        .iter()
+        .all(|value| value.is_finite())
+}
+
+pub(crate) fn resolve_object_with_id<'a>(
+    document: &'a Document,
+    object: &'a Object,
+) -> Option<(Option<ObjectId>, &'a Object)> {
+    let mut current = object;
+    let mut last_id = None;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Ok(id) = current.as_reference() else {
+            return Some((last_id, current));
+        };
+        last_id = Some(id);
+        current = document.stored_object(id)?;
+    }
+    None
+}
+
+fn resolve_finite_numbers<const N: usize>(
+    document: &Document,
+    object: &Object,
+) -> Option<[f64; N]> {
+    let values = document.resolved(object).ok()?.as_array().ok()?;
+    if values.len() != N {
+        return None;
+    }
+    let mut out = [0.0; N];
+    for (slot, item) in out.iter_mut().zip(values.iter()) {
+        let resolved = document.resolved(item).ok()?;
+        let value = object_to_f64(resolved).ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        *slot = value;
+    }
+    Some(out)
+}
+
+fn rect_covers_visible(
+    ctm: crate::split_pages::PdfMatrix,
+    rect: PdfRect,
+    visible: PdfRect,
+) -> bool {
+    if !is_finite_pdf_matrix(&ctm) {
+        return false;
+    }
+    let det = ctm.a * ctm.d - ctm.b * ctm.c;
+    if !det.is_finite() || det.abs() <= 1e-12 {
+        return false;
+    }
+    let (rx1, rx2) = (rect.x1.min(rect.x2), rect.x1.max(rect.x2));
+    let (ry1, ry2) = (rect.y1.min(rect.y2), rect.y1.max(rect.y2));
+    let (vx1, vx2) = (visible.x1.min(visible.x2), visible.x1.max(visible.x2));
+    let (vy1, vy2) = (visible.y1.min(visible.y2), visible.y1.max(visible.y2));
+    if ![rx1, rx2, ry1, ry2, vx1, vx2, vy1, vy2]
+        .iter()
+        .all(|value| value.is_finite())
+        || rx2 <= rx1
+        || ry2 <= ry1
+        || vx2 <= vx1
+        || vy2 <= vy1
+    {
+        return false;
+    }
+    let mid_x = (vx1 + vx2) * 0.5;
+    let mid_y = (vy1 + vy2) * 0.5;
+    let tx1 = (vx1 + PAGE_COVER_TOLERANCE).min(mid_x);
+    let tx2 = (vx2 - PAGE_COVER_TOLERANCE).max(mid_x);
+    let ty1 = (vy1 + PAGE_COVER_TOLERANCE).min(mid_y);
+    let ty2 = (vy2 - PAGE_COVER_TOLERANCE).max(mid_y);
+    let eps_x = (rx2 - rx1) * 1e-9;
+    let eps_y = (ry2 - ry1) * 1e-9;
+    [(tx1, ty1), (tx2, ty1), (tx1, ty2), (tx2, ty2)]
+        .into_iter()
+        .all(|(px, py)| {
+            let dx = px - ctm.e;
+            let dy = py - ctm.f;
+            let x = (ctm.d * dx - ctm.c * dy) / det;
+            let y = (-ctm.b * dx + ctm.a * dy) / det;
+            x.is_finite()
+                && y.is_finite()
+                && x >= rx1 - eps_x
+                && x <= rx2 + eps_x
+                && y >= ry1 - eps_y
+                && y <= ry2 + eps_y
+        })
+}
+
+fn is_inert_cover_form_operator(operator: &str) -> bool {
+    matches!(
+        operator,
+        "MP" | "DP"
+            | "BX"
+            | "EX"
+            | "w"
+            | "J"
+            | "j"
+            | "M"
+            | "d"
+            | "ri"
+            | "i"
+            | "CS"
+            | "cs"
+            | "SC"
+            | "SCN"
+            | "sc"
+            | "scn"
+            | "G"
+            | "g"
+            | "RG"
+            | "rg"
+            | "K"
+            | "k"
+    )
+}
+
+/// What on a page hides text drawn before it. A scanned page from some
+/// producers (Gallica, Haywood, and others) paints its OCR text in a visible
+/// mode and then draws an opaque scan (directly or through a chain of inert
+/// Form XObjects) over the whole page; that text is as hidden as `3 Tr` text
+/// and is OCR from another app, not the document's own.
+pub(crate) struct PageCover {
+    /// The visible page box, the crop box within the media box.
+    visible: PdfRect,
+    /// Page resources used to resolve top-level `Do` names.
+    resources: Dictionary,
+}
+
+impl PageCover {
+    pub(crate) fn read(document: &Document, page_id: ObjectId) -> Option<Self> {
+        let media =
+            crate::page_geometry::resolve_inherited_box(document, page_id, b"MediaBox").ok()?;
+        let visible = crate::page_geometry::resolve_inherited_box(document, page_id, b"CropBox")
+            .ok()
+            .and_then(|crop| crate::page_geometry::intersect_rect(crop, media))
+            .unwrap_or(media);
+        let resources = page_resources(document, page_id).ok()?;
+        let xobjects = resources
+            .get(b"XObject")
+            .ok()
+            .and_then(|object| document.resolved(object).ok())
+            .and_then(|object| object.as_dict().ok())?;
+        (!xobjects.is_empty()).then_some(Self { visible, resources })
+    }
+
+    /// Whether drawing `name` under `ctm` paints an opaque scan (direct or via
+    /// a bounded chain of inert Form XObjects) over the whole visible page.
+    pub(crate) fn covers(
+        &self,
+        incremental: &IncrementalDocument,
+        structural: Option<StructuralSource<'_>>,
+        name: &[u8],
+        ctm: crate::split_pages::PdfMatrix,
+    ) -> bool {
+        let mut active_path = Vec::new();
+        let mut remaining_bytes = MAX_OCR_CONTENT_STREAM_BYTES;
+        prove_opaque_cover(
+            incremental,
+            structural,
+            self.visible,
+            &self.resources,
+            name,
+            ctm,
+            &mut active_path,
+            &mut remaining_bytes,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_opaque_cover(
+    incremental: &IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    visible: PdfRect,
+    resources: &Dictionary,
+    name: &[u8],
+    ctm: crate::split_pages::PdfMatrix,
+    active_path: &mut Vec<ObjectId>,
+    remaining_bytes: &mut usize,
+) -> bool {
+    let document = &incremental.previous_document;
+    let Some(entry) = resources
+        .get(b"XObject")
+        .ok()
+        .and_then(|xobjects| document.resolved(xobjects).ok())
+        .and_then(|xobjects| xobjects.as_dict().ok())
+        .and_then(|xobjects| xobjects.get(name).ok())
+    else {
+        return false;
+    };
+    let Some((object_id, Object::Stream(stream))) = resolve_object_with_id(document, entry) else {
+        return false;
+    };
+    let subtype = stream
+        .dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|object| document.resolved(object).ok())
+        .and_then(|object| object.as_name().ok());
+    match subtype {
+        Some(b"Image") => {
+            let dict = &stream.dict;
+            let image_mask_ok = match dict.get(b"ImageMask") {
+                Err(_) => true,
+                Ok(raw) => matches!(
+                    document.resolved(raw).ok(),
+                    Some(Object::Boolean(false) | Object::Null)
+                ),
+            };
+            let smask_in_data_ok = match dict.get(b"SMaskInData") {
+                Err(_) => true,
+                Ok(raw) => match document.resolved(raw).ok() {
+                    Some(Object::Null) => true,
+                    Some(obj) => obj.as_i64().ok() == Some(0),
+                    None => false,
+                },
+            };
+            image_mask_ok
+                && smask_in_data_ok
+                && !dict.has(b"SMask")
+                && !dict.has(b"Mask")
+                && !dict.has(b"OC")
+                && rect_covers_visible(
+                    ctm,
+                    PdfRect {
+                        x1: 0.0,
+                        y1: 0.0,
+                        x2: 1.0,
+                        y2: 1.0,
+                    },
+                    visible,
+                )
+        }
+        Some(b"Form") => {
+            if object_id.is_some_and(|id| active_path.contains(&id))
+                || active_path.len() >= MAX_OCR_VISIBILITY_FORM_DEPTH
+                || stream.dict.has(b"Group")
+                || stream.dict.has(b"OC")
+            {
+                return false;
+            }
+            let Some([bx1, by1, bx2, by2]) = stream
+                .dict
+                .get(b"BBox")
+                .ok()
+                .and_then(|raw| resolve_finite_numbers::<4>(document, raw))
+            else {
+                return false;
+            };
+            let form_matrix = match stream.dict.get(b"Matrix") {
+                Err(_) => crate::split_pages::PdfMatrix::IDENTITY,
+                Ok(raw) => match document.resolved(raw).ok() {
+                    Some(Object::Null) => crate::split_pages::PdfMatrix::IDENTITY,
+                    Some(_) => match resolve_finite_numbers::<6>(document, raw) {
+                        Some(values) => crate::split_pages::PdfMatrix::from_values(values),
+                        None => return false,
+                    },
+                    None => return false,
+                },
+            };
+            let form_ctm = ctm.concat(form_matrix);
+            if !rect_covers_visible(
+                form_ctm,
+                PdfRect {
+                    x1: bx1,
+                    y1: by1,
+                    x2: bx2,
+                    y2: by2,
+                },
+                visible,
+            ) {
+                return false;
+            }
+            let form_resources = match stream.dict.get(b"Resources") {
+                Err(_) => resources,
+                Ok(raw) => match document.resolved(raw).ok() {
+                    Some(Object::Dictionary(dict)) => dict,
+                    Some(Object::Null) => resources,
+                    _ => return false,
+                },
+            };
+            let bytes = match object_id {
+                Some(id) => incremental
+                    .read_base_stream_bounded(structural, id, *remaining_bytes)
+                    .ok()
+                    .flatten(),
+                None => crate::plain_stream_with_limit(stream, *remaining_bytes).ok(),
+            };
+            let Some(bytes) = bytes else {
+                return false;
+            };
+            if bytes.len() > *remaining_bytes {
+                return false;
+            }
+            *remaining_bytes -= bytes.len();
+            let Ok(Ok(content)) = parse_content(&bytes) else {
+                return false;
+            };
+            let mut cur_ctm = Some(form_ctm);
+            let mut plain = true;
+            let mut saved = Vec::new();
+            let mut marked_optional = Vec::new();
+            let mut saw_do = false;
+            let mut proved = false;
+            for operation in &content.operations {
+                match operation.operator.as_str() {
+                    "q" => saved.push((cur_ctm, plain)),
+                    "Q" => {
+                        let Some((saved_ctm, saved_plain)) = saved.pop() else {
+                            return false;
+                        };
+                        cur_ctm = saved_ctm;
+                        plain = saved_plain;
+                    }
+                    "cm" => {
+                        cur_ctm = cur_ctm
+                            .zip(
+                                crate::split_pages::PdfMatrix::from_operation(operation)
+                                    .filter(is_finite_pdf_matrix),
+                            )
+                            .map(|(left, right)| left.concat(right))
+                            .filter(is_finite_pdf_matrix);
+                    }
+                    "BMC" => marked_optional.push(false),
+                    "BDC" => marked_optional.push(
+                        operation
+                            .operands
+                            .first()
+                            .is_some_and(|tag| tag.as_name().is_ok_and(|tag| tag == b"OC")),
+                    ),
+                    "EMC" => {
+                        if marked_optional.pop().is_none() {
+                            return false;
+                        }
+                    }
+                    "Do" => {
+                        if saw_do || !plain || marked_optional.contains(&true) {
+                            return false;
+                        }
+                        saw_do = true;
+                        let Some(draw_ctm) = cur_ctm else {
+                            return false;
+                        };
+                        if operation.operands.len() != 1 {
+                            return false;
+                        }
+                        let Ok(child_name) = operation.operands[0].as_name() else {
+                            return false;
+                        };
+                        if let Some(id) = object_id {
+                            active_path.push(id);
+                        }
+                        let child_proved = prove_opaque_cover(
+                            incremental,
+                            structural,
+                            visible,
+                            form_resources,
+                            child_name,
+                            draw_ctm,
+                            active_path,
+                            remaining_bytes,
+                        );
+                        if object_id.is_some() {
+                            active_path.pop();
+                        }
+                        if !child_proved {
+                            return false;
+                        }
+                        proved = true;
+                    }
+                    operator if is_inert_cover_form_operator(operator) => {}
+                    _ => return false,
+                }
+            }
+            proved
+        }
+        _ => false,
+    }
+}
+
 fn inspect_page_text_visibility(
     incremental: &mut IncrementalDocument,
     inspection: &mut PageTextInspection,
@@ -1574,7 +1962,8 @@ fn inspect_page_text_visibility(
     with_evb_ocr_text: bool,
 ) -> Result<OcrPageTextVisibility> {
     let resources = page_resources(&incremental.previous_document, page_id)?;
-    let mut scan = PageTextScan::for_page(&incremental.previous_document, page_id);
+    let cover = PageCover::read(&incremental.previous_document, page_id);
+    let mut scan = PageTextScan::with_cover(cover.is_some());
     let mut evb_ocr_layer = false;
     let mut evb_ocr_lines: Option<Vec<OcrLayerLine>> = None;
     let mut evb_ocr_lines_uncertain = false;
@@ -1624,17 +2013,22 @@ fn inspect_page_text_visibility(
             continue;
         };
         let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |name, mode| {
-            draws.push((name.clone(), mode))
+        scan.scan_stream(&content.operations, |name, mode, ctm| {
+            let covers = match (name, ctm, cover.as_ref()) {
+                (Some(name), Some(ctm), Some(cover)) => {
+                    cover.covers(incremental, inspection.structural, name, ctm)
+                }
+                _ => false,
+            };
+            draws.push((name.map(<[u8]>::to_vec), mode));
+            covers
         });
+        let source = FormInspectionSource::Incremental(incremental);
         for (name, mode) in draws {
-            inspection.inspect(
-                &mut FormInspectionSource::Incremental(incremental),
-                &resources,
-                &name,
-                mode,
-                0,
-            )?;
+            match name {
+                Some(name) => inspection.inspect(&source, &resources, &name, mode, 0)?,
+                None => inspection.doubt("a drawn XObject could not be resolved"),
+            }
         }
     }
     Ok(OcrPageTextVisibility {
@@ -1909,13 +2303,7 @@ fn inspect_ocr_text_visibility_with_resolver(
     let mut text_bytes = 0;
     for &page_number in page_numbers {
         let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
-        let mut inspection = PageTextInspection {
-            structural,
-            visited: HashSet::new(),
-            decoded_bytes: 0,
-            painted: false,
-            uncertain: None,
-        };
+        let mut inspection = PageTextInspection::new(structural);
         let page = inspect_page_text_visibility(
             incremental,
             &mut inspection,
@@ -2507,12 +2895,15 @@ mod tests {
     fn restores_the_rendering_mode_and_refuses_mixed_text_objects() {
         let mut scan = PageTextScan::default();
         let restored = Content::decode(b"q BT 3 Tr (a) Tj ET Q BT (b) Tj ET").unwrap();
-        assert_eq!(scan.scan_stream(&restored.operations, |_, _| {}), vec![3]);
+        assert_eq!(
+            scan.scan_stream(&restored.operations, |_, _, _| false),
+            vec![3]
+        );
         assert!(scan.painted && scan.hidden && scan.unsupported.is_none());
 
         let mut scan = PageTextScan::default();
         let mixed = Content::decode(b"BT 3 Tr (a) Tj 0 Tr (b) Tj ET").unwrap();
-        scan.scan_stream(&mixed.operations, |_, _| {});
+        scan.scan_stream(&mixed.operations, |_, _, _| false);
         assert_eq!(
             scan.unsupported,
             Some("hidden and visible text share one text object")
@@ -2524,8 +2915,8 @@ mod tests {
         let mut scan = PageTextScan::default();
         let first = Content::decode(b"BT 3 Tr (a) Tj").unwrap();
         let second = Content::decode(b"0 Tr (b) Tj ET").unwrap();
-        scan.scan_stream(&first.operations, |_, _| {});
-        scan.scan_stream(&second.operations, |_, _| {});
+        scan.scan_stream(&first.operations, |_, _, _| false);
+        scan.scan_stream(&second.operations, |_, _, _| false);
         assert_eq!(
             scan.unsupported,
             Some("hidden and visible text share one text object")
@@ -2536,7 +2927,9 @@ mod tests {
     fn clip_only_text_is_neither_painted_nor_hidden_and_cannot_be_replaced() {
         let mut scan = PageTextScan::default();
         let clip = Content::decode(b"BT 7 Tr (a) Tj ET").unwrap();
-        assert!(scan.scan_stream(&clip.operations, |_, _| {}).is_empty());
+        assert!(scan
+            .scan_stream(&clip.operations, |_, _, _| false)
+            .is_empty());
         assert!(!scan.painted && !scan.hidden);
         assert_eq!(
             scan.unsupported,
@@ -2549,8 +2942,8 @@ mod tests {
         let mut scan = PageTextScan::default();
         let first = Content::decode(b"q 3 Tr BT (a) Tj ET").unwrap();
         let second = Content::decode(b"Q BT (b) Tj ET").unwrap();
-        scan.scan_stream(&first.operations, |_, _| {});
-        scan.scan_stream(&second.operations, |_, _| {});
+        scan.scan_stream(&first.operations, |_, _, _| false);
+        scan.scan_stream(&second.operations, |_, _, _| false);
         assert!(scan.hidden && scan.painted);
     }
 
@@ -2559,8 +2952,9 @@ mod tests {
         let mut scan = PageTextScan::default();
         let content = Content::decode(b"q 3 Tr /Fm0 Do Q /Fm1 Do").unwrap();
         let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |name, mode| {
-            draws.push((name.as_name().unwrap().to_vec(), mode))
+        scan.scan_stream(&content.operations, |name, mode, _| {
+            draws.push((name.unwrap().to_vec(), mode));
+            false
         });
         assert_eq!(draws, vec![(b"Fm0".to_vec(), 3), (b"Fm1".to_vec(), 0)]);
     }
@@ -2695,7 +3089,7 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             .get_page_contents(page_id)
             .into_iter()
             .flat_map(|id| {
-                let bytes = read_content_stream(&mut incremental, structural, id)
+                let bytes = read_content_stream(&incremental, structural, id)
                     .unwrap()
                     .unwrap();
                 Content::decode(&bytes).unwrap().operations
@@ -2742,6 +3136,459 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             let pdf = scanned_page_pdf(UNDER_SCAN, image);
             assert_eq!(painted_and_hidden(&pdf), (true, false));
         }
+    }
+
+    #[test]
+    fn reused_resourceless_form_inspects_each_calling_scope_regardless_of_draw_order() {
+        let build_reused_form_pdf = |draw_order: &[u8], hidden_text: bool| -> Vec<u8> {
+            let mut doc = Document::with_version("1.5");
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let gray_path_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                },
+                b"0.5 g 0 0 50 50 re f".to_vec(),
+            ));
+            let text_stream = if hidden_text {
+                b"BT /F1 12 Tf 3 Tr 1 0 0 1 10 50 Tm (Searchable words) Tj ET".to_vec()
+            } else {
+                b"BT /F1 12 Tf 1 0 0 1 10 50 Tm (Searchable words) Tj ET".to_vec()
+            };
+            let text_form_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                },
+                text_stream,
+            ));
+            // Resource-less shared Form delegates `/Item Do` to its caller's resource scope.
+            let shared_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                },
+                b"/Item Do".to_vec(),
+            ));
+            let form_a_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "Shared" => shared_id, "Item" => gray_path_id },
+                    },
+                },
+                b"/Shared Do".to_vec(),
+            ));
+            let form_b_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "Shared" => shared_id, "Item" => text_form_id },
+                    },
+                },
+                b"/Shared Do".to_vec(),
+            ));
+            let content_id = doc.add_object(Stream::new(dictionary! {}, draw_order.to_vec()));
+            let pages_id = doc.new_object_id();
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "A" => form_a_id, "B" => form_b_id },
+                },
+                "Contents" => content_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let inspect = |pdf: &[u8]| -> (bool, bool, Option<String>) {
+            let report: serde_json::Value = serde_json::from_slice(
+                &ocr_text_visibility_from_source(pdf, pdf.len() as u64, &[1], false).unwrap(),
+            )
+            .unwrap();
+            let page = &report["pages"][0];
+            (
+                page["paintedText"].as_bool().unwrap(),
+                page["hiddenText"].as_bool().unwrap(),
+                page["uncertain"].as_str().map(str::to_string),
+            )
+        };
+
+        // Visible text in Form B: reversing A -> B vs B -> A must give identical verdicts and refuse overlay in both.
+        let ab = build_reused_form_pdf(b"/A Do /B Do", false);
+        let ba = build_reused_form_pdf(b"/B Do /A Do", false);
+        assert_eq!(inspect(&ab), (true, false, None));
+        assert_eq!(inspect(&ba), (true, false, None));
+        for bytes in [&ab, &ba] {
+            let loaded = Document::load_mem(bytes).unwrap();
+            let page_id = loaded.get_pages()[&1];
+            assert!(
+                form_text_omission(&loaded, page_id).is_err(),
+                "overlay must refuse Form text in both draw orders"
+            );
+        }
+
+        // Hidden 3 Tr text in Form B: both orders must report uncertainty and refuse overlay.
+        let ab_hidden = build_reused_form_pdf(b"/A Do /B Do", true);
+        let ba_hidden = build_reused_form_pdf(b"/B Do /A Do", true);
+        let (_, _, ab_uncertain) = inspect(&ab_hidden);
+        let (_, _, ba_uncertain) = inspect(&ba_hidden);
+        assert!(ab_uncertain.is_some());
+        assert_eq!(ab_uncertain, ba_uncertain);
+        for bytes in [&ab_hidden, &ba_hidden] {
+            let loaded = Document::load_mem(bytes).unwrap();
+            let page_id = loaded.get_pages()[&1];
+            assert!(form_text_omission(&loaded, page_id).is_err());
+        }
+
+        // Active-path Form cycle must report uncertainty and fail closed for overlay.
+        let mut cycle_doc = Document::with_version("1.5");
+        let f1_id = cycle_doc.new_object_id();
+        let f2_id = cycle_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Loop" => f1_id } },
+            },
+            b"/Loop Do".to_vec(),
+        ));
+        cycle_doc.objects.insert(
+            f1_id,
+            Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    "Resources" => dictionary! { "XObject" => dictionary! { "Next" => f2_id } },
+                },
+                b"/Next Do".to_vec(),
+            )),
+        );
+        let content_id = cycle_doc.add_object(Stream::new(dictionary! {}, b"/Start Do".to_vec()));
+        let pages_id = cycle_doc.new_object_id();
+        let page_id = cycle_doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Start" => f1_id } },
+            "Contents" => content_id,
+        });
+        cycle_doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id =
+            cycle_doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        cycle_doc.trailer.set("Root", catalog_id);
+        let mut cycle_bytes = Vec::new();
+        cycle_doc.save_to(&mut cycle_bytes).unwrap();
+        let (_, _, cycle_uncertain) = inspect(&cycle_bytes);
+        assert!(
+            cycle_uncertain
+                .as_deref()
+                .is_some_and(|reason| reason.contains("cycle")),
+            "expected cycle uncertainty, got {cycle_uncertain:?}"
+        );
+        assert!(form_text_omission(&cycle_doc, page_id).is_err());
+    }
+
+    #[test]
+    fn nested_form_wrapped_opaque_scan_covers_and_strips_prior_ocr_text() {
+        let build_nested_cover_pdf = |outer_bbox: [f64; 4],
+                                      outer_extra: Dictionary,
+                                      inner_content: &[u8],
+                                      image_extra: Dictionary,
+                                      split_streams: bool|
+         -> Vec<u8> {
+            let mut doc = Document::with_version("1.5");
+            let mut image_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 4,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            };
+            image_dict.extend(&image_extra);
+            let image_id = doc.add_object(Stream::new(image_dict, vec![128; 8]));
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let inner_id = doc.add_object(Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Form",
+                        "BBox" => vec![0.into(), 0.into(), 25.into(), 100.into()],
+                        "Matrix" => vec![2.into(), 0.into(), 0.into(), Object::Real(2.0 / 3.0), 0.into(), 0.into()],
+                        "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => image_id } },
+                    },
+                    inner_content.to_vec(),
+                ));
+            let mut outer_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![
+                    Object::Real(outer_bbox[0] as f32),
+                    Object::Real(outer_bbox[1] as f32),
+                    Object::Real(outer_bbox[2] as f32),
+                    Object::Real(outer_bbox[3] as f32),
+                ],
+                "Matrix" => vec![2.into(), 0.into(), 0.into(), 3.into(), 0.into(), 0.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Fx0" => inner_id } },
+            };
+            outer_dict.extend(&outer_extra);
+            let outer_id = doc.add_object(Stream::new(outer_dict, b"/Fx0 Do".to_vec()));
+            let contents: Object = if split_streams {
+                let s1 = doc.add_object(Stream::new(
+                    dictionary! {},
+                    b"BT /F1 12 Tf 1 0 0 1 10 100 Tm (covered-ocr) Tj ET".to_vec(),
+                ));
+                let s2 = doc.add_object(Stream::new(dictionary! {}, b"/Fx0 Do".to_vec()));
+                vec![s1.into(), s2.into()].into()
+            } else {
+                doc.add_object(Stream::new(
+                    dictionary! {},
+                    b"BT /F1 12 Tf 1 0 0 1 10 100 Tm (covered-ocr) Tj ET /Fx0 Do".to_vec(),
+                ))
+                .into()
+            };
+            let pages_id = doc.new_object_id();
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 200.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Fx0" => outer_id },
+                    "Font" => dictionary! { "F1" => font_id },
+                },
+                "Contents" => contents,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id =
+                doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let inner_scan = b"q 25 0 0 100 0 0 cm /Im0 Do Q";
+
+        // 1. Nested Haywood-style /Fx0 -> /Fx0 -> /Im0 opaque cover: detected as covered and stripped.
+        let nested_pdf = build_nested_cover_pdf(
+            [0.0, 0.0, 50.0, 67.0],
+            Dictionary::new(),
+            inner_scan,
+            Dictionary::new(),
+            false,
+        );
+        let report: serde_json::Value = serde_json::from_slice(
+            &ocr_text_visibility_from_source(
+                nested_pdf.as_slice(),
+                nested_pdf.len() as u64,
+                &[1],
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["pages"][0]["paintedText"], false);
+        assert_eq!(report["pages"][0]["hiddenText"], true);
+        assert!(report["pages"][0]["uncertain"].is_null());
+        assert!(report["pages"][0]["unsupported"].is_null());
+
+        let ops = operators_after_strip(&nested_pdf);
+        assert!(!ops.iter().any(|op| op == "Tj"));
+        assert!(ops.iter().any(|op| op == "Do"));
+
+        // Writing a new OCR layer replaces the stripped old text cleanly while preserving the scan.
+        let layer = serde_json::to_vec(&serde_json::json!({
+            "rasterWidthPx": 100,
+            "rasterHeightPx": 200,
+            "blocks": [{"lines": [{
+                "bbox": [10, 20, 90, 40],
+                "direction": "ltr",
+                "words": [{"text": "Haywood", "bbox": [10, 20, 90, 40], "direction": "ltr", "spaceAfter": false}],
+            }]}],
+        }))
+        .unwrap();
+        let mut rewritten = nested_pdf.clone();
+        ocr_text_layer_to_source(
+            nested_pdf.as_slice(),
+            nested_pdf.len() as u64,
+            br#"{"pages":[{"pageNumber":1,"source":0}]}"#,
+            |_| Ok(layer.clone()),
+            |revision| {
+                rewritten.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap();
+        let after_report: serde_json::Value = serde_json::from_slice(
+            &ocr_text_visibility_from_source(
+                rewritten.as_slice(),
+                rewritten.len() as u64,
+                &[1],
+                true,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after_report["pages"][0]["paintedText"], false);
+        assert_eq!(after_report["pages"][0]["evbOcrLayer"], true);
+        assert_eq!(
+            after_report["pages"][0]["evbOcrLines"][0]["text"],
+            "Haywood"
+        );
+
+        // Verify rendered pixels are byte-identical before and after OCR rewrite when Poppler is available.
+        let render_pgm = |pdf_bytes: &[u8]| -> Option<Vec<u8>> {
+            let mut child = std::process::Command::new("pdftoppm")
+                .args(["-singlefile", "-gray", "-r", "72"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .ok()?;
+            use std::io::Write as _;
+            child.stdin.as_mut()?.write_all(pdf_bytes).ok()?;
+            drop(child.stdin.take());
+            let output = child.wait_with_output().ok()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Some(output.stdout)
+        };
+        if let (Some(before_pgm), Some(after_pgm)) =
+            (render_pgm(&nested_pdf), render_pgm(&rewritten))
+        {
+            assert!(!before_pgm.is_empty());
+            assert_eq!(before_pgm, after_pgm);
+        }
+
+        // 2. Shortened-BBox negative control: Form BBox only covers half the page width -> not covered.
+        let short_bbox_pdf = build_nested_cover_pdf(
+            [0.0, 0.0, 25.0, 67.0],
+            Dictionary::new(),
+            inner_scan,
+            Dictionary::new(),
+            false,
+        );
+        assert_eq!(painted_and_hidden(&short_bbox_pdf), (true, false));
+        assert!(operators_after_strip(&short_bbox_pdf)
+            .iter()
+            .any(|op| op == "Tj"));
+
+        // 3. Masked-image negative controls inside nested Form -> not covered.
+        for image_extra in [
+            dictionary! { "SMask" => Object::Null },
+            dictionary! { "Mask" => vec![0.into(), 0.into()] },
+            dictionary! { "ImageMask" => true },
+        ] {
+            let masked_pdf = build_nested_cover_pdf(
+                [0.0, 0.0, 50.0, 67.0],
+                Dictionary::new(),
+                inner_scan,
+                image_extra,
+                false,
+            );
+            assert_eq!(painted_and_hidden(&masked_pdf), (true, false));
+            assert!(operators_after_strip(&masked_pdf)
+                .iter()
+                .any(|op| op == "Tj"));
+        }
+
+        // 4. Form /Group, /OC, and inner clipping negative controls -> not covered.
+        let group_pdf = build_nested_cover_pdf(
+            [0.0, 0.0, 50.0, 67.0],
+            dictionary! { "Group" => dictionary! { "S" => "Transparency" } },
+            inner_scan,
+            Dictionary::new(),
+            false,
+        );
+        let oc_pdf = build_nested_cover_pdf(
+            [0.0, 0.0, 50.0, 67.0],
+            dictionary! { "OC" => dictionary! { "Type" => "OCG" } },
+            inner_scan,
+            Dictionary::new(),
+            false,
+        );
+        let clipped_inner_pdf = build_nested_cover_pdf(
+            [0.0, 0.0, 50.0, 67.0],
+            Dictionary::new(),
+            b"q 0 0 10 10 re W n 25 0 0 100 0 0 cm /Im0 Do Q",
+            Dictionary::new(),
+            false,
+        );
+        for neg in [&group_pdf, &oc_pdf, &clipped_inner_pdf] {
+            assert_eq!(painted_and_hidden(neg), (true, false));
+        }
+
+        // 5. Cross-stream refusal contract is preserved for nested Form covers.
+        let cross_stream_pdf = build_nested_cover_pdf(
+            [0.0, 0.0, 50.0, 67.0],
+            Dictionary::new(),
+            inner_scan,
+            Dictionary::new(),
+            true,
+        );
+        let cross_report: serde_json::Value = serde_json::from_slice(
+            &ocr_text_visibility_from_source(
+                cross_stream_pdf.as_slice(),
+                cross_stream_pdf.len() as u64,
+                &[1],
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cross_report["pages"][0]["paintedText"], false);
+        assert_eq!(cross_report["pages"][0]["hiddenText"], true);
+        assert!(cross_report["pages"][0]["unsupported"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("earlier content stream")));
     }
 
     #[test]
