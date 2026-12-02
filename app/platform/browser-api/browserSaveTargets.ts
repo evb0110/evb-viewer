@@ -34,7 +34,7 @@ import {getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES} f
 import {isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
 import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {repairBrowserPdfBytes} from '@app/platform/browser-api/browserWorkingCopyService';
-import {clearBrowserProtectedSignedOriginal, getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+import {getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {
     analyzeBrowserPdfConformanceData,
     validateBrowserPdfData,
@@ -586,6 +586,5 @@ export async function savePdfAsFromWorkingCopy(
         BrowserLogger.warn('browser-save', 'Scan Cleanup settings were not copied to the saved file', error);
     }
     await browserDocumentStore.touchRecentFile(sourceRef).catch((error: unknown) => warnRecentWriteFailure(sourceRef, error));
-    clearBrowserProtectedSignedOriginal(workingCopyPath);
     return sourceRef;
 }

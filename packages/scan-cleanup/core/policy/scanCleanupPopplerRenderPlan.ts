@@ -1,15 +1,98 @@
+import {randomUUID} from 'node:crypto';
+import {copyFile, link, rm} from 'node:fs/promises';
+import {basename, dirname, join} from 'node:path';
+import {getErrorMessage} from '@contracts/getErrorMessage';
+import {isAbortError} from '@contracts/isAbortError';
+import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {
     scaleScanCleanupDpiForPoppler,
     type IPdfPageSize,
     type IScanCleanupRasterRenderLimits,
     type TScanCleanupLog,
     type TScanCleanupRenderPage,
+    type TScanCleanupRunCommand,
 } from '@evb/scan-cleanup/core/types';
+import {readPngDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
 import {resolveScanCleanupPhysicalPageSize, SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 
 const BOX_EQUALITY_EPSILON = 1e-4;
 const INTEGER_PIXEL_OFFSET_EPSILON = 1e-3;
+const QPDF_OUTPUT_SUCCESS_EXIT_CODES = [0, 3] as const;
+
+type TQuarterRotation = 0 | 90 | 180 | 270;
+
+function normalizeQuarterRotation(rotation: number): TQuarterRotation {
+    return ((((Math.round(rotation / 90) % 4) + 4) % 4) * 90) as TQuarterRotation;
+}
+
+function parsePdfInfoRotations(stdout: string): Map<number, TQuarterRotation> {
+    const rotations = new Map<number, TQuarterRotation>();
+    for (const line of stdout.split(/\r?\n/u)) {
+        const match = /^(?:Page\s+(\d+)\s+)?rot:\s*(-?\d+)\s*$/iu.exec(line.trim());
+        if (!match) {
+            continue;
+        }
+        const pageNumber = match[1] === undefined ? 1 : Number.parseInt(match[1], 10);
+        const rawRotation = Number.parseInt(match[2] ?? '', 10);
+        if (Number.isSafeInteger(pageNumber) && pageNumber >= 1 && Number.isFinite(rawRotation)) {
+            rotations.set(pageNumber, normalizeQuarterRotation(rawRotation));
+        }
+    }
+    return rotations;
+}
+
+function formatPageRanges(pageNumbers: readonly number[]): string {
+    const sorted = [...new Set(pageNumbers)].sort((left, right) => left - right);
+    const ranges: string[] = [];
+    let start = sorted[0];
+    let end = start;
+    for (let index = 1; index < sorted.length; index += 1) {
+        const pageNumber = sorted[index]!;
+        if (end !== undefined && pageNumber === end + 1) {
+            end = pageNumber;
+        } else {
+            if (start !== undefined && end !== undefined) {
+                ranges.push(start === end ? String(start) : `${start}-${end}`);
+            }
+            start = pageNumber;
+            end = pageNumber;
+        }
+    }
+    if (start !== undefined && end !== undefined) {
+        ranges.push(start === end ? String(start) : `${start}-${end}`);
+    }
+    return ranges.join(',');
+}
+
+function buildCanonicalRotationArgs(
+    pages: ReadonlyArray<{pageNumber: number; rotation: TQuarterRotation}>,
+    popplerRotations: ReadonlyMap<number, TQuarterRotation>,
+): string[] {
+    const pagesByRotation = new Map<TQuarterRotation, number[]>();
+    for (const page of pages) {
+        const popplerRotation = popplerRotations.get(page.pageNumber);
+        if (popplerRotation === undefined || popplerRotation === page.rotation) {
+            continue;
+        }
+        const existing = pagesByRotation.get(page.rotation);
+        if (existing !== undefined) {
+            existing.push(page.pageNumber);
+        } else {
+            pagesByRotation.set(page.rotation, [page.pageNumber]);
+        }
+    }
+    const args: string[] = [];
+    for (const rotation of [0, 90, 180, 270] as const) {
+        const mismatched = pagesByRotation.get(rotation);
+        if (mismatched !== undefined && mismatched.length > 0) {
+            args.push(`--rotate=${String(rotation)}:${formatPageRanges(mismatched)}`);
+        }
+    }
+    return args;
+}
 
 export interface IScanCleanupPopplerPixelSlice {
     x: number;
@@ -53,6 +136,101 @@ function boxesEqual(ax0: number, ay0: number, ax1: number, ay1: number, bx0: num
     );
 }
 
+/** Resolves the sibling `pdfinfo` executable next to `pdftoppmBinary`. */
+export function resolveSiblingPopplerPdfinfoBinary(pdftoppmBinary: string): string {
+    const base = basename(pdftoppmBinary);
+    const exeSuffix = base.toLowerCase().endsWith('.exe') ? '.exe' : '';
+    const pdfinfoName = `pdfinfo${exeSuffix}`;
+    const dir = dirname(pdftoppmBinary);
+    return dir === '.' && base === pdftoppmBinary ? pdfinfoName : join(dir, pdfinfoName);
+}
+
+/**
+ * Probes Poppler's `pdfinfo` rotation for `pages` against native page geometry
+ * and stages a `qpdf --rotate` copy only when Poppler disagrees (such as Real
+ * `/Rotate 90.0` or Real `/Rotate 0.0` overriding an inherited `/Rotate 90`).
+ */
+export async function prepareScanCleanupPopplerRotationPdf(input: {
+    sourcePdfPath: string;
+    scratchDir: string;
+    pages: ReadonlyArray<{pageNumber: number; rotation: number}>;
+    pdftoppmBinary: string;
+    pdfinfoBinary?: string | undefined;
+    qpdfBinary: string;
+    runCommand: TScanCleanupRunCommand;
+    signal: AbortSignal;
+    log: TScanCleanupLog;
+}): Promise<string> {
+    if (input.pages.length === 0) {
+        return input.sourcePdfPath;
+    }
+    const pdfinfoBinary = input.pdfinfoBinary ?? resolveSiblingPopplerPdfinfoBinary(input.pdftoppmBinary);
+    const stagedPdfPath = join(input.scratchDir, `canonical-rotation-${randomUUID()}.pdf`);
+    try {
+        const normalizedPages = input.pages.map((page) => ({
+            pageNumber: page.pageNumber,
+            rotation: normalizeQuarterRotation(page.rotation),
+        }));
+        const firstPage = Math.min(...normalizedPages.map((page) => page.pageNumber));
+        const lastPage = Math.max(...normalizedPages.map((page) => page.pageNumber));
+        const {stdout} = await input.runCommand(pdfinfoBinary, ['-f', String(firstPage), '-l', String(lastPage), input.sourcePdfPath], {
+            signal: input.signal,
+            commandLabel: 'pdfinfo(scan-cleanup-rotation-probe)',
+        });
+        const rotationArgs = buildCanonicalRotationArgs(normalizedPages, parsePdfInfoRotations(stdout));
+        if (rotationArgs.length === 0) {
+            return input.sourcePdfPath;
+        }
+        await input.runCommand(input.qpdfBinary, [input.sourcePdfPath, ...rotationArgs, stagedPdfPath], {
+            signal: input.signal,
+            allowedExitCodes: [...QPDF_OUTPUT_SUCCESS_EXIT_CODES],
+            commandLabel: 'qpdf(scan-cleanup-canonical-rotation)',
+        });
+        return stagedPdfPath;
+    } catch (error) {
+        if (input.signal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
+        input.log('debug', `Scan cleanup skipped Poppler rotation canonicalization: ${getErrorMessage(error)}`);
+        return input.sourcePdfPath;
+    }
+}
+
+export async function prepareScanCleanupBatchPopplerPdf(input: {
+    sourcePdfPath: string;
+    scratchDir: string;
+    pageNumbers: TScanCleanupPageScope;
+    pageSizeStore: IPdfPageSizeStore;
+    pdftoppmBinary: string;
+    pdfinfoBinary?: string | undefined;
+    qpdfBinary: string;
+    runCommand: TScanCleanupRunCommand;
+    signal: AbortSignal;
+    log: TScanCleanupLog;
+}): Promise<string> {
+    if (input.pdfinfoBinary === undefined) {
+        return input.sourcePdfPath;
+    }
+    const pages: Array<{pageNumber: number; rotation: number}> = [];
+    for (const pageNumber of input.pageNumbers) {
+        input.signal.throwIfAborted();
+        const page = await input.pageSizeStore.getPage(pageNumber);
+        pages.push({pageNumber: page.pageNumber, rotation: page.rotation});
+    }
+    return prepareScanCleanupPopplerRotationPdf({
+        sourcePdfPath: input.sourcePdfPath,
+        scratchDir: input.scratchDir,
+        pages,
+        pdftoppmBinary: input.pdftoppmBinary,
+        pdfinfoBinary: input.pdfinfoBinary,
+        qpdfBinary: input.qpdfBinary,
+        runCommand: input.runCommand,
+        signal: input.signal,
+        log: input.log,
+    });
+}
+
 /**
  * Resolves Poppler render switches for a Scan Cleanup page from its canonical
  * `CropBox ∩ MediaBox` geometry, mirroring `resolvePopplerPageRenderPlan`.
@@ -85,10 +263,14 @@ export function resolveScanCleanupPopplerPageRender(page: IPdfPageSize | undefin
     const my0 = page.mediaYPoints;
     const mx1 = mx0 + page.mediaWidthPoints;
     const my1 = my0 + page.mediaHeightPoints;
-    const cx0 = Math.max(mx0, page.xPoints);
-    const cy0 = Math.max(my0, page.yPoints);
-    const cx1 = Math.min(mx1, page.xPoints + page.widthPoints);
-    const cy1 = Math.min(my1, page.yPoints + page.heightPoints);
+    const rawCx0 = page.xPoints;
+    const rawCy0 = page.yPoints;
+    const rawCx1 = rawCx0 + page.widthPoints;
+    const rawCy1 = rawCy0 + page.heightPoints;
+    const cx0 = Math.max(mx0, rawCx0);
+    const cy0 = Math.max(my0, rawCy0);
+    const cx1 = Math.min(mx1, rawCx1);
+    const cy1 = Math.min(my1, rawCy1);
 
     if (cx1 <= cx0 + BOX_EQUALITY_EPSILON || cy1 <= cy0 + BOX_EQUALITY_EPSILON || boxesEqual(cx0, cy0, cx1, cy1, mx0, my0, mx1, my1)) {
         return {
@@ -97,7 +279,7 @@ export function resolveScanCleanupPopplerPageRender(page: IPdfPageSize | undefin
         };
     }
 
-    const rotation = ((((Math.round(page.rotation / 90) % 4) + 4) % 4) * 90) as 0 | 90 | 180 | 270;
+    const rotation = normalizeQuarterRotation(page.rotation);
     let offsetXRaw: number;
     let offsetYRaw: number;
     switch (rotation) {
@@ -129,16 +311,53 @@ export function resolveScanCleanupPopplerPageRender(page: IPdfPageSize | undefin
     const effectiveHeightPx = Math.max(1, Math.ceil((effectivePhysical.heightPoints * physicalDpi) / 72));
     const mediaWidthPx = Math.max(1, Math.ceil(((physical.swapsAxes ? page.mediaHeightPoints : page.mediaWidthPoints) * popplerDpi) / 72));
     const mediaHeightPx = Math.max(1, Math.ceil(((physical.swapsAxes ? page.mediaWidthPoints : page.mediaHeightPoints) * popplerDpi) / 72));
+    const effectiveRawWidth = physical.swapsAxes ? cy1 - cy0 : cx1 - cx0;
+    const effectiveRawHeight = physical.swapsAxes ? cx1 - cx0 : cy1 - cy0;
 
     const scale = popplerDpi / 72;
     const exactX = offsetXRaw * scale;
     const exactY = offsetYRaw * scale;
+    const exactEndX = (offsetXRaw + effectiveRawWidth) * scale;
+    const exactEndY = (offsetYRaw + effectiveRawHeight) * scale;
     const roundedX = Math.max(0, Math.round(exactX));
     const roundedY = Math.max(0, Math.round(exactY));
-    const isIntegerOffset =
-        Math.abs(exactX - roundedX) <= INTEGER_PIXEL_OFFSET_EPSILON && Math.abs(exactY - roundedY) <= INTEGER_PIXEL_OFFSET_EPSILON;
-    const x = isIntegerOffset ? roundedX : Math.max(0, Math.floor(exactX));
-    const y = isIntegerOffset ? roundedY : Math.max(0, Math.floor(exactY));
+    const roundedEndX = Math.max(0, Math.round(exactEndX));
+    const roundedEndY = Math.max(0, Math.round(exactEndY));
+    const isIntegerX = Math.abs(exactX - roundedX) <= INTEGER_PIXEL_OFFSET_EPSILON;
+    const isIntegerY = Math.abs(exactY - roundedY) <= INTEGER_PIXEL_OFFSET_EPSILON;
+    const isIntegerEndX = Math.abs(exactEndX - roundedEndX) <= INTEGER_PIXEL_OFFSET_EPSILON;
+    const isIntegerEndY = Math.abs(exactEndY - roundedEndY) <= INTEGER_PIXEL_OFFSET_EPSILON;
+    const isExactIntegerSlice = isIntegerX && isIntegerY && isIntegerEndX && isIntegerEndY;
+    const strictlyInsideMediaBox =
+        cx0 > mx0 + BOX_EQUALITY_EPSILON &&
+        cy0 > my0 + BOX_EQUALITY_EPSILON &&
+        cx1 < mx1 - BOX_EQUALITY_EPSILON &&
+        cy1 < my1 - BOX_EQUALITY_EPSILON;
+
+    // When a fractional CropBox is strictly inside MediaBox on all sides, raw
+    // CropBox cannot have extended outside MediaBox, so Poppler's native
+    // `-cropbox` clips fractional boundaries cleanly without leaking border pixels.
+    if (!isExactIntegerSlice && strictlyInsideMediaBox) {
+        return {
+            popplerDpi,
+            renderBox: 'cropbox',
+        };
+    }
+
+    // For integer slices (including pre-clamped CropBox ∩ MediaBox like
+    // rotated-intersection.pdf) or fractional slices where an edge touches or
+    // extends outside MediaBox, slice MediaBox strictly inward so pixels outside
+    // canonical CropBox ∩ MediaBox are never included.
+    const x = Math.min(
+        Math.max(0, mediaWidthPx - 1),
+        isIntegerX ? roundedX : Math.max(0, Math.ceil(exactX - INTEGER_PIXEL_OFFSET_EPSILON)),
+    );
+    const y = Math.min(
+        Math.max(0, mediaHeightPx - 1),
+        isIntegerY ? roundedY : Math.max(0, Math.ceil(exactY - INTEGER_PIXEL_OFFSET_EPSILON)),
+    );
+    const endX = Math.min(mediaWidthPx, isIntegerEndX ? roundedEndX : Math.floor(exactEndX + INTEGER_PIXEL_OFFSET_EPSILON));
+    const endY = Math.min(mediaHeightPx, isIntegerEndY ? roundedEndY : Math.floor(exactEndY + INTEGER_PIXEL_OFFSET_EPSILON));
 
     return {
         popplerDpi,
@@ -146,8 +365,8 @@ export function resolveScanCleanupPopplerPageRender(page: IPdfPageSize | undefin
         crop: {
             x,
             y,
-            width: Math.min(effectiveWidthPx, Math.max(1, mediaWidthPx - x)),
-            height: Math.min(effectiveHeightPx, Math.max(1, mediaHeightPx - y)),
+            width: Math.max(1, Math.min(effectiveWidthPx, endX - x, mediaWidthPx - x)),
+            height: Math.max(1, Math.min(effectiveHeightPx, endY - y, mediaHeightPx - y)),
         },
     };
 }
@@ -213,4 +432,96 @@ export function renderScanCleanupPageWithPoppler(
         'exclude',
         input.onRecoveryPending,
     );
+}
+
+export async function probeScanCleanupPopplerPageGuardrail(
+    renderer: TScanCleanupRenderPage,
+    input: {
+        paths: Parameters<TScanCleanupRenderPage>[0];
+        log: TScanCleanupLog;
+        pageNumber: number;
+        sourcePdfPath: string;
+        scratchDir: string;
+        probeDpi: number;
+        pageGeometry: IPdfPageSize | undefined;
+        signal: AbortSignal;
+        onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
+    },
+) {
+    const probePath = join(input.scratchDir, `size-probe-${input.pageNumber}.png`);
+    await renderScanCleanupPageWithPoppler(renderer, {
+        paths: input.paths,
+        log: input.log,
+        pageNumber: input.pageNumber,
+        sourcePdfPath: input.sourcePdfPath,
+        outputPath: probePath,
+        physicalDpi: input.probeDpi,
+        pageGeometry: input.pageGeometry,
+        signal: input.signal,
+        onRecoveryPending: input.onRecoveryPending,
+    });
+    const guardrail = {dpi: input.probeDpi, ...(await readPngDimensions(probePath))};
+    await rm(probePath, {force: true}).catch(() => undefined);
+    return guardrail;
+}
+
+export async function renderScanCleanupConversionPageRasters(
+    renderer: TScanCleanupRenderPage,
+    input: {
+        paths: Parameters<TScanCleanupRenderPage>[0];
+        log: TScanCleanupLog;
+        pageNumber: number;
+        sourcePdfPath: string;
+        pageGeometry: IPdfPageSize | undefined;
+        signal: AbortSignal;
+        onRecoveryPending?: Parameters<TScanCleanupRenderPage>[12];
+        inputPath: string;
+        analysisInputPath: string;
+        planDpi: number;
+        analysisDpi: number;
+        limits: IScanCleanupRasterRenderLimits;
+        analysisLimits: IScanCleanupRasterRenderLimits;
+        format: 'ppm' | 'png';
+    },
+) {
+    const renderInput = {
+        paths: input.paths,
+        log: input.log,
+        pageNumber: input.pageNumber,
+        sourcePdfPath: input.sourcePdfPath,
+        pageGeometry: input.pageGeometry,
+        signal: input.signal,
+        onRecoveryPending: input.onRecoveryPending,
+    };
+    await renderScanCleanupPageWithPoppler(renderer, {
+        ...renderInput,
+        outputPath: input.inputPath,
+        physicalDpi: input.planDpi,
+        limits: input.limits,
+    });
+    const dimensions = input.format === 'ppm' ? await readPpmDimensions(input.inputPath) : await readPngDimensions(input.inputPath);
+    if (
+        dimensions.width > input.limits.maxDimensionPx ||
+        dimensions.height > input.limits.maxDimensionPx ||
+        dimensions.width * dimensions.height > input.limits.maxPixels
+    ) {
+        throw new Error(
+            `Scan cleanup page ${String(input.pageNumber)} raster dimensions ${String(dimensions.width)}x${String(dimensions.height)} exceed limits`,
+        );
+    }
+    if (
+        input.analysisDpi === input.planDpi &&
+        dimensions.width <= input.analysisLimits.maxDimensionPx &&
+        dimensions.height <= input.analysisLimits.maxDimensionPx &&
+        dimensions.width * dimensions.height <= input.analysisLimits.maxPixels
+    ) {
+        await link(input.inputPath, input.analysisInputPath).catch(() => copyFile(input.inputPath, input.analysisInputPath));
+    } else {
+        await renderScanCleanupPageWithPoppler(renderer, {
+            ...renderInput,
+            outputPath: input.analysisInputPath,
+            physicalDpi: input.analysisDpi,
+            limits: input.analysisLimits,
+        });
+    }
 }

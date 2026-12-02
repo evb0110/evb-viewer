@@ -1,5 +1,5 @@
 import {constants as fsConstants} from 'fs';
-import {access, copyFile, link, mkdtemp, open, readFile, rename, rm, stat, writeFile} from 'fs/promises';
+import {access, copyFile, mkdtemp, open, readFile, rename, rm, stat, writeFile} from 'fs/promises';
 import {randomUUID} from 'crypto';
 import {basename, dirname, join} from 'path';
 import type {
@@ -57,7 +57,9 @@ import {
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
-    renderScanCleanupPageWithPoppler,
+    prepareScanCleanupBatchPopplerPdf,
+    probeScanCleanupPopplerPageGuardrail,
+    renderScanCleanupConversionPageRasters,
     resolveScanCleanupStreamingRenderLimits,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {withPhysicalPageRasterSource} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
@@ -100,7 +102,7 @@ import {
     resolveScanCleanupCompactSourceBudget,
     resolveSourceMrcLayerRejection,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {readPbmDimensions, readPgmDimensions, readPngDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import {readPbmDimensions, readPgmDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {
     createEmptyScanCleanupSummary,
     createScanCleanupActivePageTracker,
@@ -1982,6 +1984,18 @@ async function executeScanCleanupBatch({
         await validateStagedPdf(paths.qpdfBinary, stagedPdfPath, signal, log, dependencies.runCommand);
         return summary;
     }
+    const popplerPdfPath = await prepareScanCleanupBatchPopplerPdf({
+        sourcePdfPath: preparedPdfPath,
+        scratchDir: scratch,
+        pageNumbers,
+        pageSizeStore,
+        pdftoppmBinary: paths.pdftoppmBinary,
+        pdfinfoBinary: paths.pdfinfoBinary,
+        qpdfBinary: paths.qpdfBinary,
+        runCommand: dependencies.runCommand,
+        signal,
+        log,
+    });
     const finalPagePlan = await planScanCleanupFinalPages(
         {
             request,
@@ -1992,26 +2006,18 @@ async function executeScanCleanupBatch({
             log,
             signal,
             warnEvent,
-            probeGuardrail: async (pageNumber, page) => {
-                const probePath = join(scratch, `size-probe-${pageNumber}.png`);
-                await renderScanCleanupPageWithPoppler(dependencies.renderPage, {
+            probeGuardrail: (pageNumber, page) =>
+                probeScanCleanupPopplerPageGuardrail(dependencies.renderPage, {
                     paths,
                     log,
                     pageNumber,
-                    sourcePdfPath: preparedPdfPath,
-                    outputPath: probePath,
-                    physicalDpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
+                    sourcePdfPath: popplerPdfPath,
+                    scratchDir: scratch,
+                    probeDpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
                     pageGeometry: page,
                     signal,
                     onRecoveryPending,
-                });
-                const guardrail = {
-                    dpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
-                    ...(await readPngDimensions(probePath)),
-                };
-                await rm(probePath, {force: true}).catch(() => undefined);
-                return guardrail;
-            },
+                }),
         },
         pageNumbers,
     );
@@ -2422,58 +2428,22 @@ async function executeScanCleanupBatch({
                     resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, policy.rasterMaxPixels),
                 );
                 try {
-                    const pageGeometry = pageGeometryByNumber.get(plan.pageNumber);
-                    const renderInput = {
+                    await renderScanCleanupConversionPageRasters(renderer, {
                         paths,
                         log,
                         pageNumber: plan.pageNumber,
-                        sourcePdfPath: preparedPdfPath,
-                        pageGeometry,
+                        sourcePdfPath: popplerPdfPath,
+                        pageGeometry: pageGeometryByNumber.get(plan.pageNumber),
                         signal: operationSignal,
                         onRecoveryPending,
-                    };
-                    await renderScanCleanupPageWithPoppler(renderer, {
-                        ...renderInput,
-                        outputPath: pageInput.inputPath,
-                        physicalDpi: plan.dpi,
+                        inputPath: pageInput.inputPath,
+                        analysisInputPath: pageInput.analysisInputPath,
+                        planDpi: plan.dpi,
+                        analysisDpi,
                         limits,
+                        analysisLimits,
+                        format: rasterHandoff.format,
                     });
-                    const dimensions =
-                        rasterHandoff.format === 'ppm'
-                            ? await readPpmDimensions(pageInput.inputPath)
-                            : await readPngDimensions(pageInput.inputPath);
-                    if (
-                        dimensions.width > limits.maxDimensionPx ||
-                        dimensions.height > limits.maxDimensionPx ||
-                        dimensions.width * dimensions.height > limits.maxPixels
-                    ) {
-                        throw new Error(
-                            `Scan cleanup page ${String(plan.pageNumber)} raster dimensions ` +
-                                `${String(dimensions.width)}x${String(dimensions.height)} exceed limits`,
-                        );
-                    }
-                    // At the same DPI the canonical analysis raster is the same
-                    // render of the same page box, byte for byte. Link it
-                    // instead of rendering the page again; the analysis entry
-                    // is released at page completion, which leaves the working
-                    // input's own entry in place.
-                    if (
-                        analysisDpi === plan.dpi &&
-                        dimensions.width <= analysisLimits.maxDimensionPx &&
-                        dimensions.height <= analysisLimits.maxDimensionPx &&
-                        dimensions.width * dimensions.height <= analysisLimits.maxPixels
-                    ) {
-                        await link(pageInput.inputPath, pageInput.analysisInputPath).catch(() =>
-                            copyFile(pageInput.inputPath, pageInput.analysisInputPath),
-                        );
-                    } else {
-                        await renderScanCleanupPageWithPoppler(renderer, {
-                            ...renderInput,
-                            outputPath: pageInput.analysisInputPath,
-                            physicalDpi: analysisDpi,
-                            limits: analysisLimits,
-                        });
-                    }
                     const [inputStat, analysisStat] = await Promise.all([stat(pageInput.inputPath), stat(pageInput.analysisInputPath)]);
                     const sharedInode = inputStat.ino !== 0 && inputStat.ino === analysisStat.ino;
                     const actualBytes = sharedInode ? inputStat.size : inputStat.size + analysisStat.size;

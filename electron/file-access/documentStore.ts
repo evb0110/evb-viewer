@@ -1216,6 +1216,9 @@ export function getPinnedRevisionStateForTests(ref: string) {
 async function removeDirectory(doc: DocumentDirectory) {
     await doc.close().catch(() => undefined);
     await getDocumentStore().port.remove(`${DOCUMENTS_DIR}/${doc.id}`);
+    await getDocumentStore()
+        .port.remove(`signed-originals/${doc.id}.json`)
+        .catch(() => undefined);
 }
 
 /**
@@ -1233,6 +1236,9 @@ export async function discardOpenDocument(entry: IOpenDocument) {
     if (isWorkingCopyQuarantined(entry.ref) || (current && isWorkingCopyQuarantined(revisionPath(entry, current)))) {
         await entry.doc.close();
         await getDocumentStore().port.remove(entry.doc.path(MANIFEST_NAME));
+        await getDocumentStore()
+            .port.remove(`signed-originals/${entry.doc.id}.json`)
+            .catch(() => undefined);
         return true;
     }
     await removeDirectory(entry.doc);

@@ -435,20 +435,37 @@ describe('popplerPageGeometry', () => {
         ]);
         expect(buildQpdfCanonicalRotationArgs(mismatches)).toEqual(['--rotate=90:1,5', '--rotate=270:3-4']);
 
-        // Unrotated batches never invoke pdfinfo at all.
+        // Empty page list never invokes pdfinfo.
         let probeCalls = 0;
-        const unrotatedArgs = await resolvePopplerCanonicalRotationArgs(
+        const emptyArgs = await resolvePopplerCanonicalRotationArgs([], async () => {
+            probeCalls += 1;
+            return '';
+        });
+        expect(emptyArgs).toEqual([]);
+        expect(probeCalls).toBe(0);
+
+        // Unrotated batches still probe pdfinfo so Real /Rotate 0.0 overriding an inherited /Rotate 90 is caught.
+        const matchingUnrotatedArgs = await resolvePopplerCanonicalRotationArgs(
             [
                 {pageNumber: 1, rotation: 0},
                 {pageNumber: 2, rotation: 0},
             ],
-            async () => {
+            async (first, last) => {
                 probeCalls += 1;
-                return '';
+                expect([first, last]).toEqual([1, 2]);
+                return 'Page    1 rot:  0\nPage    2 rot:  0\n';
             },
         );
-        expect(unrotatedArgs).toEqual([]);
-        expect(probeCalls).toBe(0);
+        expect(matchingUnrotatedArgs).toEqual([]);
+        expect(probeCalls).toBe(1);
+
+        const realZeroOverrideArgs = await resolvePopplerCanonicalRotationArgs([{pageNumber: 1, rotation: 0}], async (first, last) => {
+            probeCalls += 1;
+            expect([first, last]).toEqual([1, 1]);
+            return 'Page    1 rot:  90\n';
+        });
+        expect(realZeroOverrideArgs).toEqual(['--rotate=0:1']);
+        expect(probeCalls).toBe(2);
 
         // Matching integer rotations invoke pdfinfo once and return no rewrite args.
         const matchingArgs = await resolvePopplerCanonicalRotationArgs([{pageNumber: 2, rotation: 90}], async (first, last) => {
@@ -457,19 +474,19 @@ describe('popplerPageGeometry', () => {
             return 'Page    2 rot:  90\n';
         });
         expect(matchingArgs).toEqual([]);
-        expect(probeCalls).toBe(1);
+        expect(probeCalls).toBe(3);
 
-        // Real /Rotate 90.0 (reported as 0 by pdfinfo) produces canonical qpdf --rotate args.
+        // Real /Rotate 90.0 and Real /Rotate 0.0 overriding inherited /Rotate 90 both produce canonical qpdf --rotate args.
         const realRotateArgs = await resolvePopplerCanonicalRotationArgs(
             [
                 {pageNumber: 1, rotation: 90},
                 {pageNumber: 2, rotation: 0},
             ],
             async (first, last) => {
-                expect([first, last]).toEqual([1, 1]);
-                return 'Page    1 rot:  0\n';
+                expect([first, last]).toEqual([1, 2]);
+                return 'Page    1 rot:  0\nPage    2 rot:  90\n';
             },
         );
-        expect(realRotateArgs).toEqual(['--rotate=90:1']);
+        expect(realRotateArgs).toEqual(['--rotate=0:2', '--rotate=90:1']);
     });
 });

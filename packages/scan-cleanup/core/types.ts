@@ -465,6 +465,7 @@ export type TScanCleanupExtractMrcLayersBatch = (input: {
 export interface IScanCleanupWorkerPaths {
     qpdfBinary: string;
     pdftoppmBinary: string;
+    pdfinfoBinary?: string;
     pdfimagesBinary?: string;
     scanCleanupBinary: string;
     pdfImageCombineBinary: string;

@@ -21,13 +21,17 @@ import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativ
 import {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker} from '@electron/resources/jobBroker';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {readPdfPageSizeChunks} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {resolveScanCleanupPopplerPageRender} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
+import {
+    prepareScanCleanupPopplerRotationPdf,
+    resolveScanCleanupPopplerPageRender,
+} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {toCropBoxPageSize} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {cast} from '@tests/helpers/cast';
 
@@ -121,7 +125,8 @@ interface ITestPageSpec {
     mediaBox: [number, number, number, number];
     cropBox?: [number, number, number, number];
     rotation?: number;
-    realRotation?: '90.0';
+    realRotation?: '90.0' | '0.0';
+    parentRotation?: number;
     userUnit?: number;
     markers?: IMarkerSpec[];
     annotation?: boolean;
@@ -147,9 +152,15 @@ async function buildFixturePdf(outputPath: string, pages: readonly ITestPageSpec
             const [cx0, cy0, cx1, cy1] = spec.cropBox;
             page.setCropBox(cx0, cy0, cx1 - cx0, cy1 - cy0);
         }
-        if (spec.realRotation !== undefined) {
+        if (spec.parentRotation !== undefined) {
+            pdf.catalog.Pages().set(PDFName.of('Rotate'), PDFNumber.of(spec.parentRotation));
+        }
+        if (spec.realRotation === '90.0') {
             // 4-byte placeholder replaced in-place with "90.0" to keep every xref offset exact.
             page.node.set(PDFName.of('Rotate'), PDFNumber.of(4500));
+        } else if (spec.realRotation === '0.0') {
+            // 3-byte placeholder replaced in-place with "0.0" to keep every xref offset exact.
+            page.node.set(PDFName.of('Rotate'), PDFNumber.of(450));
         } else if (spec.rotation !== undefined && spec.rotation !== 0) {
             page.node.set(PDFName.of('Rotate'), PDFNumber.of(spec.rotation));
         }
@@ -218,14 +229,18 @@ async function buildFixturePdf(outputPath: string, pages: readonly ITestPageSpec
     const savedBytes = await pdf.save(hasRealRotation ? {useObjectStreams: false} : undefined);
     if (hasRealRotation) {
         const buffer = Buffer.from(savedBytes);
-        const placeholder = Buffer.from('/Rotate 4500', 'ascii');
-        const replacement = Buffer.from('/Rotate 90.0', 'ascii');
+        const replacements: Array<[Buffer, Buffer]> = [
+            [Buffer.from('/Rotate 4500', 'ascii'), Buffer.from('/Rotate 90.0', 'ascii')],
+            [Buffer.from('/Rotate 450', 'ascii'), Buffer.from('/Rotate 0.0', 'ascii')],
+        ];
         let count = 0;
-        let offset = buffer.indexOf(placeholder);
-        while (offset !== -1) {
-            replacement.copy(buffer, offset);
-            count += 1;
-            offset = buffer.indexOf(placeholder, offset + placeholder.length);
+        for (const [placeholder, replacement] of replacements) {
+            let offset = buffer.indexOf(placeholder);
+            while (offset !== -1) {
+                replacement.copy(buffer, offset);
+                count += 1;
+                offset = buffer.indexOf(placeholder, offset + placeholder.length);
+            }
         }
         expect(count).toBeGreaterThan(0);
         await writeFile(outputPath, buffer);
@@ -1006,5 +1021,191 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         });
         expect(batchResults).toEqual([{pageNumber: 1, width: 160, height: 330}]);
         expect(parsePpmDimensions(await readFile(batchPpmPath))).toEqual({width: 160, height: 330});
+    });
+
+    it('canonicalizes Real /Rotate 0.0 overriding inherited /Rotate 90 across export, raster print, and optimization (Blocker 2)', async () => {
+        // Parent /Pages has /Rotate 90, leaf page overrides with PDF Real /Rotate 0.0.
+        // Landscape 200x100 MediaBox with red marker in raw top-left (x=10..50, y=60..90).
+        // Native geometry reports rotation 0 (landscape 200x100); Poppler pdfinfo reports 90 (portrait).
+        const realZeroPdf = await buildFixturePdf(join(tempDir, 'real-rotate-zero-override.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 100],
+                parentRotation: 90,
+                realRotation: '0.0',
+                markers: [{x: 10, y: 60, width: 40, height: 30, color: {r: 220, g: 20, b: 20}}],
+                embeddedImage: {
+                    widthPx: 300,
+                    heightPx: 150,
+                    x: 80,
+                    y: 10,
+                    width: 100,
+                    height: 80,
+                    color: '#cccccc',
+                    noisy: true,
+                },
+            },
+        ]);
+
+        // Confirm fixture triggers Poppler's Real /Rotate 0.0 bug (native=0, pdfinfo=90).
+        const nativeSizes = await readAllPageSizes(realZeroPdf, tempDir);
+        expect(nativeSizes.map((page) => page.rotation)).toEqual([0]);
+        const {stdout: pdfinfoOut} = await runNativeToolCommand(getPdfNativeToolPaths().pdfinfo, ['-f', '1', '-l', '1', realZeroPdf]);
+        expect(parsePopplerPdfInfoRotations(pdfinfoOut)).toEqual(new Map([[1, 90]]));
+
+        // 1. Image export renders upright landscape 200:100 with red marker in top-left.
+        const exported = await exportPdfPagesAsImages(realZeroPdf, join(tempDir, 'real-zero-export.png'));
+        expect(exported).toHaveLength(1);
+        const exportedImg = await decodeImageRgba(exported[0]!);
+        expect(exportedImg.width).toBe(exportedImg.height * 2);
+        expectDominantColor(exportedImg.samplePixel(exportedImg.width * 0.15, exportedImg.height * 0.25), 'red');
+
+        // 2. Raster print handoff renders landscape 200x100 pts (500x250 px at 180 DPI).
+        const printJob = await createRasterPrintHtmlPath(realZeroPdf, 'Real Zero Override');
+        expect(printJob).not.toBeNull();
+        const {pageRules, imageFiles} = parsePrintHtmlPages(await readFile(printJob!.htmlPath, 'utf8'));
+        expect(pageRules).toEqual([{pageNumber: 1, widthPts: 200, heightPts: 100}]);
+        const printImg = await decodeImageRgba(imageFiles[0]!.startsWith('file:') ? fileURLToPath(imageFiles[0]!) : imageFiles[0]!);
+        expect([printImg.width, printImg.height]).toEqual([500, 250]);
+        expectDominantColor(printImg.samplePixel(75, 62), 'red');
+
+        // 3. PDF optimization produces landscape 200x100 output matching native geometry.
+        const optimizedPdf = join(tempDir, 'real-zero-optimized.pdf');
+        const optimizeResult = await optimizePdfToFile(
+            realZeroPdf,
+            optimizedPdf,
+            {preset: 'balancedScanned'},
+            {requestId: requireRequestId('r2-blocker2-opt')},
+        );
+        expect(optimizeResult.outcome).toBe('saved');
+        const optExported = await exportPdfPagesAsImages(optimizedPdf, join(tempDir, 'real-zero-opt-check.png'));
+        const optImg = await decodeImageRgba(optExported[0]!);
+        expect(optImg.width).toBeGreaterThan(optImg.height);
+        expect(optImg.width / optImg.height).toBeCloseTo(2, 1);
+        expectDominantColor(optImg.samplePixel(optImg.width * 0.15, optImg.height * 0.25), 'red');
+    });
+
+    it('canonicalizes Real /Rotate 90.0 in Scan Cleanup so 170x80 CropBox renders exact 80x170 with artwork preserved (Should 1)', async () => {
+        // MediaBox [0,0,200,100], CropBox [10,10,180,90] (170x80 raw), Real /Rotate 90.0 -> 80x170 upright!
+        // Red marker inside CropBox at x=120..170, y=20..80 (would be completely cut off if Poppler rendered at 0° as 80x80).
+        const realRotCropPdf = await buildFixturePdf(join(tempDir, 'scan-cleanup-real-rot-90.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 100],
+                cropBox: [10, 10, 180, 90],
+                realRotation: '90.0',
+                markers: [{x: 120, y: 20, width: 50, height: 60, color: {r: 220, g: 20, b: 20}}],
+            },
+        ]);
+
+        const pages = await readAllPageSizes(realRotCropPdf, tempDir);
+        expect(pages).toHaveLength(1);
+        expect(pages[0]!.rotation).toBe(90);
+
+        const toolPaths = getPdfNativeToolPaths();
+        const canonicalPdf = await prepareScanCleanupPopplerRotationPdf({
+            sourcePdfPath: realRotCropPdf,
+            scratchDir: tempDir,
+            pages: pages.map((page) => ({pageNumber: page.pageNumber, rotation: page.rotation})),
+            pdftoppmBinary: toolPaths.pdftoppm,
+            pdfinfoBinary: toolPaths.pdfinfo,
+            qpdfBinary: resolveDesktopQpdfPath(),
+            runCommand: runNativeToolCommand,
+            signal: new AbortController().signal,
+            log: () => undefined,
+        });
+        expect(canonicalPdf).not.toBe(realRotCropPdf);
+
+        const cropView = toCropBoxPageSize(pages[0]!);
+        const popplerRender = resolveScanCleanupPopplerPageRender(cropView, 72);
+        expect(popplerRender).toEqual({
+            popplerDpi: 72,
+            renderBox: 'mediabox',
+            crop: {x: 10, y: 10, width: 80, height: 170},
+        });
+
+        const outPpm = join(tempDir, 'scan-cleanup-real-rot-90.ppm');
+        const {renderPagePpm} = createScanCleanupRenderers(runNativeToolCommand);
+        await renderPagePpm(
+            {pdftoppmBinary: toolPaths.pdftoppm},
+            () => undefined,
+            1,
+            canonicalPdf,
+            outPpm,
+            popplerRender.popplerDpi,
+            undefined,
+            new AbortController().signal,
+            popplerRender.crop,
+            {expectedWidthPx: 80, expectedHeightPx: 170, maxDimensionPx: 10_000, maxPixels: 10_000_000},
+            popplerRender.renderBox,
+            'exclude',
+        );
+        const ppm = parsePpmImage(await readFile(outPpm));
+        expect({width: ppm.width, height: ppm.height}).toEqual({width: 80, height: 170});
+        // Red marker at raw x=120..170, y=20..80 rotates 90° CW into CropBox-local x=10..70, y=110..160.
+        const rawBytes = await readFile(outPpm);
+        const offset = ppm.dataOffset + (135 * ppm.width + 40) * 3;
+        expectDominantColor({r: rawBytes[offset]!, g: rawBytes[offset + 1]!, b: rawBytes[offset + 2]!}, 'red');
+    });
+
+    it('excludes artwork outside a fractional CropBox at x=10.75 pt in Scan Cleanup render plan with real pdftoppm (Should 2)', async () => {
+        // Page 1: Fractional left CropBox [10.75, 0, 200, 300] (touching top/right/bottom of MediaBox [0,0,200,300]).
+        // Page 2: Strictly-inside fractional CropBox [10.75, 10.25, 189.25, 289.75] inside MediaBox [0,0,200,300].
+        // Both have a black stripe at x=0..10.5 pt strictly outside the CropBox, and green artwork inside.
+        const fractionalPdf = await buildFixturePdf(join(tempDir, 'scan-cleanup-fractional-crop.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 300],
+                cropBox: [10.75, 0, 200, 300],
+                markers: [
+                    {x: 0, y: 0, width: 10.5, height: 300, color: {r: 0, g: 0, b: 0}},
+                    {x: 40, y: 40, width: 100, height: 100, color: {r: 20, g: 190, b: 20}},
+                ],
+            },
+            {
+                mediaBox: [0, 0, 200, 300],
+                cropBox: [10.75, 10.25, 189.25, 289.75],
+                markers: [
+                    {x: 0, y: 0, width: 10.5, height: 300, color: {r: 0, g: 0, b: 0}},
+                    {x: 40, y: 40, width: 100, height: 100, color: {r: 20, g: 190, b: 20}},
+                ],
+            },
+        ]);
+
+        const pages = await readAllPageSizes(fractionalPdf, tempDir);
+        expect(pages).toHaveLength(2);
+        const toolPaths = getPdfNativeToolPaths();
+        const {renderPagePpm} = createScanCleanupRenderers(runNativeToolCommand);
+
+        // Strictly-inside fractional CropBox uses Poppler's native -cropbox with no MediaBox slice.
+        const strictPlan = resolveScanCleanupPopplerPageRender(toCropBoxPageSize(pages[1]!), 72);
+        expect(strictPlan).toEqual({popplerDpi: 72, renderBox: 'cropbox'});
+
+        // Both pages must produce ZERO dark/black pixels on the left border (col 0..2).
+        for (const page of pages) {
+            const plan = resolveScanCleanupPopplerPageRender(toCropBoxPageSize(page), 72);
+            const outPpm = join(tempDir, `fractional-p${page.pageNumber}.ppm`);
+            await renderPagePpm(
+                {pdftoppmBinary: toolPaths.pdftoppm},
+                () => undefined,
+                page.pageNumber,
+                fractionalPdf,
+                outPpm,
+                plan.popplerDpi,
+                undefined,
+                new AbortController().signal,
+                plan.crop,
+                {expectedWidthPx: 200, expectedHeightPx: 300, maxDimensionPx: 10_000, maxPixels: 10_000_000},
+                plan.renderBox,
+                'exclude',
+            );
+            const bytes = await readFile(outPpm);
+            const ppm = parsePpmImage(bytes);
+            let darkLeftBorderPixels = 0;
+            for (let y = 0; y < ppm.height; y += 1) {
+                const offset = ppm.dataOffset + (y * ppm.width + 0) * 3;
+                if (bytes[offset]! < 128 && bytes[offset + 1]! < 128 && bytes[offset + 2]! < 128) {
+                    darkLeftBorderPixels += 1;
+                }
+            }
+            expect(darkLeftBorderPixels).toBe(0);
+        }
     });
 });

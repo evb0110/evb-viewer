@@ -1,3 +1,4 @@
+import {rm} from 'fs/promises';
 import {join} from 'path';
 import type {IPdfPageSize} from '@electron/pdf/pdfPageSizes';
 import type {
@@ -6,7 +7,10 @@ import type {
     IScanCleanupRasterDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {scaleScanCleanupDpiForPoppler} from '@evb/scan-cleanup/core/types';
+import {
+    prepareScanCleanupPopplerRotationPdf,
+    resolveScanCleanupPopplerPageRender,
+} from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {
     readScanCleanupPngDimensions as readPngDimensions,
     resolveScanCleanupRasterRenderLimits as resolveRasterRenderLimits,
@@ -368,20 +372,41 @@ export async function renderUnretainedRawRaster(
     const usePpm = format === 'ppm' && dependencies.renderPagePpm !== undefined;
     const scratchPath = await retention.rasterScratchPath(document, pageNumber, dpi, usePpm ? 'ppm' : 'png');
     const render = usePpm ? dependencies.renderPagePpm! : dependencies.renderPage;
-    await render(
-        {pdftoppmBinary: dependencies.getPdftoppmBinary()},
-        logScanCleanupMessage,
-        pageNumber,
-        document.sourcePdfPath,
-        scratchPath,
-        scaleScanCleanupDpiForPoppler(dpi, pageSize?.userUnit),
-        undefined,
-        signal,
-        undefined,
-        resolveRasterRenderLimits(pageSize, dpi),
-        pageSize?.renderBox ?? 'cropbox',
-        'exclude',
-    );
+    const plan = resolveScanCleanupPopplerPageRender(pageSize, dpi);
+    const popplerSourcePdfPath =
+        pageSize !== undefined && dependencies.runCommand !== undefined && dependencies.getQpdfBinary !== undefined
+            ? await prepareScanCleanupPopplerRotationPdf({
+                  sourcePdfPath: document.sourcePdfPath,
+                  scratchDir: await document.dir,
+                  pages: [{pageNumber, rotation: pageSize.rotation}],
+                  pdftoppmBinary: dependencies.getPdftoppmBinary(),
+                  ...(dependencies.getPdfinfoBinary === undefined ? {} : {pdfinfoBinary: dependencies.getPdfinfoBinary()}),
+                  qpdfBinary: dependencies.getQpdfBinary(),
+                  runCommand: dependencies.runCommand,
+                  signal,
+                  log: logScanCleanupMessage,
+              })
+            : document.sourcePdfPath;
+    try {
+        await render(
+            {pdftoppmBinary: dependencies.getPdftoppmBinary()},
+            logScanCleanupMessage,
+            pageNumber,
+            popplerSourcePdfPath,
+            scratchPath,
+            plan.popplerDpi,
+            undefined,
+            signal,
+            plan.crop,
+            resolveRasterRenderLimits(pageSize, dpi),
+            plan.renderBox,
+            'exclude',
+        );
+    } finally {
+        if (popplerSourcePdfPath !== document.sourcePdfPath) {
+            await (dependencies.fileSystem?.rm ?? rm)(popplerSourcePdfPath, {force: true}).catch(() => undefined);
+        }
+    }
     return {
         scratchPath,
         totalPages,

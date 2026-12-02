@@ -526,20 +526,20 @@ export function buildQpdfCanonicalRotationArgs(
 }
 
 /**
- * Probes Poppler's reported `/Rotate` only when at least one page has a
- * non-zero canonical rotation, and returns `qpdf --rotate` arguments only when
- * Poppler disagrees with native geometry (for example Real `/Rotate 90.0`).
+ * Probes Poppler's reported `/Rotate` across all requested pages (including
+ * pages with canonical rotation `0`, which can override an inherited parent
+ * `/Rotate` via Real `/Rotate 0.0` that Poppler ignores) and returns
+ * `qpdf --rotate` arguments whenever Poppler disagrees with native geometry.
  */
 export async function resolvePopplerCanonicalRotationArgs(
     pages: ReadonlyArray<{pageNumber: number; rotation: TPdfPageQuarterRotation}>,
     readPdfInfoStdout: (firstPage: number, lastPage: number) => Promise<string>,
 ): Promise<string[]> {
-    const rotatedPages = pages.filter((page) => page.rotation !== 0);
-    if (rotatedPages.length === 0) {
+    if (pages.length === 0) {
         return [];
     }
-    const firstPage = Math.min(...rotatedPages.map((page) => page.pageNumber));
-    const lastPage = Math.max(...rotatedPages.map((page) => page.pageNumber));
+    const firstPage = Math.min(...pages.map((page) => page.pageNumber));
+    const lastPage = Math.max(...pages.map((page) => page.pageNumber));
     const stdout = await readPdfInfoStdout(firstPage, lastPage);
-    return buildQpdfCanonicalRotationArgs(findPopplerRotationMismatches(rotatedPages, parsePopplerPdfInfoRotations(stdout)));
+    return buildQpdfCanonicalRotationArgs(findPopplerRotationMismatches(pages, parsePopplerPdfInfoRotations(stdout)));
 }

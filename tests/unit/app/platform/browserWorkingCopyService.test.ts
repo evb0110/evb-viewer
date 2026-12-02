@@ -1582,9 +1582,44 @@ describe('browser working-copy decryption', () => {
             expect(originalCreateWritable).not.toHaveBeenCalled();
             expect(storedOriginalBytes).toEqual(originalBytes);
             expect(savedCopyBytes).toEqual(rewrittenBytes);
-            expect(getBrowserProtectedSignedOriginal(workingPath)).toBeNull();
+            // The old working copy keeps its protection until retired so a crash before adoption cannot unmask the signed original.
+            expect(getBrowserProtectedSignedOriginal(workingPath)).not.toBeNull();
+            expect(getBrowserProtectedSignedOriginal(savedRef!)).toBeNull();
         } finally {
             vi.unstubAllGlobals();
+        }
+    });
+
+    it('refuses plain fallback on under-limit too-large decrypt failure when /Encrypt marker is present, while allowing plaintext PDFs', async () => {
+        const {browserDocumentStore} = await loadService();
+        const {decryptBrowserWorkingCopy} = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
+        const encryptedTrailerBytes = new TextEncoder().encode(
+            '%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R /Encrypt 2 0 R >>\n%%EOF\n',
+        );
+        const plainBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n');
+
+        const encryptedRef = await browserDocumentStore.createStoredDocument(
+            'struct-limit-encrypted.pdf',
+            encryptedTrailerBytes,
+            PDF_SOURCE_OPTIONS,
+        );
+        const plainRef = await browserDocumentStore.createStoredDocument('struct-limit-plain.pdf', plainBytes, PDF_SOURCE_OPTIONS);
+
+        pageOpsWorkerOverride.run = async () => ({
+            status: 'failed',
+            error: {
+                code: 'too-large',
+                message: 'PDF exceeded structural xref object budget',
+            },
+        });
+        try {
+            const encryptedOutcome = await decryptBrowserWorkingCopy(encryptedRef, undefined, {fileName: 'struct-limit-encrypted.pdf'});
+            expect(encryptedOutcome).toEqual({outcome: 'unsupported', wasEncrypted: true});
+
+            const plainOutcome = await decryptBrowserWorkingCopy(plainRef, undefined, {fileName: 'struct-limit-plain.pdf'});
+            expect(plainOutcome).toEqual({outcome: 'plain', wasEncrypted: false});
+        } finally {
+            pageOpsWorkerOverride.run = null;
         }
     });
 

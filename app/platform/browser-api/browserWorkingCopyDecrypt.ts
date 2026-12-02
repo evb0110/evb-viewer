@@ -1,6 +1,11 @@
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {handleKeyOf, resolveFileHandle} from '@app/platform/browser/browserPublication';
-import type {TDocumentRef} from '@contracts/documentRef';
+import {
+    clearBrowserProtectedSignedOriginal,
+    getBrowserProtectedSignedOriginal,
+    registerBrowserProtectedSignedOriginal,
+    type IBrowserProtectedSignedOriginal,
+} from '@app/platform/browser/browserSignedOriginalProtection';
+import {containsPdfEncryptMarker} from '@pdf-core';
 import {isAbortError} from '@contracts/isAbortError';
 import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
@@ -16,36 +21,28 @@ import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
 
-export interface IBrowserProtectedSignedOriginal {
-    readonly sourceRef: TDocumentRef | null;
-    readonly handleKey: string | null;
-    readonly handle: FileSystemFileHandle | null;
-}
+export {clearBrowserProtectedSignedOriginal, getBrowserProtectedSignedOriginal, type IBrowserProtectedSignedOriginal};
 
-const browserProtectedSignedOriginals = new Map<string, IBrowserProtectedSignedOriginal>();
+const ENCRYPT_MARKER_SCAN_CHUNK_BYTES = 256 * 1024;
+const ENCRYPT_MARKER_SCAN_OVERLAP_BYTES = 16;
 
-export function getBrowserProtectedSignedOriginal(workingPath: string): IBrowserProtectedSignedOriginal | null {
-    return browserProtectedSignedOriginals.get(workingPath) ?? null;
-}
-
-export function clearBrowserProtectedSignedOriginal(workingPath: string): void {
-    browserProtectedSignedOriginals.delete(workingPath);
-}
-
-async function registerBrowserProtectedSignedOriginal(workingPath: string) {
-    const entry = await browserDocumentStore.ensureEntry(workingPath).catch(() => null);
-    const sourceRef = entry?.sourceRef ?? null;
-    const handleKey = handleKeyOf(entry?.doc?.state().destination ?? null);
-    let handle = entry?.saveHandle ?? (handleKey === null ? null : await resolveFileHandle(handleKey).catch(() => null));
-    if (!handle && sourceRef) {
-        const sourceEntry = await browserDocumentStore.ensureEntry(sourceRef).catch(() => null);
-        handle = sourceEntry?.saveHandle ?? null;
+async function hasPdfEncryptMarkerInBlob(blob: Blob): Promise<boolean> {
+    const size = blob.size;
+    if (size === 0) {
+        return false;
     }
-    browserProtectedSignedOriginals.set(workingPath, {
-        sourceRef,
-        handleKey,
-        handle,
-    });
+    const step = ENCRYPT_MARKER_SCAN_CHUNK_BYTES - ENCRYPT_MARKER_SCAN_OVERLAP_BYTES;
+    for (let offset = 0; offset < size; offset += step) {
+        const end = Math.min(size, offset + ENCRYPT_MARKER_SCAN_CHUNK_BYTES);
+        const chunk = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+        if (containsPdfEncryptMarker(chunk)) {
+            return true;
+        }
+        if (end >= size) {
+            break;
+        }
+    }
+    return false;
 }
 
 function mapDecryptFailure(code: string, message: string) {
@@ -116,6 +113,15 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
             initialBlob.size <= MAX_DOCUMENT_ALLOCATION_BYTES &&
             !res.error.message.toLowerCase().includes('encrypted pdf')
         ) {
+            let maybeEncrypted = true;
+            try {
+                maybeEncrypted = await hasPdfEncryptMarkerInBlob(initialBlob);
+            } catch {
+                maybeEncrypted = true;
+            }
+            if (maybeEncrypted) {
+                return {outcome: 'unsupported', wasEncrypted: true} as const;
+            }
             BrowserLogger.warn('working-copy', 'The page-ops decrypt probe hit a structural limit; opening without append admission', {
                 error: res.error.message,
             });

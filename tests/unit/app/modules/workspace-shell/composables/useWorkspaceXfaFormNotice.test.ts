@@ -1,3 +1,4 @@
+import {deflateSync} from 'node:zlib';
 import type {IPdfConformanceProfile} from '@contracts/pdfConformance';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -58,6 +59,7 @@ vi.stubGlobal('useToast', () => ({
 }));
 
 import {
+    readPdfCatalogNeedsRendering,
     readPdfDocumentHasAcroFormFields,
     resolveXfaFormNoticeKind,
     useWorkspaceDocumentLifecycleEffects,
@@ -363,5 +365,127 @@ describe('useWorkspaceDocumentLifecycleEffects XFA notice', () => {
         expect(mocks.presentNoticeToast).not.toHaveBeenCalled();
 
         harness.stop();
+    });
+
+    it('reads compressed /ObjStm catalog /NeedsRendering true via bounded xref-stream range reads on >2 MiB PDFs', async () => {
+        const enc = (text: string) => new TextEncoder().encode(text);
+        const concat = (parts: Uint8Array[]) => {
+            const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+            const out = new Uint8Array(total);
+            let pos = 0;
+            for (const part of parts) {
+                out.set(part, pos);
+                pos += part.byteLength;
+            }
+            return out;
+        };
+        const buildLargeCompressedCatalogPdf = (indirectNeedsRendering: boolean) => {
+            const header = enc('%PDF-1.7\n%\xff\xff\xff\xff\n');
+            // Object 2: >2.2 MiB padded dummy stream so the whole file exceeds PDF_CATALOG_FULL_FALLBACK_MAX_BYTES (2 MiB).
+            const paddingBytes = new Uint8Array(2_300_000);
+            paddingBytes.fill(0x20);
+            const obj2 = concat([
+                enc(`2 0 obj\n<< /Length ${paddingBytes.byteLength} >>\nstream\n`),
+                paddingBytes,
+                enc('\nendstream\nendobj\n'),
+            ]);
+            // Object 3: FlateDecode /ObjStm containing object 1 (Catalog) and optionally object 6 (indirect bool `true`).
+            const catalogDict = indirectNeedsRendering
+                ? '<< /Type /Catalog /Pages 4 0 R /NeedsRendering 6 0 R /AcroForm << /Fields [5 0 R] /XFA 7 0 R >> >>'
+                : '<< /Type /Catalog /Pages 4 0 R /NeedsRendering true /AcroForm << /Fields [5 0 R] /XFA 7 0 R >> >>';
+            const objStmHeader = indirectNeedsRendering ? `1 0 6 ${catalogDict.length + 1} ` : '1 0 ';
+            const objStmBody = indirectNeedsRendering ? `${objStmHeader}${catalogDict} true` : `${objStmHeader}${catalogDict}`;
+            const objStmCompressed = new Uint8Array(deflateSync(enc(objStmBody)));
+            const obj3 = concat([
+                enc(
+                    `3 0 obj\n<< /Type /ObjStm /N ${indirectNeedsRendering ? 2 : 1} /First ${objStmHeader.length} /Filter /FlateDecode /Length ${objStmCompressed.byteLength} >>\nstream\n`,
+                ),
+                objStmCompressed,
+                enc('\nendstream\nendobj\n'),
+            ]);
+
+            const off2 = header.byteLength;
+            const off3 = off2 + obj2.byteLength;
+            const xrefOffset = off3 + obj3.byteLength;
+
+            // Build /Type /XRef stream with /W [1 4 1] and PNG Up predictor (/Predictor 12 /Columns 6).
+            const writeU32BE = (buf: Uint8Array, offset: number, value: number) => {
+                buf[offset] = (value >>> 24) & 0xff;
+                buf[offset + 1] = (value >>> 16) & 0xff;
+                buf[offset + 2] = (value >>> 8) & 0xff;
+                buf[offset + 3] = value & 0xff;
+            };
+            const rowCount = indirectNeedsRendering ? 8 : 5;
+            const rawRows = new Uint8Array(rowCount * 6);
+            const setRow = (objNum: number, type: number, f2: number, f3: number) => {
+                const o = objNum * 6;
+                rawRows[o] = type;
+                writeU32BE(rawRows, o + 1, f2);
+                rawRows[o + 5] = f3;
+            };
+            setRow(0, 0, 0, 255);
+            setRow(1, 2, 3, 0); // Catalog compressed in ObjStm 3 at index 0
+            setRow(2, 1, off2, 0);
+            setRow(3, 1, off3, 0); // ObjStm 3 at off3
+            setRow(4, 1, xrefOffset, 0);
+            if (indirectNeedsRendering) {
+                setRow(6, 2, 3, 1); // Indirect /NeedsRendering true compressed in ObjStm 3 at index 1
+            }
+            // Encode PNG Up predictor (filter byte 2 per row).
+            const predicted = new Uint8Array(rowCount * 7);
+            for (let row = 0; row < rowCount; row += 1) {
+                predicted[row * 7] = 2;
+                for (let col = 0; col < 6; col += 1) {
+                    const cur = rawRows[row * 6 + col]!;
+                    const up = row > 0 ? rawRows[(row - 1) * 6 + col]! : 0;
+                    predicted[row * 7 + 1 + col] = (cur - up) & 0xff;
+                }
+            }
+            const xrefCompressed = new Uint8Array(deflateSync(predicted));
+            const objXref = concat([
+                enc(
+                    `${rowCount} 0 obj\n<< /Type /XRef /Size ${rowCount} /Root 1 0 R /W [1 4 1] /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 6 >> /Length ${xrefCompressed.byteLength} >>\nstream\n`,
+                ),
+                xrefCompressed,
+                enc(`\nendstream\nendobj\nstartxref\n${xrefOffset}\n%%EOF\n`),
+            ]);
+            return concat([header, obj2, obj3, objXref]);
+        };
+
+        for (const indirect of [false, true]) {
+            const pdfBytes = buildLargeCompressedCatalogPdf(indirect);
+            expect(pdfBytes.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+            const readLengths: number[] = [];
+            const needsRendering = await readPdfCatalogNeedsRendering(
+                {
+                    statFile: async () => ({size: pdfBytes.byteLength}),
+                    readFileRange: async (_path, offset, length) => {
+                        readLengths.push(length);
+                        return pdfBytes.subarray(offset, offset + length);
+                    },
+                },
+                requireDocumentRef('/tmp/large-objstm-xfa.pdf'),
+            );
+            expect(needsRendering).toBe(true);
+            // Must never fall back to reading the entire >2 MiB file.
+            expect(Math.max(...readLengths)).toBeLessThanOrEqual(64 * 1024);
+
+            stubPdfBytesOnDisk(pdfBytes);
+            const harness = mountLifecycleWithXfa({
+                workingCopyPath: requireDocumentRef(`/tmp/large-objstm-xfa-${String(indirect)}.pdf`),
+                profile: createProfile({hasXfa: true, hasAcroForm: true}),
+                pdfDocument: createMockPdfDocument(true),
+            });
+            await vi.waitFor(() => {
+                expect(mocks.presentNoticeToast).toHaveBeenLastCalledWith(
+                    expect.objectContaining({
+                        tone: 'warning',
+                        title: 'errors.file.xfaFormUnsupportedTitle',
+                        description: 'errors.file.xfaFormUnsupportedDescription',
+                    }),
+                );
+            });
+            harness.stop();
+        }
     });
 });

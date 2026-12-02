@@ -767,6 +767,7 @@ export function createScanCleanupService(jobs: TScanCleanupJobRegistry = createS
                                         {
                                             qpdfBinary: resolveDesktopQpdfPath(),
                                             pdftoppmBinary: pdfPaths.pdftoppm,
+                                            pdfinfoBinary: pdfPaths.pdfinfo,
                                             ...(pdfPaths.pdfimages ? {pdfimagesBinary: pdfPaths.pdfimages} : {}),
                                             scanCleanupBinary,
                                             pdfImageCombineBinary,

@@ -236,6 +236,331 @@ function parseTopLevelPdfDictEntry(dictSource: string, keyName: string): {value:
     return null;
 }
 
+function parseTopLevelPdfDictValueText(dictSource: string, keyName: string): string | null {
+    const startToken = readPdfToken(dictSource, 0);
+    if (!startToken || startToken.token !== '<<') {
+        return null;
+    }
+    let cursor = startToken.next;
+    while (cursor < dictSource.length) {
+        const keyToken = readPdfToken(dictSource, cursor);
+        if (!keyToken || keyToken.token === '>>' || !keyToken.token.startsWith('/')) {
+            return null;
+        }
+        const valueEnd = skipPdfValue(dictSource, keyToken.next);
+        if (keyToken.token === keyName) {
+            return dictSource.slice(keyToken.next, valueEnd).trim();
+        }
+        cursor = valueEnd;
+    }
+    return null;
+}
+
+function parsePdfNumberArray(valueText: string | null): number[] | null {
+    if (!valueText) {
+        return null;
+    }
+    const startToken = readPdfToken(valueText, 0);
+    if (!startToken || startToken.token !== '[') {
+        return null;
+    }
+    const values: number[] = [];
+    let cursor = startToken.next;
+    while (cursor < valueText.length) {
+        const tok = readPdfToken(valueText, cursor);
+        if (!tok) {
+            return null;
+        }
+        if (tok.token === ']') {
+            return values;
+        }
+        const num = Number(tok.token);
+        if (!Number.isSafeInteger(num) || num < 0) {
+            return null;
+        }
+        values.push(num);
+        cursor = tok.next;
+    }
+    return null;
+}
+
+function parsePdfFilterName(dictSource: string): string | null {
+    const valueText = parseTopLevelPdfDictValueText(dictSource, '/Filter');
+    if (!valueText || valueText === 'null') {
+        return null;
+    }
+    const first = readPdfToken(valueText, 0);
+    if (!first) {
+        return null;
+    }
+    if (first.token === '[') {
+        const filterTok = readPdfToken(valueText, first.next);
+        const closeTok = filterTok ? readPdfToken(valueText, filterTok.next) : null;
+        if (filterTok && filterTok.token.startsWith('/') && closeTok?.token === ']') {
+            return filterTok.token;
+        }
+        return 'unsupported';
+    }
+    return first.token;
+}
+
+function paethPredictor(left: number, up: number, upLeft: number): number {
+    const p = left + up - upLeft;
+    const pa = Math.abs(p - left);
+    const pb = Math.abs(p - up);
+    const pc = Math.abs(p - upLeft);
+    if (pa <= pb && pa <= pc) {
+        return left;
+    }
+    return pb <= pc ? up : upLeft;
+}
+
+function applyPdfStreamPredictor(decoded: Uint8Array, dictSource: string): Uint8Array | null {
+    const rawParmsText = parseTopLevelPdfDictValueText(dictSource, '/DecodeParms');
+    if (!rawParmsText || rawParmsText === 'null') {
+        return decoded;
+    }
+    let parmsText = rawParmsText.trim();
+    if (parmsText.startsWith('[')) {
+        const dictStart = parmsText.indexOf('<<');
+        if (dictStart === -1) {
+            return decoded;
+        }
+        parmsText = parmsText.slice(dictStart);
+    }
+    const predictorEntry = parseTopLevelPdfDictEntry(parmsText, '/Predictor');
+    const predictor = predictorEntry ? Number(predictorEntry.value) : 1;
+    if (!Number.isSafeInteger(predictor) || predictor <= 1) {
+        return decoded;
+    }
+    const columnsEntry = parseTopLevelPdfDictEntry(parmsText, '/Columns');
+    const colorsEntry = parseTopLevelPdfDictEntry(parmsText, '/Colors');
+    const bpcEntry = parseTopLevelPdfDictEntry(parmsText, '/BitsPerComponent');
+    const columns = columnsEntry ? Number(columnsEntry.value) : 1;
+    const colors = colorsEntry ? Number(colorsEntry.value) : 1;
+    const bitsPerComponent = bpcEntry ? Number(bpcEntry.value) : 8;
+    if (!Number.isSafeInteger(columns) || columns <= 0 || !Number.isSafeInteger(colors) || colors <= 0 || bitsPerComponent !== 8) {
+        return null;
+    }
+    const rowBytes = columns * colors;
+    if (predictor >= 10 && predictor <= 15) {
+        const stride = rowBytes + 1;
+        if (decoded.length % stride !== 0) {
+            return null;
+        }
+        const rows = decoded.length / stride;
+        const output = new Uint8Array(rows * rowBytes);
+        for (let row = 0; row < rows; row += 1) {
+            const srcRow = row * stride;
+            const dstRow = row * rowBytes;
+            const filter = decoded[srcRow]!;
+            for (let col = 0; col < rowBytes; col += 1) {
+                const raw = decoded[srcRow + 1 + col]!;
+                const left = col >= colors ? output[dstRow + col - colors]! : 0;
+                const up = row > 0 ? output[dstRow - rowBytes + col]! : 0;
+                const upLeft = row > 0 && col >= colors ? output[dstRow - rowBytes + col - colors]! : 0;
+                let value: number;
+                switch (filter) {
+                    case 0:
+                        value = raw;
+                        break;
+                    case 1:
+                        value = (raw + left) & 0xff;
+                        break;
+                    case 2:
+                        value = (raw + up) & 0xff;
+                        break;
+                    case 3:
+                        value = (raw + ((left + up) >> 1)) & 0xff;
+                        break;
+                    case 4:
+                        value = (raw + paethPredictor(left, up, upLeft)) & 0xff;
+                        break;
+                    default:
+                        return null;
+                }
+                output[dstRow + col] = value;
+            }
+        }
+        return output;
+    }
+    if (predictor === 2) {
+        if (decoded.length % rowBytes !== 0) {
+            return null;
+        }
+        const output = new Uint8Array(decoded.length);
+        for (let offset = 0; offset < decoded.length; offset += rowBytes) {
+            for (let col = 0; col < rowBytes; col += 1) {
+                const left = col >= colors ? output[offset + col - colors]! : 0;
+                output[offset + col] = (decoded[offset + col]! + left) & 0xff;
+            }
+        }
+        return output;
+    }
+    return null;
+}
+
+function readBigEndianUint(bytes: Uint8Array, offset: number, width: number): number {
+    let value = 0;
+    for (let i = 0; i < width; i += 1) {
+        value = value * 256 + bytes[offset + i]!;
+    }
+    return value;
+}
+
+type TPdfXrefEntry = {type: 0} | {type: 1; offset: number; gen: number} | {type: 2; objStmNum: number; index: number};
+
+interface IDecodedXrefStream {
+    readonly bytes: Uint8Array;
+    readonly widths: readonly [number, number, number];
+    readonly rowWidth: number;
+    readonly ranges: ReadonlyArray<{startObj: number; count: number; rowOffset: number}>;
+}
+
+function parseDecodedXrefStream(dictSource: string, decodedBytes: Uint8Array): IDecodedXrefStream | null {
+    const w = parsePdfNumberArray(parseTopLevelPdfDictValueText(dictSource, '/W'));
+    const sizeEntry = parseTopLevelPdfDictEntry(dictSource, '/Size');
+    const size = sizeEntry ? Number(sizeEntry.value) : Number.NaN;
+    if (!w || w.length !== 3 || !Number.isSafeInteger(size) || size <= 0) {
+        return null;
+    }
+    const [w1, w2, w3] = w as [number, number, number];
+    const rowWidth = w1 + w2 + w3;
+    if (rowWidth <= 0 || w1 > 6 || w2 > 6 || w3 > 6) {
+        return null;
+    }
+    const indexArray = parsePdfNumberArray(parseTopLevelPdfDictValueText(dictSource, '/Index')) ?? [0, size];
+    if (indexArray.length === 0 || indexArray.length % 2 !== 0) {
+        return null;
+    }
+    const ranges: Array<{startObj: number; count: number; rowOffset: number}> = [];
+    let rowOffset = 0;
+    for (let i = 0; i < indexArray.length; i += 2) {
+        const startObj = indexArray[i]!;
+        const count = indexArray[i + 1]!;
+        ranges.push({startObj, count, rowOffset});
+        rowOffset += count;
+    }
+    return {
+        bytes: decodedBytes,
+        widths: [w1, w2, w3],
+        rowWidth,
+        ranges,
+    };
+}
+
+function lookupXrefStreamEntry(stream: IDecodedXrefStream, objNum: number): TPdfXrefEntry | null {
+    const [w1, w2, w3] = stream.widths;
+    for (const range of stream.ranges) {
+        if (objNum >= range.startObj && objNum < range.startObj + range.count) {
+            const byteOffset = (range.rowOffset + (objNum - range.startObj)) * stream.rowWidth;
+            if (byteOffset + stream.rowWidth > stream.bytes.length) {
+                return null;
+            }
+            const field1 = w1 === 0 ? 1 : readBigEndianUint(stream.bytes, byteOffset, w1);
+            const field2 = w2 === 0 ? 0 : readBigEndianUint(stream.bytes, byteOffset + w1, w2);
+            const field3 = w3 === 0 ? 0 : readBigEndianUint(stream.bytes, byteOffset + w1 + w2, w3);
+            if (field1 === 0) {
+                return {type: 0};
+            }
+            if (field1 === 1) {
+                return {type: 1, offset: field2, gen: field3};
+            }
+            if (field1 === 2) {
+                return {type: 2, objStmNum: field2, index: field3};
+            }
+            return null;
+        }
+    }
+    return null;
+}
+
+function extractObjectFromDecodedObjStm(decodedBytes: Uint8Array, dictSource: string, targetObj: number): string | null {
+    const countEntry = parseTopLevelPdfDictEntry(dictSource, '/N');
+    const firstEntry = parseTopLevelPdfDictEntry(dictSource, '/First');
+    const objCount = countEntry ? Number(countEntry.value) : Number.NaN;
+    const firstOffset = firstEntry ? Number(firstEntry.value) : Number.NaN;
+    if (!Number.isSafeInteger(objCount) || objCount <= 0 || !Number.isSafeInteger(firstOffset) || firstOffset < 0) {
+        return null;
+    }
+    const decodedText = decodeLatin1(decodedBytes);
+    const headerTokens = decodedText.slice(0, firstOffset).trim().split(/\s+/u);
+    for (let pair = 0; pair + 1 < headerTokens.length && pair / 2 < objCount; pair += 2) {
+        const candidateObj = Number(headerTokens[pair]);
+        const relativeOffset = Number(headerTokens[pair + 1]);
+        if (candidateObj === targetObj && Number.isSafeInteger(relativeOffset) && relativeOffset >= 0) {
+            const objectStart = firstOffset + relativeOffset;
+            const nextRelativeOffset =
+                pair + 3 < headerTokens.length && (pair + 2) / 2 < objCount ? Number(headerTokens[pair + 3]) : Number.NaN;
+            const objectEnd =
+                Number.isSafeInteger(nextRelativeOffset) && nextRelativeOffset > relativeOffset
+                    ? firstOffset + nextRelativeOffset
+                    : decodedText.length;
+            return decodedText.slice(objectStart, objectEnd);
+        }
+    }
+    return null;
+}
+
+async function readBoundedPdfStreamObject(
+    readSlice: (offset: number, length: number) => Promise<Uint8Array>,
+    fileSize: number,
+    objectOffset: number,
+    maxStreamBytes: number,
+): Promise<{dictSource: string; decodedBytes: Uint8Array} | null> {
+    const probeBytes = await readSlice(objectOffset, PDF_CATALOG_PROBE_WINDOW_BYTES);
+    const probeText = decodeLatin1(probeBytes);
+    const dictStart = probeText.indexOf('<<');
+    const streamKeyword = dictStart === -1 ? -1 : probeText.indexOf('stream', dictStart);
+    if (dictStart === -1 || streamKeyword === -1) {
+        return null;
+    }
+    const dictSource = probeText.slice(dictStart, streamKeyword);
+    let dataStartInProbe = streamKeyword + 'stream'.length;
+    if (probeBytes[dataStartInProbe] === 0x0d && probeBytes[dataStartInProbe + 1] === 0x0a) {
+        dataStartInProbe += 2;
+    } else if (probeBytes[dataStartInProbe] === 0x0a || probeBytes[dataStartInProbe] === 0x0d) {
+        dataStartInProbe += 1;
+    }
+    const lengthEntry = parseTopLevelPdfDictEntry(dictSource, '/Length');
+    const declaredLength = lengthEntry && !lengthEntry.ref ? Number(lengthEntry.value) : Number.NaN;
+    let rawStream: Uint8Array;
+    if (Number.isSafeInteger(declaredLength) && declaredLength >= 0) {
+        if (declaredLength > maxStreamBytes || objectOffset + dataStartInProbe + declaredLength > fileSize) {
+            return null;
+        }
+        rawStream =
+            dataStartInProbe + declaredLength <= probeBytes.length
+                ? probeBytes.subarray(dataStartInProbe, dataStartInProbe + declaredLength)
+                : await readSlice(objectOffset + dataStartInProbe, declaredLength);
+    } else {
+        const endStreamIndex = probeText.indexOf('endstream', dataStartInProbe);
+        if (endStreamIndex === -1) {
+            return null;
+        }
+        let dataEnd = endStreamIndex;
+        if (dataEnd > dataStartInProbe && probeBytes[dataEnd - 1] === 0x0a) {
+            dataEnd -= 1;
+            if (dataEnd > dataStartInProbe && probeBytes[dataEnd - 1] === 0x0d) {
+                dataEnd -= 1;
+            }
+        }
+        rawStream = probeBytes.subarray(dataStartInProbe, dataEnd);
+    }
+    const filterName = parsePdfFilterName(dictSource);
+    let decodedBytes: Uint8Array | null = rawStream;
+    if (filterName === '/FlateDecode') {
+        decodedBytes = await inflateFlateBytes(rawStream);
+    } else if (filterName !== null) {
+        return null;
+    }
+    if (!decodedBytes) {
+        return null;
+    }
+    const unpredicted = applyPdfStreamPredictor(decodedBytes, dictSource);
+    return unpredicted ? {dictSource, decodedBytes: unpredicted} : null;
+}
+
 function findDirectPdfObjectBody(source: string, objNum: number, genNum: number): string | null {
     const pattern = new RegExp(`(?:^|[\\r\\n\\s])${objNum}\\s+${genNum}\\s+obj\\b`, 'gu');
     let match: RegExpExecArray | null = null;
@@ -405,20 +730,28 @@ export async function readPdfCatalogNeedsRendering(
         }
 
         let rootRef: {obj: number; gen: number} | null = null;
-        let rootByteOffset: number | null = null;
-        let xrefOffset = startxrefMatch ? Number(startxrefMatch[1]) : Number.NaN;
+        const xrefOffset = startxrefMatch ? Number(startxrefMatch[1]) : Number.NaN;
         const visitedXrefOffsets = new Set<number>();
+        interface IParsedXrefSection {
+            readonly classicText?: string;
+            readonly stream?: IDecodedXrefStream;
+        }
+        const xrefSections: IParsedXrefSection[] = [];
+        const queueXrefOffsets: number[] = Number.isSafeInteger(xrefOffset) ? [xrefOffset] : [];
 
-        for (
-            let hop = 0;
-            hop < PDF_CATALOG_MAX_XREF_HOPS && Number.isSafeInteger(xrefOffset) && xrefOffset >= 0 && xrefOffset < size;
-            hop += 1
-        ) {
-            if (visitedXrefOffsets.has(xrefOffset)) {
-                break;
+        for (let hop = 0; hop < PDF_CATALOG_MAX_XREF_HOPS && queueXrefOffsets.length > 0; hop += 1) {
+            const currentOffset = queueXrefOffsets.shift()!;
+            if (
+                !Number.isSafeInteger(currentOffset) ||
+                currentOffset < 0 ||
+                currentOffset >= size ||
+                visitedXrefOffsets.has(currentOffset)
+            ) {
+                continue;
             }
-            visitedXrefOffsets.add(xrefOffset);
-            const xrefText = decodeLatin1(await readSlice(xrefOffset, PDF_CATALOG_PROBE_WINDOW_BYTES));
+            visitedXrefOffsets.add(currentOffset);
+            const xrefText = decodeLatin1(await readSlice(currentOffset, PDF_CATALOG_PROBE_WINDOW_BYTES));
+            const isClassic = xrefText.trimStart().startsWith('xref');
             const trailerIdx = xrefText.indexOf('trailer');
             const dictText =
                 trailerIdx !== -1 ? xrefText.slice(trailerIdx + 'trailer'.length) : xrefText.slice(Math.max(0, xrefText.indexOf('<<')));
@@ -428,18 +761,25 @@ export async function readPdfCatalogNeedsRendering(
                     rootRef = rootEntry.ref;
                 }
             }
-            if (rootRef && rootByteOffset === null) {
-                rootByteOffset = findXrefObjectOffset(xrefText, rootRef.obj, rootRef.gen);
-            }
-            if (rootRef && rootByteOffset !== null) {
-                break;
+            if (isClassic) {
+                xrefSections.push({classicText: xrefText});
+                const xrefStmEntry = parseTopLevelPdfDictEntry(dictText, '/XRefStm');
+                const xrefStmOffset = xrefStmEntry ? Number(xrefStmEntry.value) : Number.NaN;
+                if (Number.isSafeInteger(xrefStmOffset)) {
+                    queueXrefOffsets.unshift(xrefStmOffset);
+                }
+            } else if (parseTopLevelPdfDictEntry(dictText, '/Type')?.value === '/XRef') {
+                const streamObj = await readBoundedPdfStreamObject(readSlice, size, currentOffset, PDF_CATALOG_FULL_FALLBACK_MAX_BYTES);
+                const parsedStream = streamObj ? parseDecodedXrefStream(streamObj.dictSource, streamObj.decodedBytes) : null;
+                if (parsedStream) {
+                    xrefSections.push({stream: parsedStream});
+                }
             }
             const prevEntry = parseTopLevelPdfDictEntry(dictText, '/Prev');
             const prevOffset = prevEntry ? Number(prevEntry.value) : Number.NaN;
-            if (!Number.isSafeInteger(prevOffset)) {
-                break;
+            if (Number.isSafeInteger(prevOffset)) {
+                queueXrefOffsets.push(prevOffset);
             }
-            xrefOffset = prevOffset;
         }
 
         if (!rootRef) {
@@ -452,10 +792,60 @@ export async function readPdfCatalogNeedsRendering(
             return null;
         }
 
+        const lookupXref = (objNum: number, genNum: number): TPdfXrefEntry | null => {
+            for (const section of xrefSections) {
+                if (section.classicText !== undefined) {
+                    const offset = findXrefObjectOffset(section.classicText, objNum, genNum);
+                    if (offset !== null) {
+                        return {type: 1, offset, gen: genNum};
+                    }
+                } else if (section.stream !== undefined) {
+                    const entry = lookupXrefStreamEntry(section.stream, objNum);
+                    if (entry !== null) {
+                        return entry;
+                    }
+                }
+            }
+            return null;
+        };
+
+        const decodedObjStmCache = new Map<number, {dictSource: string; decodedBytes: Uint8Array} | null>();
+        const resolveObjectBodyByXref = async (objNum: number, genNum: number): Promise<string | null> => {
+            const entry = lookupXref(objNum, genNum);
+            if (!entry || entry.type === 0) {
+                return null;
+            }
+            if (entry.type === 1) {
+                if (entry.gen !== genNum || entry.offset < 0 || entry.offset >= size) {
+                    return null;
+                }
+                const objectChunk = decodeLatin1(await readSlice(entry.offset, PDF_CATALOG_PROBE_WINDOW_BYTES));
+                return findDirectPdfObjectBody(objectChunk, objNum, genNum);
+            }
+            if (genNum !== 0) {
+                return null;
+            }
+            let cachedObjStm = decodedObjStmCache.get(entry.objStmNum);
+            if (cachedObjStm === undefined) {
+                const objStmEntry = lookupXref(entry.objStmNum, 0);
+                if (objStmEntry?.type === 1 && objStmEntry.gen === 0 && objStmEntry.offset >= 0 && objStmEntry.offset < size) {
+                    const read = await readBoundedPdfStreamObject(readSlice, size, objStmEntry.offset, PDF_CATALOG_FULL_FALLBACK_MAX_BYTES);
+                    cachedObjStm = read && parseTopLevelPdfDictEntry(read.dictSource, '/Type')?.value === '/ObjStm' ? read : null;
+                } else {
+                    cachedObjStm = null;
+                }
+                decodedObjStmCache.set(entry.objStmNum, cachedObjStm);
+            }
+            return cachedObjStm ? extractObjectFromDecodedObjStm(cachedObjStm.decodedBytes, cachedObjStm.dictSource, objNum) : null;
+        };
+
         let catalogBody: string | null = null;
-        if (rootByteOffset !== null && rootByteOffset >= 0 && rootByteOffset < size) {
-            const objectChunk = decodeLatin1(await readSlice(rootByteOffset, PDF_CATALOG_PROBE_WINDOW_BYTES));
+        const rootXrefEntry = lookupXref(rootRef.obj, rootRef.gen);
+        if (rootXrefEntry?.type === 1 && rootXrefEntry.gen === rootRef.gen && rootXrefEntry.offset >= 0 && rootXrefEntry.offset < size) {
+            const objectChunk = decodeLatin1(await readSlice(rootXrefEntry.offset, PDF_CATALOG_PROBE_WINDOW_BYTES));
             catalogBody = findDirectPdfObjectBody(objectChunk, rootRef.obj, rootRef.gen);
+        } else if (rootXrefEntry?.type === 2) {
+            catalogBody = await resolveObjectBodyByXref(rootRef.obj, rootRef.gen);
         }
         if (catalogBody === null) {
             const headText = decodeLatin1(await readSlice(0, PDF_CATALOG_PROBE_WINDOW_BYTES));
@@ -485,12 +875,15 @@ export async function readPdfCatalogNeedsRendering(
         if (needsRenderingEntry.value === 'false') {
             return false;
         }
-        if (needsRenderingEntry.ref && size <= PDF_CATALOG_FULL_FALLBACK_MAX_BYTES) {
-            fullFileBytes ??= await readSlice(0, size);
-            fullFileText ??= decodeLatin1(fullFileBytes);
-            const targetBody =
-                findDirectPdfObjectBody(fullFileText, needsRenderingEntry.ref.obj, needsRenderingEntry.ref.gen) ??
-                (await findObjectBodyInObjectStreams(fullFileBytes, fullFileText, needsRenderingEntry.ref.obj));
+        if (needsRenderingEntry.ref) {
+            let targetBody = await resolveObjectBodyByXref(needsRenderingEntry.ref.obj, needsRenderingEntry.ref.gen);
+            if (targetBody === null && size <= PDF_CATALOG_FULL_FALLBACK_MAX_BYTES) {
+                fullFileBytes ??= await readSlice(0, size);
+                fullFileText ??= decodeLatin1(fullFileBytes);
+                targetBody =
+                    findDirectPdfObjectBody(fullFileText, needsRenderingEntry.ref.obj, needsRenderingEntry.ref.gen) ??
+                    (await findObjectBodyInObjectStreams(fullFileBytes, fullFileText, needsRenderingEntry.ref.obj));
+            }
             const targetToken = targetBody ? readPdfToken(targetBody, 0)?.token : null;
             if (targetToken === 'true') {
                 return true;

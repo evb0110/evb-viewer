@@ -1,8 +1,5 @@
-import {realpath, stat} from 'node:fs/promises';
-import type {BigIntStats} from 'node:fs';
 import {extname, isAbsolute} from 'path';
 import {isSupportedOpenPath} from '@electron/image/pdfConversion';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
 import {
     commitDocumentMutation,
     createDocumentFromSource,
@@ -39,93 +36,10 @@ import {IPC_FILENAME_MAX_LENGTH} from '@electron/utils/ipcLimits';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
 import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
+import {inheritProtectedSignedOriginal, protectSignedOriginal} from '@electron/features/documents/main/signedOriginalProtection';
 
 const logger = createLogger('documents-dialogs');
 const MAX_WORKING_COPY_DATA_BYTES = 16 * 1024 * 1024;
-
-export interface IProtectedSignedOriginalIdentity {
-    readonly rawPath: string;
-    readonly lookupPath: string;
-    readonly realPath: string | null;
-    readonly dev: bigint | null;
-    readonly ino: bigint | null;
-}
-
-const protectedSignedOriginals = new WeakMap<IOpenDocument, IProtectedSignedOriginalIdentity>();
-
-export async function captureProtectedSignedOriginalIdentity(
-    sourcePath: string,
-    admission?: BigIntStats,
-): Promise<IProtectedSignedOriginalIdentity> {
-    const lookupPath = normalizePathForLookup(sourcePath);
-    const realPath = await realpath(sourcePath).catch(() => null);
-    const stats = await stat(sourcePath, {bigint: true}).catch(() => admission ?? null);
-    const hasInode = stats !== null && stats.ino !== 0n;
-    return {
-        rawPath: sourcePath,
-        lookupPath,
-        realPath,
-        dev: hasInode ? stats.dev : null,
-        ino: hasInode ? stats.ino : null,
-    };
-}
-
-export async function isSameProtectedSignedOriginalPath(
-    targetPath: string,
-    protectedOriginal: IProtectedSignedOriginalIdentity,
-): Promise<boolean> {
-    const targetLookup = normalizePathForLookup(targetPath);
-    if (targetLookup.length > 0 && protectedOriginal.lookupPath.length > 0 && targetLookup === protectedOriginal.lookupPath) {
-        return true;
-    }
-    const targetRealPath = await realpath(targetPath).catch(() => null);
-    if (targetRealPath !== null) {
-        if (protectedOriginal.realPath !== null && targetRealPath === protectedOriginal.realPath) {
-            return true;
-        }
-        const targetRealLookup = normalizePathForLookup(targetRealPath);
-        if (targetRealLookup.length > 0 && protectedOriginal.lookupPath.length > 0 && targetRealLookup === protectedOriginal.lookupPath) {
-            return true;
-        }
-        const currentOriginalRealPath = await realpath(protectedOriginal.rawPath).catch(() => null);
-        if (currentOriginalRealPath !== null && targetRealPath === currentOriginalRealPath) {
-            return true;
-        }
-    }
-    const targetStats = await stat(targetPath, {bigint: true}).catch(() => null);
-    if (targetStats !== null && targetStats.ino !== 0n) {
-        if (protectedOriginal.dev !== null && protectedOriginal.ino !== null) {
-            if (targetStats.dev === protectedOriginal.dev && targetStats.ino === protectedOriginal.ino) {
-                return true;
-            }
-        }
-        const currentOriginalStats = await stat(protectedOriginal.rawPath, {bigint: true}).catch(() => null);
-        if (
-            currentOriginalStats !== null &&
-            currentOriginalStats.ino !== 0n &&
-            targetStats.dev === currentOriginalStats.dev &&
-            targetStats.ino === currentOriginalStats.ino
-        ) {
-            return true;
-        }
-    }
-    return false;
-}
-
-export function getProtectedSignedOriginal(entry: IOpenDocument): IProtectedSignedOriginalIdentity | null {
-    return protectedSignedOriginals.get(entry) ?? null;
-}
-
-export function clearProtectedSignedOriginal(entry: IOpenDocument): void {
-    protectedSignedOriginals.delete(entry);
-}
-
-function inheritProtectedSignedOriginal(source: IOpenDocument, fork: IOpenDocument) {
-    const protectedOriginal = protectedSignedOriginals.get(source);
-    if (protectedOriginal) {
-        protectedSignedOriginals.set(fork, protectedOriginal);
-    }
-}
 
 function assertOptionalPdfDecryptPassword(value: unknown): string | undefined {
     if (value === undefined) {
@@ -214,7 +128,7 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
         throw error;
     }
     if (requiresSaveAsOnFirstSave && entry.originalPath) {
-        protectedSignedOriginals.set(entry, await captureProtectedSignedOriginalIdentity(entry.originalPath, entry.admission));
+        await protectSignedOriginal(entry, entry.originalPath, entry.admission);
     }
     return {wasEncrypted, requiresSaveAsOnFirstSave};
 }
@@ -245,7 +159,7 @@ export async function createDocumentFromFile(source: TOpenPath, originalPath: st
  */
 async function createRevisionOf(document: IOpenDocument, source: string | Uint8Array, ownerWebContentsId?: number) {
     const entry = await forkOpenDocument(document, ownerWebContentsId);
-    inheritProtectedSignedOriginal(document, entry);
+    await inheritProtectedSignedOriginal(document, entry);
     try {
         await commitDocumentMutation(
             entry,
@@ -329,7 +243,7 @@ export async function handleCreateWorkingCopyFromPath(
     const source = getWorkingCopyBackingEntry(sourcePath, context.senderId);
     if (source) {
         const forked = await forkOpenDocument(source, context.senderId);
-        inheritProtectedSignedOriginal(source, forked);
+        await inheritProtectedSignedOriginal(source, forked);
         return forked.ref;
     }
     const document =

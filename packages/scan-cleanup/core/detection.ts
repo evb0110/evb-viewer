@@ -31,6 +31,7 @@ import {
     type IScanCleanupRasterRenderLimits,
     type TScanCleanupLog,
     type TScanCleanupRenderPage,
+    type TScanCleanupRunCommand,
     type TScanCleanupRunSidecar,
 } from '@evb/scan-cleanup/core/types';
 import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
@@ -52,6 +53,7 @@ import {
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     formatScanCleanupPopplerBatchRunKey,
+    prepareScanCleanupPopplerRotationPdf,
     resolveScanCleanupPopplerPageRender,
     type IScanCleanupPopplerPixelSlice,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
@@ -214,6 +216,9 @@ export interface IScanCleanupDetectionDependencies {
      */
     getAvailableScratchBytes?: typeof readAvailableScratchBytes;
     getPdftoppmBinary: () => string;
+    getPdfinfoBinary?: () => string;
+    getQpdfBinary?: () => string;
+    runCommand?: TScanCleanupRunCommand;
     resolveBinary: () => string | null;
     renderPage: TScanCleanupRenderPage;
     renderPagePpm: TScanCleanupRenderPage;
@@ -373,6 +378,23 @@ async function runBatchedScanCleanupDetection<TDocument>(
         const batchRecorder = recorder.beginBatch(batch);
         const batchPageRecords = await readDetectionPageSizeBatch(pageSizeStore, batchPageNumbers);
         const batchPageByNumber = new Map(batchPageRecords.map((record) => [record.page.pageNumber, record.page]));
+        const popplerSourcePdfPath =
+            dependencies.runCommand !== undefined && dependencies.getQpdfBinary !== undefined
+                ? await prepareScanCleanupPopplerRotationPdf({
+                      sourcePdfPath: request.sourcePdfPath,
+                      scratchDir: scratch,
+                      pages: batchPageRecords.map((record) => ({
+                          pageNumber: record.page.pageNumber,
+                          rotation: record.page.rotation,
+                      })),
+                      pdftoppmBinary: dependencies.getPdftoppmBinary(),
+                      ...(dependencies.getPdfinfoBinary === undefined ? {} : {pdfinfoBinary: dependencies.getPdfinfoBinary()}),
+                      qpdfBinary: dependencies.getQpdfBinary(),
+                      runCommand: dependencies.runCommand,
+                      signal,
+                      log,
+                  })
+                : request.sourcePdfPath;
         const batchRasterByNumber = new Map(
             await Promise.all(
                 batchPageNumbers.map(
@@ -588,7 +610,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                             },
                             pdftoppmBinary: dependencies.getPdftoppmBinary(),
                             signal: operationSignal,
-                            sourcePdfPath: request.sourcePdfPath,
+                            sourcePdfPath: popplerSourcePdfPath,
                             targets: run.map((pageNumber) => ({
                                 limits: rasterLimitsByPage.get(pageNumber)!,
                                 outputPath: scratchPathByPage.get(pageNumber)!,
@@ -654,7 +676,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                     const pageRender = popplerRenderByPage.get(pageNumber)!;
                     try {
                         const dimensions = await renderRasterToDisk(
-                            request.sourcePdfPath,
+                            popplerSourcePdfPath,
                             pageNumber,
                             scratchPath,
                             operationSignal,
@@ -761,7 +783,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
             await renderSlot(async () => {
                 try {
                     await renderRasterToDisk(
-                        request.sourcePdfPath,
+                        popplerSourcePdfPath,
                         manifestPage.pageNumber,
                         scratchPath,
                         operationSignal,
@@ -841,7 +863,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                         const pageRender = popplerRenderByPage.get(pageNumber)!;
                         try {
                             const dimensions = await renderRasterToDisk(
-                                request.sourcePdfPath,
+                                popplerSourcePdfPath,
                                 pageNumber,
                                 scratchPath,
                                 operationSignal,
@@ -1072,6 +1094,9 @@ async function runBatchedScanCleanupDetection<TDocument>(
             if (!unproven) {
                 await releasePreStaged(cachePreStagedPages);
                 await Promise.allSettled([...preStagedAlternates].map((path) => fileSystem.rm(path, {force: true})));
+                if (popplerSourcePdfPath !== request.sourcePdfPath) {
+                    await fileSystem.rm(popplerSourcePdfPath, {force: true}).catch(() => undefined);
+                }
             }
         }
     }

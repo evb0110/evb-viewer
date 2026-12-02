@@ -22,7 +22,7 @@ import {
     clearProtectedSignedOriginal,
     getProtectedSignedOriginal,
     isSameProtectedSignedOriginalPath,
-} from '@electron/features/documents/main/documentWorkingCopyHandlers';
+} from '@electron/features/documents/main/signedOriginalProtection';
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {te} from '@electron/te';
@@ -180,7 +180,7 @@ export async function savePdfAs(
             if (result.status !== 'saved') {
                 throw new Error(`Save As did not complete: ${result.status}`);
             }
-            clearProtectedSignedOriginal(entry);
+            await clearProtectedSignedOriginal(entry);
         } finally {
             await rm(tempPath, {force: true}).catch(() => undefined);
         }
