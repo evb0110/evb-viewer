@@ -52,10 +52,10 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
     const rendered: Array<{pageNumber: number; dpi: number; image: unknown}> = [];
     const appended: number[][] = [];
     const engineImages: unknown[] = [];
-    const laneRequests: Array<[number?, number?, unknown?, number?]> = [];
+    const laneRequests: Array<[number?, number?, unknown?]> = [];
     const ensureModel = vi.fn(async (_code: string) => undefined);
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-        resolveBrowserOcrLanes: (...args: [number?, number?, unknown?, number?]) => {
+        resolveBrowserOcrLanes: (...args: [number?, number?, unknown?]) => {
             laneRequests.push(args);
             return {lanes: 1, preprocessLanes: 0};
         },
@@ -540,19 +540,18 @@ describe('browser OCR job recovery', () => {
         });
 
         expect(outcome.kind).toBe('written');
-        // Each page renders ONCE and runs language-major across the chunk (`eng` x3, then `ell` x3).
+        // Each page renders ONCE and streams in warm-engine ping-pong order (`1:eng`, `1:ell`, `2:ell`, `2:eng`, `3:eng`, `3:ell`).
         expect(rendered.map((entry) => entry.pageNumber)).toEqual([1, 2, 3]);
-        expect(enginePasses).toEqual(['1:eng', '2:eng', '3:eng', '1:ell', '2:ell', '3:ell']);
+        expect(enginePasses).toEqual(['1:eng', '1:ell', '2:ell', '2:eng', '3:eng', '3:ell']);
         expect(appended).toEqual([[1, 2, 3]]);
         // Every page's owned ImageBitmap tile is closed exactly once after its script passes settle.
         expect(closedTiles.map((entry) => entry.closed)).toEqual([1, 1, 1]);
-        // Model downloads and lane reservation include `ell`'s `grc` sub-language, exclude early-print models, and book 3 held chunk rasters.
+        // Model downloads and lane reservation include `ell`'s `grc` sub-language and exclude early-print models.
         expect(ensureModel.mock.calls.map(([code]) => code).sort()).toEqual(['ell', 'eng', 'grc']);
-        const [, modelBytes, , heldRasterPages] = laneRequests[0]!;
+        const [, modelBytes] = laneRequests[0]!;
         expect(modelBytes).toBe(OCR_LANGUAGE_MODEL_BYTES.eng + OCR_LANGUAGE_MODEL_BYTES.ell + OCR_LANGUAGE_MODEL_BYTES.grc);
-        expect(heldRasterPages).toBe(3);
 
-        // Now verify canceling mid-chunk releases all held tiles and stages zero partial pages.
+        // Now verify canceling mid-page releases the held tile and stages zero partial pages.
         const cancelController = new AbortController();
         const cancelStartTile = closedTiles.length;
         appended.length = 0;
@@ -578,11 +577,11 @@ describe('browser OCR job recovery', () => {
             }),
         ).rejects.toMatchObject({name: 'AbortError'});
 
-        expect(closedTiles.slice(cancelStartTile).map((entry) => entry.closed)).toEqual([1, 1]);
+        expect(closedTiles.slice(cancelStartTile).map((entry) => entry.closed)).toEqual([1]);
         expect(appended).toEqual([]);
     });
 
-    it('shrinks browser multi-script chunk to 1 held raster on a 2 GiB device with 6 x 6000x6000 eng+heb pages', async () => {
+    it('holds at most 1 live multi-script raster at a time on a 2 GiB device with 6 x 6000x6000 eng+heb pages', async () => {
         vi.stubGlobal('navigator', {deviceMemory: 2, hardwareConcurrency: 4});
         const actualClient = await vi.importActual<typeof import('@app/platform/browser-api/browserOcrEngineClient')>(
             '@app/platform/browser-api/browserOcrEngineClient',
@@ -669,22 +668,22 @@ describe('browser OCR job recovery', () => {
         });
 
         expect(outcome.kind).toBe('written');
-        // Shrank maxChunkPages to 1: never holds more than 1 raster at a time, and releases each page before rendering the next.
+        // Streams per page on 1 lane: never holds more than 1 raster at a time, and releases each page before rendering the next.
         expect(peakLiveTiles).toBe(1);
         expect(liveTiles).toBe(0);
         expect(enginePasses).toEqual([
             '1:eng',
             '1:heb',
-            '2:eng',
             '2:heb',
+            '2:eng',
             '3:eng',
             '3:heb',
-            '4:eng',
             '4:heb',
+            '4:eng',
             '5:eng',
             '5:heb',
-            '6:eng',
             '6:heb',
+            '6:eng',
         ]);
     });
 

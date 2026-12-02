@@ -20,7 +20,7 @@ import {getMultilingualPassPlanKey, planMultilingualScriptPasses} from '@ocr-cor
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {planOcrRasterBatches} from '@ocr-core/ocrRasterBatches';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
-import {OcrJobMessages, planMultilingualChunkIds, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
+import {OcrJobMessages, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {getOcrEngineLaneExitPromise} from '@electron/features/ocr/main/ocrEnginePool';
 import {
@@ -376,38 +376,23 @@ async function recognizeOcrJobPages(stage: {
                 return removal;
             };
 
-            const estimatePageRasterBytes = (pageNumber: number) => {
-                const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(pageNumber));
-                const pageSize = pageSizes.get(pageNumber);
-                const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
-                // A page of unknown size holds the largest raster it may become.
-                return limits === undefined ? OCR_UNMEASURED_RASTER_BYTES : estimateOcrRasterBytes(limits);
-            };
             const scratchBudgetBytes = resolveRasterBudgetBytes(await readAvailableScratchBytes(paths.tempDir));
             const scheduledPages = orderOcrBatchPagesByEngineRecipe(targetPages);
-            const scheduledPagesToRecognize = scheduledPages.filter((page) => !restorablePages.has(page.pageNumber));
-            const multilingualChunkIds = planMultilingualChunkIds(scheduledPagesToRecognize, {
-                maxChunkRasterBytes: scratchBudgetBytes,
-                estimatePageRasterBytes,
-            });
 
             // Batches form from the pages left to render. A batch holds one
-            // language set (and, for multi-script pages, one scratch-bounded
-            // chunk), which the schedule reads in document order, so its pages
-            // are taken one after another rather than waiting on disk while
-            // other languages or chunks run.
+            // language set, which the schedule reads in document order, so its
+            // pages are taken one after another rather than waiting on disk
+            // while other languages run.
             const renderPlans = pagesToRecognize.map((page) => {
                 const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
                 const pageSize = pageSizes.get(page.pageNumber);
                 const limits = pageSize === undefined ? undefined : createOcrRasterRenderLimits(pageSize, dpi);
                 const renderKey = resolveOcrRasterRenderKey(limits, dpi);
-                const chunkId = multilingualChunkIds.get(page.pageNumber);
-                const chunkSuffix = chunkId === undefined ? '' : ` chunk:${chunkId}`;
                 return {
                     pageNumber: page.pageNumber,
                     dpi,
                     limits,
-                    renderKey: renderKey === null ? null : `${renderKey} ${getOcrEngineLanguageKey(page.languages)}${chunkSuffix}`,
+                    renderKey: renderKey === null ? null : `${renderKey} ${getOcrEngineLanguageKey(page.languages)}`,
                     rasterBytes: limits === undefined || renderKey === null ? 0 : estimateOcrRasterBytes(limits),
                 };
             });
@@ -570,8 +555,6 @@ async function recognizeOcrJobPages(stage: {
                     signal: jobSignal,
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path),
-                    maxChunkRasterBytes: () => Math.max(0, scratchBudgetBytes - heldRasterBytes),
-                    estimatePageRasterBytes,
                     runEngine: runPageEngine,
                     prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
                     earlyPrintModels,

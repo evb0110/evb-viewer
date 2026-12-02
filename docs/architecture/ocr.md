@@ -10,8 +10,8 @@ raster and options produce the same words, boxes and text layer.
 once through the host's raster port, sends it to the host's engine pool with
 the typed pass plans (`IOcrPassPlan`, `packages/contracts/browserOcrEngine.ts`)
 that `tesseractRecipe` builds (running a single pass for one script, or
-language-major chunks across up to `OCR_RASTER_BATCH_CHUNK_SIZE` un-restored
-pages when a selection spans multiple scripts and fusing the per-script hOCR
+streaming one pass per script in warm-engine ping-pong order across each lane
+when a selection spans multiple scripts and fusing the per-script hOCR
 trees with `multilingualFusion.ts`), rereads all-Latin early print from the
 same raster, releases the raster when the page settles or on cancel, and hands
 each recognized page's single structured layer to the host's text-layer writer;
@@ -120,9 +120,7 @@ largest page the job recognizes at its own resolution (`area * dpi^2` per
 page, not the job's finest resolution over the largest page) and books its
 models (including every sub-language closure via `withOcrModelSublanguages`),
 the early-print rereading models when an all-Latin page may need them, and the
-page-owned rasters kept across passes (one per lane for single-script pages, or
-up to `OCR_RASTER_BATCH_CHUNK_SIZE` simultaneous page rasters for a
-multi-script chunk). A page owns its raster from render until it settles: each
+lane's one page-owned raster kept across passes. A page owns its raster from render until it settles: each
 engine request takes a copy, and the page's own raster is released (its tiles
 closed) when its final pass finishes or on cancel, so early-print rereads and
 multi-script passes read the same pixels without rendering or cleaning the page
@@ -268,36 +266,44 @@ mounts (`ell+grc` runs as `ell`).
   overhead. Early-print rereads (`canReadEarlyPrintForSelection`) remain gated
   strictly to all-Latin selections.
 - **Multi-script selections** (more than one script pass, such as
-  `['eng', 'heb']`, `['heb', 'eng']`, or `['eng', 'rus', 'ell']`) execute
-  **language-major** in chunks of up to `OCR_RASTER_BATCH_CHUNK_SIZE`
-  un-restored pages (checked after `restorePage` so restored checkpoints are
-  never rasterized). On the normal path, each page renders once and keeps its
-  page-owned raster across all script passes (if browser scan preprocessing
-  fails, `browserOcrJob` falls back to a raw re-render before recognition); the
-  chunk runs script pass 1 across every page in the chunk while engine workers
-  stay warm on pass 1's `initKey`, then script pass 2 across the chunk, and so
-  on. After each page's final pass, its raster
-  is released, `fuseMultilingualHocrPages` fuses the per-script `IHocrPage[]`
-  readings on Primary's layout skeleton (see
+  `['eng', 'heb']`, `['heb', 'eng']`, or `['eng', 'rus', 'ell']`) stream
+  per-page across all lanes without cross-page chunk barriers (still checking
+  `restorePage` first so restored checkpoints are never rasterized). On the
+  normal path, each page renders once and keeps its page-owned raster across
+  all script passes (if browser scan preprocessing fails, `browserOcrJob` falls
+  back to a raw re-render before recognition). Each lane orders a page's script
+  passes in warm-engine ping-pong order (continuing from its last warm
+  `initKey`, with odd lanes starting reversed so half the pool warms each
+  script immediately), while `ocrEnginePool` prefers idle workers matching the
+  requested `initKey`. After a page's final pass, `fuseMultilingualHocrPages`
+  fuses the per-script `IHocrPage[]` readings in canonical Primary-first order
+  on Primary's layout skeleton (see
   [ADR 0012](adr/0012-multilingual-ocr-fusion.md)), `buildOcrPageLayer` builds
   one `OcrStructuredPageLayer` (applying Greek-only `µ -> μ` per word and
-  enforcing the 16 MiB serialized byte ceiling), and `acceptPage` persists only
-  that single fused checkpoint per page. Intermediate per-language checkpoints
-  are never written. Canceling (`signal.aborted`) during recognition discards
-  unfinished readings in the in-flight chunk without accepting partial pages and
-  releases every held raster; any completed desktop fused checkpoints already
-  accepted remain resumable on a subsequent run.
-- On desktop, multi-script chunks are also bounded by estimated remaining
-  free-scratch bytes (using the same conservative unmeasured-page fallback as
-  single-page renders, always admitting at least one page per chunk), and
-  Poppler prefetch batches stay within chunk boundaries. In the browser,
-  `resolveBrowserOcrLanes` shrinks `maxChunkPages` when full chunks plus model
-  closures exceed the memory budget (including low-memory devices and 1-lane
-  fallbacks).
+  enforcing the 16 MiB serialized byte ceiling), `acceptPage` persists only
+  that single fused checkpoint per page, the raster is released, and progress
+  advances immediately. Intermediate per-language checkpoints are never
+  written. Canceling (`signal.aborted`) during recognition discards only the
+  in-flight page(s) without accepting partial readings and releases every held
+  raster; any completed desktop fused checkpoints already accepted remain
+  resumable on a subsequent run.
+- Because each lane holds at most one page-owned raster across all script
+  passes, multi-script runs require no extra chunk-raster reservation on
+  desktop scratch or browser memory beyond normal per-lane sizing and desktop's
+  scratch-bounded Poppler prefetch batches.
 - Checkpoint fingerprints (`ocrPageCheckpoints.ts`, recipe version 7) record
-  the planned Primary-first script passes and `MULTILINGUAL_FUSION_RECIPE_REVISION`,
-  so changing language order (`['eng', 'heb']` vs `['heb', 'eng']`) or fusion
+  the planned Primary-first script passes and `MULTILINGUAL_FUSION_RECIPE_REVISION`
+  (revision 2, with own-script span scoring, edge-sliver suppression, symmetric
+  line-coherence smoothing, and non-flanking neutral-token suppression), so
+  changing language order (`['eng', 'heb']` vs `['heb', 'eng']`) or fusion
   logic invalidates stale checkpoints.
+- When a sub-100-DPI scan renders with tiny measured glyphs (at least 10
+  recognized words of length >= 2 with median word height <= 18 px, such as a
+  1262x1036 72-PPI two-page spread), `recognizeOcrPages` releases the native
+  raster and re-renders that page once at a lifted resolution (up to 200 DPI,
+  bounded by 20 MP and 6000 px per side) so Tesseract LSTM receives legible
+  glyph heights; 72-PPI scans whose glyphs are already legible stay at native
+  resolution with zero upscaling overhead.
 
 On the five `MLOCR-03` mixed cohorts run through `runProductionOcrQualityCase`
 with default recognition options, Stage 1 fusion compared to single-pass `-l`
