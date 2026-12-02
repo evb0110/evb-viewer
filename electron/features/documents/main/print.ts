@@ -302,6 +302,10 @@ export async function handlePrintPdfPath(
             () => resolvedPath,
         );
         await assertPdfPathWithinSizeLimit(printPath);
+        operation.signal.throwIfAborted();
+        if (requestId !== undefined && layoutReport.omittedAnnotationCount > 0) {
+            context.onPrintLayoutReport?.(requestId, layoutReport);
+        }
         const keepsPages = normalizedOptions.viewMode === 'single' && normalizedOptions.orientation === 'auto';
         const result = await openNativePrintDialogForPath(
             ownerWindow,

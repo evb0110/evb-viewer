@@ -596,6 +596,74 @@ describe('word boxes from real PDF operators', () => {
         expect(extractWithScale(Number.NaN)[0]!.width).toBeCloseTo(6, 5);
         expect(extractWithScale(Number.POSITIVE_INFINITY)[0]!.width).toBeCloseTo(6, 5);
     });
+
+    it('omits phantom glyph boxes for 0 Tz text under skewed or rotated matrices while retaining searchable text', async () => {
+        const geometry = await vi.importActual<typeof PdfCore>('@pdf-core');
+        const ops = {
+            beginText: 1,
+            setFont: 2,
+            setHScale: 3,
+            setTextMatrix: 4,
+            showText: 5,
+            endText: 6,
+        };
+        const pageBox = {
+            xMin: 0,
+            yMin: 0,
+            xMax: 300,
+            yMax: 200,
+            pageWidth: 300,
+            pageHeight: 200,
+            rotation: 0 as const,
+        };
+        const skewedZeroHScaleOperators = {
+            fnArray: [1, 2, 3, 4, 5, 4, 5, 6],
+            argsArray: [
+                [],
+                ['f1', 20],
+                [0],
+                [1, 0, 0.5, 1, 10, 100],
+                [
+                    [
+                        {unicode: 'S', width: 600},
+                        {unicode: 'K', width: 600},
+                    ],
+                ],
+                [0.707, 0.707, -0.707, 0.707, 40, 100],
+                [[{unicode: 'R', width: 600}]],
+                [],
+            ],
+        };
+
+        expect(geometry.extractPdfjsWordBoxesFromOperatorList(skewedZeroHScaleOperators, pageBox, ops)).toEqual([]);
+
+        const pageData = await extractBrowserSearchPageData(
+            {
+                view: [0, 0, 300, 200],
+                getOperatorList: async () => skewedZeroHScaleOperators,
+                getTextContent: async () => ({
+                    items: [
+                        {
+                            str: 'SK',
+                            transform: [0, 0, 10, 20, 10, 100],
+                            width: 0,
+                            height: 20,
+                            hasEOL: false,
+                            dir: 'ltr',
+                            fontName: 'f1',
+                        },
+                    ],
+                    styles: {
+                        f1: {fontFamily: 'sans-serif', vertical: false, ascent: 0.8, descent: -0.2},
+                    },
+                    lang: null,
+                }),
+            },
+            ops,
+        );
+        expect(pageData.text).toBe('SK');
+        expect(pageData.words).toBeUndefined();
+    });
 });
 
 describe('fallback search CropBox intersections', () => {

@@ -838,9 +838,28 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             closePrintDialogForSystemDialog();
             showPreparingPrintToast();
             const requestId = createNativePrintRequestId();
+            let reportedOmittedAnnotations = false;
+            const notifyOmittedAnnotations = (omittedAnnotationCount: number) => {
+                if (reportedOmittedAnnotations || omittedAnnotationCount <= 0) {
+                    return;
+                }
+                reportedOmittedAnnotations = true;
+                toast.add({
+                    color: 'warning',
+                    title: t('print.omittedAnnotationsTitle'),
+                    description: t('print.omittedAnnotationsDescription', {
+                        count: omittedAnnotationCount,
+                    }),
+                });
+            };
             const stopNativeDialogOpenedListener = documentPdfCapability.onNativePrintDialogOpened?.((event) => {
                 if (event.requestId === requestId && (!printRunOwner || isPrintRunCurrent(printRunOwner))) {
                     clearPreparingPrintToast();
+                }
+            });
+            const stopPrintLayoutReportListener = documentPdfCapability.onPrintLayoutReport?.((event) => {
+                if (event.requestId === requestId && (!printRunOwner || isPrintRunCurrent(printRunOwner))) {
+                    notifyOmittedAnnotations(event.layoutReport.omittedAnnotationCount);
                 }
             });
             const stopNativePrintCancellation = registerNativePrintCancellation(documentPdfCapability.cancelPdfPrint, requestId, signal);
@@ -862,6 +881,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 }
             } finally {
                 stopNativePrintCancellation();
+                stopPrintLayoutReportListener?.();
                 stopNativeDialogOpenedListener?.();
             }
             if (printRunOwner) {
@@ -871,13 +891,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             }
             if (result.success) {
                 if (result.layoutReport && result.layoutReport.omittedAnnotationCount > 0) {
-                    toast.add({
-                        color: 'warning',
-                        title: t('print.omittedAnnotationsTitle'),
-                        description: t('print.omittedAnnotationsDescription', {
-                            count: result.layoutReport.omittedAnnotationCount,
-                        }),
-                    });
+                    notifyOmittedAnnotations(result.layoutReport.omittedAnnotationCount);
                 }
                 return true;
             }

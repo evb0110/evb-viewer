@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -80,6 +80,7 @@ vi.mock('@app/platform/browserWindowTabs', async (importOriginal) => ({
 
 const store = await import('@electron/file-access/documentStore');
 const {openFileAsDocument} = await import('@electron/features/documents/main/documentWorkingCopyHandlers');
+const {savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
 const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
 const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
 const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
@@ -450,6 +451,26 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             const conformance = createDocumentConformance(state);
             await expect(conformance.shouldForceSaveAsForWorkingCopy('incremental', workingRef)).resolves.toBe(true);
 
+            // Real desktop Save As choosing the signed original (or a symlink to it) must be rejected without touching the file.
+            const signedDamagedSymlink = join(tempRoot, 'signed-damaged-symlink.pdf');
+            await symlink(signedDamagedPath, signedDamagedSymlink);
+            const saveDialogContext = {
+                sender: {} as import('@electron/features/documents/documentsContexts').IDocumentsDialogContext['sender'],
+                senderId: 1,
+                parentWindow: null,
+            };
+            await expect(
+                savePdfAs(saveDialogContext, workingRef, {forbidOverwriteOriginal: true}, async () => signedDamagedPath, {
+                    expectedDocumentRevisionToken: state.documentRevisionToken.value,
+                }),
+            ).rejects.toThrow('Cannot overwrite the signed original PDF');
+            await expect(
+                savePdfAs(saveDialogContext, workingRef, {forbidOverwriteOriginal: true}, async () => signedDamagedSymlink, {
+                    expectedDocumentRevisionToken: state.documentRevisionToken.value,
+                }),
+            ).rejects.toThrow('Cannot overwrite the signed original PDF');
+            expect(sha256(await readFile(signedDamagedPath))).toBe(originalSignedDamagedSha);
+
             const savedCopyPath = requireDocumentRef(join(tempRoot, 'signed-damaged-copy.pdf'));
             platformMocks.documentFiles.savePdfAs.mockResolvedValueOnce(savedCopyPath);
             platformMocks.documentWorkingCopy.createWorkingCopyFromPath.mockResolvedValueOnce(workingRef);
@@ -475,6 +496,11 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             expect(saveResult.success).toBe(true);
             expect(saveResult.didSaveAs).toBe(true);
             expect(platformMocks.documentFiles.savePdfAs).toHaveBeenCalledTimes(1);
+            expect(platformMocks.documentFiles.savePdfAs).toHaveBeenCalledWith(
+                workingRef,
+                {forbidOverwriteOriginal: true},
+                {expectedDocumentRevisionToken: state.documentRevisionToken.value},
+            );
             expect(platformMocks.documentFiles.saveFileStructured).not.toHaveBeenCalled();
 
             // Original signed damaged-xref file is untouched and still cryptographically valid.

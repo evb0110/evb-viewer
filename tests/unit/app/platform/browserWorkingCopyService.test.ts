@@ -363,6 +363,48 @@ describe('browser working-copy decryption', () => {
         expect(read).not.toHaveBeenCalled();
     });
 
+    it('opens a small plaintext PDF as plain when the decrypt probe hits a structural too-large cap, while refusing an oversized encrypted PDF', async () => {
+        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const smallPlaintext = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+        const smallSource = await browserDocumentStore.createStoredDocument('many-xref-entries.pdf', smallPlaintext, PDF_SOURCE_OPTIONS);
+        wasmRun.mockResolvedValueOnce({
+            status: 'failed',
+            error: {
+                code: 'too-large',
+                message: 'PDF exceeds the 1000000-object admission ceiling',
+            },
+        });
+
+        const opened = await openDocumentPaths([smallSource]);
+        expect(opened).toMatchObject({kind: 'pdf', originalPath: smallSource});
+        expect(opened).not.toHaveProperty('wasEncrypted');
+
+        // An encrypted PDF above MAX_DOCUMENT_ALLOCATION_BYTES still throws the desktop-app refusal.
+        const oversizedSource = await browserDocumentStore.createStoredDocument(
+            'oversized-encrypted.pdf',
+            ENCRYPTED_PDF,
+            PDF_SOURCE_OPTIONS,
+        );
+        const readableRevisionSpy = vi.spyOn(browserDocumentStore, 'readableRevision').mockImplementationOnce(async (ref) => {
+            const actual = await BrowserDocumentStore.prototype.readableRevision.call(browserDocumentStore, ref);
+            const oversizedBlob = new Blob([ENCRYPTED_PDF]);
+            Object.defineProperty(oversizedBlob, 'size', {value: MAX_DOCUMENT_ALLOCATION_BYTES + 1});
+            return {...actual, blob: oversizedBlob};
+        });
+        wasmRun.mockResolvedValueOnce({
+            status: 'failed',
+            error: {
+                code: 'too-large',
+                message: `Encrypted PDF input exceeds the ${MAX_DOCUMENT_ALLOCATION_BYTES}-byte admission ceiling and cannot be decrypted by the bounded reader`,
+            },
+        });
+        try {
+            await expect(openDocumentPaths([oversizedSource])).rejects.toThrow('Open it in the desktop app');
+        } finally {
+            readableRevisionSpy.mockRestore();
+        }
+    });
+
     it('treats literal /Encrypt comment bytes as plaintext when OP_DECRYPT_FILE reports opened', async () => {
         const {browserDocumentStore, openDocumentPaths} = await loadService();
         const commentPdf = new TextEncoder().encode('%PDF-1.7\n% /Encrypt 99 0 R\n%%EOF\n');
@@ -1441,6 +1483,109 @@ describe('browser working-copy decryption', () => {
             wasEncrypted: true,
         });
         expect(unsignedEncryptedResult).not.toHaveProperty('requiresSaveAsOnFirstSave');
+    });
+
+    it('rejects browser Save As overwriting a protected signed original handle (isSameEntry) and succeeds to a different handle', async () => {
+        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
+        const originalBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n');
+        const rewrittenBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Rewritten true >>\nendobj\n%%EOF\n');
+        let storedOriginalBytes = originalBytes.slice();
+        const originalCreateWritable = vi.fn(async () => ({
+            write: vi.fn(async (chunk: BlobPart) => {
+                storedOriginalBytes = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+            }),
+            close: vi.fn(async () => undefined),
+            abort: vi.fn(async () => undefined),
+        }));
+        const originalHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'signed-original.pdf',
+                getFile: async () => new File([storedOriginalBytes], 'signed-original.pdf', {type: 'application/pdf', lastModified: 100}),
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+
+        const aliasHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'signed-original.pdf',
+                getFile: async () => new File([storedOriginalBytes], 'signed-original.pdf', {type: 'application/pdf', lastModified: 100}),
+                isSameEntry: async (other) => other === originalHandle,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: originalCreateWritable,
+            },
+        ) as unknown as FileSystemFileHandle;
+
+        let savedCopyBytes = new Uint8Array();
+        const copyHandle = Object.assign(
+            createFileSystemFileHandle({
+                name: 'signed-copy.pdf',
+                getFile: async () => new File([savedCopyBytes], 'signed-copy.pdf', {type: 'application/pdf', lastModified: 200}),
+                isSameEntry: async () => false,
+            }),
+            {
+                queryPermission: vi.fn(async () => 'granted'),
+                createWritable: vi.fn(async () => ({
+                    write: vi.fn(async (chunk: BlobPart) => {
+                        savedCopyBytes = new Uint8Array(await new Blob([chunk]).arrayBuffer());
+                    }),
+                    close: vi.fn(async () => undefined),
+                    abort: vi.fn(async () => undefined),
+                })),
+            },
+        ) as unknown as FileSystemFileHandle;
+
+        probeSignedOverride.run = async () => true;
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: ''});
+        const sourceRef = await browserDocumentStore.createStoredDocument('signed-original.pdf', originalBytes, {
+            ...PDF_SOURCE_OPTIONS,
+            saveHandle: originalHandle,
+            storageMode: 'handle',
+        });
+        const opened = await openDocumentPaths([sourceRef]);
+        expect(opened).toMatchObject({kind: 'pdf', originalPath: sourceRef, requiresSaveAsOnFirstSave: true});
+        const workingPath = (opened as {workingPath: import('@contracts/documentRef').TDocumentRef}).workingPath;
+
+        const pickerMock = vi
+            .fn<() => Promise<FileSystemFileHandle>>()
+            .mockResolvedValueOnce(aliasHandle)
+            .mockResolvedValueOnce(copyHandle);
+        vi.stubGlobal('window', {showSaveFilePicker: pickerMock});
+
+        try {
+            const {getBrowserProtectedSignedOriginal} = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
+            expect(getBrowserProtectedSignedOriginal(workingPath)).not.toBeNull();
+            const revision = await browserDocumentStore.getDocumentRevision(workingPath);
+
+            // Picking a handle with isSameEntry(originalHandle) === true must be rejected without writing to the original handle.
+            await expect(savePdfAsFromWorkingCopy(workingPath, undefined, {expectedDocumentRevisionToken: revision.token})).rejects.toThrow(
+                'Cannot overwrite the signed original PDF',
+            );
+            expect(originalCreateWritable).not.toHaveBeenCalled();
+            expect(storedOriginalBytes).toEqual(originalBytes);
+
+            // Picking a different handle succeeds, leaves the original untouched, and clears the protected-original guard.
+            const qpdfClient = await import('@app/platform/browser-api/browserQpdfEngineClient');
+            vi.mocked(qpdfClient.runBrowserQpdfCommand).mockResolvedValueOnce({
+                exitCode: 0,
+                stdout: 'No syntax or stream encoding errors found',
+                stderr: '',
+                output: null,
+            });
+            const savedRef = await savePdfAsFromWorkingCopy(workingPath, undefined, {expectedDocumentRevisionToken: revision.token});
+            expect(savedRef).toBeTruthy();
+            expect(originalCreateWritable).not.toHaveBeenCalled();
+            expect(storedOriginalBytes).toEqual(originalBytes);
+            expect(savedCopyBytes).toEqual(rewrittenBytes);
+            expect(getBrowserProtectedSignedOriginal(workingPath)).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('probes structural signature with conformance-repair retry and fails closed when inconclusive', async () => {

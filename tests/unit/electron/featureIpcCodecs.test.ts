@@ -129,11 +129,29 @@ describe('feature IPC codec maps', () => {
         expect(() => cancelCodec.decodeArgs([])).toThrow('expected 1 arguments');
     });
 
-    it('validates native print-dialog handoff events', () => {
+    it('validates native print-dialog handoff and pre-dialog layout report events', () => {
         const event = DOCUMENT_PDF_PLATFORM_FEATURE.events.onNativePrintDialogOpened;
 
         expect(v.parse(event.payload, {requestId: 'print-request-1'})).toEqual({requestId: 'print-request-1'});
         expect(v.safeParse(event.payload, {requestId: ''}, {abortEarly: true}).success).toBe(false);
+
+        const layoutEvent = DOCUMENT_PDF_PLATFORM_FEATURE.events.onPrintLayoutReport;
+        const sampleReport = {
+            omittedAnnotationCount: 1,
+            warnings: [
+                {
+                    code: 'annotation-appearance-omitted',
+                    pageNumber: 2,
+                    annotationIndex: 1,
+                    reason: 'unsupported-widget',
+                },
+            ],
+        };
+        expect(v.parse(layoutEvent.payload, {requestId: 'print-request-1', layoutReport: sampleReport})).toEqual({
+            requestId: 'print-request-1',
+            layoutReport: sampleReport,
+        });
+        expect(v.safeParse(layoutEvent.payload, {requestId: '', layoutReport: sampleReport}, {abortEarly: true}).success).toBe(false);
     });
 
     it('accepts bounded opening and save purposes for path validation', () => {

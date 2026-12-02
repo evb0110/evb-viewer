@@ -34,6 +34,7 @@ import {getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES} f
 import {isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
 import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {repairBrowserPdfBytes} from '@app/platform/browser-api/browserWorkingCopyService';
+import {clearBrowserProtectedSignedOriginal, getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {
     analyzeBrowserPdfConformanceData,
     validateBrowserPdfData,
@@ -43,6 +44,76 @@ import {getErrorMessage} from '@app/utils/error';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
 import {copyScanCleanupDocumentPreferences} from '@app/utils/browserScanCleanupPreferences';
+
+const BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
+
+async function isSameBrowserFileHandle(left: FileSystemFileHandle, right: FileSystemFileHandle): Promise<boolean> {
+    if (left === right) {
+        return true;
+    }
+    if (typeof left.isSameEntry === 'function') {
+        try {
+            return await left.isSameEntry(right);
+        } catch {
+            // Fall through to symmetric check.
+        }
+    }
+    if (typeof right.isSameEntry === 'function') {
+        try {
+            return await right.isSameEntry(left);
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
+async function collectBrowserProtectedOriginalHandles(workingCopyPath: TDocumentRef): Promise<FileSystemFileHandle[]> {
+    const protectedOriginal = getBrowserProtectedSignedOriginal(workingCopyPath);
+    const entry = await browserDocumentStore.ensureEntry(workingCopyPath).catch(() => null);
+    const handles: FileSystemFileHandle[] = [];
+    const pushHandle = (candidate: FileSystemFileHandle | null | undefined) => {
+        if (candidate && !handles.includes(candidate)) {
+            handles.push(candidate);
+        }
+    };
+    pushHandle(protectedOriginal?.handle);
+    if (protectedOriginal?.handleKey) {
+        pushHandle(await resolveFileHandle(protectedOriginal.handleKey).catch(() => null));
+    }
+    pushHandle(entry?.saveHandle);
+    const destinationKey = handleKeyOf(entry?.doc?.state().destination ?? null);
+    if (destinationKey !== null) {
+        pushHandle(await resolveFileHandle(destinationKey).catch(() => null));
+    }
+    const sourceRef = protectedOriginal?.sourceRef ?? entry?.sourceRef ?? null;
+    if (sourceRef) {
+        const sourceEntry = await browserDocumentStore.ensureEntry(sourceRef).catch(() => null);
+        pushHandle(sourceEntry?.saveHandle);
+        const sourceDestinationKey = handleKeyOf(sourceEntry?.doc?.state().destination ?? null);
+        if (sourceDestinationKey !== null) {
+            pushHandle(await resolveFileHandle(sourceDestinationKey).catch(() => null));
+        }
+    }
+    return handles;
+}
+
+async function assertBrowserSaveTargetNotProtectedSignedOriginal(
+    workingCopyPath: TDocumentRef,
+    targetHandle: FileSystemFileHandle | null | undefined,
+    forbidOverwriteOriginal: boolean,
+): Promise<void> {
+    const protectedOriginal = getBrowserProtectedSignedOriginal(workingCopyPath);
+    if (!targetHandle || (!protectedOriginal && !forbidOverwriteOriginal)) {
+        return;
+    }
+    const originalHandles = await collectBrowserProtectedOriginalHandles(workingCopyPath);
+    for (const candidate of originalHandles) {
+        if (await isSameBrowserFileHandle(targetHandle, candidate)) {
+            throw new Error(BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR);
+        }
+    }
+}
 
 function warnRecentWriteFailure(documentRef: TDocumentRef, error: unknown) {
     if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
@@ -77,6 +148,7 @@ async function saveWorkingBytesToSourceWithOutcome(
     let saveAs: string | undefined;
     let picked: FileSystemFileHandle | null = null;
     if (handle) {
+        await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, handle, false);
         await ensureFileHandleWritePermission(handle);
     } else if (destination === null || !entry.doc?.state().baseline) {
         const target = await pickSaveTarget({suggestedName: ensurePdfExtension(entry.saveName), pickerTypes: buildPdfSaveTypes()});
@@ -85,6 +157,7 @@ async function saveWorkingBytesToSourceWithOutcome(
         }
         picked = target.handle;
         if (picked) {
+            await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, picked, false);
             await ensureFileHandleWritePermission(picked);
             const pickedKey = browserDocumentRefId(sourceRef ?? workingCopyPath);
             await storeFileHandle(pickedKey, picked);
@@ -364,6 +437,11 @@ export async function savePdfAsFromWorkingCopy(
         return null;
     }
     if (saveResult.handle) {
+        await assertBrowserSaveTargetNotProtectedSignedOriginal(
+            workingCopyPath,
+            saveResult.handle,
+            saveOptions?.forbidOverwriteOriginal === true,
+        );
         await ensureFileHandleWritePermission(saveResult.handle, signal);
     }
     signal?.throwIfAborted();
@@ -508,5 +586,6 @@ export async function savePdfAsFromWorkingCopy(
         BrowserLogger.warn('browser-save', 'Scan Cleanup settings were not copied to the saved file', error);
     }
     await browserDocumentStore.touchRecentFile(sourceRef).catch((error: unknown) => warnRecentWriteFailure(sourceRef, error));
+    clearBrowserProtectedSignedOriginal(workingCopyPath);
     return sourceRef;
 }

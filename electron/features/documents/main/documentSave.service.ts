@@ -15,7 +15,14 @@ import {
     requireDocumentFile,
     requireOpenDocument,
     saveOpenDocument,
+    type IOpenDocument,
 } from '@electron/file-access/documentStore';
+import {
+    captureProtectedSignedOriginalIdentity,
+    clearProtectedSignedOriginal,
+    getProtectedSignedOriginal,
+    isSameProtectedSignedOriginalPath,
+} from '@electron/features/documents/main/documentWorkingCopyHandlers';
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {te} from '@electron/te';
@@ -31,6 +38,20 @@ import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 
 const logger = createLogger('document-save');
+const SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
+
+async function assertSaveAsTargetAllowed(entry: IOpenDocument, targetPath: string, forbidOverwriteOriginal: boolean) {
+    const protectedOriginal = getProtectedSignedOriginal(entry);
+    if (protectedOriginal && (await isSameProtectedSignedOriginalPath(targetPath, protectedOriginal))) {
+        throw new Error(SIGNED_ORIGINAL_OVERWRITE_ERROR);
+    }
+    if (forbidOverwriteOriginal && entry.originalPath) {
+        const currentOriginal = await captureProtectedSignedOriginalIdentity(entry.originalPath, entry.admission);
+        if (await isSameProtectedSignedOriginalPath(targetPath, currentOriginal)) {
+            throw new Error(SIGNED_ORIGINAL_OVERWRITE_ERROR);
+        }
+    }
+}
 
 export type TShowSaveDialogWithExtension = (
     context: IDocumentsDialogContext,
@@ -91,9 +112,12 @@ export async function savePdfAs(
     if (isReservedTempPath(targetPath)) {
         throw new Error('Invalid file path: cannot save into reserved application directory');
     }
+    const forbidOverwriteOriginal = options?.forbidOverwriteOriginal === true;
+    await assertSaveAsTargetAllowed(entry, targetPath, forbidOverwriteOriginal);
 
     await enqueueWorkingCopyMutation(entry.ref, async () => {
         await assertQueuedWorkingCopyMutationPreconditions(entry.ref, expectedDocumentRevisionToken);
+        await assertSaveAsTargetAllowed(entry, targetPath, forbidOverwriteOriginal);
         // Pending annotations and an optimization are committed to the working copy first; Save As then
         // publishes exactly those bytes and makes the new file the document's destination.
         const tempPath = join(dirname(entry.ref), `.save-as-${randomUUID()}.pdf`);
@@ -156,6 +180,7 @@ export async function savePdfAs(
             if (result.status !== 'saved') {
                 throw new Error(`Save As did not complete: ${result.status}`);
             }
+            clearProtectedSignedOriginal(entry);
         } finally {
             await rm(tempPath, {force: true}).catch(() => undefined);
         }

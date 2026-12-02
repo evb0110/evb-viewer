@@ -32,6 +32,7 @@ import type {
     IPdfOptimizeOptions as TPlatformPdfOptimizeOptions,
     IPdfOptimizeResult as TPlatformPdfOptimizeResult,
     IPdfPrintLayoutReport as TPlatformPdfPrintLayoutReport,
+    IPdfPrintLayoutReportEvent as TPlatformPdfPrintLayoutReportEvent,
     TDocumentSaveResult as TPlatformDocumentSaveResult,
 } from '@contracts/documentsPlatformFeatureSchemas';
 import type {
@@ -58,6 +59,7 @@ export type {
     IPdfOptimizeOptions,
     IPdfOptimizeResult,
     IPdfPrintLayoutReport,
+    IPdfPrintLayoutReportEvent,
     TDocumentSaveFailureReason,
     TDocumentSaveResult,
     TPdfPrintAnnotationOmissionReason,
@@ -579,6 +581,7 @@ export interface IDocumentsFileCapability {
         layoutReport?: TPlatformPdfPrintLayoutReport;
     }>;
     onNativePrintDialogOpened?: (callback: (event: IPdfNativePrintDialogOpenedEvent) => void) => TMenuEventUnsubscribe;
+    onPrintLayoutReport?: (callback: (event: TPlatformPdfPrintLayoutReportEvent) => void) => TMenuEventUnsubscribe;
     writeFile: (path: TDocumentRef, data: Uint8Array, options?: IDocumentMutationRevisionOptions) => Promise<boolean>;
     replaceWorkingCopyFromPath: (
         workingCopyPath: TDocumentRef,
@@ -742,7 +745,7 @@ export type TPreparedPdfOptimizeCopy = (
 
 export interface IDocumentsPdfExternalCapability extends Pick<
     IDocumentsFileCapability,
-    'printPdfData' | 'cancelPdfPrint' | 'printPdfPath' | 'onNativePrintDialogOpened'
+    'printPdfData' | 'cancelPdfPrint' | 'printPdfPath' | 'onNativePrintDialogOpened' | 'onPrintLayoutReport'
 > {}
 export interface IDocumentsPdfPersistenceCapability extends Pick<
     IDocumentsFileCapability,

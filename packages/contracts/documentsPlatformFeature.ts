@@ -47,6 +47,7 @@ import {
     pdfPathArgs,
     pinDocumentRevisionArgs,
     printPdfDataArgs,
+    PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA,
     printPdfPathArgs,
     printResult,
     readFileArgs,
@@ -636,6 +637,10 @@ export const DOCUMENT_PDF_PLATFORM_FEATURE = definePlatformFeature({
     events: {
         onNativePrintDialogOpened: {
             ...defineEvent('onNativePrintDialogOpened', 'pdf:print:native-dialog-opened', PDF_NATIVE_PRINT_DIALOG_OPENED_EVENT_SCHEMA),
+            ...electronImplementedOptional,
+        },
+        onPrintLayoutReport: {
+            ...defineEvent('onPrintLayoutReport', 'pdf:print:layout-report', PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA),
             ...electronImplementedOptional,
         },
     },

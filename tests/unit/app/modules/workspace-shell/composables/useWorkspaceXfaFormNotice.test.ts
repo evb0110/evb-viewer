@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
     toastRemove: vi.fn(),
     onDocumentRevisionChanged: vi.fn(() => () => undefined),
     getDocumentRevision: vi.fn(async () => null),
+    statFile: vi.fn<(path: string) => Promise<{size: number}>>(async () => {
+        throw new Error('statFile not stubbed');
+    }),
+    readFileRange: vi.fn<(path: string, offset: number, length: number) => Promise<Uint8Array>>(async () => {
+        throw new Error('readFileRange not stubbed');
+    }),
 }));
 
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -37,6 +43,8 @@ vi.mock('@app/utils/platformDocuments', () => ({
         getDocumentRevision: mocks.getDocumentRevision,
         onDocumentRevisionChanged: mocks.onDocumentRevisionChanged,
         replaceWorkingCopyFromPath: vi.fn(),
+        statFile: (path: string) => mocks.statFile(path),
+        readFileRange: (path: string, offset: number, length: number) => mocks.readFileRange(path, offset, length),
     }),
 }));
 
@@ -55,7 +63,7 @@ import {
     useWorkspaceDocumentLifecycleEffects,
 } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects';
 
-function createMockPdfDocument(isAcroFormPresent: boolean): IPdfDocument {
+function createMockPdfDocument(isAcroFormPresent: boolean, needsRendering?: boolean): IPdfDocument {
     return cast<IPdfDocument>({
         numPages: 1,
         loadingTask: {destroy: vi.fn(async () => undefined)},
@@ -68,9 +76,31 @@ function createMockPdfDocument(isAcroFormPresent: boolean): IPdfDocument {
             info: {
                 IsAcroFormPresent: isAcroFormPresent,
                 IsXFAPresent: true,
+                ...(needsRendering === undefined ? {} : {NeedsRendering: needsRendering}),
             },
         })),
     });
+}
+
+function buildMinimalXfaPdfBytes(needsRendering: boolean): Uint8Array {
+    const catalog = `1 0 obj\n<< /Type /Catalog /Pages 2 0 R${needsRendering ? ' /NeedsRendering true' : ''} /AcroForm << /Fields [4 0 R] /XFA 5 0 R >> >>\nendobj\n`;
+    const pages = '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n';
+    const page = '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n';
+    const header = '%PDF-1.7\n';
+    const off1 = header.length;
+    const off2 = off1 + catalog.length;
+    const off3 = off2 + pages.length;
+    const xrefOffset = off3 + page.length;
+    const pad = (n: number) => String(n).padStart(10, '0');
+    const xref =
+        `xref\n0 4\n0000000000 65535 f \n${pad(off1)} 00000 n \n${pad(off2)} 00000 n \n${pad(off3)} 00000 n \n` +
+        `trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+    return new TextEncoder().encode(`${header}${catalog}${pages}${page}${xref}`);
+}
+
+function stubPdfBytesOnDisk(bytes: Uint8Array) {
+    mocks.statFile.mockImplementation(async () => ({size: bytes.byteLength}));
+    mocks.readFileRange.mockImplementation(async (_path, offset, length) => bytes.subarray(offset, offset + length));
 }
 
 function createProfile(overrides: Partial<Pick<IPdfConformanceProfile, 'hasXfa' | 'hasAcroForm'>>): IPdfConformanceProfile {
@@ -154,9 +184,10 @@ function mountLifecycleWithXfa(options: {
 }
 
 async function flushAsync() {
-    await nextTick();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i += 1) {
+        await nextTick();
+        await Promise.resolve();
+    }
 }
 
 afterEach(() => {
@@ -274,6 +305,47 @@ describe('useWorkspaceDocumentLifecycleEffects XFA notice', () => {
                 tone: 'warning',
                 title: 'errors.file.xfaFormUnsupportedTitle',
                 description: 'errors.file.xfaHybridFormUnsupportedDescription',
+            }),
+        );
+
+        harness.stop();
+    });
+
+    it('shows the pure XFA warning notice when catalog /NeedsRendering is true even if IsAcroFormPresent is true', async () => {
+        stubPdfBytesOnDisk(buildMinimalXfaPdfBytes(true));
+        const harness = mountLifecycleWithXfa({
+            workingCopyPath: requireDocumentRef('/tmp/needs-rendering-xfa.pdf'),
+            profile: createProfile({hasXfa: true, hasAcroForm: true}),
+            pdfDocument: createMockPdfDocument(true),
+        });
+
+        await flushAsync();
+        expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(1);
+        expect(mocks.presentNoticeToast).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tone: 'warning',
+                title: 'errors.file.xfaFormUnsupportedTitle',
+                description: 'errors.file.xfaFormUnsupportedDescription',
+            }),
+        );
+
+        harness.stop();
+    });
+
+    it('shows the pure XFA warning notice when metadata.info.NeedsRendering is true even if IsAcroFormPresent is true', async () => {
+        const harness = mountLifecycleWithXfa({
+            workingCopyPath: requireDocumentRef('/tmp/metadata-needs-rendering-xfa.pdf'),
+            profile: createProfile({hasXfa: true, hasAcroForm: true}),
+            pdfDocument: createMockPdfDocument(true, true),
+        });
+
+        await flushAsync();
+        expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(1);
+        expect(mocks.presentNoticeToast).toHaveBeenCalledWith(
+            expect.objectContaining({
+                tone: 'warning',
+                title: 'errors.file.xfaFormUnsupportedTitle',
+                description: 'errors.file.xfaFormUnsupportedDescription',
             }),
         );
 

@@ -15,4 +15,5 @@ export const DOCUMENTS_CHANNELS = {
 export const DOCUMENTS_EVENT_CHANNELS = {
     documentRevisionChanged: DOCUMENT_FILES_PLATFORM_FEATURE.eventChannels.onDocumentRevisionChanged,
     nativePrintDialogOpened: DOCUMENT_PDF_PLATFORM_FEATURE.eventChannels.onNativePrintDialogOpened,
+    printLayoutReport: DOCUMENT_PDF_PLATFORM_FEATURE.eventChannels.onPrintLayoutReport,
 } as const;

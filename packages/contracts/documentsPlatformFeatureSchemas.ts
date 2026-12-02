@@ -386,9 +386,23 @@ export const PDF_PRINT_LAYOUT_REPORT_SCHEMA = v.pipe(
     }),
     v.check((value) => value.warnings.length <= value.omittedAnnotationCount),
 );
+export const PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA = v.object(
+    {
+        requestId: v.pipe(
+            v.string('print layout report event requestId must be a non-empty bounded string'),
+            v.minLength(1, 'print layout report event requestId must be a non-empty bounded string'),
+            v.maxLength(128, 'print layout report event requestId must be a non-empty bounded string'),
+            v.check((value) => parseRequestId(value) !== null, 'print layout report event requestId must be a non-empty bounded string'),
+            v.transform((value) => parseRequestId(value) as TRequestId),
+        ),
+        layoutReport: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
+    },
+    'print layout report event must be an object',
+);
 export type TPdfPrintAnnotationOmissionReason = TPdfPrintAnnotationOmissionReasonWire;
 export type TPdfPrintLayoutWarning = v.InferOutput<typeof PDF_PRINT_LAYOUT_WARNING_SCHEMA>;
 export type IPdfPrintLayoutReport = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA> & IPdfPrintLayoutReportWire;
+export type IPdfPrintLayoutReportEvent = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_EVENT_SCHEMA>;
 
 const printResultSchema = v.object({
     success: v.boolean(),

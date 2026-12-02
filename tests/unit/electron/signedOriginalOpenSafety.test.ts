@@ -1,9 +1,10 @@
 import {randomUUID} from 'node:crypto';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
+import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
 
 const mocks = vi.hoisted(() => ({
     analyzePdfConformancePath: vi.fn(),
@@ -42,10 +43,27 @@ vi.mock('@electron/file-access/workingCopyDecryption', async (importOriginal) =>
 vi.mock('@electron/pdf/pdfAppendBase', () => ({
     normalizePdfAppendBase: (...args: unknown[]) => mocks.normalizePdfAppendBase(...args),
     pdfNeedsAppendBaseRewrite: (...args: unknown[]) => mocks.pdfNeedsAppendBaseRewrite(...args),
+    rewritePdfWithQpdf: vi.fn(async () => undefined),
+}));
+vi.mock('@electron/features/documents/main/pdfConformance', () => ({
+    validatePdfFile: vi.fn(async () => ({isValid: true, tool: 'qpdf', errors: [], warnings: []})),
+}));
+vi.mock('@electron/features/documents/public/pdfSaveAsOptimization', () => ({
+    optimizePdfForSaveAs: vi.fn(async () => null),
+}));
+vi.mock('@electron/recentFiles', () => ({
+    addRecentFile: vi.fn(async () => undefined),
+}));
+vi.mock('@electron/menu', () => ({
+    updateRecentFilesMenu: vi.fn(),
+}));
+vi.mock('@electron/file-access/openPathCapabilities', () => ({
+    allowOpenPath: vi.fn(),
 }));
 
 const store = await import('@electron/file-access/documentStore');
 const {openFileAsDocument} = await import('@electron/features/documents/main/documentWorkingCopyHandlers');
+const {savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
 const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
 const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
 
@@ -160,5 +178,64 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         await expect(openFileAsDocument(pdfPath, 11, {signal: controller.signal})).rejects.toMatchObject({
             name: 'AbortError',
         });
+    });
+
+    it('rejects Save As overwriting a protected signed original (directly or via symlink) and clears the guard after saving to a new path', async () => {
+        const originalBytes = new TextEncoder().encode('%PDF-1.7\n% original signed bytes\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+        const rewrittenBytes = new TextEncoder().encode('%PDF-1.7\n% rewritten working copy\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+        const pdfPath = join(tempRoot, 'signed-original.pdf') as TOpenPath;
+        const symlinkPath = join(tempRoot, 'signed-original-alias.pdf');
+        const copyPath = join(tempRoot, 'signed-copy.pdf');
+        await writeFile(pdfPath, originalBytes);
+        await symlink(pdfPath, symlinkPath);
+
+        mocks.pdfNeedsAppendBaseRewrite.mockResolvedValueOnce(true);
+        mocks.analyzePdfConformancePath.mockResolvedValueOnce(conformanceProfile(true));
+        mocks.normalizePdfAppendBase.mockImplementationOnce(async (_src: string, dest: string) => {
+            await writeFile(dest, rewrittenBytes);
+            return true;
+        });
+
+        const opened = await openFileAsDocument(pdfPath, 11);
+        expect(opened.requiresSaveAsOnFirstSave).toBe(true);
+        const initialRevisionToken = store.documentRevisionToken(opened.entry);
+
+        const dialogContext = {
+            sender: {} as IDocumentsDialogContext['sender'],
+            senderId: 11,
+            parentWindow: null,
+        } satisfies IDocumentsDialogContext;
+
+        // Choosing the original signed path in Save As must fail without modifying the original bytes.
+        await expect(
+            savePdfAs(dialogContext, opened.entry.ref, undefined, async () => pdfPath, {
+                expectedDocumentRevisionToken: initialRevisionToken,
+            }),
+        ).rejects.toThrow('Cannot overwrite the signed original PDF');
+        expect(new Uint8Array(await readFile(pdfPath))).toEqual(originalBytes);
+
+        // Choosing a symlink resolving to the original signed path must also be rejected.
+        await expect(
+            savePdfAs(dialogContext, opened.entry.ref, undefined, async () => symlinkPath, {
+                expectedDocumentRevisionToken: initialRevisionToken,
+            }),
+        ).rejects.toThrow('Cannot overwrite the signed original PDF');
+        expect(new Uint8Array(await readFile(pdfPath))).toEqual(originalBytes);
+
+        // Choosing a different path succeeds, preserves the signed original, and clears the guard for the new copy.
+        const savedCopyRef = await savePdfAs(dialogContext, opened.entry.ref, undefined, async () => copyPath, {
+            expectedDocumentRevisionToken: initialRevisionToken,
+        });
+        expect(savedCopyRef).toBe(copyPath);
+        expect(new Uint8Array(await readFile(pdfPath))).toEqual(originalBytes);
+        expect(new Uint8Array(await readFile(copyPath))).toEqual(rewrittenBytes);
+
+        // Subsequent Save As onto the newly adopted copy path is allowed once the guard has been cleared.
+        const adoptedRevisionToken = store.documentRevisionToken(opened.entry);
+        const resavedCopyRef = await savePdfAs(dialogContext, opened.entry.ref, undefined, async () => copyPath, {
+            expectedDocumentRevisionToken: adoptedRevisionToken,
+        });
+        expect(resavedCopyRef).toBe(copyPath);
+        expect(new Uint8Array(await readFile(pdfPath))).toEqual(originalBytes);
     });
 });

@@ -466,6 +466,8 @@ export const documentsMainBindings = {
             {
                 onNativePrintDialogOpened: (requestId) =>
                     context.sender.send(DOCUMENTS_EVENT_CHANNELS.nativePrintDialogOpened, {requestId}),
+                onPrintLayoutReport: (requestId, layoutReport) =>
+                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.printLayoutReport, {requestId, layoutReport}),
                 senderId: context.senderId,
                 window: BrowserWindow.fromWebContents(context.sender),
             },
