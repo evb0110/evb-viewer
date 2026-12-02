@@ -167,30 +167,32 @@ describe('browserDjvuCapability routing', () => {
         expect(unexplained).not.toHaveProperty('errorEnvelope');
     });
 
-    it('releases a memory-only DjVu source only when the last viewing worker reference closes', async () => {
+    it('keeps a memory-only DjVu source readable when releasing a viewing worker', async () => {
         const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
         const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
         const {browserPublication} = await import('@app/platform/browser/browserPublication');
         const memory = {port: createMemoryStorePort(), publication: browserPublication};
         const storesSpy = vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable: null, memory});
+        const removeRecentSpy = vi.spyOn(browserDocumentStore, 'removeRecentFile').mockResolvedValue(false);
         try {
             const bytes = Uint8Array.of(0x41, 0x54, 0x26, 0x54, 0x46, 0x4f, 0x52, 0x4d);
             const djvuRef = await browserDocumentStore.registerFile(new File([bytes], 'book.djvu', {type: 'image/vnd.djvu'}), {
                 kind: 'source',
                 saveKind: 'generic',
             });
-            // Non-final release keeps the memory-only DjVu source readable for remaining viewers.
-            mocks.releaseViewingWorker.mockReturnValueOnce(false);
+            // Unmounting an inactive DjVu tab under Aggressive tab memory tears down its worker
+            // without deleting the source bytes, so switching back can reopen the document.
             await browserDjvuCapability.releaseViewingPath(djvuRef);
+            expect(mocks.releaseViewingWorker).toHaveBeenCalledWith(djvuRef);
             await expect(browserDocumentStore.read(djvuRef)).resolves.toEqual(bytes);
             expect(await memory.port.list('documents')).toHaveLength(1);
 
-            // Final release removes the memory-only DjVu source and its store directory.
-            mocks.releaseViewingWorker.mockReturnValueOnce(true);
-            await browserDjvuCapability.releaseViewingPath(djvuRef);
+            // Actual document close cleans up the memory-only source through browserDocumentStore.
+            await browserDocumentStore.cleanupDetachedDocument(djvuRef);
             expect(await browserDocumentStore.exists(djvuRef)).toBe(false);
             expect(await memory.port.list('documents')).toEqual([]);
         } finally {
+            removeRecentSpy.mockRestore();
             storesSpy.mockRestore();
         }
     });

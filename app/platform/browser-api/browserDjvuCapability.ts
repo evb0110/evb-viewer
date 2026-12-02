@@ -64,8 +64,8 @@ async function openBrowserDjvuForViewing(djvuPath: TDocumentRef): Promise<IDjvuO
                 : {}),
         };
     } catch (error: unknown) {
-        if (browserRef && releaseBrowserDjvuViewingWorker(djvuPath)) {
-            await browserDocumentStore.cleanupDetachedDocument(djvuPath).catch(() => undefined);
+        if (browserRef) {
+            releaseBrowserDjvuViewingWorker(djvuPath);
         }
         const errorEnvelope = findSerializableErrorEnvelope(error, DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA);
         return {
@@ -93,10 +93,11 @@ export const browserDjvuCapability = {
         });
         return Promise.resolve(handle);
     },
-    async releaseViewingPath(djvuPath) {
-        if (isBrowserDocumentRef(djvuPath) && releaseBrowserDjvuViewingWorker(djvuPath)) {
-            await browserDocumentStore.cleanupDetachedDocument(djvuPath).catch(() => undefined);
+    releaseViewingPath(djvuPath) {
+        if (isBrowserDocumentRef(djvuPath)) {
+            releaseBrowserDjvuViewingWorker(djvuPath);
         }
+        return Promise.resolve();
     },
     cancelPagePreview(_requestId) {
         return Promise.resolve({canceled: false});
