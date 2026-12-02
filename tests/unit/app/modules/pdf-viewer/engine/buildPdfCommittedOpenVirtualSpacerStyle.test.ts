@@ -159,4 +159,31 @@ describe('buildPdfCommittedOpenVirtualSpacerStyle', () => {
             }),
         ).toBe(534900);
     });
+
+    it('honors a modeled zero trailingSpacerHeight instead of falling back to hidden-row height', () => {
+        const snapshot: IDocumentOpenSurfaceSnapshot = {
+            ...createSnapshot(),
+            openingPageFrame: {
+                ...createSnapshot().openingPageFrame!,
+                trailingSpacerHeight: 0,
+            },
+        };
+        expect(
+            buildPdfCommittedOpenVirtualSpacerStyle({
+                snapshot,
+                continuousScroll: true,
+                viewMode: 'single',
+                gap: 20,
+                lastMountedPage: 1,
+            }),
+        ).toBeNull();
+        expect(
+            resolvePdfCommittedOpenVirtualExtentMinimumScrollHeight({
+                snapshot,
+                continuousScroll: true,
+                viewMode: 'single',
+                gap: 20,
+            }),
+        ).toBe(0);
+    });
 });

@@ -640,6 +640,41 @@ describe('documentOpeningPageFrame', () => {
             height: '683px',
             top: '20px',
         });
+
+        // Fallback path (without geometry.pages) also reserves the classic bar when shown overflows.
+        const fallbackSurface = createDocumentOpenSurfaceSession();
+        const fallbackGeneration = fallbackSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 1,
+                pageNumber: 1,
+                width: 410,
+                height: 350,
+            },
+            1,
+        );
+        const fallbackAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test-fallback',
+            openSurface: fallbackSurface,
+            readPolicy: () => ({
+                fitMode: 'height',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-height',
+                continuousScroll: true,
+            }),
+            readViewportSize: () => ({width: 850, height: 740}),
+            readViewport: () => viewport,
+        });
+        expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
+        expect(fallbackAuthority.shell.value?.style).toMatchObject({
+            height: '683px',
+        });
+        expect(fallbackSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBe(683);
     });
 
     it('keeps a DjVu first page at its layout top when the restored point would scroll above the document', () => {

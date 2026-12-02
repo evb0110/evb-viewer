@@ -67,7 +67,7 @@ function resolvePdfCommittedOpenVirtualSpacerHeight(input: {
         pageNumber === geometry.pageNumber &&
         typeof frame.trailingSpacerHeight === 'number' &&
         Number.isFinite(frame.trailingSpacerHeight) &&
-        frame.trailingSpacerHeight > 0
+        frame.trailingSpacerHeight >= 0
     ) {
         return frame.trailingSpacerHeight;
     }
@@ -94,7 +94,7 @@ export function buildPdfCommittedOpenVirtualSpacerStyle(input: {
     lastMountedPage: number;
 }) {
     const spacerHeight = resolvePdfCommittedOpenVirtualSpacerHeight(input);
-    if (spacerHeight === null) {
+    if (spacerHeight === null || spacerHeight <= 0) {
         return null;
     }
     const value = `${String(spacerHeight)}px`;

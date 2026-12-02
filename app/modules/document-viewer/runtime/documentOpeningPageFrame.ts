@@ -151,7 +151,21 @@ function resolvePdfOpeningPageFrameStyle(
               ).width,
           )
         : shown.width;
-    const availableHeight = resolveFitAvailableHeight(viewport.height, pageMargin);
+    const reserveFallbackFitHeightScrollbar =
+        policy.zoomMode === 'fit-height' &&
+        (viewport.scrollbar ?? 0) > 0 &&
+        doesSingleRowFitHeightOverflowWidth({
+            rowWidth: shown.width * columns,
+            rowHeight: shown.height,
+            columns,
+            rawWidth: viewport.width,
+            unobstructedRawHeight: viewport.height,
+            gutter: pageMargin,
+        });
+    const fallbackFitHeightRawHeight = reserveFallbackFitHeightScrollbar
+        ? Math.max(pageMargin * 2 + 1, viewport.height - (viewport.scrollbar ?? 0))
+        : viewport.height;
+    const availableHeight = resolveFitAvailableHeight(fallbackFitHeightRawHeight, pageMargin);
     const availableWidth = resolveFitAvailableWidth(viewport.width, columns, pageMargin);
     const scale = resolveFitScaleForRow({
         zoomMode: policy.zoomMode,
