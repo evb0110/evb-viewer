@@ -2,9 +2,24 @@ import {DJVU_COMPACT_FOREGROUND_DOMINANT_NON_WHITE_MAX, type IDjvuCompactForegro
 
 const asciiEncoder = new TextEncoder();
 
+/** Encodes the ASCII header for a binary Netpbm PBM (`P4`) image. */
+export function encodePbmP4Header(width: number, height: number): Uint8Array {
+    return asciiEncoder.encode(`P4\n${width} ${height}\n`);
+}
+
+/** Encodes the ASCII header for a binary Netpbm PGM (`P5`) image. */
+export function encodePgmP5Header(width: number, height: number): Uint8Array {
+    return asciiEncoder.encode(`P5\n${width} ${height}\n255\n`);
+}
+
+/** Encodes the ASCII header for a binary Netpbm PPM (`P6`) image. */
+export function encodePpmP6Header(width: number, height: number): Uint8Array {
+    return asciiEncoder.encode(`P6\n${width} ${height}\n255\n`);
+}
+
 /** Wraps packed 1-bit MSB-first scanlines in a binary Netpbm PBM (`P4`) envelope. */
 export function encodePbmP4(width: number, height: number, packedBits: Uint8Array): Uint8Array {
-    const header = asciiEncoder.encode(`P4\n${width} ${height}\n`);
+    const header = encodePbmP4Header(width, height);
     const output = new Uint8Array(header.byteLength + packedBits.byteLength);
     output.set(header, 0);
     output.set(packedBits, header.byteLength);
@@ -13,7 +28,7 @@ export function encodePbmP4(width: number, height: number, packedBits: Uint8Arra
 
 /** Wraps interleaved RGB24 scanlines in a binary Netpbm PPM (`P6`) envelope. */
 export function encodePpmP6(width: number, height: number, rgbBytes: Uint8Array): Uint8Array {
-    const header = asciiEncoder.encode(`P6\n${width} ${height}\n255\n`);
+    const header = encodePpmP6Header(width, height);
     const output = new Uint8Array(header.byteLength + rgbBytes.byteLength);
     output.set(header, 0);
     output.set(rgbBytes, header.byteLength);
