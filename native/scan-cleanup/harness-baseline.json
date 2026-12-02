@@ -204,9 +204,9 @@
     },
     "content": {
       "evaluated": 14,
-      "meanIou": 0.885796,
+      "meanIou": 0.881548,
       "minimumIou": 0.350847,
-      "lostInkPixels": 10,
+      "lostInkPixels": 17,
       "contentLostOutsideCrop": 0,
       "samples": [
         {
@@ -218,10 +218,10 @@
         },
         {
           "id": "real-glyph-bedjan-p2-speckles",
-          "iou": 0.779014,
+          "iou": 0.719547,
           "truthInkPixels": 51328,
-          "lostInkPixels": 10,
-          "lostInkFraction": 0.000195
+          "lostInkPixels": 17,
+          "lostInkFraction": 0.000331
         },
         {
           "id": "real-glyph-hebrew-bhs-p126-niqqud",

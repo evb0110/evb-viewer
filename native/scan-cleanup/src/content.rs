@@ -2,8 +2,8 @@ use crate::{
     bw::{despeckle_connected_calibrated, rescue_component_scoped_faint_strokes},
     calibration::{CalibrationConfig, PageCalibration},
     edge_artifacts::{
-        border_artifact_mask_from_binary, is_scanner_border_shadow, scanner_bed_labels,
-        side_edge_rails,
+        border_artifact_mask_from_binary, horizontal_edge_rails, is_scanner_border_shadow,
+        scanner_bed_labels, side_edge_rails, touches_raster_edge,
     },
     engine::prepare::build_analysis_level,
     protocol::manifest_v3::{
@@ -228,8 +228,17 @@ fn detect_content_at_analysis_scale(
             hard_paper: 248,
         },
     );
-    let (rails, rail_reach) = side_edge_rails(&binary, None);
-    let borders = border_artifact_mask_from_binary(working, &binary).or(&rails);
+    let (rails, side_rail_reach) = side_edge_rails(&binary, None);
+    let (horizontal_rails, horizontal_rail_reach) = horizontal_edge_rails(&binary);
+    let rail_reach = [
+        side_rail_reach[0],
+        horizontal_rail_reach[0],
+        side_rail_reach[1],
+        horizontal_rail_reach[1],
+    ];
+    let borders = border_artifact_mask_from_binary(working, &binary)
+        .or(&rails)
+        .or(&horizontal_rails);
     let borders = match effective_acquisition.as_ref() {
         Some(acq) => borders.or(acq),
         None => borders,
@@ -313,18 +322,30 @@ fn detect_content_at_analysis_scale(
                 calibration.content_despeckle_dpi(),
                 false,
             );
-            // Rescue restores small print that despeckling dropped, but it also
-            // proposes marks the binarizer never selected at all — a faint smudge
-            // is enough local contrast to qualify. Ink with no thresholded origin
-            // may only set a crop extent if it survives despeckling on its own,
-            // so a speck cannot, while a restored glyph or stroke can. Ink the
-            // binarizer did select keeps rescue's verdict either way.
-            despeckle_connected_calibrated(
+            // Rescue restores faint words and small print that despeckling
+            // dropped, but it can also re-select isolated margin specks. Ink
+            // surviving despeckling stays directly; thresholded ink that failed
+            // despeckling stays only when another rescued component sits inside
+            // the local text neighborhood (such as a line of small footnotes),
+            // never as a lone isolated speck that final cleanup discards.
+            let despeckled_rescued = despeckle_connected_calibrated(
                 &rescued,
                 calibration.content_despeckle_dpi(),
                 calibration,
-            )
-            .or(&rescued.and(&artifact_free_binary))
+            );
+            let rescued_thresholded = rescued.and(&artifact_free_binary);
+            let rescued_map = ComponentMap::from_binary(&rescued_thresholded);
+            let (neighborhood_x, neighborhood_y) = calibration.content_neighborhood();
+            let rescued_grid = ComponentCenterGrid::build(
+                rescued_map.components(),
+                neighborhood_x,
+                neighborhood_y,
+            );
+            let clustered_small_print = rescued_map.retain(|component| {
+                let index = component.label as usize - 1;
+                rescued_grid.neighbor_count(rescued_map.components(), index) > 0
+            });
+            despeckled_rescued.or(&clustered_small_print)
         }
     };
     let cleaned = if let Some(qualification) = early_picture_qualification.as_ref() {
@@ -363,8 +384,9 @@ fn detect_content_at_analysis_scale(
             || is_scanner_border_shadow(component, working.width(), working.height());
         let picture_mask_overlap_pixels =
             component_mask_overlap(&map, component, analysis_picture_mask);
-        let grayscale_supported =
-            (solid_rule || isolated_thick_dirt) && grayscale_structure_evidence(working, component);
+        let grayscale_supported = (solid_rule || isolated_thick_dirt)
+            && !touches_raster_edge(component, working.width(), working.height())
+            && grayscale_structure_evidence(working, component);
         let picture_supported = picture_mask_overlap_pixels != 0;
         if (border_shadow || ((solid_rule || isolated_thick_dirt) && !grayscale_supported))
             && !picture_supported
@@ -1826,10 +1848,9 @@ impl AcceptedTrimAuthority {
     fn new(
         trimmed_bounds: Option<PixelBounds>,
         accepted_trims: &[ContentAcceptedTrim],
-        rail_reach: [Option<usize>; 2],
+        rail_reach: [Option<usize>; 4],
     ) -> Self {
-        let rail_sides = rail_reach.map(|rail| rail.is_some());
-        let mut accepted_sides = [rail_sides[0], false, rail_sides[1], false];
+        let mut accepted_sides = rail_reach.map(|rail| rail.is_some());
         for trim in accepted_trims {
             let index = match trim.side {
                 ContentTrimSide::Left => 0,
@@ -1871,9 +1892,13 @@ impl AcceptedTrimAuthority {
             }
         }
         limits[0] = limits[0].max(rail_reach[0].map(|rail| rail + 1));
-        limits[2] = rail_reach[1]
+        limits[1] = limits[1].max(rail_reach[1].map(|rail| rail + 1));
+        limits[2] = rail_reach[2]
             .map(|rail| limits[2].unwrap_or(rail).min(rail.saturating_sub(1)))
             .or(limits[2]);
+        limits[3] = rail_reach[3]
+            .map(|rail| limits[3].unwrap_or(rail).min(rail.saturating_sub(1)))
+            .or(limits[3]);
         Self { limits }
     }
 
@@ -3995,6 +4020,65 @@ mod tests {
             bounds.x <= 20.0,
             "rail candidate with no accepted trim must never clip retained authored text (bounds.x = {})",
             bounds.x
+        );
+    }
+
+    #[test]
+    fn isolated_bottom_right_edge_bar_does_not_expand_the_content_box() {
+        let mut image = GrayImage::new(1069, 1423, 255);
+        for row in 0..24 {
+            draw_glyph_line(&mut image, 175, 160 + row * 46, 44, 6, 12, 10);
+        }
+        // Tapered dark scan-edge streak hugging the bottom-right raster edge.
+        for y in 1421..1423 {
+            for x in 707..=908 {
+                image.set(x, y, if (x + y) % 5 == 0 { 127 } else { 0 });
+            }
+        }
+        for x in 922..=941 {
+            image.set(x, 1420, 64);
+        }
+        for y in 1418..1423 {
+            let start = 938 + (1422 - y) * 26;
+            for x in start..1069 {
+                image.set(x, y, if (x + y) % 4 == 0 { 127 } else { 0 });
+            }
+        }
+
+        let bounds = detect_content_and_margins(&image, 150.0, None, Some([0.0; 4]))
+            .content
+            .expect("body text produces a content box");
+
+        assert!(
+            bounds.right() < 920.0,
+            "bottom-right edge bar widened content box: {bounds:?}"
+        );
+        assert!(
+            bounds.bottom() < 1300.0,
+            "bottom-right edge bar lengthened content box: {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn isolated_dark_margin_speck_does_not_expand_the_content_box() {
+        let mut image = GrayImage::new(1069, 1423, 255);
+        for row in 0..24 {
+            draw_glyph_line(&mut image, 178, 160 + row * 46, 44, 6, 12, 10);
+        }
+        // Lone 3x3 dark dust speck aligned on a text row ~95 px past the body.
+        for y in 1138..=1140 {
+            for x in 984..=986 {
+                image.set(x, y, if x == 985 && y == 1139 { 0 } else { 127 });
+            }
+        }
+
+        let bounds = detect_content_and_margins(&image, 150.0, None, Some([0.0; 4]))
+            .content
+            .expect("body text produces a content box");
+
+        assert!(
+            bounds.right() < 920.0,
+            "isolated dark margin speck widened content box: {bounds:?}"
         );
     }
 }
