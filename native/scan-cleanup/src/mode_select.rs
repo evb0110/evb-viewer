@@ -1,19 +1,19 @@
+mod chroma;
+
 use crate::coherent_edges::has_coherent_edge_structure;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
 use crate::{calibration::PageCalibration, faint_core, io::png::RgbImage, OutputMode};
+pub(crate) use chroma::independent_chroma_mask;
+use chroma::{
+    chroma_evidence, chroma_evidence_and_mask, has_significant_chroma, is_leaf_edge_strip,
+    CHROMA_COMPONENT_HYSTERESIS_PIXELS, CHROMA_SATURATION_FLOOR, COLOR_PIXEL_FRACTION_FLOOR,
+    COLOR_PIXEL_FRACTION_HYSTERESIS, SIGNIFICANT_CHROMA_COMPONENT_PIXELS,
+};
 use scan_primitives::{
-    morphology::dilate,
-    threshold::{otsu_from_histogram, otsu_threshold},
-    BinaryImage, Component, ComponentMap, GrayImage,
+    threshold::otsu_from_histogram, BinaryImage, Component, ComponentMap, GrayImage,
 };
 use serde::{Deserialize, Serialize};
 
-const CHROMA_NOISE_FLOOR: f64 = 18.0;
-const DARK_CHROMA_NOISE_FLOOR: f64 = 36.0;
-const DARK_LUMINANCE_CUTOFF: u8 = 48;
-const CHROMA_SATURATION_FLOOR: f64 = 0.08;
-const COLOR_PIXEL_FRACTION_FLOOR: f64 = 0.003;
-const COLOR_PIXEL_FRACTION_HYSTERESIS: f64 = 0.0005;
 const COLOR_DOMINANT_FRACTION_FLOOR: f64 = 0.18;
 const COLOR_DOMINANT_MAX_TEXT_LINES: usize = 6;
 // Tinted paper with sparse dark writing can use Mixed so the paper is whitened
@@ -22,13 +22,6 @@ const COLOR_DOMINANT_MAX_TEXT_LINES: usize = 6;
 // sticker/barcode as "text on paper" would send the empty-picture-mask Mixed
 // path to destructive bilevel output.
 const COLOR_TEXT_MAX_INK_FRACTION: f64 = 0.70;
-const SIGNIFICANT_CHROMA_COMPONENT_PIXELS: usize = 500;
-const CHROMA_COMPONENT_HYSTERESIS_PIXELS: usize = 80;
-/// Separate vivid pen marks: too sparse for the fraction arm and too small
-/// for the component arm, but far more saturated than glyph fringes (about
-/// 0.30) or paper and fold shade (0.12 to 0.16).
-const VIVID_MARK_FRACTION_FLOOR: f64 = 0.001;
-const VIVID_MARK_SATURATION_FLOOR: f64 = 0.40;
 #[cfg(test)]
 const MIN_PICTURE_COMPONENT_PIXELS: usize = 1_024;
 const PICTURE_NOISE_FLOOR: f64 = 0.012;
@@ -48,15 +41,6 @@ const BLANK_MAX_ROBUST_LUMINANCE_RANGE: f64 = 48.0;
 /// rather than page content. Page margins at any scan resolution are wider
 /// than this, so no printed matter falls inside the band.
 const BLANK_EDGE_BAND_FRACTION: f64 = 0.04;
-/// A leaf-edge strip is at least this many times longer than it is thick.
-const LEAF_EDGE_STRIP_MIN_ELONGATION: usize = 3;
-/// Reach of a glyph's color fringe beyond its neutral ink.
-const GLYPH_FRINGE_RADIUS: usize = 2;
-/// Share of a component's pixels inside one side's edge band, elongation along
-/// that side, and mean saturation ceiling that identify edge shade.
-const EDGE_SHADE_MIN_BAND_FRACTION: f64 = 0.9;
-const EDGE_SHADE_MIN_ELONGATION: usize = 2;
-const EDGE_SHADE_MAX_SATURATION: f64 = 0.20;
 /// Coarse grid used to find page-scale pale continuous-tone regions without
 /// promoting isolated scanner noise.
 const PALE_TONE_GRID_SIZE: usize = 64;
@@ -215,14 +199,6 @@ pub struct OutputModeDiagnostics {
     pub calibrated_source_x_height_px: f64,
     pub soft_edge_to_ink_ratio: f64,
     pub bilevel_fidelity_veto: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ChromaEvidence {
-    colored_fraction: f64,
-    largest_component_pixels: usize,
-    mean_saturation: f64,
-    paper_tint: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1401,16 +1377,6 @@ fn blank_interior_bounds(analysis: &GrayImage) -> (usize, usize, usize, usize) {
     (inset_x, inset_y, inset_x + width, inset_y + height)
 }
 
-fn has_significant_chroma(chroma: ChromaEvidence) -> bool {
-    chroma.colored_fraction + COLOR_PIXEL_FRACTION_HYSTERESIS >= COLOR_PIXEL_FRACTION_FLOOR
-        || chroma
-            .largest_component_pixels
-            .saturating_add(CHROMA_COMPONENT_HYSTERESIS_PIXELS)
-            >= SIGNIFICANT_CHROMA_COMPONENT_PIXELS
-        || (chroma.colored_fraction >= VIVID_MARK_FRACTION_FLOOR
-            && chroma.mean_saturation >= VIVID_MARK_SATURATION_FLOOR)
-}
-
 fn is_blank_luminance(luminance: LuminanceEvidence) -> bool {
     luminance.edge_fraction <= BLANK_MAX_EDGE_FRACTION
         && luminance.robust_luminance_range <= BLANK_MAX_ROBUST_LUMINANCE_RANGE
@@ -1562,373 +1528,6 @@ fn has_pale_tonal_structure_in_region(
         }
     }
     false
-}
-
-fn chroma_vector(pixel: [f64; 3]) -> [f64; 3] {
-    let mean = pixel.iter().sum::<f64>() / 3.0;
-    [pixel[0] - mean, pixel[1] - mean, pixel[2] - mean]
-}
-
-fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
-    left.into_iter()
-        .zip(right)
-        .map(|(left, right)| left * right)
-        .sum()
-}
-
-fn norm(vector: [f64; 3]) -> f64 {
-    dot(vector, vector).sqrt()
-}
-
-fn dominant_ink_color(
-    gray: &GrayImage,
-    rgb: &RgbImage,
-    background: [f64; 3],
-    bright_cutoff: u8,
-    text_line_count: usize,
-) -> Option<[f64; 3]> {
-    if text_line_count == 0 {
-        return None;
-    }
-    let ink_cutoff = otsu_threshold(gray).min(bright_cutoff.saturating_sub(12));
-    let paper_chroma = chroma_vector(background);
-    let paper_tint = norm(paper_chroma);
-    let mut histograms = [[0usize; 256]; 3];
-    let mut count = 0usize;
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if gray.get(x, y) > ink_cutoff {
-                continue;
-            }
-            let pixel = rgb.get(x, y);
-            let ink_chroma = chroma_vector(pixel.map(f64::from));
-            let ink_tint = norm(ink_chroma);
-            let neutral_ink = ink_tint <= 18.0;
-            let same_tint_family = paper_tint >= 8.0
-                && ink_tint >= 8.0
-                && dot(paper_chroma, ink_chroma) / (paper_tint * ink_tint) >= 0.82;
-            if !neutral_ink && !same_tint_family {
-                // A seal or a photograph can occupy enough of the Otsu-dark
-                // class to corrupt independent per-channel quantiles into a
-                // color that never existed. Only samples plausibly belonging
-                // to the paper's ink family may estimate its endpoint.
-                continue;
-            }
-            for channel in 0..3 {
-                histograms[channel][pixel[channel] as usize] += 1;
-            }
-            count += 1;
-        }
-    }
-    let minimum_samples = gray.width().saturating_mul(gray.height()) / 10_000;
-    // Rasterized glyph edges can outnumber their solid cores by a wide margin.
-    // The median of the whole Otsu-dark class therefore lands halfway between
-    // paper and ink, causing the actual cores to fall beyond the modeled
-    // paper→ink segment and masquerade as independent color. A low robust
-    // quantile anchors the segment at the ink core while remaining insensitive
-    // to a handful of compression outliers.
-    (count >= minimum_samples.max(16)).then(|| {
-        histograms
-            .map(|histogram| histogram_percentile(&histogram, count.saturating_sub(1) / 10) as f64)
-    })
-}
-
-fn paper_ink_model(
-    gray: &GrayImage,
-    rgb: &RgbImage,
-    background: [f64; 3],
-    bright_cutoff: u8,
-    text_line_count: usize,
-) -> Option<([f64; 3], [f64; 3])> {
-    let ink = dominant_ink_color(gray, rgb, background, bright_cutoff, text_line_count)?;
-    let paper_chroma = chroma_vector(background);
-    let ink_chroma = chroma_vector(ink);
-    let paper_tint = norm(paper_chroma);
-    let ink_tint = norm(ink_chroma);
-    let neutral_ink = ink_tint <= 18.0;
-    let same_tint_family = paper_tint >= 8.0
-        && ink_tint >= 8.0
-        && dot(paper_chroma, ink_chroma) / (paper_tint * ink_tint) >= 0.82;
-    (neutral_ink || same_tint_family).then_some((background, ink))
-}
-
-fn explained_by_paper_ink_segment(pixel: [u8; 3], paper: [f64; 3], ink: [f64; 3]) -> bool {
-    let pixel = pixel.map(f64::from);
-    let direction = [ink[0] - paper[0], ink[1] - paper[1], ink[2] - paper[2]];
-    let length_squared = dot(direction, direction);
-    if length_squared <= f64::EPSILON {
-        return false;
-    }
-    let offset = [
-        pixel[0] - paper[0],
-        pixel[1] - paper[1],
-        pixel[2] - paper[2],
-    ];
-    let projection = dot(offset, direction) / length_squared;
-    if !(-0.08..=1.20).contains(&projection) {
-        return false;
-    }
-    let residual = [
-        offset[0] - projection * direction[0],
-        offset[1] - projection * direction[1],
-        offset[2] - projection * direction[2],
-    ];
-    // JPEG ringing around antialiased tinted glyphs can move a paper/ink
-    // mixture by roughly twenty channel levels away from the ideal segment.
-    // Keeping the tolerance below the independent-color noise floor still
-    // rejects seals and photos while preventing their presence from turning
-    // ordinary tinted text into Mixed-background ownership.
-    norm(residual) <= 24.0
-}
-
-fn chroma_evidence(
-    gray: &GrayImage,
-    rgb: Option<&RgbImage>,
-    text_line_count: usize,
-) -> ChromaEvidence {
-    chroma_evidence_and_mask(gray, rgb, text_line_count).0
-}
-
-/// Pixels whose color cannot be explained by the page's paper-to-ink color
-/// axis. This deliberately excludes uniform tinted paper and matching colored
-/// ink, but retains an independent seal, annotation, photograph, or plate.
-///
-/// The mode selector and renderer must share this ownership definition. A
-/// Mixed recommendation with an empty picture detector previously reached the
-/// writer as a pure bilevel page and silently discarded the color evidence
-/// that selected Mixed in the first place.
-pub(crate) fn independent_chroma_mask(
-    gray: &GrayImage,
-    rgb: Option<&RgbImage>,
-    text_line_count: usize,
-) -> Option<BinaryImage> {
-    let (_, mask) = chroma_evidence_and_mask(gray, rgb, text_line_count);
-    mask.filter(|mask| mask.count_black() > 0)
-}
-
-fn chroma_evidence_and_mask(
-    gray: &GrayImage,
-    rgb: Option<&RgbImage>,
-    text_line_count: usize,
-) -> (ChromaEvidence, Option<BinaryImage>) {
-    let Some(rgb) = rgb else {
-        return (
-            ChromaEvidence {
-                colored_fraction: 0.0,
-                largest_component_pixels: 0,
-                mean_saturation: 0.0,
-                paper_tint: 0.0,
-            },
-            None,
-        );
-    };
-    let bright_cutoff = grayscale_percentile(gray, 0.7);
-    let mut background_histograms = [[0usize; 256]; 3];
-    let mut background_count = 0usize;
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if gray.get(x, y) < bright_cutoff {
-                continue;
-            }
-            let pixel = rgb.get(x, y);
-            for channel in 0..3 {
-                background_histograms[channel][pixel[channel] as usize] += 1;
-            }
-            background_count += 1;
-        }
-    }
-    if background_count == 0 {
-        return (
-            ChromaEvidence {
-                colored_fraction: 0.0,
-                largest_component_pixels: 0,
-                mean_saturation: 0.0,
-                paper_tint: 0.0,
-            },
-            None,
-        );
-    }
-    let background = background_histograms
-        .map(|histogram| histogram_percentile(&histogram, background_count / 2).max(1) as f64);
-    let background_mean = background.iter().sum::<f64>() / 3.0;
-    let background_chroma = chroma_vector(background);
-    let background_tint = norm(background_chroma);
-    let paper_ink_model = paper_ink_model(gray, rgb, background, bright_cutoff, text_line_count);
-    let pixel_saturation = |x: usize, y: usize| {
-        let pixel = rgb.get(x, y);
-        let dark_ink = gray.get(x, y) <= DARK_LUMINANCE_CUTOFF;
-        let pixel_chroma = chroma_vector(pixel.map(f64::from));
-        let pixel_tint = norm(pixel_chroma);
-        let follows_paper_tint = (dark_ink
-            || (text_line_count < MIN_TEXT_LINES && gray.get(x, y) <= bright_cutoff))
-            && background_tint >= 8.0
-            && pixel_tint >= 8.0
-            && dot(background_chroma, pixel_chroma) / (background_tint * pixel_tint) >= 0.82
-            && (dark_ink || {
-                let scale = dot(background_chroma, pixel_chroma)
-                    / dot(background_chroma, background_chroma);
-                let residual = std::array::from_fn(|channel| {
-                    pixel_chroma[channel] - scale * background_chroma[channel]
-                });
-                norm(residual) <= CHROMA_NOISE_FLOOR
-            });
-        let compared = if paper_ink_model
-            .is_some_and(|(paper, ink)| explained_by_paper_ink_segment(pixel, paper, ink))
-            || follows_paper_tint
-        {
-            [0.0; 3]
-        } else if dark_ink {
-            pixel.map(f64::from)
-        } else {
-            [
-                f64::from(pixel[0]) * background_mean / background[0],
-                f64::from(pixel[1]) * background_mean / background[1],
-                f64::from(pixel[2]) * background_mean / background[2],
-            ]
-        };
-        let minimum = compared.iter().copied().fold(f64::INFINITY, f64::min);
-        let maximum = compared.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let chroma = maximum - minimum;
-        let saturation = chroma / maximum.max(1.0);
-        let noise_floor = if dark_ink {
-            DARK_CHROMA_NOISE_FLOOR
-        } else {
-            CHROMA_NOISE_FLOOR
-        };
-        (chroma >= noise_floor && saturation >= CHROMA_SATURATION_FLOOR).then_some(saturation)
-    };
-    let mut colored = 0usize;
-    let mut saturation_sum = 0.0;
-    let mut chroma_mask = BinaryImage::new(gray.width(), gray.height());
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if let Some(saturation) = pixel_saturation(x, y) {
-                colored += 1;
-                saturation_sum += saturation;
-                chroma_mask.set(x, y, true);
-            }
-        }
-    }
-    // A photographed book carries its fore-edge, gutter or head as a thin
-    // tinted strip along the leaf border. The strip lies outside the printed
-    // page and the content crop removes it, so it cannot own the page's color.
-    // Misregistered color planes fringe every black glyph; a fringe lies
-    // wholly within reach of neutral ink, while a colored mark has pixels of
-    // its own beyond it.
-    let components = ComponentMap::from_binary(&chroma_mask);
-    let fringe_pixels = (text_line_count > 0).then(|| {
-        let ink_cutoff = otsu_threshold(gray).min(bright_cutoff.saturating_sub(12));
-        let neutral_ink = BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| {
-            gray.get(x, y) <= ink_cutoff && !chroma_mask.get(x, y)
-        });
-        components.mask_counts_by_component(&dilate(
-            &neutral_ink,
-            GLYPH_FRINGE_RADIUS,
-            GLYPH_FRINGE_RADIUS,
-        ))
-    });
-    let mut largest_component_pixels = 0;
-    for component in components.components() {
-        let fringe = fringe_pixels
-            .as_ref()
-            .is_some_and(|inside| inside[component.label as usize] == component.area);
-        let edge_shade = text_line_count > 0
-            && is_edge_band_shade(component, &components, |x, y| {
-                pixel_saturation(x, y).unwrap_or(0.0)
-            });
-        if !fringe && !is_leaf_edge_strip(component, gray.width(), gray.height()) && !edge_shade {
-            largest_component_pixels = largest_component_pixels.max(component.area);
-            continue;
-        }
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if components.label_at(x, y) == component.label {
-                    colored -= 1;
-                    saturation_sum -= pixel_saturation(x, y).unwrap_or(0.0);
-                    chroma_mask.set(x, y, false);
-                }
-            }
-        }
-    }
-    (
-        ChromaEvidence {
-            colored_fraction: colored as f64
-                / gray.width().saturating_mul(gray.height()).max(1) as f64,
-            largest_component_pixels,
-            mean_saturation: saturation_sum / colored.max(1) as f64,
-            paper_tint: norm(chroma_vector(background)),
-        },
-        Some(chroma_mask),
-    )
-}
-
-/// Whether a chroma component is a thin strip confined to the leaf edge band
-/// and running along that edge, as a book's fore-edge, gutter or head does.
-/// A stamp or plate near the margin is compact, so it keeps owning its color.
-fn is_leaf_edge_strip(component: &Component, width: usize, height: usize) -> bool {
-    let band_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
-    let band_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
-    let component_width = component.right - component.left + 1;
-    let component_height = component.bottom - component.top + 1;
-    let along_side = (component.right < band_x || component.left >= width.saturating_sub(band_x))
-        && component_height >= component_width * LEAF_EDGE_STRIP_MIN_ELONGATION;
-    let along_top_or_bottom = (component.bottom < band_y
-        || component.top >= height.saturating_sub(band_y))
-        && component_width >= component_height * LEAF_EDGE_STRIP_MIN_ELONGATION;
-    along_side || along_top_or_bottom
-}
-
-/// Whether a weakly colored component lies almost wholly in the edge band of
-/// one side and runs along that side, as fold shade or a fore-edge line does.
-/// A compact stamp, a vivid mark at the edge, or any mark reaching into the
-/// page keeps its color.
-fn is_edge_band_shade(
-    component: &Component,
-    components: &ComponentMap,
-    saturation: impl Fn(usize, usize) -> f64,
-) -> bool {
-    let (width, height) = (components.width(), components.height());
-    let band_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
-    let band_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).ceil() as usize;
-    let right_band = width.saturating_sub(band_x);
-    let bottom_band = height.saturating_sub(band_y);
-    if component.left >= band_x
-        && component.right < right_band
-        && component.top >= band_y
-        && component.bottom < bottom_band
-    {
-        return false;
-    }
-    let mut sides = [0usize; 4];
-    let mut saturation_sum = 0.0;
-    for y in component.top..=component.bottom {
-        for x in component.left..=component.right {
-            if components.label_at(x, y) != component.label {
-                continue;
-            }
-            sides[0] += usize::from(x < band_x);
-            sides[1] += usize::from(x >= right_band);
-            sides[2] += usize::from(y < band_y);
-            sides[3] += usize::from(y >= bottom_band);
-            saturation_sum += saturation(x, y);
-        }
-    }
-    let (best_side, best_count) = sides
-        .into_iter()
-        .enumerate()
-        .max_by_key(|&(_, count)| count)
-        .unwrap_or((0, 0));
-    let component_width = component.right - component.left + 1;
-    let component_height = component.bottom - component.top + 1;
-    let elongated_along_edge = if best_side < 2 {
-        component_height >= component_width * EDGE_SHADE_MIN_ELONGATION
-    } else {
-        component_width >= component_height * EDGE_SHADE_MIN_ELONGATION
-    };
-    let area = component.area as f64;
-    elongated_along_edge
-        && best_count as f64 >= EDGE_SHADE_MIN_BAND_FRACTION * area
-        && saturation_sum < EDGE_SHADE_MAX_SATURATION * area
 }
 
 pub(crate) fn luminance_evidence(image: &GrayImage) -> LuminanceEvidence {
