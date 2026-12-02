@@ -633,7 +633,34 @@ pub(crate) fn pdf_conformance_facts(document: &Document) -> Result<PdfConformanc
             .is_ok_and(|value| !matches!(value, Object::Null)),
         is_tagged: struct_tree_root.is_some(),
         has_acro_form: acro_form.is_some(),
-        has_xfa: acro_form.is_some_and(|dictionary| dictionary.has(b"XFA")),
+        has_xfa: match acro_form.and_then(|dictionary| dictionary.get(b"XFA").ok()) {
+            None => false,
+            Some(value) => {
+                let mut current = value;
+                let mut steps = 0;
+                loop {
+                    let Ok(object_id) = current.as_reference() else {
+                        break !matches!(current, Object::Null);
+                    };
+                    if steps >= PDF_REFERENCE_LIMIT {
+                        return Err(
+                            "PDF reference chain exceeded the conformance dereference limit".into(),
+                        );
+                    }
+                    steps += 1;
+                    match document.get_object(object_id) {
+                        Ok(next) => current = next,
+                        Err(lopdf::Error::ObjectNotFound(_)) => break false,
+                        Err(error) => {
+                            return Err(format!(
+                                "Failed to resolve PDF object {object_id:?}: {error}"
+                            )
+                            .into())
+                        }
+                    }
+                }
+            }
+        },
     })
 }
 
@@ -1013,5 +1040,108 @@ mod tests {
         assert_eq!(markers_json["pdfaLevel"], "PDF/A-2B");
         assert_eq!(markers_json["isEncrypted"], false);
         assert!(markers_json.get("isSigned").is_none());
+    }
+
+    #[test]
+    fn xfa_conformance_treats_null_and_dangling_as_absent_and_propagates_cycles() {
+        let base_doc = |xfa: Option<Object>| {
+            let mut document = Document::with_version("1.7");
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            });
+            document.set_object(
+                pages_id,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![Object::Reference(page_id)],
+                    "Count" => 1,
+                },
+            );
+            let mut acro_form = dictionary! { "Fields" => Vec::<Object>::new() };
+            if let Some(value) = xfa {
+                acro_form.set("XFA", value);
+            }
+            let catalog_id = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+                "AcroForm" => acro_form,
+            });
+            document.trailer.set("Root", catalog_id);
+            document
+        };
+
+        assert!(!pdf_conformance_facts(&base_doc(None)).unwrap().has_xfa);
+        assert!(
+            !pdf_conformance_facts(&base_doc(Some(Object::Null)))
+                .unwrap()
+                .has_xfa
+        );
+        assert!(
+            !pdf_conformance_facts(&base_doc(Some(Object::Reference((999_999, 0)))))
+                .unwrap()
+                .has_xfa
+        );
+
+        let mut indirect_null_doc = base_doc(None);
+        let null_id = indirect_null_doc.add_object(Object::Null);
+        let root_id = indirect_null_doc
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        indirect_null_doc
+            .get_dictionary_mut(root_id)
+            .unwrap()
+            .get_mut(b"AcroForm")
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("XFA", Object::Reference(null_id));
+        assert!(!pdf_conformance_facts(&indirect_null_doc).unwrap().has_xfa);
+
+        // Any non-null value, including a damaged packet, stays true.
+        assert!(
+            pdf_conformance_facts(&base_doc(Some(Object::Integer(42))))
+                .unwrap()
+                .has_xfa
+        );
+        assert!(
+            pdf_conformance_facts(&base_doc(Some(Object::Array(vec![
+                Object::string_literal("datasets"),
+                Object::Reference((999_999, 0)),
+            ]))))
+            .unwrap()
+            .has_xfa
+        );
+
+        // Reference cycle propagates an error rather than folding to absent.
+        let mut cycle_doc = base_doc(None);
+        let cycle_a = cycle_doc.new_object_id();
+        let cycle_b = cycle_doc.new_object_id();
+        cycle_doc.set_object(cycle_a, Object::Reference(cycle_b));
+        cycle_doc.set_object(cycle_b, Object::Reference(cycle_a));
+        let root_id = cycle_doc
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        cycle_doc
+            .get_dictionary_mut(root_id)
+            .unwrap()
+            .get_mut(b"AcroForm")
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("XFA", Object::Reference(cycle_a));
+        let cycle_error = pdf_conformance_facts(&cycle_doc).unwrap_err().to_string();
+        assert!(
+            cycle_error.contains("reference cycle") || cycle_error.contains("dereference limit"),
+            "{cycle_error}"
+        );
     }
 }

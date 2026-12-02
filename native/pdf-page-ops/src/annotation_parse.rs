@@ -17,6 +17,7 @@ const MAX_STAMP_IMAGE_GRAPH_NODES: usize = 32;
 pub(crate) const MAX_STAMP_APPEARANCE_STREAM_BYTES: usize = 1024 * 1024;
 const MARKER_RECT_THRESHOLD: f64 = 0.02;
 const MARKER_RECT_EPSILON: f64 = f64::EPSILON * 16.0;
+const PDF_REFERENCE_LIMIT: usize = 128;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -581,7 +582,9 @@ where
         let Some(dict) = dict else { continue };
         let subtype = annotation_subtype_name(document, dict);
         // Replies belong only to a supported parent's document-wide thread.
-        if subtype.eq_ignore_ascii_case("Popup") || dict.get(b"IRT").is_ok() {
+        if subtype.eq_ignore_ascii_case("Popup")
+            || read_optional(document, dict, b"IRT", |_| Ok(()))?.is_some()
+        {
             continue;
         }
 
@@ -601,6 +604,9 @@ where
                     && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
             {
                 (|| {
+                    if annotation_is_restricted(document, dict)? {
+                        return Err("Note has visibility or edit restrictions".to_string());
+                    }
                     let rect = read_annotation_rect(document, dict)?;
                     let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
                         .map_err(|error| error.to_string())?;
@@ -626,16 +632,21 @@ where
                     }))
                 })()
             }
-            "FreeText" => parse_text_box_entry(
-                document,
-                dict,
-                object_id,
-                page_index,
-                page_view,
-                page_rotation,
-                &name,
-            )
-            .map(PdfAnnotationParseEntry::TextBox),
+            "FreeText" => (|| {
+                if annotation_is_restricted(document, dict)? {
+                    return Err("FreeText has visibility or edit restrictions".to_string());
+                }
+                parse_text_box_entry(
+                    document,
+                    dict,
+                    object_id,
+                    page_index,
+                    page_view,
+                    page_rotation,
+                    &name,
+                )
+                .map(PdfAnnotationParseEntry::TextBox)
+            })(),
             "Highlight" | "Underline" | "StrikeOut" | "Squiggly" => parse_highlight_entry(
                 document,
                 dict,
@@ -796,7 +807,7 @@ fn parse_highlight_quad_points(
     page_rotation: i64,
 ) -> std::result::Result<Vec<MarkerRect>, String> {
     let rect = read_annotation_rect(document, dict)?;
-    if dict.get(b"QuadPoints").is_err() {
+    if resolve_optional(document, dict, b"QuadPoints")?.is_none() {
         // No quad points at all: fall back to one quad derived from `/Rect`,
         // mirroring the writer's `ensure_markup_quad_points` fallback.
         return pdf_rect_to_marker_rect(rect, page_view, page_rotation)
@@ -844,6 +855,9 @@ fn parse_stamp_entry(
     page_rotation: i64,
     name: &str,
 ) -> std::result::Result<PdfAnnotationParseStamp, String> {
+    if annotation_is_restricted(document, dict)? {
+        return Err("Stamp has visibility or edit restrictions".to_string());
+    }
     let painted_rect = read_annotation_rect(document, dict)?;
     let rotation = stamp_rotation(document, dict).map_err(|error| error.to_string())?;
     let rotation = if is_managed_placed_image_stamp(dict) {
@@ -1094,7 +1108,7 @@ fn stamp_image_reference(
     })
 }
 
-fn annotation_is_restricted(
+pub(crate) fn annotation_is_restricted(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
 ) -> std::result::Result<bool, String> {
@@ -1276,17 +1290,54 @@ pub(crate) fn read_annotation_rect(
     parse_rect(resolved).map_err(|error| error.to_string())
 }
 
+fn is_dangling_reference(
+    document: &impl PdfObjectSource,
+    object: &Object,
+    error: &(dyn std::error::Error + 'static),
+) -> bool {
+    if error.downcast_ref::<NativeError>().is_some()
+        || error.downcast_ref::<std::io::Error>().is_some()
+    {
+        return false;
+    }
+    let mut current = object;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Ok(object_id) = current.as_reference() else {
+            return false;
+        };
+        let Some(next) = document.stored_object(object_id) else {
+            return error.to_string()
+                == format!("Object {}R{} was not found", object_id.0, object_id.1);
+        };
+        current = next;
+    }
+    false
+}
+
+fn resolve_optional<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &'a Dictionary,
+    key: &[u8],
+) -> std::result::Result<Option<&'a Object>, String> {
+    let Some(object) = dict.get(key).ok() else {
+        return Ok(None);
+    };
+    match document.resolved(object) {
+        Ok(Object::Null) => Ok(None),
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(error) if is_dangling_reference(document, object, error.as_ref()) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub(crate) fn read_optional_annotation_text(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
     key: &[u8],
 ) -> std::result::Result<Option<String>, String> {
-    let Some(object) = dict.get(key).ok() else {
+    let Some(resolved) = resolve_optional(document, dict, key)? else {
         return Ok(None);
     };
-    let resolved = document
-        .resolved(object)
-        .map_err(|error| error.to_string())?;
     if resolved.as_str().is_err() {
         return Err(format!(
             "/{} must be a PDF string",
@@ -1311,18 +1362,17 @@ pub(crate) fn read_optional_annotation_author(
 }
 
 /// An optional entry read by `read`, such as `Object::as_i64`.
+/// Absent keys, resolved `Null` values, and references to missing objects
+/// return `Ok(None)`; wrong non-null types and dereference/read errors fail.
 pub(crate) fn read_optional<T>(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
     key: &[u8],
     read: fn(&Object) -> lopdf::Result<T>,
 ) -> std::result::Result<Option<T>, String> {
-    let Some(object) = dict.get(key).ok() else {
+    let Some(resolved) = resolve_optional(document, dict, key)? else {
         return Ok(None);
     };
-    let resolved = document
-        .resolved(object)
-        .map_err(|error| error.to_string())?;
     let key = String::from_utf8_lossy(key);
     read(resolved)
         .map(Some)
@@ -1739,12 +1789,34 @@ mod tests {
             "NM" => text("parent-on-second-page"),
             "Contents" => text("parent contents"),
         });
-        let missing_parent_reply_id = document.add_object(dictionary! {
+        let unlisted_parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(5.0, 5.0, 15.0, 15.0),
+            "Contents" => text("unlisted parent"),
+        });
+        let unlisted_parent_reply_id = document.add_object(dictionary! {
             "Type" => "Annot",
             "Subtype" => "Text",
             "Rect" => rect(1.0, 1.0, 10.0, 10.0),
+            "IRT" => Object::Reference(unlisted_parent_id),
+            "Contents" => text("reply with unlisted parent"),
+        });
+        let dangling_irt_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(31.0, 1.0, 40.0, 10.0),
+            "NM" => text("dangling-irt-note"),
             "IRT" => Object::Reference((999_999, 0)),
-            "Contents" => text("reply with missing parent"),
+            "Contents" => text("note with dangling irt"),
+        });
+        let null_irt_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(41.0, 1.0, 50.0, 10.0),
+            "NM" => text("null-irt-note"),
+            "IRT" => Object::Null,
+            "Contents" => text("note with null irt"),
         });
         let cross_page_reply_id = document.add_object(dictionary! {
             "Type" => "Annot",
@@ -1767,7 +1839,9 @@ mod tests {
                 "Parent" => pages_id,
                 "MediaBox" => rect(0.0, 0.0, 200.0, 100.0),
                 "Annots" => Object::Array(vec![
-                    Object::Reference(missing_parent_reply_id),
+                    Object::Reference(unlisted_parent_reply_id),
+                    Object::Reference(dangling_irt_note_id),
+                    Object::Reference(null_irt_note_id),
                     Object::Reference(cross_page_reply_id),
                     Object::Reference(malformed_reply_id),
                 ]),
@@ -1801,10 +1875,16 @@ mod tests {
         document.trailer.set("Root", catalog_id);
 
         let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
-        assert_eq!(entries.len(), 1);
-        let PdfAnnotationParseEntry::Note(parent) = &entries[0] else {
-            panic!("expected the cross-page parent note, got {:?}", entries[0]);
-        };
+        assert_eq!(entries.len(), 3);
+        let parent = entries
+            .iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(note) if note.name == "parent-on-second-page" => {
+                    Some(note)
+                }
+                _ => None,
+            })
+            .expect("expected the cross-page parent note");
         assert_eq!(parent.contents, "parent contents");
         assert_eq!(parent.replies.len(), 1);
         assert_eq!(parent.replies[0].contents, "reply to another page");
@@ -1816,9 +1896,25 @@ mod tests {
             parent.replies[0].generation_number,
             u64::from(cross_page_reply_id.1)
         );
+        // A dangling /IRT is treated as absent by the top-level /IRT filter
+        // (matching ISO 32000-1 §7.3.9), so it is not silently dropped; on a
+        // raw in-memory Document without SourcePdf normalization, note recovery
+        // still demotes the dangling reference to Foreign instead of losing it.
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Note(note) if note.name == "dangling-irt-note"
+        ) || matches!(
+            entry,
+            PdfAnnotationParseEntry::Foreign(foreign) if foreign.name == "dangling-irt-note"
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            PdfAnnotationParseEntry::Note(note)
+                if note.name == "null-irt-note" && note.contents == "note with null irt"
+        )));
         assert!(entries.iter().all(|entry| {
-            !matches!(entry, PdfAnnotationParseEntry::TextBox(text_box)
-                if text_box.text.contains("reply"))
+            !matches!(entry, PdfAnnotationParseEntry::Note(note)
+                if note.contents.contains("reply"))
         }));
     }
 
@@ -2631,6 +2727,237 @@ mod tests {
             shape_bindings[0].pdf_ref,
             format!("{} {} R", shape.object_number, shape.generation_number)
         );
+    }
+
+    #[test]
+    fn restricted_notes_free_text_and_stamps_stay_foreign() {
+        let jpeg_bytes = minimal_stamp_jpeg_bytes();
+        for flags in [0, 1, 2, 4, 8, 16, 32, 36, 64, 128, 132, 256, 512, 644] {
+            let expected_foreign = (flags & (2 | 32 | 64 | 128 | 512)) != 0;
+
+            let note = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+                "NM" => text("restricted-note"),
+                "Contents" => text("note"),
+                "F" => flags,
+            };
+            let free_text = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "FreeText",
+                "Rect" => rect(10.0, 10.0, 90.0, 30.0),
+                "NM" => text("restricted-freetext"),
+                "Contents" => text("box"),
+                "DA" => Object::string_literal("/Helv 12 Tf 0 0 1 rg"),
+                "F" => flags,
+            };
+            let (mut document, page_id) = single_page_writer_document();
+            let blank_ap = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => rect(0.0, 0.0, 0.0, 0.0),
+                },
+                Vec::new(),
+            ));
+            let marker_id = document.new_object_id();
+            let marker_popup_id = document.new_object_id();
+            document.set_object(
+                marker_id,
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "FreeText",
+                    "Rect" => rect(0.0, 99.99, 0.01, 100.0),
+                    "NM" => text("restricted-marker"),
+                    "Contents" => text("legacy"),
+                    "Popup" => marker_popup_id,
+                    "AP" => dictionary! {"N" => blank_ap},
+                    "F" => flags,
+                },
+            );
+            document.set_object(
+                marker_popup_id,
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Popup",
+                    "Parent" => marker_id,
+                    "Rect" => rect(0.0, 99.99, 0.01, 100.0),
+                },
+            );
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 1,
+                    "Height" => 1,
+                    "BitsPerComponent" => 8,
+                    "ColorSpace" => "DeviceRGB",
+                    "Filter" => "DCTDecode",
+                },
+                jpeg_bytes.clone(),
+            ));
+            let appearance_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => rect(0.0, 0.0, 60.0, 20.0),
+                    "Resources" => dictionary! {
+                        "XObject" => dictionary! { "Im5" => image_id },
+                    },
+                },
+                b"q\n60 0 0 20 0 0 cm\n/Im5 Do\nQ\n".to_vec(),
+            ));
+            let stamp = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Stamp",
+                "Rect" => rect(20.0, 50.0, 80.0, 70.0),
+                "NM" => text("restricted-stamp"),
+                "AP" => dictionary! { "N" => appearance_id },
+                "F" => flags,
+            };
+            let annots = vec![
+                Object::Reference(document.add_object(Object::Dictionary(note))),
+                Object::Reference(marker_id),
+                Object::Reference(marker_popup_id),
+                Object::Reference(document.add_object(Object::Dictionary(free_text))),
+                Object::Reference(document.add_object(Object::Dictionary(stamp))),
+            ];
+            document
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Annots", annots);
+
+            let entries = collect_parsed_annotations(&document, "").unwrap();
+            assert_eq!(entries.len(), 4, "/F {flags}");
+            for entry in &entries {
+                assert_eq!(
+                    matches!(entry, PdfAnnotationParseEntry::Foreign(_)),
+                    expected_foreign,
+                    "/F {flags}, entry={entry:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_optional_distinguishes_absent_wrong_type_and_read_errors() {
+        struct FailingSource {
+            document: Document,
+            fail_id: ObjectId,
+        }
+
+        impl PdfObjectSource for FailingSource {
+            fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+                self.document.stored_object(object_id)
+            }
+
+            fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+                self.document.page_ids()
+            }
+
+            fn root_id(&self) -> Result<ObjectId> {
+                self.document.root_id()
+            }
+
+            fn resolved<'a>(&'a self, object: &'a Object) -> Result<&'a Object> {
+                if object.as_reference().ok() == Some(self.fail_id) {
+                    return Err(domain_error(NativeErrorCode::Io, "injected read error"));
+                }
+                self.document.resolved(object)
+            }
+        }
+
+        let (mut document, page_id) = single_page_writer_document();
+        let indirect_null = document.add_object(Object::Null);
+        let indirect_text = document.add_object(Object::string_literal("Indirect value"));
+        let cycle_a = document.new_object_id();
+        let cycle_b = document.new_object_id();
+        document.set_object(cycle_a, Object::Reference(cycle_b));
+        document.set_object(cycle_b, Object::Reference(cycle_a));
+        let failing_id = document.add_object(Object::Boolean(true));
+        let dict = dictionary! {
+            "DirectNull" => Object::Null,
+            "IndirectNull" => Object::Reference(indirect_null),
+            "Dangling" => Object::Reference((999_999, 0)),
+            "IndirectText" => Object::Reference(indirect_text),
+            "WrongType" => Object::Integer(7),
+            "Cycle" => Object::Reference(cycle_a),
+            "Failing" => Object::Reference(failing_id),
+        };
+        let failing_source = FailingSource {
+            document: document.clone(),
+            fail_id: failing_id,
+        };
+
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"Missing", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"DirectNull", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"IndirectNull", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional(&failing_source, &dict, b"Dangling", Object::as_bool).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"DirectNull").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"Dangling").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"IndirectText")
+                .unwrap()
+                .as_deref(),
+            Some("Indirect value")
+        );
+        assert!(read_optional(&failing_source, &dict, b"WrongType", Object::as_bool).is_err());
+        assert_eq!(
+            read_optional_annotation_text(&failing_source, &dict, b"WrongType").unwrap_err(),
+            "/WrongType must be a PDF string"
+        );
+        assert!(
+            read_optional(&failing_source, &dict, b"Cycle", Object::as_bool)
+                .unwrap_err()
+                .contains("dereference limit")
+        );
+        assert!(
+            read_optional(&failing_source, &dict, b"Failing", Object::as_bool)
+                .unwrap_err()
+                .contains("injected read error")
+        );
+        assert!(
+            read_optional_annotation_text(&failing_source, &dict, b"Failing")
+                .unwrap_err()
+                .contains("injected read error")
+        );
+
+        // Injected read error on /IRT must propagate out of the document scan.
+        let note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+            "IRT" => Object::Reference(failing_id),
+        });
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let failing_scan_source = FailingSource {
+            document,
+            fail_id: failing_id,
+        };
+        let error = collect_parsed_annotations(&failing_scan_source, "").unwrap_err();
+        assert!(error.to_string().contains("injected read error"), "{error}");
     }
 
     fn minimal_stamp_jpeg_bytes() -> Vec<u8> {

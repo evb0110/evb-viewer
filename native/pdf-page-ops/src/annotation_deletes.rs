@@ -76,12 +76,41 @@ pub(crate) fn collect_annotation_refs_to_delete(
     target_id: ObjectId,
     replies_by_parent: &HashMap<ObjectId, Vec<ObjectId>>,
 ) -> Result<Vec<ObjectId>> {
-    if document.dictionary(target_id).is_err() {
+    let Ok(target_dict) = document.dictionary(target_id) else {
         return Err(format!(
             "Annotation delete target {}R{} was not found",
             target_id.0, target_id.1
         )
         .into());
+    };
+    let target_subtype = annotation_subtype(target_dict);
+    if target_subtype == "popup" {
+        let parent_id = annotation_related_ref(target_dict, b"Parent").ok_or_else(|| {
+            format!(
+                "Popup delete target {}R{} is missing its Parent reference",
+                target_id.0, target_id.1
+            )
+        })?;
+        let parent_dict = document.dictionary(parent_id)?;
+        let parent_subtype = annotation_subtype_name(document, parent_dict);
+        if crate::annotation_parse::parsed_annotation_subtype(&parent_subtype).is_empty() {
+            return Err(format!(
+                "Annotation delete target {}R{} references unsupported subtype /{parent_subtype}",
+                target_id.0, target_id.1
+            )
+            .into());
+        }
+        ensure_annotation_editable_flags(document, parent_id)?;
+    } else {
+        let subtype = annotation_subtype_name(document, target_dict);
+        if crate::annotation_parse::parsed_annotation_subtype(&subtype).is_empty() {
+            return Err(format!(
+                "Annotation delete target {}R{} has unsupported subtype /{subtype}",
+                target_id.0, target_id.1
+            )
+            .into());
+        }
+        ensure_annotation_editable_flags(document, target_id)?;
     }
 
     let mut refs = Vec::new();
@@ -97,6 +126,9 @@ pub(crate) fn collect_annotation_refs_to_delete(
             Ok(dict) => dict,
             Err(_) => continue,
         };
+        if object_id != target_id && annotation_subtype(dict) != "popup" {
+            ensure_annotation_editable_flags(document, object_id)?;
+        }
         // AP and image streams are reusable resources. Another annotation
         // can share either object, and saved-deletion undo retains the image
         // identity. Delete only annotation ownership, not those resources.

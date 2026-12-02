@@ -17,6 +17,21 @@ pub(crate) struct NoteTarget {
     pub(crate) target_is_popup: bool,
 }
 
+pub(crate) fn ensure_annotation_editable_flags(
+    document: &impl PdfObjectSource,
+    object_id: ObjectId,
+) -> Result<()> {
+    let dict = document.dictionary(object_id)?;
+    if crate::annotation_parse::annotation_is_restricted(document, dict)? {
+        return Err(format!(
+            "Annotation {}R{} has visibility or edit restrictions",
+            object_id.0, object_id.1
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_note_target(
     document: &impl PdfObjectSource,
     target_id: ObjectId,
@@ -205,6 +220,7 @@ pub(crate) fn update_note_geometry(
             )
             .into());
         }
+        ensure_annotation_editable_flags(document, target.annotation_id)?;
         let source_page_id = find_note_target_page(document, &target)
             .ok_or("Note geometry target is not referenced from page Annots")?;
         let page_number = mutation_page_number(update.page_index)?;
@@ -286,6 +302,7 @@ where
             .and_then(|index| index.first_text_note_named(&note_name));
 
         if let Some(annot_id) = existing {
+            ensure_annotation_editable_flags(document, annot_id)?;
             let (subtype, popup_ref) = {
                 let annot_dict = document.dictionary(annot_id)?;
                 (
@@ -407,6 +424,9 @@ pub(crate) fn upsert_text_boxes_with_counter(
                 .get(&page_id)
                 .and_then(|index| index.first_free_text_named(&name))
         });
+        if let Some(annotation_ref) = target {
+            ensure_annotation_editable_flags(document, annotation_ref)?;
+        }
         if let Some(original) = &editor.original_appearance {
             let current = target
                 .map(|id| document.dictionary(id).cloned())
@@ -558,6 +578,7 @@ pub(crate) fn validate_text_box_targets(
         if annotation_subtype(dict) != "freetext" {
             return Err("Imported FreeText target is not a FreeText annotation".into());
         }
+        ensure_annotation_editable_flags(document, id)?;
         crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
@@ -1212,6 +1233,18 @@ pub(crate) fn update_annotation_text_by_ref(
         Ok(target) => target,
         Err(_) => return Ok(false),
     };
+    let subtype = annotation_subtype_name(document, document.dictionary(target.annotation_id)?);
+    if !matches!(
+        crate::annotation_parse::parsed_annotation_subtype(&subtype),
+        "Text" | "FreeText" | "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
+    ) {
+        return Err(format!(
+            "Annotation text target {}R{} has unsupported subtype /{subtype}",
+            target.annotation_id.0, target.annotation_id.1
+        )
+        .into());
+    }
+    ensure_annotation_editable_flags(document, target.annotation_id)?;
     if target.annotation_subtype == "freetext"
         && is_free_text_note_marker_candidate(document, document.dictionary(target.annotation_id)?)
     {
@@ -1273,10 +1306,66 @@ pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, mo
     set_annotation_modified_at(dict, modified_at);
 }
 
-/// Decodes any PDF text string: UTF-16BE or UTF-8 by BOM, otherwise
-/// PDFDocEncoding. Callers share this so one string decodes the same everywhere.
+/// Decodes any PDF text string: UTF-8, UTF-16BE, or UTF-16LE by BOM, otherwise
+/// PDFDocEncoding. Strips UTF-8 BOMs and ISO 32000-1 §7.9.2.2 language escape
+/// sequences; drops an odd trailing byte and replaces lone surrogates in UTF-16.
+/// Callers share this so one string decodes the same everywhere.
 pub(crate) fn pdf_string_to_text(object: &Object) -> Option<String> {
-    lopdf::decode_text_string(object).ok()
+    let Object::String(bytes, _) = object else {
+        return None;
+    };
+    let decoded = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        strip_pdf_language_escapes(&String::from_utf8_lossy(rest))
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        strip_pdf_language_escapes(&decode_pdf_utf16(rest, true))
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        strip_pdf_language_escapes(&decode_pdf_utf16(rest, false))
+    } else {
+        lopdf::decode_text_string(object).ok()?
+    };
+    Some(decoded)
+}
+
+fn decode_pdf_utf16(bytes: &[u8], big_endian: bool) -> String {
+    let units = bytes.chunks_exact(2).map(|pair| {
+        if big_endian {
+            u16::from_be_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_le_bytes([pair[0], pair[1]])
+        }
+    });
+    char::decode_utf16(units)
+        .map(|result| result.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+fn strip_pdf_language_escapes(text: &str) -> String {
+    if !text.contains('\u{001B}') {
+        return text.to_string();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('\u{001B}') {
+        output.push_str(&rest[..start]);
+        let after_open = &rest[start + 1..];
+        if let Some(end) = after_open.find('\u{001B}') {
+            let tag = &after_open[..end];
+            let valid_tag = tag.len() >= 2
+                && tag.as_bytes()[0].is_ascii_alphabetic()
+                && tag.as_bytes()[1].is_ascii_alphabetic()
+                && tag
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+            if valid_tag {
+                rest = &after_open[end + 1..];
+                continue;
+            }
+        }
+        output.push('\u{001B}');
+        rest = after_open;
+    }
+    output.push_str(rest);
+    output
 }
 
 /// A PDF text string in UTF-16BE, written as hexadecimal.
@@ -1537,5 +1626,116 @@ mod tests {
     fn patch_default_appearance_does_not_replace_a_malformed_color_operand() {
         let patched = patch_default_appearance(Some(b"/Helv 12 Tf 0 0 rg"), 16.0, [0.1, 0.2, 0.3]);
         assert_eq!(patched, b"/Helv 16 Tf 0 0 rg 0.1 0.2 0.3 rg");
+    }
+
+    #[test]
+    fn pdf_string_to_text_decodes_all_track3_encodings_and_strips_boms_and_language_escapes() {
+        let pdf_str = |bytes: Vec<u8>| Object::String(bytes, StringFormat::Hexadecimal);
+
+        // 1. PDFDocEncoding high range (0x80..0x9F) matching PDF.js
+        let doc_bytes: Vec<u8> = (0x80..0x9F).collect();
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(doc_bytes)).as_deref(),
+            Some("•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž")
+        );
+
+        // 2. UTF-16BE with BMP + CJK + supplementary emoji
+        let mut be_bytes = vec![0xFE, 0xFF];
+        for unit in "BE 日本 😀".encode_utf16() {
+            be_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(be_bytes)).as_deref(),
+            Some("BE 日本 😀")
+        );
+
+        // 3. Odd-length UTF-16BE drops the trailing byte
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFE, 0xFF, 0x00, b'A', 0x41])).as_deref(),
+            Some("A")
+        );
+
+        // 4. ISO 32000-1 §7.9.2.2 language escapes (language + country code, language-only, chained)
+        let mut escape_bytes = vec![0xFE, 0xFF];
+        for unit in "A\u{001B}enUS\u{001B}B".encode_utf16() {
+            escape_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(escape_bytes)).as_deref(),
+            Some("AB")
+        );
+        let mut multi_escape = vec![0xFE, 0xFF];
+        for unit in
+            "\u{001B}en\u{001B}Hello \u{001B}jaJP\u{001B}世界\u{001B}fr-CA\u{001B}".encode_utf16()
+        {
+            multi_escape.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(multi_escape)).as_deref(),
+            Some("Hello 世界")
+        );
+
+        // 5. UTF-16LE with BMP + CJK + supplementary emoji, odd trailing byte, and lone surrogate
+        let mut le_bytes = vec![0xFF, 0xFE];
+        for unit in "LE 日本 😀".encode_utf16() {
+            le_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(le_bytes)).as_deref(),
+            Some("LE 日本 😀")
+        );
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFF, 0xFE, b'A', 0x00, 0x42])).as_deref(),
+            Some("A")
+        );
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFF, 0xFE, b'A', 0x00, 0x00, 0xD8])).as_deref(),
+            Some("A\u{FFFD}")
+        );
+
+        // 6. PDF 2.0 UTF-8 BOM stripped (plus language escape in UTF-8)
+        let mut utf8_bytes = vec![0xEF, 0xBB, 0xBF];
+        utf8_bytes.extend_from_slice("UTF8 日本 😀".as_bytes());
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(utf8_bytes)).as_deref(),
+            Some("UTF8 日本 😀")
+        );
+        let mut utf8_escaped = vec![0xEF, 0xBB, 0xBF];
+        utf8_escaped.extend_from_slice(b"X\x1benUS\x1bY");
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(utf8_escaped)).as_deref(),
+            Some("XY")
+        );
+
+        // 7. PDFDocEncoding control bytes (windows fixture)
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(b"caf\xe9\x92\x96".to_vec())).as_deref(),
+            Some("café™Œ")
+        );
+
+        // 8. Lone high surrogate in UTF-16BE replaced with U+FFFD
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(vec![0xFE, 0xFF, 0x00, b'A', 0xD8, 0x00])).as_deref(),
+            Some("A\u{FFFD}")
+        );
+
+        // Edge cases: unterminated escape, stray ESC before valid escape, non-string object
+        let mut unterminated = vec![0xFE, 0xFF];
+        for unit in "foo\u{001B}bar".encode_utf16() {
+            unterminated.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(unterminated)).as_deref(),
+            Some("foo\u{001B}bar")
+        );
+        let mut stray_then_valid = vec![0xFE, 0xFF];
+        for unit in "foo\u{001B}\u{001B}enUS\u{001B}bar".encode_utf16() {
+            stray_then_valid.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(
+            pdf_string_to_text(&pdf_str(stray_then_valid)).as_deref(),
+            Some("foo\u{001B}bar")
+        );
+        assert_eq!(pdf_string_to_text(&Object::Null), None);
     }
 }
