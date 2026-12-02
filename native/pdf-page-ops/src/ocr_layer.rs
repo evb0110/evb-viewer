@@ -13,7 +13,10 @@
 //! also reads layers earlier versions copied from Tesseract's own page PDFs.
 
 use super::*;
+use lopdf::content::{Content, Operation as ContentOperation};
 use serde::Serialize;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// One page's serialized structured layer. Recognition writes a few hundred
@@ -27,6 +30,25 @@ const OCR_STREAMING_BATCH_PAGES: usize = 64;
 /// Glyphless Type0 fonts a write fingerprints at most while it looks for the
 /// document's shared OCR font.
 const MAX_SHARED_FONT_CANDIDATES: usize = 16;
+/// The smallest font size and horizontal scale a word is drawn with:
+/// `number_object` writes a value within 10^-6 of zero as `0`, and `0 Tf` or
+/// `0 Tz` draws nothing a reader can select or place.
+const MIN_OCR_SHOW_NUMBER: f64 = 0.001;
+/// Operations one page's layer may draw, and the bytes they may encode to. A
+/// dense page draws tens of thousands; a right-to-left word draws three per
+/// code, so a layer the JSON limit admits could otherwise build a stream past
+/// the `MAX_OCR_CONTENT_STREAM_BYTES` its readers decode. The layer stops at
+/// either bound while it is built.
+const MAX_OCR_LAYER_OPERATIONS: usize = 1_000_000;
+const MAX_OCR_LAYER_CONTENT_BYTES: usize = MAX_OCR_CONTENT_STREAM_BYTES / 2;
+/// Private versioned codebook lookup hint stored on companion Type0 font
+/// dictionaries; reuse is always confirmed by `font_graph_fingerprint`.
+const OCR_COMPANION_FONT_KEY: &[u8] = b"EVBOcrCompanionDigest";
+const OCR_COMPANION_RECIPE_VERSION: &str = "v1";
+/// Private property marking word-scoped `/Span /ActualText` wrappers emitted
+/// for mirrored astral companion words.
+const OCR_WORD_SPAN_PROPERTY: &[u8] = b"EVBOcrWord";
+const MAX_COMPANION_TO_UNICODE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -87,6 +109,10 @@ pub(crate) struct OcrStructuredPageLayer {
     pub(crate) preprocess_inverse: Option<[f64; 6]>,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) blocks: Vec<OcrStructuredBlock>,
+    #[serde(skip)]
+    pub(crate) has_bmp_words: bool,
+    #[serde(skip)]
+    pub(crate) has_astral_words: bool,
 }
 
 /// One of Tesseract's text blocks; the layer draws each as one text object.
@@ -144,13 +170,17 @@ pub(crate) struct OcrStructuredWord {
     pub(crate) space_after: bool,
 }
 
+fn word_has_astral(text: &str) -> bool {
+    text.chars().any(|character| character as u32 > 0xFFFF)
+}
+
 impl OcrStructuredPageLayer {
     pub(crate) fn has_words(&self) -> bool {
         !self.blocks.is_empty()
     }
 
     /// The checks every host's layer passes before anything is written.
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&mut self) -> Result<()> {
         let invalid = |detail: &str| -> Box<dyn Error> {
             domain_error(
                 NativeErrorCode::InvalidRequest,
@@ -188,6 +218,8 @@ impl OcrStructuredPageLayer {
                 && top < bottom
                 && bottom <= height
         };
+        let mut has_bmp_words = false;
+        let mut has_astral_words = false;
         for block in &self.blocks {
             if block.lines.is_empty() {
                 return Err(invalid("blocks must hold at least one line"));
@@ -215,13 +247,26 @@ impl OcrStructuredPageLayer {
                     _ => {}
                 }
                 for word in &line.words {
-                    if word.text.is_empty()
-                        || word.text.trim() != word.text
-                        || word.text.chars().any(char::is_control)
-                    {
+                    if word.text.is_empty() || word.text.trim() != word.text {
                         return Err(invalid(
                             "words must hold text without surrounding white space or control characters",
                         ));
+                    }
+                    let mut astral = false;
+                    for character in word.text.chars() {
+                        if character.is_control() {
+                            return Err(invalid(
+                                "words must hold text without surrounding white space or control characters",
+                            ));
+                        }
+                        if character as u32 > 0xFFFF {
+                            astral = true;
+                        }
+                    }
+                    if astral {
+                        has_astral_words = true;
+                    } else {
+                        has_bmp_words = true;
                     }
                     if !fits(&word.bbox) {
                         return Err(invalid("word boxes must fit the recognition raster"));
@@ -229,6 +274,8 @@ impl OcrStructuredPageLayer {
                 }
             }
         }
+        self.has_bmp_words = has_bmp_words;
+        self.has_astral_words = has_astral_words;
         Ok(())
     }
 }
@@ -238,7 +285,7 @@ pub(crate) fn parse_ocr_page_layer(bytes: &[u8], label: &str) -> Result<OcrStruc
     if bytes.is_empty() || bytes.len() as u64 > MAX_OCR_PAGE_LAYER_BYTES {
         return Err(ocr_page_layer_length_error(bytes.len() as u64, label));
     }
-    let layer: OcrStructuredPageLayer = serde_json::from_slice(bytes).map_err(|error| {
+    let mut layer: OcrStructuredPageLayer = serde_json::from_slice(bytes).map_err(|error| {
         domain_error(
             NativeErrorCode::InvalidRequest,
             format!("OCR page layer {label} is not a structured layer: {error}"),
@@ -364,14 +411,200 @@ fn tesseract_font_fingerprint() -> [u8; 32] {
         .expect("Tesseract's font graph fits the fingerprint bounds")
 }
 
-/// Shares one OCR font across pages and streaming incremental batches: the
-/// Tesseract font object each fingerprint already has in the document, and
-/// the fingerprints of fonts a page names, read once per object.
+/// Deterministic 2-byte `Identity-H` codebook for one page's astral-containing
+/// words (sorted distinct scalars, including U+0020 when any astral-containing
+/// word has `space_after`, assigned dense CIDs `<0001>`..=`N`).
+struct CompanionCodebook {
+    scalars: Vec<char>,
+    char_to_cid: HashMap<char, u16>,
+    digest: String,
+}
+
+impl CompanionCodebook {
+    fn from_layer(layer: &OcrStructuredPageLayer) -> Result<Option<Self>> {
+        if !layer.has_astral_words {
+            return Ok(None);
+        }
+        let mut distinct = BTreeSet::new();
+        for block in &layer.blocks {
+            for line in &block.lines {
+                for word in &line.words {
+                    if !word_has_astral(&word.text) {
+                        continue;
+                    }
+                    distinct.extend(word.text.chars());
+                    if word.space_after {
+                        distinct.insert(' ');
+                    }
+                }
+            }
+        }
+        if distinct.is_empty() {
+            return Ok(None);
+        }
+        let scalars: Vec<char> = distinct.into_iter().collect();
+        if u16::try_from(scalars.len()).is_err() {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "OCR page astral companion codebook exceeds {} distinct scalars ({})",
+                    u16::MAX,
+                    scalars.len()
+                ),
+            ));
+        }
+        let mut char_to_cid = HashMap::with_capacity(scalars.len());
+        for (index, &character) in scalars.iter().enumerate() {
+            char_to_cid.insert(character, (index + 1) as u16);
+        }
+        let digest = companion_codebook_digest(&scalars);
+        Ok(Some(Self {
+            scalars,
+            char_to_cid,
+            digest,
+        }))
+    }
+
+    fn cid(&self, character: char) -> Option<u16> {
+        self.char_to_cid.get(&character).copied()
+    }
+
+    /// Compact `CIDToGIDMap`: entries `0..=N` mapping CID 0 to `.notdef` (0)
+    /// and every used CID `1..=N` to blank glyph 1.
+    fn cid_to_gid_map(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity((self.scalars.len() + 1) * 2);
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        for _ in 0..self.scalars.len() {
+            bytes.extend_from_slice(&1u16.to_be_bytes());
+        }
+        bytes
+    }
+
+    /// Canonical `bfchar` `/ToUnicode` CMap with `<0000> <FFFF>` codespace,
+    /// blocks of at most 100 entries starting at `<0001>`, and no BOM.
+    fn to_unicode_cmap(&self) -> Vec<u8> {
+        let mut cmap = String::from(
+            "/CIDInit /ProcSet findresource begin\n\
+             12 dict begin\n\
+             begincmap\n\
+             /CIDSystemInfo\n\
+             <<\n\
+               /Registry (Adobe)\n\
+               /Ordering (UCS)\n\
+               /Supplement 0\n\
+             >> def\n\
+             /CMapName /EVBOcrAstral-UCS def\n\
+             /CMapType 2 def\n\
+             1 begincodespacerange\n\
+             <0000> <FFFF>\n\
+             endcodespacerange\n",
+        );
+        for (chunk_index, chunk) in self.scalars.chunks(100).enumerate() {
+            let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
+            let base_cid = chunk_index * 100 + 1;
+            for (offset, &character) in chunk.iter().enumerate() {
+                let cid = (base_cid + offset) as u16;
+                let mut units = [0u16; 2];
+                let encoded = character.encode_utf16(&mut units);
+                let _ = write!(cmap, "<{cid:04X}> <");
+                for unit in encoded {
+                    let _ = write!(cmap, "{unit:04X}");
+                }
+                cmap.push_str(">\n");
+            }
+            cmap.push_str("endbfchar\n");
+        }
+        cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+        cmap.into_bytes()
+    }
+}
+
+fn companion_codebook_digest(scalars: &[char]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"EVBOcrCompanionCodebook:");
+    hasher.update(OCR_COMPANION_RECIPE_VERSION.as_bytes());
+    hasher.update([0u8]);
+    hasher.update((scalars.len() as u64).to_le_bytes());
+    for &character in scalars {
+        hasher.update((character as u32).to_le_bytes());
+    }
+    let mut digest = format!("{OCR_COMPANION_RECIPE_VERSION}:");
+    for byte in hasher.finalize() {
+        let _ = write!(digest, "{byte:02x}");
+    }
+    digest
+}
+
+/// Adds a compact 2-byte `Identity-H` companion Type0 font for `codebook`,
+/// reusing Tesseract's glyphless TrueType program and metrics (`/DW 500`) with
+/// deterministic raw stream bytes so `font_graph_fingerprint` confirms reuse.
+fn add_companion_font(document: &mut Document, codebook: &CompanionCodebook) -> ObjectId {
+    let raw_stream = |dict: Dictionary, content: Vec<u8>| {
+        let mut stream = Stream::new(dict, content);
+        stream.allows_compression = false;
+        stream
+    };
+    let cid_to_gid_map = document.add_object(raw_stream(dictionary! {}, codebook.cid_to_gid_map()));
+    let to_unicode = document.add_object(raw_stream(dictionary! {}, codebook.to_unicode_cmap()));
+    let font_file = document.add_object(raw_stream(
+        dictionary! { "Length1" => TESSERACT_PDF_TTF.len() as i64 },
+        TESSERACT_PDF_TTF.to_vec(),
+    ));
+    let descriptor = document.add_object(dictionary! {
+        "Ascent" => 1000,
+        "CapHeight" => 1000,
+        "Descent" => -1,
+        "Flags" => 5,
+        "FontBBox" => vec![0.into(), 0.into(), 500.into(), 1000.into()],
+        "FontFile2" => font_file,
+        "FontName" => "GlyphLessFont",
+        "ItalicAngle" => 0,
+        "StemV" => 80,
+        "Type" => "FontDescriptor",
+    });
+    let cid_font = document.add_object(dictionary! {
+        "BaseFont" => "GlyphLessFont",
+        "CIDToGIDMap" => cid_to_gid_map,
+        "CIDSystemInfo" => dictionary! {
+            "Ordering" => Object::string_literal("Identity"),
+            "Registry" => Object::string_literal("Adobe"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+        "Subtype" => "CIDFontType2",
+        "Type" => "Font",
+        "DW" => 500,
+    });
+    document.add_object(dictionary! {
+        "BaseFont" => "GlyphLessFont",
+        "DescendantFonts" => vec![cid_font.into()],
+        "Encoding" => "Identity-H",
+        "Subtype" => "Type0",
+        "ToUnicode" => to_unicode,
+        "Type" => "Font",
+        "EVBOcrCompanionDigest" => Object::string_literal(codebook.digest.as_str()),
+    })
+}
+
+fn companion_font_fingerprint(codebook: &CompanionCodebook) -> [u8; 32] {
+    let mut document = Document::with_version("1.5");
+    let font = add_companion_font(&mut document, codebook);
+    font_graph_fingerprint(&document, None, &Object::Reference(font))
+        .expect("companion font graph fits the fingerprint bounds")
+}
+
+/// Shares OCR fonts across pages and streaming incremental batches: each
+/// verified font graph fingerprint's shared object in the document, and the
+/// fingerprints of base fonts read once per object.
 #[derive(Default)]
 pub(crate) struct OcrFontCache {
     pub(crate) shared_fonts: HashMap<[u8; 32], ObjectId>,
     fingerprints: HashMap<ObjectId, Option<[u8; 32]>>,
+    companion_fingerprints: HashMap<String, [u8; 32]>,
+    searched_companion_fingerprints: HashSet<[u8; 32]>,
     tesseract: Option<[u8; 32]>,
+    bmp_seeded: bool,
 }
 
 impl OcrFontCache {
@@ -379,6 +612,16 @@ impl OcrFontCache {
         *self
             .tesseract
             .get_or_insert_with(tesseract_font_fingerprint)
+    }
+
+    fn companion_fingerprint(&mut self, codebook: &CompanionCodebook) -> [u8; 32] {
+        if let Some(&fingerprint) = self.companion_fingerprints.get(&codebook.digest) {
+            return fingerprint;
+        }
+        let fingerprint = companion_font_fingerprint(codebook);
+        self.companion_fingerprints
+            .insert(codebook.digest.clone(), fingerprint);
+        fingerprint
     }
 
     pub(crate) fn fingerprint(
@@ -391,6 +634,475 @@ impl OcrFontCache {
             font_graph_fingerprint(document, structural, &Object::Reference(font))
         })
     }
+}
+
+pub(crate) struct OcrCompanionPageFont {
+    name: Vec<u8>,
+    codebook: CompanionCodebook,
+}
+
+pub(crate) struct OcrPageFonts {
+    bmp: Option<Vec<u8>>,
+    companion: Option<OcrCompanionPageFont>,
+}
+
+fn font_dict_name<'a>(dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
+    dict.get(key).and_then(Object::as_name).ok()
+}
+
+/// Finds a pre-existing companion font matching `codebook` in the cache or
+/// base document, using `OCR_COMPANION_FONT_KEY` as a lookup hint and
+/// confirming structural identity with `font_graph_fingerprint`.
+fn find_shared_companion_font(
+    incremental: &IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    codebook: &CompanionCodebook,
+    font_cache: &mut OcrFontCache,
+) -> ([u8; 32], Option<ObjectId>) {
+    let expected = font_cache.companion_fingerprint(codebook);
+    if let Some(&id) = font_cache.shared_fonts.get(&expected) {
+        return (expected, Some(id));
+    }
+    if !font_cache.searched_companion_fingerprints.insert(expected) {
+        return (expected, None);
+    }
+    let candidates = incremental
+        .previous_document
+        .objects
+        .iter()
+        .filter(|(_, object)| {
+            object.as_dict().is_ok_and(|dict| {
+                font_dict_name(dict, b"Subtype") == Some(b"Type0".as_slice())
+                    && font_dict_name(dict, b"BaseFont") == Some(b"GlyphLessFont".as_slice())
+                    && dict
+                        .get(OCR_COMPANION_FONT_KEY)
+                        .and_then(Object::as_str)
+                        .ok()
+                        == Some(codebook.digest.as_bytes())
+            })
+        })
+        .map(|(id, _)| *id)
+        .take(MAX_SHARED_FONT_CANDIDATES)
+        .collect::<Vec<_>>();
+    for id in candidates {
+        if font_cache.fingerprint(&incremental.previous_document, structural, id) == Some(expected)
+        {
+            font_cache.shared_fonts.insert(expected, id);
+            return (expected, Some(id));
+        }
+    }
+    (expected, None)
+}
+
+/// Names the OCR font(s) `layer` requires in `page_id`'s resources and removes
+/// stale `EVBOcr_*` aliases that only removed EVB layers selected.
+pub(crate) fn name_ocr_fonts(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    page_id: ObjectId,
+    stripped: &StrippedOcrText,
+    layer: &OcrStructuredPageLayer,
+    font_cache: &mut OcrFontCache,
+) -> Result<OcrPageFonts> {
+    let codebook = CompanionCodebook::from_layer(layer)?;
+    let mut resources = page_resources(&incremental.new_document, page_id)?;
+    let mut fonts = resources
+        .get(b"Font")
+        .ok()
+        .and_then(|fonts| fonts.as_dict().ok())
+        .cloned()
+        .unwrap_or_default();
+
+    let bmp_setup = if layer.has_bmp_words {
+        seed_ocr_font_cache(incremental, structural, font_cache);
+        let tesseract = font_cache.tesseract_fingerprint();
+        let shared = font_cache.shared_fonts.get(&tesseract).copied();
+        let mut named = None;
+        for (name, font) in fonts.iter() {
+            let Ok(id) = font.as_reference() else {
+                continue;
+            };
+            if !name.starts_with(b"EVBOcr_") {
+                continue;
+            }
+            if Some(id) == shared
+                || (incremental.previous_document.has_object(id)
+                    && !incremental
+                        .previous_document
+                        .get_dictionary(id)
+                        .is_ok_and(|dict| dict.has(OCR_COMPANION_FONT_KEY))
+                    && font_cache.fingerprint(&incremental.previous_document, structural, id)
+                        == Some(tesseract))
+            {
+                named = Some((name.clone(), id));
+                break;
+            }
+        }
+        Some((tesseract, shared, named))
+    } else {
+        None
+    };
+
+    let companion_setup = codebook.map(|codebook| {
+        let (fingerprint, shared) =
+            find_shared_companion_font(incremental, structural, &codebook, font_cache);
+        let mut named = None;
+        for (name, font) in fonts.iter() {
+            let Ok(id) = font.as_reference() else {
+                continue;
+            };
+            if !name.starts_with(b"EVBOcr_") {
+                continue;
+            }
+            if Some(id) == shared
+                || (incremental.previous_document.has_object(id)
+                    && incremental
+                        .previous_document
+                        .get_dictionary(id)
+                        .is_ok_and(|dict| {
+                            dict.get(OCR_COMPANION_FONT_KEY)
+                                .and_then(Object::as_str)
+                                .ok()
+                                == Some(codebook.digest.as_bytes())
+                        })
+                    && font_cache.fingerprint(&incremental.previous_document, structural, id)
+                        == Some(fingerprint))
+            {
+                named = Some((name.clone(), id));
+                break;
+            }
+        }
+        (codebook, fingerprint, shared, named)
+    });
+
+    if let Some(kept) = &stripped.kept_fonts {
+        let kept_bmp = bmp_setup
+            .as_ref()
+            .and_then(|(_, _, named)| named.as_ref().map(|(name, _)| name.as_slice()));
+        let kept_companion = companion_setup
+            .as_ref()
+            .and_then(|(_, _, _, named)| named.as_ref().map(|(name, _)| name.as_slice()));
+        for removed in &stripped.removed_layer_fonts {
+            if removed.starts_with(b"EVBOcr_")
+                && Some(removed.as_slice()) != kept_bmp
+                && Some(removed.as_slice()) != kept_companion
+                && !kept.contains(removed)
+            {
+                fonts.remove(removed);
+            }
+        }
+    }
+
+    let bmp = bmp_setup.map(|(tesseract, shared, named)| {
+        let (name, font) = match named {
+            Some(named) => named,
+            None => (
+                crate::text_layer::unique_font_name(&fonts, b"f-0-0"),
+                match shared {
+                    Some(id) => id,
+                    None => add_tesseract_font(&mut incremental.new_document),
+                },
+            ),
+        };
+        font_cache.shared_fonts.entry(tesseract).or_insert(font);
+        fonts.set(name.clone(), Object::Reference(font));
+        name
+    });
+
+    let companion = companion_setup.map(|(codebook, fingerprint, shared, named)| {
+        let (name, font) = match named {
+            Some(named) => named,
+            None => (
+                crate::text_layer::unique_font_name(&fonts, b"astral"),
+                match shared {
+                    Some(id) => id,
+                    None => add_companion_font(&mut incremental.new_document, &codebook),
+                },
+            ),
+        };
+        font_cache.shared_fonts.entry(fingerprint).or_insert(font);
+        fonts.set(name.clone(), Object::Reference(font));
+        OcrCompanionPageFont { name, codebook }
+    });
+
+    resources.set("Font", fonts);
+    incremental
+        .new_document
+        .get_dictionary_mut(page_id)?
+        .set("Resources", resources);
+    Ok(OcrPageFonts { bmp, companion })
+}
+
+fn utf16be(units: &[u16]) -> Vec<u8> {
+    units.iter().flat_map(|unit| unit.to_be_bytes()).collect()
+}
+
+fn actual_text_utf16be(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 + text.len() * 2);
+    bytes.extend_from_slice(&0xFEFFu16.to_be_bytes());
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_be_bytes());
+    }
+    bytes
+}
+
+/// A layer's content stream as it is drawn, encoded one operation at a time
+/// so that a layer past its bounds stops before it is built whole.
+#[derive(Default)]
+pub(crate) struct LayerContent {
+    pub(crate) bytes: Vec<u8>,
+    operations: usize,
+    pub(crate) uses_actual_text: bool,
+}
+
+impl LayerContent {
+    pub(crate) fn push(&mut self, operation: ContentOperation) -> Result<()> {
+        self.operations += 1;
+        if !self.bytes.is_empty() {
+            self.bytes.push(b'\n');
+        }
+        self.bytes.extend_from_slice(
+            &Content {
+                operations: std::slice::from_ref(&operation),
+            }
+            .encode()?,
+        );
+        if self.operations > MAX_OCR_LAYER_OPERATIONS
+            || self.bytes.len() > MAX_OCR_LAYER_CONTENT_BYTES
+        {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "OCR page layer draws more than {MAX_OCR_LAYER_OPERATIONS} operations or {MAX_OCR_LAYER_CONTENT_BYTES} bytes"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn encode_companion_cids(
+    codebook: &CompanionCodebook,
+    characters: impl Iterator<Item = char>,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for character in characters {
+        let cid = codebook
+            .cid(character)
+            .ok_or("OCR companion codebook is missing a word scalar")?;
+        bytes.extend_from_slice(&cid.to_be_bytes());
+    }
+    Ok(bytes)
+}
+
+/// Draws one word. BMP-only words use Tesseract's glyphless font with one
+/// UTF-16 code per advance, keeping their operations byte-stable. Words
+/// containing an astral scalar use the page's compact 2-byte companion font
+/// with one advance per emitted CID; mirrored RTL companion words compensate
+/// each `Tf` size step with `Tz = Z * S / S_i` and wrap the word (excluding
+/// trailing space) in a word-scoped `/Span /ActualText` marked-content span.
+pub(crate) fn word_operations(
+    word: &OcrStructuredWord,
+    frame: &WordFrame,
+    fonts: &OcrPageFonts,
+    content: &mut LayerContent,
+) -> Result<()> {
+    let matrix = |direction: f64, x: f64, y: f64| {
+        ContentOperation::new(
+            "Tm",
+            vec![
+                number_object(direction * frame.along.0),
+                number_object(direction * frame.along.1),
+                number_object(frame.up.0),
+                number_object(frame.up.1),
+                number_object(x),
+                number_object(y),
+            ],
+        )
+    };
+    let size =
+        (frame.height * 1000.0 / (OCR_FONT_ASCENT - OCR_FONT_DESCENT)).max(MIN_OCR_SHOW_NUMBER);
+    let baseline = -OCR_FONT_DESCENT * size / 1000.0;
+    let origin = (
+        frame.start.0 + frame.up.0 * baseline,
+        frame.start.1 + frame.up.1 * baseline,
+    );
+    let right_to_left_letters = crate::text_layer::contains_rtl(&word.text);
+
+    if !word_has_astral(&word.text) {
+        let font = fonts
+            .bmp
+            .as_deref()
+            .ok_or("BMP OCR font is missing for a BMP word")?;
+        let glyphs = word.text.encode_utf16().count() as f64;
+        let scale = (frame.length * 100_000.0 / (glyphs * OCR_FONT_ADVANCE * size))
+            .max(MIN_OCR_SHOW_NUMBER);
+        let text = if word.space_after {
+            format!("{} ", word.text)
+        } else {
+            word.text.clone()
+        };
+        let select = |size: f64| {
+            ContentOperation::new("Tf", vec![Object::Name(font.to_vec()), number_object(size)])
+        };
+        let show = |units: &[u16]| {
+            ContentOperation::new(
+                "TJ",
+                vec![Object::Array(vec![Object::String(
+                    utf16be(units),
+                    StringFormat::Hexadecimal,
+                )])],
+            )
+        };
+        content.push(select(size))?;
+        content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
+        if word.direction == OcrTextDirection::Ltr && !right_to_left_letters {
+            content.push(matrix(1.0, origin.0, origin.1))?;
+            return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        let end = (
+            origin.0 + frame.along.0 * frame.length,
+            origin.1 + frame.along.1 * frame.length,
+        );
+        if !right_to_left_letters {
+            content.push(matrix(-1.0, end.0, end.1))?;
+            return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
+        let mut index = 0;
+        for character in text.chars() {
+            if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
+                content.push(select(size + (index as f64 + 1.0) * 0.001))?;
+            }
+            let offset = advance * index as f64;
+            content.push(matrix(
+                -1.0,
+                end.0 - frame.along.0 * offset,
+                end.1 - frame.along.1 * offset,
+            ))?;
+            content.push(show(character.encode_utf16(&mut [0; 2])))?;
+            index += character.len_utf16();
+        }
+        return content.push(select(size));
+    }
+
+    let companion = fonts
+        .companion
+        .as_ref()
+        .ok_or("Astral companion OCR font is missing for an astral word")?;
+    let scalar_count = word.text.chars().count();
+    let scale = (frame.length * 100_000.0 / (scalar_count as f64 * OCR_FONT_ADVANCE * size))
+        .max(MIN_OCR_SHOW_NUMBER);
+    let select = |size: f64| {
+        ContentOperation::new(
+            "Tf",
+            vec![Object::Name(companion.name.clone()), number_object(size)],
+        )
+    };
+    let show_cids = |bytes: Vec<u8>| {
+        ContentOperation::new(
+            "TJ",
+            vec![Object::Array(vec![Object::String(
+                bytes,
+                StringFormat::Hexadecimal,
+            )])],
+        )
+    };
+    content.push(select(size))?;
+    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
+    if word.direction == OcrTextDirection::Ltr && !right_to_left_letters {
+        content.push(matrix(1.0, origin.0, origin.1))?;
+        let trailing = word.space_after.then_some(' ');
+        return content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            word.text.chars().chain(trailing),
+        )?));
+    }
+
+    let end = (
+        origin.0 + frame.along.0 * frame.length,
+        origin.1 + frame.along.1 * frame.length,
+    );
+    let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0;
+    content.uses_actual_text = true;
+    content.push(ContentOperation::new(
+        "BDC",
+        vec![
+            Object::Name(b"Span".to_vec()),
+            Object::Dictionary(dictionary! {
+                "ActualText" => Object::String(
+                    actual_text_utf16be(&word.text),
+                    StringFormat::Hexadecimal,
+                ),
+                "EVBOcrWord" => true,
+            }),
+        ],
+    ))?;
+    if !right_to_left_letters {
+        content.push(matrix(-1.0, end.0, end.1))?;
+        content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            word.text.chars(),
+        )?))?;
+        content.push(ContentOperation::new("EMC", Vec::new()))?;
+        if word.space_after {
+            let offset = advance * scalar_count as f64;
+            content.push(matrix(
+                -1.0,
+                end.0 - frame.along.0 * offset,
+                end.1 - frame.along.1 * offset,
+            ))?;
+            content.push(show_cids(encode_companion_cids(
+                &companion.codebook,
+                std::iter::once(' '),
+            )?))?;
+        }
+        return Ok(());
+    }
+
+    for (index, character) in word.text.chars().enumerate() {
+        if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
+            let stepped_size = size + (index as f64 + 1.0) * 0.001;
+            let compensated_scale = (scale * size / stepped_size).max(MIN_OCR_SHOW_NUMBER);
+            content.push(select(stepped_size))?;
+            content.push(ContentOperation::new(
+                "Tz",
+                vec![number_object(compensated_scale)],
+            ))?;
+        }
+        let offset = advance * index as f64;
+        content.push(matrix(
+            -1.0,
+            end.0 - frame.along.0 * offset,
+            end.1 - frame.along.1 * offset,
+        ))?;
+        content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            std::iter::once(character),
+        )?))?;
+    }
+    content.push(ContentOperation::new("EMC", Vec::new()))?;
+    if word.space_after {
+        let stepped_size = size + (scalar_count as f64 + 1.0) * 0.001;
+        let compensated_scale = (scale * size / stepped_size).max(MIN_OCR_SHOW_NUMBER);
+        content.push(select(stepped_size))?;
+        content.push(ContentOperation::new(
+            "Tz",
+            vec![number_object(compensated_scale)],
+        ))?;
+        let offset = advance * scalar_count as f64;
+        content.push(matrix(
+            -1.0,
+            end.0 - frame.along.0 * offset,
+            end.1 - frame.along.1 * offset,
+        ))?;
+        content.push(show_cids(encode_companion_cids(
+            &companion.codebook,
+            std::iter::once(' '),
+        )?))?;
+    }
+    content.push(select(size))?;
+    content.push(ContentOperation::new("Tz", vec![number_object(scale)]))
 }
 
 type Matrix3 = [[f64; 3]; 3];
@@ -545,6 +1257,315 @@ pub(crate) struct OcrLayerLine {
     size: f64,
 }
 
+enum OcrLayerFontDecoder {
+    Utf16Be,
+    Companion(HashMap<u16, char>),
+    InvalidCompanion,
+}
+
+fn hex_token_bytes(token: &str) -> Option<Vec<u8>> {
+    let value = token.strip_prefix('<')?.strip_suffix('>')?;
+    if value.is_empty()
+        || !value.len().is_multiple_of(2)
+        || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    (0..value.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).ok())
+        .collect()
+}
+
+fn scalar_from_cmap_utf16be(bytes: &[u8]) -> Option<char> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect::<Vec<_>>();
+    let mut characters = char::decode_utf16(units);
+    let character = characters.next()?.ok()?;
+    characters.next().is_none().then_some(character)
+}
+
+fn is_identity_bfrange_cmap(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if text.contains("beginbfchar") {
+        return false;
+    }
+    let mut in_range = false;
+    let mut saw_identity = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.ends_with("beginbfrange") {
+            in_range = true;
+            continue;
+        }
+        if trimmed == "endbfrange" {
+            in_range = false;
+            continue;
+        }
+        if in_range && !trimmed.is_empty() {
+            let tokens = trimmed.split_ascii_whitespace().collect::<Vec<_>>();
+            if tokens.len() == 3
+                && tokens[0].eq_ignore_ascii_case("<0000>")
+                && tokens[1].eq_ignore_ascii_case("<FFFF>")
+                && tokens[2].eq_ignore_ascii_case("<0000>")
+            {
+                saw_identity = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    saw_identity && !in_range
+}
+
+fn parse_companion_to_unicode(bytes: &[u8]) -> Option<HashMap<u16, char>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut map = HashMap::new();
+    let mut in_bfchar = false;
+    let mut expected_count = None;
+    let mut block_count = 0usize;
+    let mut saw_bfchar = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains("beginbfrange") {
+            return None;
+        }
+        if trimmed.ends_with("beginbfchar") {
+            if in_bfchar {
+                return None;
+            }
+            let tokens = trimmed.split_ascii_whitespace().collect::<Vec<_>>();
+            expected_count = match tokens.as_slice() {
+                [count, "beginbfchar"] => Some(count.parse::<usize>().ok()?),
+                ["beginbfchar"] => None,
+                _ => return None,
+            };
+            in_bfchar = true;
+            saw_bfchar = true;
+            block_count = 0;
+            continue;
+        }
+        if trimmed == "endbfchar" {
+            if !in_bfchar || expected_count.is_some_and(|expected| expected != block_count) {
+                return None;
+            }
+            in_bfchar = false;
+            expected_count = None;
+            continue;
+        }
+        if in_bfchar {
+            let tokens = trimmed.split_ascii_whitespace().collect::<Vec<_>>();
+            if tokens.len() != 2 {
+                return None;
+            }
+            let code_bytes = hex_token_bytes(tokens[0])?;
+            let [high, low] = code_bytes.as_slice() else {
+                return None;
+            };
+            let cid = u16::from_be_bytes([*high, *low]);
+            let character = scalar_from_cmap_utf16be(&hex_token_bytes(tokens[1])?)?;
+            map.insert(cid, character);
+            block_count += 1;
+        }
+    }
+    if in_bfchar || !saw_bfchar || map.is_empty() {
+        return None;
+    }
+    Some(map)
+}
+
+struct OcrPageFontDecoders<'a> {
+    source: Option<(&'a IncrementalDocument, Option<StructuralSource<'a>>)>,
+    page_fonts: BTreeMap<Vec<u8>, Object>,
+    decoders: HashMap<Vec<u8>, OcrLayerFontDecoder>,
+}
+
+impl<'a> OcrPageFontDecoders<'a> {
+    #[cfg(test)]
+    fn utf16_only() -> Self {
+        Self {
+            source: None,
+            page_fonts: BTreeMap::new(),
+            decoders: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, font_name: &[u8]) -> &OcrLayerFontDecoder {
+        if !self.decoders.contains_key(font_name) {
+            let decoder = match self.source {
+                Some((incremental, structural)) => resolve_ocr_layer_font_decoder(
+                    incremental,
+                    structural,
+                    &self.page_fonts,
+                    font_name,
+                ),
+                None => OcrLayerFontDecoder::Utf16Be,
+            };
+            self.decoders.insert(font_name.to_vec(), decoder);
+        }
+        &self.decoders[font_name]
+    }
+}
+
+fn resolve_ocr_layer_font_decoder(
+    incremental: &IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    page_fonts: &BTreeMap<Vec<u8>, Object>,
+    font_name: &[u8],
+) -> OcrLayerFontDecoder {
+    let Some(font_object) = page_fonts.get(font_name) else {
+        return OcrLayerFontDecoder::Utf16Be;
+    };
+    let document = &incremental.previous_document;
+    let Some(font_dict) = document
+        .resolved(font_object)
+        .ok()
+        .and_then(|object| object.as_dict().ok())
+    else {
+        return if font_name.starts_with(b"EVBOcr_astral") {
+            OcrLayerFontDecoder::InvalidCompanion
+        } else {
+            OcrLayerFontDecoder::Utf16Be
+        };
+    };
+    let marked_companion = font_dict.has(OCR_COMPANION_FONT_KEY);
+    let to_unicode = match font_dict.get(b"ToUnicode") {
+        Ok(object) => object,
+        Err(_) => {
+            return if marked_companion {
+                OcrLayerFontDecoder::InvalidCompanion
+            } else {
+                OcrLayerFontDecoder::Utf16Be
+            };
+        }
+    };
+    let bytes = match to_unicode {
+        Object::Reference(id) => incremental
+            .read_base_stream_bounded(structural, *id, MAX_COMPANION_TO_UNICODE_BYTES)
+            .ok()
+            .flatten(),
+        Object::Stream(stream) => {
+            crate::plain_stream_with_limit(stream, MAX_COMPANION_TO_UNICODE_BYTES).ok()
+        }
+        _ => None,
+    };
+    let Some(bytes) = bytes else {
+        return OcrLayerFontDecoder::InvalidCompanion;
+    };
+    if !marked_companion && is_identity_bfrange_cmap(&bytes) {
+        return OcrLayerFontDecoder::Utf16Be;
+    }
+    match parse_companion_to_unicode(&bytes) {
+        Some(map) => OcrLayerFontDecoder::Companion(map),
+        None => OcrLayerFontDecoder::InvalidCompanion,
+    }
+}
+
+fn has_legacy_actual_text(
+    operations: &[ContentOperation],
+    decoders: &mut OcrPageFontDecoders<'_>,
+) -> bool {
+    enum MarkedSpan {
+        Other,
+        CompanionWord {
+            saw_show: bool,
+            valid_companion: bool,
+        },
+    }
+    let mut current_font: Option<&[u8]> = None;
+    let mut spans: Vec<MarkedSpan> = Vec::new();
+    for operation in operations {
+        match operation.operator.as_str() {
+            "Tf" => {
+                if let Some(name) = operation.operands.first().and_then(|o| o.as_name().ok()) {
+                    current_font = Some(name);
+                }
+            }
+            "BMC" => spans.push(MarkedSpan::Other),
+            "BDC" => {
+                let has_actual_text = operation.operands.get(1).is_some_and(|properties| {
+                    properties
+                        .as_dict()
+                        .is_ok_and(|dict| dict.has(b"ActualText"))
+                });
+                if !has_actual_text {
+                    spans.push(MarkedSpan::Other);
+                    continue;
+                }
+                let is_evb_word_span = operation
+                    .operands
+                    .first()
+                    .and_then(|tag| tag.as_name().ok())
+                    == Some(b"Span".as_slice())
+                    && operation.operands.get(1).is_some_and(|properties| {
+                        properties.as_dict().is_ok_and(|dict| {
+                            dict.get(OCR_WORD_SPAN_PROPERTY)
+                                .and_then(Object::as_bool)
+                                .ok()
+                                == Some(true)
+                        })
+                    })
+                    && !spans
+                        .iter()
+                        .any(|span| matches!(span, MarkedSpan::CompanionWord { .. }));
+                if !is_evb_word_span {
+                    return true;
+                }
+                spans.push(MarkedSpan::CompanionWord {
+                    saw_show: false,
+                    valid_companion: true,
+                });
+            }
+            "EMC" => {
+                if let Some(MarkedSpan::CompanionWord {
+                    saw_show,
+                    valid_companion,
+                }) = spans.pop()
+                {
+                    if !saw_show || !valid_companion {
+                        return true;
+                    }
+                }
+            }
+            "Tj" | "TJ" | "'" | "\"" => {
+                if let Some(MarkedSpan::CompanionWord {
+                    saw_show,
+                    valid_companion,
+                }) = spans.last_mut()
+                {
+                    *saw_show = true;
+                    let is_companion = current_font.is_some_and(|font| {
+                        matches!(decoders.get(font), OcrLayerFontDecoder::Companion(_))
+                    });
+                    if !is_companion {
+                        *valid_companion = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    spans
+        .iter()
+        .any(|span| matches!(span, MarkedSpan::CompanionWord { .. }))
+}
+
+enum EvbOcrLayerRead {
+    Lines(Vec<OcrLayerLine>),
+    Empty,
+    Uncertain,
+}
+
 fn inspect_page_text_visibility(
     incremental: &mut IncrementalDocument,
     inspection: &mut PageTextInspection,
@@ -556,6 +1577,9 @@ fn inspect_page_text_visibility(
     let mut scan = PageTextScan::for_page(&incremental.previous_document, page_id);
     let mut evb_ocr_layer = false;
     let mut evb_ocr_lines: Option<Vec<OcrLayerLine>> = None;
+    let mut evb_ocr_lines_uncertain = false;
+    let mut page_font_map: Option<BTreeMap<Vec<u8>, Object>> = None;
+    let mut cached_decoders: HashMap<Vec<u8>, OcrLayerFontDecoder> = HashMap::new();
     for content_id in incremental.previous_document.get_page_contents(page_id) {
         let Some(bytes) = read_content_stream(incremental, inspection.structural, content_id)?
         else {
@@ -564,23 +1588,34 @@ fn inspect_page_text_visibility(
         };
         if is_evb_ocr_layer_stream(&bytes) {
             evb_ocr_layer = true;
+            if page_font_map.is_none() {
+                page_font_map = Some(page_fonts(&incremental.previous_document, page_id)?);
+            }
             // Earlier writers wrapped positioned glyphs in line-wide ActualText.
             // Readable Unicode alone cannot make those collapsed word boxes
-            // usable. Route them through the existing hidden-layer repair path.
+            // usable. Route them through the existing hidden-layer repair path,
+            // while allowing word-scoped companion spans written for mirrored
+            // astral words.
             if let Ok(Ok(content)) = parse_content(&bytes) {
-                scan.hidden |= content.operations.iter().any(|operation| {
-                    operation.operator == "BDC"
-                        && operation.operands.get(1).is_some_and(|properties| {
-                            properties
-                                .as_dict()
-                                .is_ok_and(|dict| dict.has(b"ActualText"))
-                        })
-                });
-            }
-            if with_evb_ocr_text {
-                if let Some(lines) = evb_ocr_layer_lines(&bytes) {
-                    evb_ocr_lines.get_or_insert_with(Vec::new).extend(lines);
+                let mut decoders = OcrPageFontDecoders {
+                    source: Some((incremental, inspection.structural)),
+                    page_fonts: page_font_map.clone().unwrap_or_default(),
+                    decoders: std::mem::take(&mut cached_decoders),
+                };
+                scan.hidden |= has_legacy_actual_text(&content.operations, &mut decoders);
+                if with_evb_ocr_text && !evb_ocr_lines_uncertain {
+                    match evb_ocr_layer_lines_from_operations(&content.operations, &mut decoders) {
+                        EvbOcrLayerRead::Lines(lines) => {
+                            evb_ocr_lines.get_or_insert_with(Vec::new).extend(lines);
+                        }
+                        EvbOcrLayerRead::Empty => {}
+                        EvbOcrLayerRead::Uncertain => {
+                            evb_ocr_lines = None;
+                            evb_ocr_lines_uncertain = true;
+                        }
+                    }
                 }
+                cached_decoders = decoders.decoders;
             }
             continue;
         }
@@ -619,16 +1654,21 @@ fn inspect_page_text_visibility(
 /// instead. Poppler layout breaks skewed baselines, so recognition order is
 /// read from the layer itself, and where each line stands from its `Tm` and
 /// `Td` positions. Right-to-left words and older layers use a `Tm` per glyph
-/// and are read by the same positioning state. A layer drawn as a Form XObject
-/// by earlier versions has no inline text. Saved PDFs keep every one of these
-/// layers, so this reader keeps reading all of them.
-fn evb_ocr_layer_lines(bytes: &[u8]) -> Option<Vec<OcrLayerLine>> {
-    let content = parse_content(bytes).ok()?.ok()?;
+/// and are read by the same positioning state. Companion astral fonts decode
+/// big-endian CIDs through their `/ToUnicode` table; a malformed map or
+/// unknown CID yields an uncertain result instead of literal CIDs. A layer
+/// drawn as a Form XObject by earlier versions has no inline text. Saved PDFs
+/// keep every one of these layers, so this reader keeps reading all of them.
+fn evb_ocr_layer_lines_from_operations(
+    operations: &[ContentOperation],
+    decoders: &mut OcrPageFontDecoders<'_>,
+) -> EvbOcrLayerRead {
     let mut lines: Vec<OcrLayerLine> = Vec::new();
     let mut line: Option<OcrLayerLine> = None;
     let mut block = 0u32;
     let mut blocks_seen = 0u32;
     let mut font_size = 1.0f64;
+    let mut current_font: Option<&[u8]> = None;
     let mut matrix = crate::split_pages::PdfMatrix::IDENTITY;
     // Origin and scale of the next word or legacy glyph.
     let mut origin = (0.0f64, 0.0f64, 1.0f64);
@@ -651,41 +1691,59 @@ fn evb_ocr_layer_lines(bytes: &[u8]) -> Option<Vec<OcrLayerLine>> {
         .collect()
     };
     let round = |value: f64| (value * 10.0).round() / 10.0;
-    let show = |object: &Object,
-                line: &mut Option<OcrLayerLine>,
-                block: u32,
-                origin: (f64, f64, f64),
-                font_size: f64| {
-        let mut text = String::new();
-        for item in object
-            .as_array()
-            .map_or(std::slice::from_ref(object), Vec::as_slice)
-        {
-            if let Object::String(bytes, _) = item {
-                text.push_str(&decode_utf16(bytes));
-            }
-        }
-        if text.is_empty() {
-            return;
-        }
-        let current = line.get_or_insert_with(|| OcrLayerLine {
-            block,
-            text: String::new(),
-            left: round(origin.0),
-            right: round(origin.0),
-            baseline: round(origin.1),
-            size: round(font_size * origin.2),
-        });
-        current.text.push_str(&text);
-        current.right = round(origin.0);
-    };
-    for operation in &content.operations {
+    for operation in operations {
         let number = |index: usize| {
             operation
                 .operands
                 .get(index)
                 .and_then(|operand| operand.as_float().ok())
                 .map(f64::from)
+        };
+        let mut show = |object: &Object,
+                        line: &mut Option<OcrLayerLine>,
+                        block: u32,
+                        origin: (f64, f64, f64),
+                        font_size: f64|
+         -> Option<()> {
+            let decoder = match current_font {
+                Some(font_name) => decoders.get(font_name),
+                None => &OcrLayerFontDecoder::Utf16Be,
+            };
+            let mut text = String::new();
+            for item in object
+                .as_array()
+                .map_or(std::slice::from_ref(object), Vec::as_slice)
+            {
+                if let Object::String(bytes, _) = item {
+                    match decoder {
+                        OcrLayerFontDecoder::Utf16Be => text.push_str(&decode_utf16(bytes)),
+                        OcrLayerFontDecoder::Companion(map) => {
+                            if !bytes.len().is_multiple_of(2) {
+                                return None;
+                            }
+                            for pair in bytes.chunks_exact(2) {
+                                let cid = u16::from_be_bytes([pair[0], pair[1]]);
+                                text.push(*map.get(&cid)?);
+                            }
+                        }
+                        OcrLayerFontDecoder::InvalidCompanion => return None,
+                    }
+                }
+            }
+            if text.is_empty() {
+                return Some(());
+            }
+            let current = line.get_or_insert_with(|| OcrLayerLine {
+                block,
+                text: String::new(),
+                left: round(origin.0),
+                right: round(origin.0),
+                baseline: round(origin.1),
+                size: round(font_size * origin.2),
+            });
+            current.text.push_str(&text);
+            current.right = round(origin.0);
+            Some(())
         };
         match operation.operator.as_str() {
             // Tesseract's text objects and vertical line steps separate lines.
@@ -696,6 +1754,9 @@ fn evb_ocr_layer_lines(bytes: &[u8]) -> Option<Vec<OcrLayerLine>> {
             }
             "T*" => break_line(&mut line, &mut lines),
             "Tf" => {
+                if let Some(name) = operation.operands.first().and_then(|o| o.as_name().ok()) {
+                    current_font = Some(name);
+                }
                 if let Some(size) = number(1) {
                     font_size = size.abs().max(f64::EPSILON);
                 }
@@ -717,20 +1778,38 @@ fn evb_ocr_layer_lines(bytes: &[u8]) -> Option<Vec<OcrLayerLine>> {
             }
             "Tj" | "TJ" => {
                 if let Some(text) = operation.operands.first() {
-                    show(text, &mut line, block, origin, font_size);
+                    if show(text, &mut line, block, origin, font_size).is_none() {
+                        return EvbOcrLayerRead::Uncertain;
+                    }
                 }
             }
             "'" | "\"" => {
                 break_line(&mut line, &mut lines);
                 if let Some(text) = operation.operands.last() {
-                    show(text, &mut line, block, origin, font_size);
+                    if show(text, &mut line, block, origin, font_size).is_none() {
+                        return EvbOcrLayerRead::Uncertain;
+                    }
                 }
             }
             _ => {}
         }
     }
     break_line(&mut line, &mut lines);
-    (!lines.is_empty()).then_some(lines)
+    if lines.is_empty() {
+        EvbOcrLayerRead::Empty
+    } else {
+        EvbOcrLayerRead::Lines(lines)
+    }
+}
+
+#[cfg(test)]
+fn evb_ocr_layer_lines(bytes: &[u8]) -> Option<Vec<OcrLayerLine>> {
+    let content = parse_content(bytes).ok()?.ok()?;
+    let mut decoders = OcrPageFontDecoders::utf16_only();
+    match evb_ocr_layer_lines_from_operations(&content.operations, &mut decoders) {
+        EvbOcrLayerRead::Lines(lines) => Some(lines),
+        EvbOcrLayerRead::Empty | EvbOcrLayerRead::Uncertain => None,
+    }
 }
 
 /// Reports, per requested page, the evidence OCR page selection and text
@@ -864,29 +1943,28 @@ fn inspect_ocr_text_visibility_with_resolver(
 
 /// Seeds `font_cache.shared_fonts` with a Tesseract glyphless font the
 /// document already holds, so a later revision reuses that object whichever
-/// pages it writes and in whatever order. The append base holds every object
-/// the trailer reaches, so the lookup reads their dictionaries for a Type0
-/// `GlyphLessFont` and fingerprints at most `MAX_SHARED_FONT_CANDIDATES`.
+/// pages it writes and in whatever order. Companion fonts are excluded so they
+/// cannot consume the legacy candidate budget or prevent BMP seeding.
 fn seed_ocr_font_cache(
     incremental: &IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     font_cache: &mut OcrFontCache,
 ) {
-    if !font_cache.shared_fonts.is_empty() {
+    let tesseract = font_cache.tesseract_fingerprint();
+    if font_cache.bmp_seeded || font_cache.shared_fonts.contains_key(&tesseract) {
+        font_cache.bmp_seeded = true;
         return;
     }
-    let tesseract = font_cache.tesseract_fingerprint();
-    fn name<'a>(dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
-        dict.get(key).and_then(Object::as_name).ok()
-    }
+    font_cache.bmp_seeded = true;
     let candidates = incremental
         .previous_document
         .objects
         .iter()
         .filter(|(_, object)| {
             object.as_dict().is_ok_and(|dict| {
-                name(dict, b"Subtype") == Some(b"Type0".as_slice())
-                    && name(dict, b"BaseFont") == Some(b"GlyphLessFont".as_slice())
+                font_dict_name(dict, b"Subtype") == Some(b"Type0".as_slice())
+                    && font_dict_name(dict, b"BaseFont") == Some(b"GlyphLessFont".as_slice())
+                    && !dict.has(OCR_COMPANION_FONT_KEY)
             })
         })
         .map(|(id, _)| *id)
@@ -899,6 +1977,51 @@ fn seed_ocr_font_cache(
             return;
         }
     }
+}
+
+fn parse_pdf_version(raw: &str) -> Option<(u32, u32)> {
+    let (major, minor) = raw.trim().split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn effective_pdf_version(incremental: &IncrementalDocument) -> Option<(u32, u32)> {
+    let previous = incremental.get_prev_documents();
+    let header = parse_pdf_version(&previous.version);
+    let catalog = previous
+        .root_id()
+        .ok()
+        .and_then(|catalog_id| {
+            incremental
+                .new_document
+                .get_dictionary(catalog_id)
+                .ok()
+                .or_else(|| previous.get_dictionary(catalog_id).ok())
+        })
+        .and_then(|dict| dict.get(b"Version").ok())
+        .and_then(|object| object.as_name().ok())
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(parse_pdf_version);
+    match (header, catalog) {
+        (Some(header), Some(catalog)) => Some(header.max(catalog)),
+        (Some(header), None) => Some(header),
+        (None, Some(catalog)) => Some(catalog),
+        (None, None) => None,
+    }
+}
+
+fn ensure_pdf_15_catalog_version_for_actual_text(
+    incremental: &mut IncrementalDocument,
+) -> Result<()> {
+    if effective_pdf_version(incremental).is_some_and(|version| version >= (1, 5)) {
+        return Ok(());
+    }
+    let catalog_id = incremental.get_prev_documents().root_id()?;
+    incremental.opt_clone_object_to_new_document(catalog_id)?;
+    incremental
+        .new_document
+        .get_dictionary_mut(catalog_id)?
+        .set("Version", Object::Name(b"1.5".to_vec()));
+    Ok(())
 }
 
 /// Writes every instruction's page into the incremental revision using a
@@ -917,7 +2040,6 @@ fn apply_ocr_text_layer_with_resolver<S>(
         incremental.get_prev_documents(),
         "Encrypted PDFs are not supported by native page ops",
     )?;
-    seed_ocr_font_cache(incremental, structural, font_cache);
     for page in pages {
         let layer = load_layer(&page.source)?;
         let page_id = resolver.page_id(&incremental.previous_document, page.page_number)?;
@@ -954,7 +2076,7 @@ fn apply_ocr_text_layer_with_resolver<S>(
         if !incremental.new_document.has_object(page_id) {
             prepare_incremental_overlay_page(incremental, page_id)?;
         }
-        replace_page_ocr_text(
+        if replace_page_ocr_text(
             incremental,
             structural,
             page_id,
@@ -962,7 +2084,9 @@ fn apply_ocr_text_layer_with_resolver<S>(
             scale,
             &layer,
             font_cache,
-        )?;
+        )? {
+            ensure_pdf_15_catalog_version_for_actual_text(incremental)?;
+        }
     }
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
     Ok(())
@@ -2366,16 +3490,21 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         std::array::from_fn(|index| number(operation, index))
     }
 
-    /// One word as the layer draws it: its size, horizontal scaling, the text
-    /// matrix of each show and the UTF-16 codes it shows, in order.
+    /// One word as the layer draws it: its font resource name, nominal size,
+    /// nominal horizontal scaling, the text matrix and effective `(Tf, Tz)` of
+    /// each show, the 16-bit codes it shows, and any word-scoped `/ActualText`.
     #[derive(Debug)]
     struct DrawnWord {
+        font: Vec<u8>,
         size: f64,
         scale: f64,
         matrices: Vec<[f64; 6]>,
+        show_states: Vec<(f64, f64)>,
         codes: Vec<u16>,
         /// Sizes of the `Tf` steps that start a PDF.js run inside the word.
         steps: usize,
+        actual_text: Option<String>,
+        trailing_space_outside_span: bool,
     }
 
     impl DrawnWord {
@@ -2383,11 +3512,33 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             String::from_utf16(&self.codes).unwrap()
         }
 
+        fn decoded_text(&self, companion_maps: &HashMap<Vec<u8>, HashMap<u16, char>>) -> String {
+            if let Some(map) = companion_maps.get(&self.font) {
+                self.codes
+                    .iter()
+                    .map(|cid| *map.get(cid).expect("known companion CID"))
+                    .collect()
+            } else {
+                self.text()
+            }
+        }
+
         /// Where the word's glyph box lies in text space: the box from its
         /// first show along the run, from the font's descent to its ascent.
-        fn glyph_box(&self) -> [(f64, f64); 4] {
+        fn glyph_box_with_maps(
+            &self,
+            companion_maps: &HashMap<Vec<u8>, HashMap<u16, char>>,
+        ) -> [(f64, f64); 4] {
             let [a, b, c, d, e, f] = self.matrices[0];
-            let codes = self.codes.len() - usize::from(self.codes.last() == Some(&0x20));
+            let has_trailing_space = if let Some(map) = companion_maps.get(&self.font) {
+                self.codes
+                    .last()
+                    .and_then(|cid| map.get(cid))
+                    .is_some_and(|ch| *ch == ' ')
+            } else {
+                self.codes.last() == Some(&0x20)
+            };
+            let codes = self.codes.len() - usize::from(has_trailing_space);
             let length = codes as f64 * OCR_FONT_ADVANCE / 1000.0 * self.size * self.scale / 100.0;
             let (low, high) = (
                 OCR_FONT_DESCENT * self.size / 1000.0,
@@ -2400,34 +3551,135 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
                 (e + a * length + c * high, f + b * length + d * high),
             ]
         }
+
+        fn glyph_box(&self) -> [(f64, f64); 4] {
+            self.glyph_box_with_maps(&HashMap::new())
+        }
+    }
+
+    fn page_companion_maps(saved: &[u8], page: u32) -> HashMap<Vec<u8>, HashMap<u16, char>> {
+        let document = Document::load_mem(saved).unwrap();
+        let page_id = document.get_pages()[&page];
+        let mut maps = HashMap::new();
+        for (name, font) in page_fonts(&document, page_id).unwrap() {
+            let Some(dict) = document.resolved(&font).ok().and_then(|o| o.as_dict().ok()) else {
+                continue;
+            };
+            if !dict.has(OCR_COMPANION_FONT_KEY) {
+                continue;
+            }
+            let to_unicode = dict.get(b"ToUnicode").unwrap().as_reference().unwrap();
+            let bytes = document
+                .get_object(to_unicode)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .decompressed_content()
+                .unwrap_or_else(|_| {
+                    document
+                        .get_object(to_unicode)
+                        .unwrap()
+                        .as_stream()
+                        .unwrap()
+                        .content
+                        .clone()
+                });
+            maps.insert(name, parse_companion_to_unicode(&bytes).unwrap());
+        }
+        maps
+    }
+
+    fn decode_actual_text_bom(bytes: &[u8]) -> String {
+        assert!(bytes.len() >= 2 && bytes.len().is_multiple_of(2));
+        assert_eq!(
+            &bytes[..2],
+            &[0xFE, 0xFF],
+            "ActualText must carry UTF-16BE BOM"
+        );
+        let units = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        String::from_utf16(&units).unwrap()
     }
 
     fn drawn_words(operations: &[ContentOperation]) -> Vec<DrawnWord> {
         let mut words: Vec<DrawnWord> = Vec::new();
+        let mut current_size = 0.0f64;
+        let mut current_scale = 100.0f64;
+        let mut in_span = false;
+        let mut after_span_emc = false;
         for (index, operation) in operations.iter().enumerate() {
             match operation.operator.as_str() {
-                "Tz" => words.push(DrawnWord {
-                    size: number(&operations[index - 1], 1),
-                    scale: number(operation, 0),
-                    matrices: Vec::new(),
-                    codes: Vec::new(),
-                    steps: 0,
-                }),
-                "Tf" if operations
-                    .get(index + 1)
-                    .is_some_and(|next| next.operator == "Tm") =>
-                {
-                    words.last_mut().unwrap().steps += 1;
+                "BDC" => {
+                    in_span = true;
+                    after_span_emc = false;
+                    let dict = operation.operands[1].as_dict().unwrap();
+                    assert_eq!(
+                        dict.get(OCR_WORD_SPAN_PROPERTY)
+                            .and_then(Object::as_bool)
+                            .ok(),
+                        Some(true)
+                    );
+                    let Object::String(bytes, _) = dict.get(b"ActualText").unwrap() else {
+                        panic!("ActualText must be a string");
+                    };
+                    words.last_mut().unwrap().actual_text = Some(decode_actual_text_bom(bytes));
+                }
+                "EMC" => {
+                    in_span = false;
+                    after_span_emc = true;
+                }
+                "Tf" => {
+                    current_size = number(operation, 1);
+                    let next = operations.get(index + 1).map(|op| op.operator.as_str());
+                    let next_next = operations.get(index + 2).map(|op| op.operator.as_str());
+                    if next == Some("Tm")
+                        || (next == Some("Tz")
+                            && next_next == Some("Tm")
+                            && (in_span || after_span_emc))
+                    {
+                        words.last_mut().unwrap().steps += 1;
+                    }
+                }
+                "Tz" => {
+                    current_scale = number(operation, 0);
+                    let next = operations.get(index + 1).map(|op| op.operator.as_str());
+                    let next_next = operations.get(index + 2).map(|op| op.operator.as_str());
+                    let is_restore = matches!(next, Some("T*" | "ET") | None)
+                        || (next == Some("Tf") && next_next == Some("Tz"));
+                    let is_intra_word = in_span || (after_span_emc && next == Some("Tm"));
+                    if !is_restore && !is_intra_word {
+                        after_span_emc = false;
+                        let tf = &operations[index - 1];
+                        words.push(DrawnWord {
+                            font: tf.operands[0].as_name().unwrap().to_vec(),
+                            size: number(tf, 1),
+                            scale: current_scale,
+                            matrices: Vec::new(),
+                            show_states: Vec::new(),
+                            codes: Vec::new(),
+                            steps: 0,
+                            actual_text: None,
+                            trailing_space_outside_span: false,
+                        });
+                    }
                 }
                 "Tm" => words.last_mut().unwrap().matrices.push(six(operation)),
                 "TJ" | "Tj" => {
+                    let word = words.last_mut().unwrap();
+                    word.show_states.push((current_size, current_scale));
+                    if after_span_emc {
+                        word.trailing_space_outside_span = true;
+                        after_span_emc = false;
+                    }
                     let strings = match &operation.operands[0] {
                         Object::Array(values) => values.clone(),
                         value => vec![value.clone()],
                     };
                     for value in strings {
                         if let Object::String(bytes, _) = value {
-                            words.last_mut().unwrap().codes.extend(
+                            word.codes.extend(
                                 bytes
                                     .chunks_exact(2)
                                     .map(|pair| u16::from_be_bytes([pair[0], pair[1]])),
@@ -2679,20 +3931,32 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             &blank_page_pdf(600, 400),
             &[(1, bytes_of(&layer_json(&[upright(words.clone())])))],
         );
+        let companion_maps = page_companion_maps(&saved, 1);
         let drawn = drawn_words(&layer_on(&saved, 1));
         assert_eq!(drawn.len(), words.len());
         for ((text, bbox, _), word) in words.iter().zip(&drawn) {
-            // The run holds every code but the trailing space, in logical order.
-            assert_eq!(word.text(), format!("{text} "));
-            let codes = text.encode_utf16().count() as f64;
-            let run = codes * OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
+            let is_astral = word_has_astral(text);
+            assert_eq!(
+                companion_maps.contains_key(&word.font),
+                is_astral,
+                "{text}: BMP words keep legacy font; astral words use companion"
+            );
+            // The run holds every emitted code (1 UTF-16 code per BMP char, 1 CID per astral-word scalar)
+            // excluding the trailing space, in logical order.
+            assert_eq!(word.decoded_text(&companion_maps), format!("{text} "));
+            let emitted_count = if is_astral {
+                text.chars().count() as f64
+            } else {
+                text.encode_utf16().count() as f64
+            };
+            let run = emitted_count * OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
             assert!(
                 ((run - (bbox[2] - bbox[0])) / (bbox[2] - bbox[0])).abs() < 1e-5,
                 "{text}: run {run} over a box {} wide",
                 bbox[2] - bbox[0]
             );
             assert_bounds(
-                bounds(&word.glyph_box()),
+                bounds(&word.glyph_box_with_maps(&companion_maps)),
                 text_space_box(*bbox, 400.0),
                 1e-3,
                 text,
@@ -3160,48 +4424,50 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             &blank_page_pdf(600, 400),
             &[(1, bytes_of(&layer_json(&[upright(words.clone())])))],
         );
+        let companion_maps = page_companion_maps(&saved, 1);
+        assert_eq!(companion_maps.len(), 1);
         let operations = layer_on(&saved, 1);
-        // Every show is whole UTF-16 on its own, as PDF.js and the reader decode it.
-        for operation in operations
-            .iter()
-            .filter(|operation| operation.operator == "TJ")
-        {
-            let Object::Array(items) = &operation.operands[0] else {
-                panic!("a show of an array");
-            };
-            let Object::String(bytes, _) = &items[0] else {
-                panic!("a show of a string");
-            };
-            let units = bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                .collect::<Vec<_>>();
-            assert!(String::from_utf16(&units).is_ok(), "{units:04x?}");
-        }
         let drawn = drawn_words(&operations);
+        assert_eq!(drawn.len(), words.len());
         for ((text, bbox, _), word) in words.iter().zip(&drawn) {
-            assert_eq!(word.text(), format!("{text} "));
-            // One show per character, each from its own origin; a pair
-            // advances two codes, so the run still spans the box.
-            assert_eq!(word.matrices.len(), format!("{text} ").chars().count());
-            let codes = text.encode_utf16().count() as f64;
-            let run = codes * OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
-            assert!(((run - (bbox[2] - bbox[0])) / (bbox[2] - bbox[0])).abs() < 1e-5);
+            assert_eq!(word.decoded_text(&companion_maps), format!("{text} "));
+            assert_eq!(word.actual_text.as_deref(), Some(*text));
+            assert!(word.trailing_space_outside_span);
+            // One show per scalar (one 2-byte CID each), mirrored from the right edge,
+            // with Tz compensated for each Tf size step so every show width equals frame.length / scalar_count.
+            let scalar_count = text.chars().count();
+            assert_eq!(word.matrices.len(), scalar_count + 1);
+            assert_eq!(word.codes.len(), scalar_count + 1);
+            let expected_advance = (bbox[2] - bbox[0]) / scalar_count as f64;
             assert!((word.matrices[0][4] - bbox[2]).abs() < 1e-3, "{text}");
-            let advance = OCR_FONT_ADVANCE / 1000.0 * word.size * word.scale / 100.0;
-            let mut offset = 0;
-            for (character, matrix) in format!("{text} ").chars().zip(&word.matrices) {
+            for (index, (matrix, &(show_size, show_scale))) in
+                word.matrices.iter().zip(&word.show_states).enumerate()
+            {
                 assert!(
-                    (matrix[4] - (bbox[2] - advance * offset as f64)).abs() < 1e-3,
-                    "{text}: {character}"
+                    (matrix[4] - (bbox[2] - expected_advance * index as f64)).abs() < 1e-3,
+                    "{text}: scalar {index}"
                 );
-                offset += character.len_utf16();
+                let show_advance = OCR_FONT_ADVANCE / 1000.0 * show_size * show_scale / 100.0;
+                assert!(
+                    (show_advance - expected_advance).abs() < 1e-3,
+                    "{text}: scalar {index} compensated width {show_advance} != {expected_advance}"
+                );
             }
         }
-        let lines = visibility_lines(&saved, &[1]).remove(0);
+        let report: OcrTextVisibilityReport = serde_json::from_slice(
+            &ocr_text_visibility_from_source(saved.as_slice(), saved.len() as u64, &[1], true)
+                .unwrap(),
+        )
+        .unwrap();
+        let page = &report.pages[0];
+        assert!(page.evb_ocr_layer);
+        assert!(!page.painted_text);
+        assert!(!page.hidden_text);
+        assert_eq!(page.uncertain, None);
+        let lines = page.evb_ocr_lines.as_ref().unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(
-            lines[0].1,
+            lines[0].text,
             "שלום😀 \u{10900}\u{10901}\u{10902} \u{1E900}\u{1E901}"
         );
     }
@@ -3312,5 +4578,448 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             (lines[0][0].1.as_str(), lines[1][0].1.as_str()),
             ("One", "Three")
         );
+    }
+
+    fn blank_target_pdf_with_version(
+        page_count: usize,
+        header_version: &str,
+        catalog_version: Option<&str>,
+    ) -> Vec<u8> {
+        let mut doc = Document::with_version(header_version);
+        let pages_id = doc.new_object_id();
+        let page_ids: Vec<ObjectId> = (0..page_count)
+            .map(|_| {
+                doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Resources" => dictionary! {},
+                })
+            })
+            .collect();
+        doc.set_object(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => page_ids.into_iter().map(Object::Reference).collect::<Vec<_>>(),
+                "Count" => page_count as i64,
+            },
+        );
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+        if let Some(version) = catalog_version {
+            catalog.set("Version", Object::Name(version.as_bytes().to_vec()));
+        }
+        let catalog_id = doc.add_object(catalog);
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn companion_font_graph_is_compact_canonical_and_checks_u16_overflow() {
+        // Build a page with 105 distinct scalars including astral characters so
+        // `/ToUnicode` splits cleanly across two `bfchar` blocks (100 + 5).
+        let mut big_word = String::from("🙂");
+        for code in 0x0100u32..(0x0100 + 104) {
+            big_word.push(char::from_u32(code).unwrap());
+        }
+        let saved = write_layers(&blank_target_pdf(1), &[(1, word_layer(&big_word))]);
+        let doc = Document::load_mem(&saved).unwrap();
+        // Pure astral page must not allocate the legacy BMP Tesseract font.
+        assert_eq!(count_font_objects(&doc), (1, 1, 1));
+        let fonts = page_font_entries(&doc, 1);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(fonts[0].0, b"EVBOcr_astral");
+        let type0 = doc.get_dictionary(fonts[0].1).unwrap();
+        assert_eq!(
+            type0.get(b"Encoding").unwrap().as_name().unwrap(),
+            b"Identity-H"
+        );
+        assert!(type0.has(OCR_COMPANION_FONT_KEY));
+        let descendant = type0.get(b"DescendantFonts").unwrap().as_array().unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let cid_dict = doc.get_dictionary(descendant).unwrap();
+        assert_eq!(cid_dict.get(b"DW").unwrap().as_i64().unwrap(), 500);
+        let cid_to_gid_id = cid_dict
+            .get(b"CIDToGIDMap")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let cid_to_gid = doc
+            .get_object(cid_to_gid_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .as_slice();
+        // Compact entries 0..=105: entry 0 -> GID 0, entries 1..=105 -> blank GID 1.
+        assert_eq!(cid_to_gid.len(), (105 + 1) * 2);
+        assert_eq!(&cid_to_gid[..2], &[0, 0]);
+        assert!(cid_to_gid[2..].chunks_exact(2).all(|gid| gid == [0, 1]));
+
+        let to_unicode_id = type0.get(b"ToUnicode").unwrap().as_reference().unwrap();
+        let cmap_bytes = &doc
+            .get_object(to_unicode_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content;
+        let cmap = std::str::from_utf8(cmap_bytes).unwrap();
+        assert!(!cmap.contains("FEFF"), "ToUnicode must omit BOM");
+        assert!(cmap.contains("1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange"));
+        assert!(cmap.contains("100 beginbfchar\n"));
+        assert!(cmap.contains("5 beginbfchar\n"));
+        assert!(cmap.contains("<0001> <0100>\n"));
+        assert!(cmap.contains("<0069> <D83DDE42>\n"));
+        let parsed = parse_companion_to_unicode(cmap_bytes).unwrap();
+        assert_eq!(parsed.len(), 105);
+        assert_eq!(parsed[&1], '\u{0100}');
+        assert_eq!(parsed[&105], '🙂');
+
+        // Validate u16 overflow guard on > 65,535 distinct scalars.
+        let mut overflow_text = String::with_capacity(65_536 * 4);
+        overflow_text.push('🙂');
+        let mut code = 0x0021u32;
+        let mut count = 1usize;
+        while count < 65_536 {
+            if let Some(ch) = char::from_u32(code) {
+                if !ch.is_control() && !ch.is_whitespace() && ch != '🙂' {
+                    overflow_text.push(ch);
+                    count += 1;
+                }
+            }
+            code += 1;
+        }
+        let overflow_layer = OcrStructuredPageLayer {
+            raster_width_px: 612.0,
+            raster_height_px: 792.0,
+            preprocess_inverse: None,
+            blocks: vec![OcrStructuredBlock {
+                lines: vec![OcrStructuredLine {
+                    bbox: [20.0, 80.0, 200.0, 100.0],
+                    direction: OcrTextDirection::Ltr,
+                    baseline: None,
+                    text_angle: None,
+                    words: vec![OcrStructuredWord {
+                        text: overflow_text,
+                        bbox: [20.0, 80.0, 200.0, 100.0],
+                        direction: OcrTextDirection::Ltr,
+                        space_after: false,
+                    }],
+                }],
+            }],
+            has_bmp_words: false,
+            has_astral_words: true,
+        };
+        let err = CompanionCodebook::from_layer(&overflow_layer)
+            .err()
+            .expect("65536 distinct scalars must fail with TooLarge");
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|error| error.code),
+            Some(NativeErrorCode::TooLarge)
+        );
+    }
+
+    #[test]
+    fn companion_codebook_reuses_equal_sets_isolates_distinct_and_cleans_stale_aliases() {
+        let base = blank_target_pdf(3);
+        let run1 = write_layers(&base, &[(1, word_layer("A🙂Z"))]);
+        assert!(run1.starts_with(&base));
+        let run1_doc = Document::load_mem(&run1).unwrap();
+        let page1_font_id = page_font_entries(&run1_doc, 1)[0].1;
+
+        // Second independent run (fresh OcrFontCache):
+        // - Page 2 uses the exact same scalar set in changed order ("Z🙂A") -> must reuse page 1's font ID.
+        // - Page 3 uses a distinct scalar set ("A𐤀🙂Z") with overlapping CIDs -> must allocate a new font ID.
+        let run2 = write_layers(
+            &run1,
+            &[(2, word_layer("Z🙂A")), (3, word_layer("A\u{10900}🙂Z"))],
+        );
+        assert!(run2.starts_with(&run1));
+        let run2_doc = Document::load_mem(&run2).unwrap();
+        assert_eq!(count_font_objects(&run2_doc), (2, 2, 2));
+        let page2_font_id = page_font_entries(&run2_doc, 2)[0].1;
+        let page3_font_id = page_font_entries(&run2_doc, 3)[0].1;
+        assert_eq!(page1_font_id, page2_font_id);
+        assert_ne!(page1_font_id, page3_font_id);
+        let lines = visibility_lines(&run2, &[1, 2, 3]);
+        assert_eq!(lines[0][0].1, "A🙂Z");
+        assert_eq!(lines[1][0].1, "Z🙂A");
+        assert_eq!(lines[2][0].1, "A\u{10900}🙂Z");
+
+        // Third run replaces page 1 with BMP-only text -> stale EVBOcr_astral alias removed on page 1,
+        // while pages 2 and 3 keep their companion fonts and exact text intact.
+        let run3 = write_layers(&run2, &[(1, word_layer("Plain"))]);
+        assert!(run3.starts_with(&run2));
+        let run3_doc = Document::load_mem(&run3).unwrap();
+        let page1_fonts = page_font_entries(&run3_doc, 1);
+        assert_eq!(page1_fonts.len(), 1);
+        assert_eq!(page1_fonts[0].0, b"EVBOcr_f_0_0");
+        assert_eq!(page_font_entries(&run3_doc, 2)[0].1, page1_font_id);
+        assert_eq!(page_font_entries(&run3_doc, 3)[0].1, page3_font_id);
+        let lines_after = visibility_lines(&run3, &[1, 2, 3]);
+        assert_eq!(lines_after[0][0].1, "Plain");
+        assert_eq!(lines_after[1][0].1, "Z🙂A");
+        assert_eq!(lines_after[2][0].1, "A\u{10900}🙂Z");
+    }
+
+    #[test]
+    fn companion_reuse_rejects_tampered_digest_hint_and_preserves_bmp_candidate_budget() {
+        // 1. Tamper a companion font's ToUnicode while keeping its digest hint:
+        //    next write with the same codebook must NOT reuse the tampered object.
+        let first = write_layers(&blank_target_pdf(2), &[(1, word_layer("A🙂Z"))]);
+        let mut tampered_doc = Document::load_mem(&first).unwrap();
+        let tampered_font_id = page_font_entries(&tampered_doc, 1)[0].1;
+        let to_unicode_id = tampered_doc
+            .get_dictionary(tampered_font_id)
+            .unwrap()
+            .get(b"ToUnicode")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        tampered_doc
+            .get_object_mut(to_unicode_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .set_plain_content(b"% tampered".to_vec());
+        let mut tampered_bytes = Vec::new();
+        tampered_doc.save_to(&mut tampered_bytes).unwrap();
+
+        let second = write_layers(&tampered_bytes, &[(2, word_layer("A🙂Z"))]);
+        let after = Document::load_mem(&second).unwrap();
+        let page2_font_id = page_font_entries(&after, 2)[0].1;
+        assert_ne!(
+            page2_font_id, tampered_font_id,
+            "structural font_graph_fingerprint must reject a tampered digest hint"
+        );
+        assert_eq!(visibility_lines(&second, &[2])[0][0].1, "A🙂Z");
+
+        // 2. Place > MAX_SHARED_FONT_CANDIDATES distinct companion fonts ahead of
+        //    one BMP Tesseract font on a reachable page, then write a BMP page:
+        //    companion fonts must not consume the BMP candidate budget or prevent BMP reuse.
+        let mut budget_doc = Document::load_mem(&blank_target_pdf(3)).unwrap();
+        let mut seed_fonts = Dictionary::new();
+        for index in 0..(MAX_SHARED_FONT_CANDIDATES + 4) {
+            let scalar = char::from_u32(0x1F600 + index as u32).unwrap();
+            let layer = parse_ocr_page_layer(&word_layer(&scalar.to_string()), "cb").unwrap();
+            let codebook = CompanionCodebook::from_layer(&layer).unwrap().unwrap();
+            let id = add_companion_font(&mut budget_doc, &codebook);
+            seed_fonts.set(format!("EVBOcr_astral_{index}"), id);
+        }
+        let existing_bmp_id = add_tesseract_font(&mut budget_doc);
+        seed_fonts.set("EVBOcr_f_0_0", existing_bmp_id);
+        let page3_id = budget_doc.get_pages()[&3];
+        budget_doc
+            .get_dictionary_mut(page3_id)
+            .unwrap()
+            .set("Resources", dictionary! { "Font" => seed_fonts });
+        let mut budget_bytes = Vec::new();
+        budget_doc.save_to(&mut budget_bytes).unwrap();
+
+        let written = write_layers(
+            &budget_bytes,
+            &[(1, word_layer("🙂")), (2, word_layer("ReusedBmp"))],
+        );
+        let written_doc = Document::load_mem(&written).unwrap();
+        assert_eq!(
+            page_font_entries(&written_doc, 2)[0].1,
+            existing_bmp_id,
+            "BMP candidate seeding must ignore companion fonts and still find the existing BMP font"
+        );
+    }
+
+    #[test]
+    fn mirrored_companion_actual_text_promotes_catalog_version_below_1_5_and_preserves_higher() {
+        let rtl_astral = bytes_of(&layer_json(&[upright(vec![(
+            "A\u{10900}🙂Z",
+            [100.0, 20.0, 260.0, 60.0],
+            "rtl",
+        )])]));
+        let ltr_astral = word_layer("A🙂Z");
+
+        let catalog_version = |bytes: &[u8]| -> Option<Vec<u8>> {
+            let doc = Document::load_mem(bytes).unwrap();
+            let root = doc.root_id().unwrap();
+            doc.get_dictionary(root)
+                .unwrap()
+                .get(b"Version")
+                .ok()
+                .and_then(|value| value.as_name().ok())
+                .map(<[u8]>::to_vec)
+        };
+
+        // %PDF-1.4 with mirrored companion word -> catalog /Version promoted to /1.5.
+        let base_14 = blank_target_pdf_with_version(1, "1.4", None);
+        let promoted = write_layers(&base_14, &[(1, rtl_astral.clone())]);
+        assert_eq!(catalog_version(&promoted), Some(b"1.5".to_vec()));
+
+        // %PDF-1.4 with LTR-only companion word (no ActualText span) -> catalog untouched.
+        let unpromoted = write_layers(&base_14, &[(1, ltr_astral)]);
+        assert_eq!(catalog_version(&unpromoted), None);
+
+        // %PDF-1.3 with catalog /Version /1.4 + mirrored companion -> promoted to /1.5.
+        let base_13_cat14 = blank_target_pdf_with_version(1, "1.3", Some("1.4"));
+        let promoted_from_14 = write_layers(&base_13_cat14, &[(1, rtl_astral.clone())]);
+        assert_eq!(catalog_version(&promoted_from_14), Some(b"1.5".to_vec()));
+
+        // %PDF-1.4 with catalog /Version /1.6 + mirrored companion -> preserves /1.6.
+        let base_14_cat16 = blank_target_pdf_with_version(1, "1.4", Some("1.6"));
+        let preserved_16 = write_layers(&base_14_cat16, &[(1, rtl_astral.clone())]);
+        assert_eq!(catalog_version(&preserved_16), Some(b"1.6".to_vec()));
+
+        // %PDF-1.7 (no catalog /Version) + mirrored companion -> preserves 1.7 without setting /1.5.
+        let base_17 = blank_target_pdf_with_version(1, "1.7", None);
+        let preserved_17 = write_layers(&base_17, &[(1, rtl_astral)]);
+        assert_eq!(catalog_version(&preserved_17), None);
+    }
+
+    #[test]
+    fn visibility_retains_legacy_actual_text_repair_and_rejects_malformed_companion_maps() {
+        let inspect = |bytes: &[u8]| -> OcrPageTextVisibility {
+            let report: OcrTextVisibilityReport = serde_json::from_slice(
+                &ocr_text_visibility_from_source(bytes, bytes.len() as u64, &[1], true).unwrap(),
+            )
+            .unwrap();
+            report.pages.into_iter().next().unwrap()
+        };
+
+        // 1. Valid mirrored companion layer -> evbOcrLayer=true, paintedText=false, hiddenText=false.
+        let rtl_layer = bytes_of(&layer_json(&[upright(vec![(
+            "A\u{10900}🙂Z",
+            [100.0, 20.0, 260.0, 60.0],
+            "rtl",
+        )])]));
+        let valid_pdf = write_layers(&blank_page_pdf(600, 400), &[(1, rtl_layer)]);
+        let valid_page = inspect(&valid_pdf);
+        assert!(valid_page.evb_ocr_layer);
+        assert!(!valid_page.painted_text);
+        assert!(!valid_page.hidden_text);
+        assert_eq!(
+            valid_page.evb_ocr_lines.as_ref().unwrap()[0].text,
+            "A\u{10900}🙂Z"
+        );
+
+        // 2. Legacy line-wide /ActualText (without /EVBOcrWord true) still flags hiddenText=true.
+        let mut legacy_doc = Document::load_mem(&blank_target_pdf(1)).unwrap();
+        let page_id = legacy_doc.get_pages()[&1];
+        let tesseract = add_tesseract_font(&mut legacy_doc);
+        legacy_doc.get_dictionary_mut(page_id).unwrap().set(
+            "Resources",
+            dictionary! { "Font" => dictionary! { "EVBOcr_f_0_0" => tesseract } },
+        );
+        let legacy_stream = legacy_doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"% EVB_VIEWER_OCR_LAYER_BEGIN\nBT 3 Tr /EVBOcr_f_0_0 12 Tf /Span <</ActualText <FEFF0041>>> BDC 1 0 0 1 10 10 Tm <0041> Tj EMC ET\n% EVB_VIEWER_OCR_LAYER_END\n".to_vec(),
+        ));
+        legacy_doc
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Contents", legacy_stream);
+        let mut legacy_bytes = Vec::new();
+        legacy_doc.save_to(&mut legacy_bytes).unwrap();
+        let legacy_page = inspect(&legacy_bytes);
+        assert!(legacy_page.evb_ocr_layer);
+        assert!(legacy_page.hidden_text);
+
+        // 3. Malformed companion /ToUnicode -> evbOcrLines must be None (never literal CIDs).
+        let mut malformed_doc = Document::load_mem(&valid_pdf).unwrap();
+        let companion_id = page_font_entries(&malformed_doc, 1)[0].1;
+        let to_unicode_id = malformed_doc
+            .get_dictionary(companion_id)
+            .unwrap()
+            .get(b"ToUnicode")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        malformed_doc
+            .get_object_mut(to_unicode_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .set_plain_content(b"1 beginbfchar\n<0001> <D800>\nendbfchar\n".to_vec());
+        let mut malformed_bytes = Vec::new();
+        malformed_doc.save_to(&mut malformed_bytes).unwrap();
+        let malformed_page = inspect(&malformed_bytes);
+        assert!(malformed_page.evb_ocr_layer);
+        assert!(malformed_page.hidden_text);
+        assert_eq!(malformed_page.evb_ocr_lines, None);
+
+        // 4. Unknown CID in companion stream -> evbOcrLines must be None (never literal CIDs).
+        let mut unknown_doc = Document::load_mem(&valid_pdf).unwrap();
+        let page_id = unknown_doc.get_pages()[&1];
+        let content_id = unknown_doc.get_page_contents(page_id)[0];
+        let replacement_stream = b"% EVB_VIEWER_OCR_LAYER_BEGIN\nBT 3 Tr /EVBOcr_astral 12 Tf 1 0 0 1 10 10 Tm [<00FF>] TJ ET\n% EVB_VIEWER_OCR_LAYER_END\n".to_vec();
+        unknown_doc
+            .get_object_mut(content_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .set_plain_content(replacement_stream);
+        let mut unknown_bytes = Vec::new();
+        unknown_doc.save_to(&mut unknown_bytes).unwrap();
+        let unknown_page = inspect(&unknown_bytes);
+        assert!(unknown_page.evb_ocr_layer);
+        assert_eq!(unknown_page.evb_ocr_lines, None);
+    }
+
+    #[test]
+    fn batched_ocr_shares_and_isolates_companion_codebooks_across_chunk_boundary() {
+        let total_pages = OCR_STREAMING_BATCH_PAGES + 3;
+        let base = blank_target_pdf_classic_xref(total_pages);
+        let page_layers: Vec<Vec<u8>> = (1..=total_pages)
+            .map(|page| match page {
+                1 => word_layer("A🙂Z"),
+                p if p == OCR_STREAMING_BATCH_PAGES + 1 => word_layer("Z🙂A"),
+                p if p == OCR_STREAMING_BATCH_PAGES + 2 => word_layer("A\u{10900}🙂Z"),
+                _ => word_layer("Plain"),
+            })
+            .collect();
+        let instructions = serde_json::json!({
+            "pages": (1..=total_pages)
+                .map(|page| serde_json::json!({ "pageNumber": page, "source": page - 1 }))
+                .collect::<Vec<_>>()
+        })
+        .to_string();
+        let mut sink = base.clone();
+        ocr_text_layer_to_source_batched(
+            base.as_slice(),
+            base.len() as u64,
+            instructions.as_bytes(),
+            |index| Ok(page_layers[index].clone()),
+            |_offset, revision| {
+                sink.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )
+        .unwrap();
+        let saved = Document::load_mem(&sink).unwrap();
+        // 1 BMP Tesseract font + 2 distinct companion fonts (shared between page 1 and page 65, distinct on page 66).
+        assert_eq!(count_font_objects(&saved), (3, 3, 3));
+        assert_eq!(
+            page_font_entries(&saved, 1)[0].1,
+            page_font_entries(&saved, (OCR_STREAMING_BATCH_PAGES + 1) as u32)[0].1,
+            "equal companion codebooks must share one font object across the 64-page batch boundary"
+        );
+        assert_ne!(
+            page_font_entries(&saved, 1)[0].1,
+            page_font_entries(&saved, (OCR_STREAMING_BATCH_PAGES + 2) as u32)[0].1,
+            "distinct companion codebooks must stay isolated across the 64-page batch boundary"
+        );
+        let sample = [
+            1u32,
+            2u32,
+            (OCR_STREAMING_BATCH_PAGES + 1) as u32,
+            (OCR_STREAMING_BATCH_PAGES + 2) as u32,
+            total_pages as u32,
+        ];
+        let lines = visibility_lines(&sink, &sample);
+        assert_eq!(lines[0][0].1, "A🙂Z");
+        assert_eq!(lines[1][0].1, "Plain");
+        assert_eq!(lines[2][0].1, "Z🙂A");
+        assert_eq!(lines[3][0].1, "A\u{10900}🙂Z");
+        assert_eq!(lines[4][0].1, "Plain");
     }
 }
