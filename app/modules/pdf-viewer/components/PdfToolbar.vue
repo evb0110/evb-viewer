@@ -13,7 +13,7 @@
         <div class="toolbar-section toolbar-left">
             <span
                 class="toolbar-collapsible"
-                data-collapse-at="5"
+                data-collapse-at="8"
             >
                 <ToolbarButton
                     v-if="isCommandInline('open-file')"
@@ -37,7 +37,7 @@
 
             <div
                 v-if="showFileActionsCluster"
-                data-collapse-at="4"
+                data-collapse-at="6"
                 class="toolbar-cluster"
             >
                 <div class="toolbar-action toolbar-action--save">
@@ -81,7 +81,7 @@
 
             <div
                 v-if="showHistoryCluster"
-                data-collapse-at="4"
+                data-collapse-at="5"
                 class="toolbar-cluster"
             >
                 <div class="toolbar-action toolbar-action--undo">
@@ -204,12 +204,12 @@
             </div>
 
             <div
-                data-collapse-at="3"
+                data-collapse-at="4"
                 class="toolbar-separator"
             />
 
             <div
-                data-collapse-at="3"
+                data-collapse-at="4"
                 class="toolbar-button-group toolbar-button-group--interaction"
             >
                 <div
@@ -319,7 +319,7 @@
             <div class="toolbar-cluster">
                 <span
                     class="toolbar-collapsible"
-                    data-collapse-at="5"
+                    data-collapse-at="8"
                 >
                     <ToolbarButton
                         v-if="isCommandInline('fullscreen')"
@@ -709,27 +709,40 @@ function handleToolbarCommand(command: TToolbarCommand) {
    and More tools (36 px), which now sit beside it in the window's row, so
    those widths are subtracted; desktop held only More tools. The sections'
    gaps beside them stay in the toolbar. Scan cleanup at tier 0 measures
-   1212 px in the browser. The assistant toggle adds 38 px to tiers 0-4. */
+   1212 px in the browser. The assistant toggle adds 38 px to tiers 0-7.
+   Each tier sheds one cluster so resizing does not empty large stretches of
+   the bar at once: region tools (Screenshot/Crop, 82 px) at tier 3,
+   interaction tools (Note/Hand/Select, 129 px) at tier 4, Undo/Redo (82 px)
+   at tier 5, Save/Print (96 px) at tier 6, and zoom steps at tier 7. */
 $toolbar-collapse-thresholds: (
     'browser': (
         77.125rem,
         67.9375rem,
         60.4375rem,
+        55.3125rem,
         46.9375rem,
+        41.8125rem,
+        35.8125rem,
         29.9375rem,
     ),
     'desktop': (
         76.25rem,
         68.25rem,
         60.75rem,
+        55.625rem,
         47.25rem,
+        42.125rem,
+        36.125rem,
         29.75rem,
     ),
     'desktop-assistant': (
         78.25rem,
         70.75rem,
         62.75rem,
+        57.625rem,
         49.75rem,
+        44.625rem,
+        38.625rem,
         32.25rem,
     ),
 );
@@ -755,7 +768,7 @@ $toolbar-nav-history-collapse-widths: (
 }
 
 @each $layout, $widths in $toolbar-collapse-thresholds {
-    @for $tier from 1 through 5 {
+    @for $tier from 1 through 8 {
         @container (width <= #{list.nth($widths, $tier)}) {
             .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-collapse-probe {
                 --toolbar-collapse-tier: #{$tier};
@@ -765,7 +778,7 @@ $toolbar-nav-history-collapse-widths: (
                 display: none;
             }
 
-            @if $tier == 4 {
+            @if $tier == 7 {
                 .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
                     --pdf-toolbar-zoom-step-display: none;
                     --pdf-toolbar-zoom-display-width: 4.5rem;
@@ -773,7 +786,7 @@ $toolbar-nav-history-collapse-widths: (
                 }
             }
 
-            @if $tier == 5 {
+            @if $tier == 8 {
                 /* Menu and More tools stand alone beside the centre here. */
                 .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-left,
                 .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-right {
