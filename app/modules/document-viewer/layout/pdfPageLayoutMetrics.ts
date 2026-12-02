@@ -206,14 +206,17 @@ export function getLayoutContentWidth(layout: IPdfPageLayoutMetrics, viewportWid
     if (layout.resolveMaxRenderedRowWidth) {
         return Math.max(viewportWidth, layout.resolveMaxRenderedRowWidth() + safePadding * 2);
     }
-    if (layout.base.isSparse) {
-        const maxPageWidth = Number.isFinite(layout.base.maxPageWidth) ? Math.max(0, layout.base.maxPageWidth) : 0;
-        const isFacing = layout.base.rowStartPages.length < layout.base.totalPages;
-        return Math.max(viewportWidth, maxPageWidth * layout.scale * (isFacing ? 2 : 1) + (isFacing ? layout.gap : 0) + safePadding * 2);
+    if (layout.rowScaleMode !== 'fit-height' && layout.base.maxRowBaseWidthByColumns) {
+        let maxRowWidth = 0;
+        for (const [columns, baseWidth] of layout.base.maxRowBaseWidthByColumns) {
+            const width = baseWidth * layout.scale + Math.max(0, columns - 1) * layout.gap;
+            if (width > maxRowWidth) {
+                maxRowWidth = width;
+            }
+        }
+        return Math.max(viewportWidth, maxRowWidth + safePadding * 2);
     }
-    let maxRowWidth = 0;
-    const rowCount = layout.base.rowStartPages.length;
-    for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+    const resolveRowWidth = (rowIndex: number) => {
         const startPage = layout.base.rowStartPages[rowIndex] ?? rowIndex + 1;
         const endPage = layout.base.rowEndPages[rowIndex] ?? startPage;
         const rowScale = getLayoutRowScale(layout, rowIndex);
@@ -221,7 +224,44 @@ export function getLayoutContentWidth(layout: IPdfPageLayoutMetrics, viewportWid
         for (let page = startPage; page <= endPage; page += 1) {
             rowWidth += (layout.base.pageWidths[page - 1] ?? 0) * rowScale;
         }
-        rowWidth += Math.max(0, endPage - startPage) * layout.gap;
+        return rowWidth + Math.max(0, endPage - startPage) * layout.gap;
+    };
+    const rowCount = layout.base.rowStartPages.length;
+    if (layout.base.isSparse) {
+        const candidateRows = new Set<number>();
+        if (rowCount > 0) {
+            candidateRows.add(0);
+            candidateRows.add(rowCount - 1);
+            if (rowCount > 1) {
+                candidateRows.add(1);
+                candidateRows.add(rowCount - 2);
+            }
+        }
+        for (const start of layout.base.estimatedRowStarts ?? []) {
+            if (start >= 0 && start < rowCount) {
+                candidateRows.add(start);
+                if (start + 1 < rowCount) {
+                    candidateRows.add(start + 1);
+                }
+            }
+        }
+        for (const exactRow of layout.base.exactRowIndices ?? []) {
+            if (exactRow >= 0 && exactRow < rowCount) {
+                candidateRows.add(exactRow);
+            }
+        }
+        let maxRowWidth = 0;
+        for (const rowIndex of candidateRows) {
+            const width = resolveRowWidth(rowIndex);
+            if (width > maxRowWidth) {
+                maxRowWidth = width;
+            }
+        }
+        return Math.max(viewportWidth, maxRowWidth + safePadding * 2);
+    }
+    let maxRowWidth = 0;
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+        const rowWidth = resolveRowWidth(rowIndex);
         if (rowWidth > maxRowWidth) {
             maxRowWidth = rowWidth;
         }

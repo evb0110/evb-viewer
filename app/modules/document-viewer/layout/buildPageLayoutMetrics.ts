@@ -792,20 +792,27 @@ export function buildPageLayoutMetrics(options: {
         ...(options.paddingBottom !== undefined ? {paddingBottom: options.paddingBottom} : {}),
     });
     const safeScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
-    const rowScaleMode: TPdfLayoutRowScaleMode = usePerRowFitHeight ? 'fit-height' : 'uniform';
-    const targetRowHeight = usePerRowFitHeight ? (options.targetRowHeight ?? undefined) : undefined;
-    const perRowHeightPrefix =
-        usePerRowFitHeight && targetRowHeight !== undefined ? buildPerRowHeightPrefix(base, targetRowHeight, safeScale) : undefined;
+    if (!usePerRowFitHeight) {
+        return {
+            base,
+            scale: safeScale,
+            gap,
+            paddingTop,
+            paddingBottom,
+        };
+    }
+    const targetRowHeight = options.targetRowHeight!;
+    const perRowHeightPrefix = buildPerRowHeightPrefix(base, targetRowHeight, safeScale);
     return {
         base,
         scale: safeScale,
-        rowScaleMode,
-        ...(targetRowHeight !== undefined ? {targetRowHeight} : {}),
-        ...(perRowHeightPrefix !== undefined ? {perRowHeightPrefix} : {}),
+        rowScaleMode: 'fit-height',
+        targetRowHeight,
+        perRowHeightPrefix,
         resolveMaxRenderedRowWidth: createMaxRenderedRowWidthResolver({
             base,
             scale: safeScale,
-            rowScaleMode,
+            rowScaleMode: 'fit-height',
             targetRowHeight,
             gap,
         }),
