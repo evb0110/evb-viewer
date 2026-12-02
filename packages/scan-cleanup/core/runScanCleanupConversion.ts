@@ -24,7 +24,10 @@ import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {isRecord} from '@contracts/runtimeGuards';
 import {
+    normalizeScanCleanupUserUnit,
     resolveSourceDpi,
+    scaleDetectedPageRasterForUserUnit,
+    scaleScanCleanupDpiForPoppler,
     type IDetectedPageRaster,
     type IRunScanCleanupPipelineDependencies,
     type IRunScanCleanupPipelineRequest,
@@ -55,6 +58,7 @@ import {
     type IScanCleanupPageArtifactInput,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import {withPhysicalPageRasterSource} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     ScanCleanupContractError,
     ScanCleanupInsufficientScratchError,
@@ -1282,8 +1286,43 @@ export async function runScanCleanupConversion(
                             Array.isArray(dpiProbePages) ? dpiProbePages : undefined,
                             (completedPages, totalPages) => emitProgress('probing', completedPages, totalPages),
                         );
-                const dpiDetails = structuralDpiDetails.detected ? structuralDpiDetails : (metadataDpiDetails ?? structuralDpiDetails);
-                if (metadataDpiDetails && !structuralDpiDetails.detected) {
+                const nonUnitUserUnitByPage = new Map<number, number>();
+                if (!largeStreamingRun && structuralDpiDetails.detected) {
+                    await openedPageSizeStore.forEachChunk((chunk) => {
+                        opSignal.throwIfAborted();
+                        for (const page of chunk.pages) {
+                            const unit = normalizeScanCleanupUserUnit(page.userUnit);
+                            if (unit !== 1) {
+                                nonUnitUserUnitByPage.set(page.pageNumber, unit);
+                            }
+                        }
+                    });
+                }
+                let physicalStructuralDpiDetails = structuralDpiDetails;
+                if (largeStreamingRun) {
+                    physicalStructuralDpiDetails = withPhysicalPageRasterSource(structuralDpiDetails, nonUnitUserUnitByPage, {live: true});
+                } else if (structuralDpiDetails.detected && nonUnitUserUnitByPage.size > 0) {
+                    let maxPhysicalDpi = 0;
+                    const scannedPages = Array.isArray(dpiProbePages)
+                        ? dpiProbePages
+                        : Array.from({length: documentPageCount}, (_, index) => index + 1);
+                    for (const pageNumber of scannedPages) {
+                        const raster = scaleDetectedPageRasterForUserUnit(
+                            await structuralDpiDetails.getPageRaster(pageNumber),
+                            nonUnitUserUnitByPage.get(pageNumber),
+                        );
+                        if (raster !== undefined && Number.isFinite(raster.dpi) && raster.dpi > 0) {
+                            maxPhysicalDpi = Math.max(maxPhysicalDpi, raster.dpi);
+                        }
+                    }
+                    physicalStructuralDpiDetails = withPhysicalPageRasterSource(structuralDpiDetails, nonUnitUserUnitByPage, {
+                        documentDpiOverride: maxPhysicalDpi > 0 ? maxPhysicalDpi : structuralDpiDetails.documentDpi,
+                    });
+                }
+                const dpiDetails = physicalStructuralDpiDetails.detected
+                    ? physicalStructuralDpiDetails
+                    : (metadataDpiDetails ?? physicalStructuralDpiDetails);
+                if (metadataDpiDetails && !physicalStructuralDpiDetails.detected) {
                     emitProgress('probing', dpiProbePageCount, dpiProbePageCount, dpiProbePages);
                 }
                 geometrySidecarPath = largeStreamingRun ? join(scratch, 'scan-cleanup-page-geometry.jsonl') : null;
@@ -1308,7 +1347,13 @@ export async function runScanCleanupConversion(
                     ...(geometrySidecarHandle === null
                         ? {}
                         : {
-                              onGeometryPage: (page) => appendJsonLine(geometrySidecarHandle, page),
+                              onGeometryPage: (page) => {
+                                  const unit = normalizeScanCleanupUserUnit(page.userUnit);
+                                  if (unit !== 1) {
+                                      nonUnitUserUnitByPage.set(page.pageNumber, unit);
+                                  }
+                                  return appendJsonLine(geometrySidecarHandle, page);
+                              },
                               afterQualityPlan: () => geometrySidecarHandle.close(),
                           }),
                 };
@@ -1955,7 +2000,7 @@ async function executeScanCleanupBatch({
                     pageNumber,
                     preparedPdfPath,
                     probePath,
-                    SCAN_CLEANUP_SIZE_PROBE_DPI,
+                    scaleScanCleanupDpiForPoppler(SCAN_CLEANUP_SIZE_PROBE_DPI, page.userUnit),
                     undefined,
                     signal,
                     undefined,
@@ -2390,18 +2435,19 @@ async function executeScanCleanupBatch({
                     maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
                 };
                 try {
+                    const pageGeometry = pageGeometryByNumber.get(plan.pageNumber);
                     await renderer(
                         paths,
                         log,
                         plan.pageNumber,
                         preparedPdfPath,
                         pageInput.inputPath,
-                        plan.dpi,
+                        scaleScanCleanupDpiForPoppler(plan.dpi, pageGeometry?.userUnit),
                         undefined,
                         operationSignal,
                         undefined,
                         limits,
-                        pageGeometryByNumber.get(plan.pageNumber)?.renderBox ?? 'cropbox',
+                        pageGeometry?.renderBox ?? 'cropbox',
                         'exclude',
                         onRecoveryPending,
                     );
@@ -2440,12 +2486,12 @@ async function executeScanCleanupBatch({
                             plan.pageNumber,
                             preparedPdfPath,
                             pageInput.analysisInputPath,
-                            analysisDpi,
+                            scaleScanCleanupDpiForPoppler(analysisDpi, pageGeometry?.userUnit),
                             undefined,
                             operationSignal,
                             undefined,
                             analysisLimits,
-                            pageGeometryByNumber.get(plan.pageNumber)?.renderBox ?? 'cropbox',
+                            pageGeometry?.renderBox ?? 'cropbox',
                             'exclude',
                             onRecoveryPending,
                         );

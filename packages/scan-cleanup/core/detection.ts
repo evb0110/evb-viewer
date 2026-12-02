@@ -23,6 +23,7 @@ import {preserveScanCleanupJsonEvidence} from '@evb/scan-cleanup/core/preserveSc
 import {
     detectPageRasterFromPageSize,
     isScanCleanupCompactLayeredRaster,
+    scaleScanCleanupDpiForPoppler,
     type IDetectedPageRaster,
     type IPdfPageSize,
     type IScanCleanupDetectionResultStore,
@@ -405,10 +406,12 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 ),
             ]),
         );
-        // One Poppler run renders at one DPI and one `-scale-to` bound, the
-        // one pages of unknown geometry carry.
+        const effectiveAnalysisDpi = (pageNumber: number) =>
+            scaleScanCleanupDpiForPoppler(analysisDpi(pageNumber), batchPageByNumber.get(pageNumber)?.userUnit);
+        // One Poppler run renders at one effective DPI and one `-scale-to` bound,
+        // the one pages of unknown geometry carry.
         const batchRunKey = (pageNumber: number) =>
-            `${String(analysisDpi(pageNumber))}:${String(rasterLimitsByPage.get(pageNumber)?.scaleToFitPx ?? '')}`;
+            `${String(effectiveAnalysisDpi(pageNumber))}:${String(rasterLimitsByPage.get(pageNumber)?.scaleToFitPx ?? '')}`;
         const stagingPlans = rasterScope.map((pageNumber) => {
             const limits = rasterLimitsByPage.get(pageNumber)!;
             return {
@@ -563,7 +566,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                     operationSignal.throwIfAborted();
                     rendered.push(
                         ...(await batchRenderer({
-                            dpi: analysisDpi(run[0]!),
+                            dpi: effectiveAnalysisDpi(run[0]!),
                             log,
                             onPageRendered: (pageNumber) => {
                                 recordRasterizedPage(pageNumber);
@@ -645,7 +648,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                                 fileSystem,
                             },
                             log,
-                            analysisDpi(pageNumber),
+                            effectiveAnalysisDpi(pageNumber),
                             undefined,
                             undefined,
                             'png',
@@ -752,7 +755,10 @@ async function runBatchedScanCleanupDetection<TDocument>(
                             fileSystem,
                         },
                         log,
-                        manifestPage.alternateView!.page.dpi,
+                        scaleScanCleanupDpiForPoppler(
+                            manifestPage.alternateView!.page.dpi,
+                            alternateMediaByPage.get(manifestPage.pageNumber)?.userUnit,
+                        ),
                         undefined,
                         undefined,
                         'png',
@@ -828,7 +834,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                                     fileSystem,
                                 },
                                 log,
-                                analysisDpi(pageNumber),
+                                effectiveAnalysisDpi(pageNumber),
                                 undefined,
                                 undefined,
                                 'png',

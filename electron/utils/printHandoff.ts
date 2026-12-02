@@ -8,7 +8,6 @@ import {copyFile, readdir, open, rename, rm, stat, unlink, writeFile} from 'fs/p
 import {basename, join, parse} from 'path';
 import {pathToFileURL} from 'url';
 import {sortBy} from 'es-toolkit/array';
-import {range} from 'es-toolkit/math';
 import {createLogger} from '@electron/utils/createLogger';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
@@ -21,7 +20,15 @@ import {openMacOsPdfPrintDialog} from '@electron/utils/openMacOsPdfPrintDialog';
 import {getPrintRuntimePlatform} from '@electron/utils/getPrintRuntimePlatform';
 import {runtimeConfig} from '@electron/runtimeConfig';
 import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
-import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import {readPdfPageSizeChunks} from '@evb/scan-cleanup/core/pdfPageSizes';
+import {
+    buildCanonicalCropSaveMutationsPayload,
+    buildPopplerPageRenderArgs,
+    groupConsecutivePopplerRenderPlans,
+    resolvePopplerPageRenderPlan,
+    type IPopplerPageRenderPlan,
+} from '@pdf-core/popplerPageGeometry';
 
 const logger = createLogger('documents-print');
 // Low-end Windows machines can report the PDF plugin as loaded before it has painted.
@@ -43,8 +50,7 @@ const PRINT_RASTER_MAX_PAGES = 100;
 const PRINT_RASTER_MAX_TOTAL_PIXELS = 64_000_000;
 const PRINT_RASTER_RENDER_TIMEOUT_MS = 3 * 60 * 1000;
 const PRINT_RASTER_IMAGE_LOAD_TIMEOUT_MS = 30_000;
-const PRINT_RASTER_METADATA_TIMEOUT_MS = 30_000;
-const PRINT_RASTER_METADATA_MAX_STDOUT_BYTES = 64 * 1024;
+const PRINT_RASTER_STAGED_CROP_MODIFIED_AT = 'D:20260101000000Z';
 const PDF_HEADER_SCAN_BYTES = 1024;
 const PDF_EOF_SCAN_BYTES = 1024 * 1024;
 const scheduledPrintTempCleanup = new Map<string, ReturnType<typeof setTimeout>>();
@@ -83,6 +89,7 @@ interface IPdfPageSize {
 interface IPdfPrintLayout {
     pageCount: number;
     pageSizes: IPdfPageSize[];
+    renderPlans: IPopplerPageRenderPlan[];
 }
 
 interface IPrintImagePage {
@@ -217,114 +224,111 @@ function escapeHtml(value: string) {
     return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function parsePdfInfoPageCount(stdout: string) {
-    const match = stdout.match(/^Pages:\s*(\d+)\s*$/imu);
-    const pageCount = Number.parseInt(match?.[1] ?? '', 10);
-    return Number.isSafeInteger(pageCount) && pageCount > 0 ? pageCount : null;
-}
-
-function parsePdfInfoPageSizes(stdout: string, pageCount: number) {
-    const pageSizes = new Array<IPdfPageSize | null>(pageCount).fill(null);
-    const rotations = new Map<number, number>();
-    const pageSizePattern = /^Page(?:\s+(\d+))?\s+size:\s*([\d.]+)\s+x\s+([\d.]+)\s+pts(?:\s|$)/gimu;
-    for (const match of stdout.matchAll(pageSizePattern)) {
-        const pageNumber = Number.parseInt(match[1] ?? '1', 10);
-        const width = Number.parseFloat(match[2] ?? '');
-        const height = Number.parseFloat(match[3] ?? '');
-        if (
-            !Number.isSafeInteger(pageNumber) ||
-            pageNumber < 1 ||
-            pageNumber > pageCount ||
-            !Number.isFinite(width) ||
-            !Number.isFinite(height) ||
-            width <= 0 ||
-            height <= 0
-        ) {
-            continue;
-        }
-        pageSizes[pageNumber - 1] = {
-            width,
-            height,
-        };
+async function readPdfPrintLayout(path: string, workDir: string, signal?: AbortSignal): Promise<IPdfPrintLayout> {
+    const pdfPageOpsBinary = resolveNativePageOpsPath();
+    if (!pdfPageOpsBinary) {
+        throw new Error('evb-pdf-page-ops is unavailable for printable PDF metadata');
     }
 
-    const cropBoxPattern = /^Page\s+(\d+)\s+CropBox:\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s|$)/gimu;
-    for (const match of stdout.matchAll(cropBoxPattern)) {
-        const pageNumber = Number.parseInt(match[1] ?? '', 10);
-        const left = Number.parseFloat(match[2] ?? '');
-        const bottom = Number.parseFloat(match[3] ?? '');
-        const right = Number.parseFloat(match[4] ?? '');
-        const top = Number.parseFloat(match[5] ?? '');
-        if (
-            !Number.isSafeInteger(pageNumber) ||
-            pageNumber < 1 ||
-            pageNumber > pageCount ||
-            ![left, bottom, right, top].every(Number.isFinite) ||
-            right <= left ||
-            top <= bottom
-        ) {
-            continue;
-        }
-        pageSizes[pageNumber - 1] = {
-            width: right - left,
-            height: top - bottom,
-        };
-    }
-
-    const rotationPattern = /^Page\s+(\d+)\s+rot:\s*(-?\d+)/gimu;
-    for (const match of stdout.matchAll(rotationPattern)) {
-        const pageNumber = Number.parseInt(match[1] ?? '', 10);
-        const rotation = Number.parseInt(match[2] ?? '', 10);
-        if (Number.isSafeInteger(pageNumber) && pageNumber >= 1 && pageNumber <= pageCount && Number.isFinite(rotation)) {
-            rotations.set(pageNumber - 1, ((rotation % 360) + 360) % 360);
-        }
-    }
-
-    if (pageSizes.some((pageSize) => pageSize === null)) {
-        return null;
-    }
-
-    return pageSizes.map((pageSize, index) => {
-        const rotation = rotations.get(index) ?? 0;
-        if (rotation === 90 || rotation === 270) {
+    let pageCount: number | null = null;
+    const pageSizes: IPdfPageSize[] = [];
+    const renderPlans: IPopplerPageRenderPlan[] = [];
+    for await (const chunk of readPdfPageSizeChunks(path, {
+        pdfPageOpsBinary,
+        tempDir: workDir,
+        nativeMetadataOnly: true,
+        ...(signal ? {signal} : {}),
+        log: (level, message) => (level === 'error' ? logger.warn(message) : logger[level](message)),
+        runCommand: runNativeToolCommand,
+    })) {
+        pageCount = chunk.pageCount;
+        if (pageCount > PRINT_RASTER_MAX_PAGES) {
             return {
-                width: pageSize!.height,
-                height: pageSize!.width,
+                pageCount,
+                pageSizes: [],
+                renderPlans: [],
             };
         }
-        return pageSize!;
-    });
-}
-
-async function readPdfPrintLayout(path: string, signal?: AbortSignal): Promise<IPdfPrintLayout> {
-    const paths = getPdfNativeToolPaths();
-    const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
-        timeoutMs: PRINT_RASTER_METADATA_TIMEOUT_MS,
-        maxStdoutBytes: PRINT_RASTER_METADATA_MAX_STDOUT_BYTES,
-        rejectOnStdoutTruncation: true,
-        commandLabel: 'pdfinfo(print-raster)',
-        ...(signal ? {signal} : {}),
-    };
-    const popplerEnv = buildPopplerEnv(paths);
-    if (popplerEnv !== undefined) {
-        commandOptions.env = popplerEnv;
+        for (const page of chunk.pages) {
+            const plan = resolvePopplerPageRenderPlan(page, PRINT_RASTER_DPI);
+            pageSizes.push({
+                width: plan.widthPts,
+                height: plan.heightPts,
+            });
+            renderPlans.push(plan);
+        }
     }
 
-    const result = await runNativeToolCommand(
-        paths.pdfinfo,
-        ['-box', '-f', '1', '-l', String(PRINT_RASTER_MAX_PAGES), path],
-        commandOptions,
-    );
-    const pageCount = parsePdfInfoPageCount(result.stdout);
-    const pageSizes = pageCount === null || pageCount > PRINT_RASTER_MAX_PAGES ? [] : parsePdfInfoPageSizes(result.stdout, pageCount);
-    if (pageCount === null || (pageCount <= PRINT_RASTER_MAX_PAGES && pageSizes === null)) {
-        throw new Error('pdfinfo did not return printable PDF metadata');
+    if (pageCount === null || renderPlans.length !== pageCount) {
+        throw new Error('evb-pdf-page-ops did not return printable PDF metadata');
     }
 
     return {
         pageCount,
-        pageSizes: pageSizes ?? [],
+        pageSizes,
+        renderPlans,
     };
+}
+
+async function tryStageCanonicalCropPdf(
+    pdfPath: string,
+    workDir: string,
+    fractionalPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
+    signal?: AbortSignal,
+): Promise<string | null> {
+    if (fractionalPages.length === 0) {
+        return null;
+    }
+    const pdfPageOpsBinary = resolveNativePageOpsPath();
+    if (!pdfPageOpsBinary) {
+        return null;
+    }
+    const mutationsPath = join(workDir, 'canonical-crop-mutations.json');
+    const stagedPdfPath = join(workDir, 'canonical-crop-input.pdf');
+    await writeFile(
+        mutationsPath,
+        JSON.stringify(
+            buildCanonicalCropSaveMutationsPayload(
+                fractionalPages.map(({pageNumber, plan}) => ({
+                    pageNumber,
+                    cropMargins: plan.cropMargins!,
+                })),
+            ),
+        ),
+        'utf8',
+    );
+    try {
+        await runNativeToolCommand(
+            pdfPageOpsBinary,
+            [
+                'save-mutations',
+                '--input',
+                pdfPath,
+                '--output',
+                stagedPdfPath,
+                '--mutations-file',
+                mutationsPath,
+                '--modified-at',
+                PRINT_RASTER_STAGED_CROP_MODIFIED_AT,
+                '--append',
+            ],
+            {
+                timeoutMs: PRINT_RASTER_RENDER_TIMEOUT_MS,
+                commandLabel: 'evb-pdf-page-ops(print-canonical-crop)',
+                ...(signal ? {signal} : {}),
+            },
+        );
+        return stagedPdfPath;
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        logger.debug(`Could not stage contained CropBox PDF for print raster; using media slice fallback: ${getErrorMessage(error)}`);
+        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
+        return null;
+    } finally {
+        await rm(mutationsPath, {force: true}).catch(() => undefined);
+    }
 }
 
 function parseRenderedImagePageNumber(fileName: string) {
@@ -343,10 +347,33 @@ async function renderPdfPrintImages(pdfPath: string, layout: IPdfPrintLayout, wo
     const paths = getPdfNativeToolPaths();
     const popplerEnv = buildPopplerEnv(paths);
     const renderedPages: IPrintImagePage[] = [];
+    const fractionalPages = layout.renderPlans
+        .map((plan, index) => ({pageNumber: index + 1, plan}))
+        .filter(({plan}) => plan.kind === 'fractional-crop');
+    const stagedCropPdfPath = await tryStageCanonicalCropPdf(pdfPath, workDir, fractionalPages, signal);
 
-    for (const firstPage of range(1, layout.pageCount + 1, PRINT_RASTER_CHUNK_PAGES)) {
+    const batches = groupConsecutivePopplerRenderPlans(
+        layout.renderPlans.map((plan, index) => {
+            const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
+            const sourcePath = useStagedCropBox ? stagedCropPdfPath : pdfPath;
+            const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
+            return {
+                pageNumber: index + 1,
+                batchKey: `${sourcePath}\u0000${renderArgs.join('\u0000')}`,
+                page: {
+                    sourcePath,
+                    renderArgs,
+                },
+            };
+        }),
+        PRINT_RASTER_CHUNK_PAGES,
+    );
+
+    for (const batch of batches) {
         throwIfPrintHandoffAborted(signal);
-        const lastPage = Math.min(layout.pageCount, firstPage + PRINT_RASTER_CHUNK_PAGES - 1);
+        const firstPage = batch[0]!.pageNumber;
+        const lastPage = batch.at(-1)!.pageNumber;
+        const {sourcePath, renderArgs} = batch[0]!.page;
         const prefixBaseName = `page-${String(firstPage).padStart(5, '0')}`;
         const prefix = join(workDir, prefixBaseName);
         const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
@@ -360,7 +387,7 @@ async function renderPdfPrintImages(pdfPath: string, layout: IPdfPrintLayout, wo
 
         await runNativeToolCommand(
             paths.pdftoppm,
-            ['-cropbox', '-jpeg', '-r', String(PRINT_RASTER_DPI), '-f', String(firstPage), '-l', String(lastPage), pdfPath, prefix],
+            [...renderArgs, '-jpeg', '-f', String(firstPage), '-l', String(lastPage), sourcePath, prefix],
             commandOptions,
         );
         throwIfPrintHandoffAborted(signal);
@@ -383,7 +410,7 @@ async function renderPdfPrintImages(pdfPath: string, layout: IPdfPrintLayout, wo
         throw new Error(`Expected ${layout.pageCount} printable page image(s), rendered ${renderedPages.length}`);
     }
 
-    return renderedPages;
+    return sortBy(renderedPages, ['pageNumber']);
 }
 
 function buildRasterPrintHtml(title: string, layout: IPdfPrintLayout, imagePages: IPrintImagePage[]) {
@@ -490,21 +517,19 @@ async function waitForRasterPrintSurfaceReady(printWindow: BrowserWindow) {
     );
 }
 
-async function createRasterPrintHtmlPath(path: string, documentTitle: string, signal?: AbortSignal) {
+export async function createRasterPrintHtmlPath(path: string, documentTitle: string, signal?: AbortSignal) {
     const scratchRoot = getAppTempDir();
     const workDir = await createManagedScratchTempDir('pdfExport-', scratchRoot);
     try {
         throwIfPrintHandoffAborted(signal);
-        const layout = await readPdfPrintLayout(path, signal);
+        const layout = await readPdfPrintLayout(path, workDir, signal);
         if (layout.pageCount > PRINT_RASTER_MAX_PAGES) {
             await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot);
             return null;
         }
         let totalPixels = 0;
-        for (const pageSize of layout.pageSizes) {
-            const pagePixels =
-                Math.ceil((pageSize.width * PRINT_RASTER_DPI) / PDF_POINTS_PER_INCH) *
-                Math.ceil((pageSize.height * PRINT_RASTER_DPI) / PDF_POINTS_PER_INCH);
+        for (const plan of layout.renderPlans) {
+            const pagePixels = plan.widthPx * plan.heightPx;
             if (!Number.isSafeInteger(pagePixels) || pagePixels <= 0 || totalPixels > PRINT_RASTER_MAX_TOTAL_PIXELS - pagePixels) {
                 await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot);
                 return null;

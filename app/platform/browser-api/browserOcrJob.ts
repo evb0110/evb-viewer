@@ -4,12 +4,7 @@ import {limitAsync} from 'es-toolkit/promise';
 import {preprocessBrowserOcrRaster, resolveBrowserOcrLanes, runBrowserOcrEngine} from '@app/platform/browser-api/browserOcrEngineClient';
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
-import {
-    BROWSER_OCR_ANNOTATION_MODE,
-    getBrowserOcrRasterSize,
-    readPageSourceDpi,
-    renderBrowserOcrRaster,
-} from '@app/platform/browser-api/browserOcrRaster';
+import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
 import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
@@ -214,9 +209,9 @@ async function runBounded<TItem, TResult>(
  * cannot list renders at the job's resolution, as desktop does when its
  * source-DPI inspection fails, instead of failing the job.
  */
-async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: AbortSignal) {
+async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: AbortSignal, userUnit?: number) {
     try {
-        return readPageSourceDpi(await awaitWithAbort(page.getOperatorList({annotationMode: BROWSER_OCR_ANNOTATION_MODE}), signal));
+        return await awaitWithAbort(readBrowserOcrPageSourceDpi(page, userUnit), signal);
     } catch (error) {
         throwIfAborted(signal);
         BrowserLogger.warn('ocr', 'Source DPI inspection failed for a page; using the job resolution', {
@@ -476,10 +471,9 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 let sourceDpi: number | undefined;
                 if (page && selection.pages.length > 0) {
                     const viewport = page.getViewport({scale: 1});
-                    // In user-space units, as the raster is rendered.
-                    pageArea = (viewport.width * viewport.height) / (viewport.userUnit || 1) ** 2;
+                    pageArea = viewport.width * viewport.height;
                     if (renderDpi === undefined) {
-                        sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal);
+                        sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal, viewport.userUnit);
                     }
                 }
                 return {

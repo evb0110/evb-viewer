@@ -4,11 +4,35 @@ import {getErrorMessage} from '@electron/utils/error';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
 import {createPdfPageSizeStore, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import type {TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import type {IPdfPageSize, ISourceDpiDetectionResult, TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
+import {resolvePdfPhysicalPageSize, scalePdfSourceDpiForUserUnit} from '@pdf-core/popplerPageGeometry';
 
 export interface IOcrPageSizeInches {
     width: number;
     height: number;
+    userUnit?: number;
+    geometry?: IPdfPageSize;
+}
+
+export async function readPhysicalOcrSourceDpi(
+    sourceDpi: Pick<ISourceDpiDetectionResult, 'documentDpi' | 'getPageRaster'> | null,
+    pageSizes: ReadonlyMap<number, IOcrPageSizeInches>,
+    pageNumbers: readonly number[],
+) {
+    const sourceDpiByPage = new Map<number, number>();
+    let maxDpi: number | null = null;
+    for (const pageNumber of pageNumbers) {
+        const raster = await sourceDpi?.getPageRaster(pageNumber);
+        if (raster !== undefined) {
+            const physicalDpi = scalePdfSourceDpiForUserUnit(raster.dpi, pageSizes.get(pageNumber)?.userUnit);
+            sourceDpiByPage.set(pageNumber, physicalDpi);
+            maxDpi = Math.max(maxDpi ?? 0, physicalDpi);
+        }
+    }
+    return {
+        sourceDpiByPage,
+        documentDpi: maxDpi ?? sourceDpi?.documentDpi ?? null,
+    };
 }
 
 export type TOcrPageSizeProbeResult =
@@ -57,9 +81,12 @@ async function readPageSizes(
         }
         try {
             const page = await store.getPage(pageNumber);
+            const physical = resolvePdfPhysicalPageSize(page);
             pageSizes.set(pageNumber, {
-                width: page.widthPoints / 72,
-                height: page.heightPoints / 72,
+                width: physical.widthInches,
+                height: physical.heightInches,
+                ...(physical.userUnit === 1 ? {} : {userUnit: physical.userUnit}),
+                ...(page.mediaWidthPoints === undefined ? {} : {geometry: page}),
             });
         } catch (error) {
             // A page past the document's end has no geometry; it is not a failed probe.

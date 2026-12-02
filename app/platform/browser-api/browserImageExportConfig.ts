@@ -15,7 +15,7 @@ export async function browserImageExportConfig(pdfDocument: Pick<IPdfDocument, '
             if (probePages.has(pageNumber)) {
                 const dpi = await page
                     .getOperatorList()
-                    .then(readPageSourceDpi)
+                    .then((operatorList) => readPageSourceDpi(operatorList, viewport.userUnit))
                     .catch(() => undefined);
                 sourceDpi = Math.max(sourceDpi ?? 0, dpi ?? 0) || null;
             }

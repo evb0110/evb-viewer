@@ -52,7 +52,6 @@ import {
     resolvePagePreviewDpi,
     resolvePreviewProcessingDpi,
     resolveScanCleanupAnalysisDpi,
-    resolveScanCleanupRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
@@ -260,28 +259,22 @@ export async function renderPageRaster(
     signal.throwIfAborted();
     const page = await source.pdf.getPage(pageSize.pageNumber);
     try {
-        const box = createBrowserPdfBoxRaster(page, pageSize, dpi);
-        const painted = await renderBrowserPdfRaster(page, box.viewport, signal, {
+        const {viewport, ...box} = createBrowserPdfBoxRaster(page, pageSize, dpi, region);
+        const painted = await renderBrowserPdfRaster(page, viewport, signal, {
             annotationMode: AnnotationMode.DISABLE,
             maxPixels,
             maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
-            region: region === undefined ? box : {x: box.x + region.x, y: box.y + region.y, width: region.width, height: region.height},
+            region: box,
             tooLarge,
         });
         const ppm =
             painted.image instanceof Uint8Array
                 ? toTransferableUint8Array(painted.image)
                 : (await runBrowserScanCleanupWorkerRequest('assemble-raster', {image: painted.image}, signal)).ppm;
-        return cacheRaster({ppm, width: region?.width ?? box.width, height: region?.height ?? box.height, dpi});
+        return cacheRaster({ppm, width: box.width, height: box.height, dpi});
     } finally {
         page.cleanup();
     }
-}
-
-/** The pixels of the raster `renderPageRaster` paints of a page view, which size the engine memory it takes. */
-export function pageRasterPixels(pageSize: IPdfPageSize, dpi: number, maxPixels: number) {
-    const {expectedWidthPx, expectedHeightPx} = resolveScanCleanupRasterRenderLimits(pageSize, dpi, maxPixels);
-    return Math.min(maxPixels, expectedWidthPx * expectedHeightPx);
 }
 
 /** The page's compact-layer facts, as desktop reads them from pdfimages. */

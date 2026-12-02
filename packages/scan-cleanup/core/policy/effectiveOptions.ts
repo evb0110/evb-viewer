@@ -14,7 +14,7 @@ import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/ele
 import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import {normalizeScanCleanupUserUnit, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {
     SCAN_CLEANUP_MAX_BILEVEL_PIXELS,
     SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS,
@@ -235,11 +235,12 @@ export function resolveScanCleanupDocumentGuardrail(
     if (pageSize === undefined) {
         return undefined;
     }
+    const userUnit = normalizeScanCleanupUserUnit(pageSize.userUnit);
     const swapsAxes = Math.abs(Math.round(pageSize.rotation / 90)) % 2 === 1;
     return {
         dpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
-        width: ((swapsAxes ? pageSize.heightPoints : pageSize.widthPoints) / 72) * SCAN_CLEANUP_SIZE_PROBE_DPI,
-        height: ((swapsAxes ? pageSize.widthPoints : pageSize.heightPoints) / 72) * SCAN_CLEANUP_SIZE_PROBE_DPI,
+        width: (((swapsAxes ? pageSize.heightPoints : pageSize.widthPoints) * userUnit) / 72) * SCAN_CLEANUP_SIZE_PROBE_DPI,
+        height: (((swapsAxes ? pageSize.widthPoints : pageSize.heightPoints) * userUnit) / 72) * SCAN_CLEANUP_SIZE_PROBE_DPI,
     };
 }
 

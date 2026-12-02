@@ -13,6 +13,7 @@ import {
     DETECTION_DPI,
     describeScanCleanupAlternateView,
     resolveScanCleanupAnalysisDpi,
+    resolveScanCleanupPageRasterPixels as pageRasterPixels,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
     toCropBoxPageSize,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
@@ -23,7 +24,6 @@ import {
 import {collectScanCleanupPageScopeBatch, iterateScanCleanupPageBatches} from '@evb/scan-cleanup/core/pageBatches';
 import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
 import {
-    pageRasterPixels,
     renderPageRaster,
     runBrowserScanCleanupAnalysis,
     sourceLayerFacts,

@@ -195,7 +195,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     ppm.set(header);
                     return {
                         data: ppm,
-                        report: {width: 10, height: 10},
+                        report: {width: 10, height: 10, compatibility: 'exact'},
                     };
                 }
                 if (type === 'ocrTextVisibility') {

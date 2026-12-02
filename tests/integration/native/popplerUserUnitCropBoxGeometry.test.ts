@@ -1,0 +1,790 @@
+import {existsSync} from 'node:fs';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createCanvas, loadImage} from '@napi-rs/canvas';
+import {decode as decodePng} from 'fast-png';
+import {PDFDocument, PDFName, PDFNumber, PDFString, rgb} from 'pdf-lib';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import * as utifModule from 'utif';
+import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import {requirePageNumber} from '@contracts/pageNumbers';
+import {requireRequestId} from '@contracts/shared';
+import {readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
+import {resolvePdfPhysicalPageSize} from '@pdf-core/popplerPageGeometry';
+import {readTiffResolutionDpi, type ITiffEncoderModule} from '@pdf-core/tiffEncoding';
+import {getBrowserOcrRasterSize} from '@app/platform/browser-api/browserOcrRaster';
+import {readBrowserTiffFrameDpi} from '@app/platform/browser-api/browserRasterImageMetadata';
+import {readImageDpi} from '@electron/image/imageDpi';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
+import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
+import {configureMainJobBroker} from '@electron/resources/jobBroker';
+import {readPdfPageSizeChunks} from '@evb/scan-cleanup/core/pdfPageSizes';
+import {cast} from '@tests/helpers/cast';
+
+const state = vi.hoisted(() => ({
+    tempRoot: '',
+}));
+
+vi.mock('electron', () => ({
+    app: {
+        isPackaged: false,
+        getPath: () => state.tempRoot,
+    },
+    BrowserWindow: class MockBrowserWindow {},
+}));
+
+vi.mock('@electron/utils/appTempDir', () => ({
+    getAppTempDir: () => state.tempRoot,
+}));
+
+vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/image/tryCreatePdfWithNativeImageCombiner')>();
+    return {
+        ...actual,
+        writePdfWithNativeImageCombineManifest: async (manifestPath: string, outputPath: string) => {
+            const manifest = await readFile(manifestPath, 'utf8');
+            const pdf = await PDFDocument.create();
+            for (const line of manifest.trim().split('\n')) {
+                const cols = line.split('\t');
+                const widthPts = Number.parseFloat(cols[1]!);
+                const heightPts = Number.parseFloat(cols[2]!);
+                const ppmPath = cols.at(-1)!;
+                const ppm = await readFile(ppmPath);
+                const {width, height, dataOffset} = parsePpmImage(ppm);
+                const canvas = createCanvas(width, height);
+                const ctx = canvas.getContext('2d');
+                const imageData = ctx.createImageData(width, height);
+                for (let src = dataOffset, dst = 0; dst < imageData.data.length; src += 3, dst += 4) {
+                    imageData.data[dst] = ppm[src]!;
+                    imageData.data[dst + 1] = ppm[src + 1]!;
+                    imageData.data[dst + 2] = ppm[src + 2]!;
+                    imageData.data[dst + 3] = 255;
+                }
+                ctx.putImageData(imageData, 0, 0);
+                const embedded = await pdf.embedJpg(canvas.toBuffer('image/jpeg', 60));
+                const page = pdf.addPage([widthPts, heightPts]);
+                page.drawImage(embedded, {x: 0, y: 0, width: widthPts, height: heightPts});
+            }
+            await writeFile(outputPath, await pdf.save());
+            return true;
+        },
+    };
+});
+
+const {createRasterPrintHtmlPath} = await import('@electron/utils/printHandoff');
+const {exportPdfAsMultiPageTiff, exportPdfPagesAsImages} = await import('@electron/features/image-export/main/export');
+const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+const {createOcrPageSizeSource} = await import('@electron/features/ocr/pipeline/pdfPageSizeProbe');
+const {planOcrPageRaster, renderOcrPageBatchToPpm, renderOcrPageToPpm} = await import(
+    '@electron/features/ocr/pipeline/popplerStage'
+);
+const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
+
+const UTIF = utifModule as typeof utifModule & ITiffEncoderModule;
+
+try {
+    configureMainJobBroker(getHostResourceProfileSnapshot());
+} catch {
+    configureMainJobBroker(
+        initializeHostResourceProfile({
+            app: {getGPUFeatureStatus: () => ({})} as never,
+            performanceMode: 'auto',
+        }),
+    );
+}
+
+interface IRgbColor {
+    r: number;
+    g: number;
+    b: number;
+}
+
+interface IMarkerSpec {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    color: IRgbColor;
+}
+
+interface ITestPageSpec {
+    mediaBox: [number, number, number, number];
+    cropBox?: [number, number, number, number];
+    rotation?: number;
+    userUnit?: number;
+    markers?: IMarkerSpec[];
+    annotation?: boolean;
+    embeddedImage?: {
+        widthPx: number;
+        heightPx: number;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        color: string;
+        noisy?: boolean;
+    };
+}
+
+async function buildFixturePdf(outputPath: string, pages: readonly ITestPageSpec[]) {
+    const pdf = await PDFDocument.create();
+    for (const spec of pages) {
+        const [mx0, my0, mx1, my1] = spec.mediaBox;
+        const page = pdf.addPage([mx1 - mx0, my1 - my0]);
+        page.setMediaBox(mx0, my0, mx1 - mx0, my1 - my0);
+        if (spec.cropBox) {
+            const [cx0, cy0, cx1, cy1] = spec.cropBox;
+            page.setCropBox(cx0, cy0, cx1 - cx0, cy1 - cy0);
+        }
+        if (spec.rotation !== undefined && spec.rotation !== 0) {
+            page.node.set(PDFName.of('Rotate'), PDFNumber.of(spec.rotation));
+        }
+        if (spec.userUnit !== undefined && spec.userUnit !== 1) {
+            page.node.set(PDFName.of('UserUnit'), PDFNumber.of(spec.userUnit));
+        }
+        // Paint light background across the full MediaBox so markers stand out cleanly.
+        page.drawRectangle({
+            x: mx0,
+            y: my0,
+            width: mx1 - mx0,
+            height: my1 - my0,
+            color: rgb(0.96, 0.96, 0.96),
+        });
+        if (spec.embeddedImage) {
+            const canvas = createCanvas(spec.embeddedImage.widthPx, spec.embeddedImage.heightPx);
+            const ctx = canvas.getContext('2d');
+            let embedded;
+            if (spec.embeddedImage.noisy) {
+                const img = ctx.createImageData(canvas.width, canvas.height);
+                let seed = 0x12345678;
+                for (let i = 0; i < img.data.length; i += 4) {
+                    seed = (seed * 1664525 + 1013904223) >>> 0;
+                    img.data[i] = 200 + (seed & 47);
+                    img.data[i + 1] = 200 + ((seed >>> 8) & 47);
+                    img.data[i + 2] = 200 + ((seed >>> 16) & 47);
+                    img.data[i + 3] = 255;
+                }
+                ctx.putImageData(img, 0, 0);
+                // Quality-100 JPEG is large on disk, so raster re-encode at Q60 strictly shrinks it.
+                embedded = await pdf.embedJpg(canvas.toBuffer('image/jpeg', 100));
+            } else {
+                ctx.fillStyle = spec.embeddedImage.color;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                embedded = await pdf.embedPng(canvas.toBuffer('image/png'));
+            }
+            page.drawImage(embedded, {
+                x: spec.embeddedImage.x,
+                y: spec.embeddedImage.y,
+                width: spec.embeddedImage.width,
+                height: spec.embeddedImage.height,
+            });
+        }
+        for (const marker of spec.markers ?? []) {
+            page.drawRectangle({
+                x: marker.x,
+                y: marker.y,
+                width: marker.width,
+                height: marker.height,
+                color: rgb(marker.color.r / 255, marker.color.g / 255, marker.color.b / 255),
+            });
+        }
+        if (spec.annotation) {
+            const annotRef = pdf.context.register(
+                pdf.context.obj({
+                    Type: PDFName.of('Annot'),
+                    Subtype: PDFName.of('Text'),
+                    Rect: [mx0 + 20, my0 + 20, mx0 + 44, my0 + 44],
+                    Contents: PDFString.of('Preserved WS-14a note'),
+                }),
+            );
+            page.node.set(PDFName.of('Annots'), pdf.context.obj([annotRef]));
+        }
+    }
+    await writeFile(outputPath, await pdf.save());
+    return outputPath;
+}
+
+async function decodeImageRgba(imagePath: string) {
+    const bytes = await readFile(imagePath);
+    if (imagePath.endsWith('.png')) {
+        const png = decodePng(bytes);
+        return {
+            width: png.width,
+            height: png.height,
+            samplePixel: (x: number, y: number): IRgbColor => {
+                const px = Math.max(0, Math.min(png.width - 1, Math.floor(x)));
+                const py = Math.max(0, Math.min(png.height - 1, Math.floor(y)));
+                const offset = (py * png.width + px) * png.channels;
+                return {
+                    r: png.data[offset]!,
+                    g: png.data[offset + 1]!,
+                    b: png.data[offset + 2]!,
+                };
+            },
+        };
+    }
+    const img = await loadImage(bytes);
+    const canvas = createCanvas(img.width, img.height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, img.width, img.height).data;
+    return {
+        width: img.width,
+        height: img.height,
+        samplePixel: (x: number, y: number): IRgbColor => {
+            const px = Math.max(0, Math.min(img.width - 1, Math.floor(x)));
+            const py = Math.max(0, Math.min(img.height - 1, Math.floor(y)));
+            const offset = (py * img.width + px) * 4;
+            return {
+                r: data[offset]!,
+                g: data[offset + 1]!,
+                b: data[offset + 2]!,
+            };
+        },
+    };
+}
+
+function parsePpmImage(bytes: Uint8Array) {
+    let index = 0;
+    const tokens: string[] = [];
+    while (tokens.length < 4 && index < bytes.length) {
+        while (index < bytes.length && (bytes[index] === 0x20 || bytes[index] === 0x0a || bytes[index] === 0x0d || bytes[index] === 0x09)) {
+            index += 1;
+        }
+        if (bytes[index] === 0x23) {
+            while (index < bytes.length && bytes[index] !== 0x0a) {
+                index += 1;
+            }
+            continue;
+        }
+        const start = index;
+        while (index < bytes.length && bytes[index] !== 0x20 && bytes[index] !== 0x0a && bytes[index] !== 0x0d && bytes[index] !== 0x09) {
+            index += 1;
+        }
+        tokens.push(Buffer.from(bytes.subarray(start, index)).toString('ascii'));
+    }
+    expect(tokens[0]).toBe('P6');
+    return {
+        width: Number.parseInt(tokens[1]!, 10),
+        height: Number.parseInt(tokens[2]!, 10),
+        dataOffset: index + 1,
+    };
+}
+
+function parsePpmDimensions(bytes: Uint8Array) {
+    const {width, height} = parsePpmImage(bytes);
+    return {width, height};
+}
+
+function expectDominantColor(sample: IRgbColor, target: 'red' | 'blue' | 'green' | 'light') {
+    if (target === 'red') {
+        expect(sample.r).toBeGreaterThan(180);
+        expect(sample.g).toBeLessThan(80);
+        expect(sample.b).toBeLessThan(80);
+    } else if (target === 'blue') {
+        expect(sample.b).toBeGreaterThan(180);
+        expect(sample.r).toBeLessThan(80);
+        expect(sample.g).toBeLessThan(80);
+    } else if (target === 'green') {
+        expect(sample.g).toBeGreaterThan(160);
+        expect(sample.r).toBeLessThan(80);
+        expect(sample.b).toBeLessThan(80);
+    } else {
+        expect(sample.r).toBeGreaterThan(200);
+        expect(sample.g).toBeGreaterThan(200);
+        expect(sample.b).toBeGreaterThan(200);
+    }
+}
+
+function parsePrintHtmlPages(html: string) {
+    const pageRules = Array.from(html.matchAll(/@page page-(\d+)\s*\{\s*size:\s*([0-9.]+)pt\s+([0-9.]+)pt;/gu)).map((m) => ({
+        pageNumber: Number.parseInt(m[1]!, 10),
+        widthPts: Number.parseFloat(m[2]!),
+        heightPts: Number.parseFloat(m[3]!),
+    }));
+    const imageFiles = Array.from(html.matchAll(/<img src="([^"]+)"/gu)).map((m) => m[1]!);
+    return {pageRules, imageFiles};
+}
+
+async function readAllPageSizes(pdfPath: string, tempDir: string) {
+    const pageOps = resolveNativePageOpsPath()!;
+    const pages = [];
+    for await (const chunk of readPdfPageSizeChunks(pdfPath, {
+        pdfPageOpsBinary: pageOps,
+        tempDir,
+        nativeMetadataOnly: true,
+        log: () => undefined,
+        runCommand: runNativeToolCommand,
+    })) {
+        pages.push(...chunk.pages);
+    }
+    return pages;
+}
+
+describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
+    let tempDir = '';
+
+    beforeEach(async () => {
+        await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+        tempDir = await mkdtemp(join(process.cwd(), '.devkit', 'ws14a-integration-'));
+        state.tempRoot = tempDir;
+    });
+
+    afterEach(async () => {
+        if (tempDir) {
+            await rm(tempDir, {force: true, recursive: true});
+            tempDir = '';
+        }
+    });
+
+    afterAll(() => {
+        shutdownPdfPageOpsWorkers();
+    });
+
+    it('prints UserUnit, rotated UserUnit, disjoint CropBox, rotated negative-origin CropBox, fractional CropBox, and mixed-UserUnit pages accurately', async () => {
+        // Page 1: UserUnit=2, 200x200 raw => 400x400 physical pts => 800x800 px at 144 DPI.
+        // Page 2: UserUnit=2, Rotate=90, 200x300 raw => 600x400 physical pts => 1200x800 px at 144 DPI.
+        // Page 3: Disjoint CropBox [250,250,400,400] on MediaBox [0,0,200,200] => full MediaBox 200x200 pts => 400x400 px, red marker visible.
+        // Page 4: Negative MediaBox [-100,-50,200,250] (300x300), CropBox [-64,-14,164,178] (228x192), Rotate=90 => 192x228 pts => 384x456 px.
+        //   Red marker near raw (x=-64..-24, y=-14..26) = bottom-left of raw CropBox => at Rotate=90 lands in TOP-LEFT of rendered view!
+        // Page 5: Same negative MediaBox & CropBox with Rotate=270 => 192x228 pts => 384x456 px.
+        //   Same raw bottom-left red marker => at Rotate=270 lands in BOTTOM-RIGHT of rendered view!
+        // Page 6: Fractional CropBox [20.5, 30.5, 140.5, 170.5] (120x140) on MediaBox [0,0,200,200] => 240x280 px at 144 DPI (staged via save-mutations).
+        // Page 7: UserUnit=1 following UserUnit=2/fractional pages (verifies mixed-UserUnit batch splitting and page ordering).
+        const pdfPath = await buildFixturePdf(join(tempDir, 'print-matrix.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 200],
+                userUnit: 2,
+                markers: [{x: 10, y: 150, width: 40, height: 40, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [0, 0, 200, 300],
+                rotation: 90,
+                userUnit: 2,
+                markers: [{x: 10, y: 10, width: 40, height: 40, color: {r: 20, g: 20, b: 220}}],
+            },
+            {
+                mediaBox: [0, 0, 200, 200],
+                cropBox: [250, 250, 400, 400],
+                markers: [{x: 60, y: 60, width: 80, height: 80, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [-100, -50, 200, 250],
+                cropBox: [-64, -14, 164, 178],
+                rotation: 90,
+                markers: [{x: -64, y: -14, width: 44, height: 44, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [-100, -50, 200, 250],
+                cropBox: [-64, -14, 164, 178],
+                rotation: 270,
+                markers: [{x: -64, y: -14, width: 44, height: 44, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [0, 0, 200, 200],
+                cropBox: [20.5, 30.5, 140.5, 170.5],
+                markers: [{x: 20.5, y: 130.5, width: 40, height: 40, color: {r: 20, g: 190, b: 20}}],
+            },
+            {
+                mediaBox: [0, 0, 150, 200],
+                userUnit: 1,
+                markers: [{x: 50, y: 75, width: 50, height: 50, color: {r: 20, g: 20, b: 220}}],
+            },
+        ]);
+
+        const printJob = await createRasterPrintHtmlPath(pdfPath, 'WS-14a Matrix');
+        expect(printJob).not.toBeNull();
+        const htmlPath = printJob!.htmlPath;
+        const html = await readFile(htmlPath, 'utf8');
+        const {pageRules, imageFiles} = parsePrintHtmlPages(html);
+
+        expect(pageRules).toEqual([
+            {pageNumber: 1, widthPts: 400, heightPts: 400},
+            {pageNumber: 2, widthPts: 600, heightPts: 400},
+            {pageNumber: 3, widthPts: 200, heightPts: 200},
+            {pageNumber: 4, widthPts: 192, heightPts: 228},
+            {pageNumber: 5, widthPts: 192, heightPts: 228},
+            {pageNumber: 6, widthPts: 120, heightPts: 140},
+            {pageNumber: 7, widthPts: 150, heightPts: 200},
+        ]);
+        expect(imageFiles).toHaveLength(7);
+
+        const images = await Promise.all(
+            imageFiles.map((file) => decodeImageRgba(file.startsWith('file:') ? fileURLToPath(file) : file)),
+        );
+
+        // Print raster DPI is 180 DPI (2.5 px per physical point).
+        expect(images.map(({width, height}) => [width, height])).toEqual([
+            [1000, 1000],
+            [1500, 1000],
+            [500, 500],
+            [480, 570],
+            [480, 570],
+            [300, 350],
+            [375, 500],
+        ]);
+
+        // Page 1: top-left red marker on UserUnit=2.
+        expectDominantColor(images[0]!.samplePixel(125, 125), 'red');
+        expectDominantColor(images[0]!.samplePixel(875, 875), 'light');
+
+        // Page 2: Rotate=90 UserUnit=2 -> raw bottom-left blue marker is in top-left of rotated view.
+        expectDominantColor(images[1]!.samplePixel(125, 125), 'blue');
+        expectDominantColor(images[1]!.samplePixel(1375, 875), 'light');
+
+        // Page 3: disjoint CropBox fell back to MediaBox -> center red marker is visible (not blank/1x1).
+        expectDominantColor(images[2]!.samplePixel(250, 250), 'red');
+
+        // Page 4: Rotate=90 negative MediaBox + partial CropBox -> raw bottom-left red marker lands in top-left.
+        expectDominantColor(images[3]!.samplePixel(50, 50), 'red');
+        expectDominantColor(images[3]!.samplePixel(425, 515), 'light');
+
+        // Page 5: Rotate=270 negative MediaBox + partial CropBox -> raw bottom-left red marker lands in bottom-right.
+        expectDominantColor(images[4]!.samplePixel(425, 515), 'red');
+        expectDominantColor(images[4]!.samplePixel(50, 50), 'light');
+
+        // Page 6: fractional CropBox -> green marker in top-left of cropped 300x350 image.
+        expectDominantColor(images[5]!.samplePixel(50, 50), 'green');
+        expectDominantColor(images[5]!.samplePixel(250, 300), 'light');
+
+        // Page 7: trailing UserUnit=1 page -> center blue marker.
+        expectDominantColor(images[6]!.samplePixel(188, 250), 'blue');
+    });
+
+    it('enforces the physical raster pixel cap on oversized UserUnit pages during print handoff', async () => {
+        // 1000x1000 raw pts with UserUnit=10 => 10000x10000 physical pts => 20000x20000 = 400M px > 320M print cap.
+        const giantPdf = await buildFixturePdf(join(tempDir, 'giant-userunit-print.pdf'), [
+            {
+                mediaBox: [0, 0, 1000, 1000],
+                userUnit: 10,
+            },
+        ]);
+        const htmlPath = await createRasterPrintHtmlPath(giantPdf, 'Giant Print');
+        expect(htmlPath).toBeNull();
+    });
+
+    it('exports UserUnit=2 across PNG, JPEG, single-page TIFF, and multi-page TIFF with physical dimensions and physical DPI tags', async () => {
+        // 200x200 raw pts with UserUnit=2 => 400x400 physical pts.
+        // Embedded 600x600 image covers 200x200 raw => raw 216 DPI, physical 108 DPI (above MIN_EXPORT_DPI=72).
+        // Exporting at physical 108 DPI yields 600x600 px (not 1200x1200 px!) with embedded DPI=108 (not 216!).
+        const scannedUserUnitPdf = await buildFixturePdf(join(tempDir, 'image-userunit.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 200],
+                userUnit: 2,
+                embeddedImage: {
+                    widthPx: 600,
+                    heightPx: 600,
+                    x: 0,
+                    y: 0,
+                    width: 200,
+                    height: 200,
+                    color: '#2060c0',
+                },
+            },
+        ]);
+
+        const pngOut = join(tempDir, 'out.png');
+        const jpegOut = join(tempDir, 'out.jpg');
+        const tiffOut = join(tempDir, 'out.tiff');
+        const multiTiffOut = join(tempDir, 'multi.tiff');
+
+        expect(await exportPdfPagesAsImages(scannedUserUnitPdf, pngOut)).toEqual([pngOut]);
+        expect(await exportPdfPagesAsImages(scannedUserUnitPdf, jpegOut)).toEqual([jpegOut]);
+        expect(await exportPdfPagesAsImages(scannedUserUnitPdf, tiffOut)).toEqual([tiffOut]);
+        expect(await exportPdfAsMultiPageTiff(scannedUserUnitPdf, multiTiffOut)).toEqual([multiTiffOut]);
+
+        const pngBytes = await readFile(pngOut);
+        const pngDecoded = decodePng(pngBytes);
+        expect([pngDecoded.width, pngDecoded.height]).toEqual([600, 600]);
+        expect(readImageDpi(pngBytes, '.png')).toBe(108);
+
+        const jpegBytes = await readFile(jpegOut);
+        const jpegDecoded = await decodeImageRgba(jpegOut);
+        expect([jpegDecoded.width, jpegDecoded.height]).toEqual([600, 600]);
+        expect(readJpegJfifDensity(jpegBytes)).toEqual({xDpi: 108, yDpi: 108});
+        expect(readImageDpi(jpegBytes, '.jpg')).toBe(108);
+
+        const tiffBytes = await readFile(tiffOut);
+        const tiffIfds = UTIF.decode(tiffBytes);
+        expect(tiffIfds).toHaveLength(1);
+        UTIF.decodeImage(tiffBytes, tiffIfds[0]!);
+        expect([tiffIfds[0]!.width, tiffIfds[0]!.height]).toEqual([600, 600]);
+        expect(readTiffResolutionDpi(tiffBytes)).toEqual({xDpi: 108, yDpi: 108});
+        expect(readBrowserTiffFrameDpi(tiffIfds[0]!)).toBe(108);
+
+        const multiTiffBytes = await readFile(multiTiffOut);
+        const multiIfds = UTIF.decode(multiTiffBytes);
+        expect(multiIfds).toHaveLength(1);
+        UTIF.decodeImage(multiTiffBytes, multiIfds[0]!);
+        expect([multiIfds[0]!.width, multiIfds[0]!.height]).toEqual([600, 600]);
+        expect(readTiffResolutionDpi(multiTiffBytes)).toEqual({xDpi: 108, yDpi: 108});
+        expect(readBrowserTiffFrameDpi(multiIfds[0]!)).toBe(108);
+    });
+
+    it('exports disjoint CropBox, rotated negative-origin CropBox, fractional CropBox, and mixed-UserUnit pages in exact order', async () => {
+        const mixedPdf = await buildFixturePdf(join(tempDir, 'export-mixed.pdf'), [
+            {
+                mediaBox: [0, 0, 72, 72],
+                userUnit: 1,
+                markers: [{x: 10, y: 10, width: 52, height: 52, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [0, 0, 72, 72],
+                userUnit: 2,
+                markers: [{x: 10, y: 10, width: 52, height: 52, color: {r: 20, g: 20, b: 220}}],
+            },
+            {
+                mediaBox: [0, 0, 72, 72],
+                cropBox: [150, 150, 220, 220],
+                markers: [{x: 10, y: 10, width: 52, height: 52, color: {r: 20, g: 190, b: 20}}],
+            },
+            {
+                mediaBox: [-36, -36, 72, 72],
+                cropBox: [-18, -18, 54, 54],
+                rotation: 90,
+                markers: [{x: -18, y: -18, width: 28, height: 28, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [0, 0, 100, 100],
+                cropBox: [10.5, 10.5, 82.5, 82.5],
+                markers: [{x: 10.5, y: 52.5, width: 30, height: 30, color: {r: 20, g: 20, b: 220}}],
+            },
+        ]);
+
+        const outputs = await exportPdfPagesAsImages(mixedPdf, join(tempDir, 'mixed.png'));
+        expect(outputs).toHaveLength(5);
+
+        const decoded = await Promise.all(outputs.map((path) => decodeImageRgba(path)));
+        // Default vector export DPI is 300 DPI: 72pt => 300px, UserUnit=2 72pt => 600px.
+        expect(decoded.map(({width, height}) => [width, height])).toEqual([
+            [300, 300],
+            [600, 600],
+            [300, 300],
+            [300, 300],
+            [300, 300],
+        ]);
+        expectDominantColor(decoded[0]!.samplePixel(150, 150), 'red');
+        expectDominantColor(decoded[1]!.samplePixel(300, 300), 'blue');
+        expectDominantColor(decoded[2]!.samplePixel(150, 150), 'green');
+        // Rotate=90 negative MediaBox crop: raw bottom-left red marker lands in top-left.
+        expectDominantColor(decoded[3]!.samplePixel(40, 40), 'red');
+        expectDominantColor(decoded[3]!.samplePixel(260, 260), 'light');
+        // Fractional crop: blue marker in top-left.
+        expectDominantColor(decoded[4]!.samplePixel(40, 40), 'blue');
+        expectDominantColor(decoded[4]!.samplePixel(260, 260), 'light');
+    });
+
+    it('raster-optimizes UserUnit, disjoint CropBox, and rotated negative-origin CropBox pages while preserving physical dimensions, markers, and live annotations', async () => {
+        // Include a high-resolution embedded image so raster optimization strictly reduces file size and publishes outputPdf.
+        const inputPdf = await buildFixturePdf(join(tempDir, 'optimize-input.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 200],
+                userUnit: 2,
+                annotation: true,
+                embeddedImage: {
+                    widthPx: 1200,
+                    heightPx: 1200,
+                    x: 0,
+                    y: 0,
+                    width: 200,
+                    height: 200,
+                    color: '#f4f4f4',
+                    noisy: true,
+                },
+                markers: [{x: 10, y: 140, width: 50, height: 50, color: {r: 220, g: 20, b: 20}}],
+            },
+            {
+                mediaBox: [-100, -50, 200, 250],
+                cropBox: [-64, -14, 164, 178],
+                rotation: 90,
+                markers: [{x: -64, y: -14, width: 44, height: 44, color: {r: 20, g: 20, b: 220}}],
+            },
+            {
+                mediaBox: [0, 0, 200, 200],
+                cropBox: [250, 250, 400, 400],
+                markers: [{x: 60, y: 60, width: 80, height: 80, color: {r: 20, g: 190, b: 20}}],
+            },
+        ]);
+        const outputPdf = join(tempDir, 'optimize-output.pdf');
+
+        const result = await optimizePdfToFile(
+            inputPdf,
+            outputPdf,
+            {preset: 'balancedScanned'},
+            {requestId: requireRequestId('ws14a-opt')},
+        );
+        expect(result.outcome).toBe('saved');
+        expect(existsSync(outputPdf)).toBe(true);
+        expect(result.optimizedBytes).toBeGreaterThan(0);
+
+        const optimizedSizes = await readAllPageSizes(outputPdf, tempDir);
+        expect(optimizedSizes).toHaveLength(3);
+        expect(optimizedSizes[0]!.userUnit).toBe(2);
+        expect(optimizedSizes[1]!.rotation).toBe(90);
+        expect(
+            optimizedSizes.map((page) => {
+                const physical = resolvePdfPhysicalPageSize(page);
+                return [Math.round(physical.widthPts), Math.round(physical.heightPts)];
+            }),
+        ).toEqual([
+            [400, 400],
+            [192, 228],
+            [200, 200],
+        ]);
+
+        // Re-export the optimized PDF to PNG and verify asymmetric marker pixels match the source views.
+        const reRendered = await exportPdfPagesAsImages(outputPdf, join(tempDir, 'opt-check.png'));
+        expect(reRendered).toHaveLength(3);
+        const optImages = await Promise.all(reRendered.map((path) => decodeImageRgba(path)));
+        expectDominantColor(optImages[0]!.samplePixel(optImages[0]!.width * 0.15, optImages[0]!.height * 0.15), 'red');
+        expectDominantColor(optImages[1]!.samplePixel(optImages[1]!.width * 0.12, optImages[1]!.height * 0.12), 'blue');
+        expectDominantColor(optImages[2]!.samplePixel(optImages[2]!.width * 0.5, optImages[2]!.height * 0.5), 'green');
+
+        // Verify live annotation on page 1 survived raster optimization.
+        const loadingTask = pdfjsLib.getDocument({data: new Uint8Array(await readFile(outputPdf))});
+        const pdfDoc = await loadingTask.promise;
+        try {
+            const page1 = await pdfDoc.getPage(1);
+            const annots = await page1.getAnnotations();
+            expect(annots.some((annot) => String(annot.contentsObj?.str ?? '').includes('Preserved WS-14a note'))).toBe(true);
+        } finally {
+            await loadingTask.destroy();
+        }
+    });
+
+    it('matches browser PDF.js OCR raster pixel grids on UserUnit, rotated, disjoint, and partial-crop pages and writes readable OCR text layers', async () => {
+        const ocrPdf = await buildFixturePdf(join(tempDir, 'ocr-matrix.pdf'), [
+            {
+                mediaBox: [0, 0, 200, 200],
+                userUnit: 2,
+            },
+            {
+                mediaBox: [0, 0, 200, 300],
+                rotation: 90,
+                userUnit: 2,
+            },
+            {
+                mediaBox: [0, 0, 200, 200],
+                cropBox: [250, 250, 400, 400],
+            },
+            {
+                mediaBox: [-100, -50, 200, 250],
+                cropBox: [-64, -14, 164, 178],
+                rotation: 90,
+            },
+        ]);
+
+        const toolPaths = getPdfNativeToolPaths();
+        const pageOpsBinary = resolveNativePageOpsPath()!;
+        const sizeSource = createOcrPageSizeSource({
+            pdfPageOpsBinary: pageOpsBinary,
+            tempDir,
+            signal: new AbortController().signal,
+            log: () => undefined,
+        });
+        const loadingTask = pdfjsLib.getDocument({data: new Uint8Array(await readFile(ocrPdf))});
+        const pdfjsDoc = await loadingTask.promise;
+        const dpi = 144;
+        const renderedSizes: Array<{width: number; height: number}> = [];
+
+        try {
+            const probe = await sizeSource.read(ocrPdf, [1, 2, 3, 4]);
+            expect(probe.status).toBe('available');
+            for (const pageNumber of [1, 2, 3, 4]) {
+                const pageSize = probe.pageSizes.get(pageNumber);
+                expect(pageSize).toBeDefined();
+                const rasterPlan = planOcrPageRaster(pageSize, dpi);
+
+                const pdfjsPage = await pdfjsDoc.getPage(pageNumber);
+                const browserSize = getBrowserOcrRasterSize(
+                    cast<Parameters<typeof getBrowserOcrRasterSize>[0]>(pdfjsPage),
+                    dpi,
+                );
+
+                const ppmPath = join(tempDir, `ocr-p${pageNumber}.ppm`);
+                if (rasterPlan.renderKey !== null && rasterPlan.limits !== undefined) {
+                    await renderOcrPageBatchToPpm({
+                        paths: {pdftoppmBinary: toolPaths.pdftoppm},
+                        log: () => undefined,
+                        sourcePdfPath: ocrPdf,
+                        dpi: rasterPlan.popplerDpi,
+                        ...(rasterPlan.renderBox ? {renderBox: rasterPlan.renderBox} : {}),
+                        popplerEnv: undefined,
+                        targets: [{pageNumber, outputPath: ppmPath, limits: rasterPlan.limits}],
+                        brokerOwnerId: `ws14a-ocr-batch-${pageNumber}`,
+                        signal: new AbortController().signal,
+                    });
+                } else {
+                    await renderOcrPageToPpm(
+                        [
+                            {pdftoppmBinary: toolPaths.pdftoppm},
+                            () => undefined,
+                            pageNumber,
+                            ocrPdf,
+                            ppmPath,
+                            rasterPlan.popplerDpi,
+                            undefined,
+                            new AbortController().signal,
+                            rasterPlan.crop,
+                            rasterPlan.limits,
+                            rasterPlan.renderBox,
+                        ],
+                        async () => {
+                            throw new Error('Unexpected Poppler fallback');
+                        },
+                    );
+                }
+
+                const desktopSize = parsePpmDimensions(await readFile(ppmPath));
+                renderedSizes.push(desktopSize);
+                expect(desktopSize).toEqual(browserSize);
+                pdfjsPage.cleanup();
+            }
+        } finally {
+            await sizeSource.close();
+            await loadingTask.destroy();
+        }
+
+        // Write an OCR text layer onto page 1 (UserUnit=2, 800x800 physical raster at 144 DPI) and verify readback.
+        const layerPath = join(tempDir, 'page-1.layer.json');
+        await writeFile(
+            layerPath,
+            encodeOcrStructuredPageLayer({
+                rasterWidthPx: renderedSizes[0]!.width,
+                rasterHeightPx: renderedSizes[0]!.height,
+                blocks: [
+                    {
+                        lines: [
+                            {
+                                bbox: [80, 80, 420, 140],
+                                direction: 'ltr',
+                                words: [
+                                    {text: 'UserUnit', bbox: [80, 80, 240, 140], direction: 'ltr', spaceAfter: true},
+                                    {text: 'Aligned', bbox: [260, 80, 420, 140], direction: 'ltr', spaceAfter: false},
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        const searchablePdfPath = await writeSearchablePdf({
+            pdfPageOpsBinary: pageOpsBinary,
+            sourcePdfPath: ocrPdf,
+            pages: (async function* () {
+                yield {pageNumber: requirePageNumber(1), layerPath};
+            })(),
+            tempDir,
+            sessionId: 'ws14a-ocr-write',
+            signal: new AbortController().signal,
+        });
+        const extracted = await extractTextWithPdfjs(searchablePdfPath);
+        expect(extracted[0]!.text.replace(/\s+/gu, ' ').trim()).toBe('UserUnit Aligned');
+    });
+});

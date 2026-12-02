@@ -8,7 +8,10 @@ import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 import {createPdftoppmPageProgress} from '@electron/native-tools/createPdftoppmPageProgress';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {assertNonEmptyPdfOutput, getPdfPageCount} from '@electron/features/page-ops/public';
+import {assertNonEmptyPdfOutput, getPdfPageCount, resolveNativePageOpsPath} from '@electron/features/page-ops/public';
+import {createPdfPageSizeStore, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
+import {isAbortError} from '@electron/utils/abort';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {writePdfWithNativeImageCombineManifest} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
 import {optimizePdfForSave} from '@electron/features/documents/main/pdfSaveAsOptimization';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
@@ -26,9 +29,17 @@ import {
     type IPdfRasterOptimizePreset,
 } from '@pdf-core/pdfOptimization';
 import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
+import {
+    buildCanonicalCropSaveMutationsPayload,
+    buildPopplerPageRenderArgs,
+    groupConsecutivePopplerRenderPlans,
+    resolvePopplerPageRenderPlan,
+    type IPopplerPageRenderPlan,
+} from '@pdf-core/popplerPageGeometry';
 
 const PDF_OPTIMIZE_RENDER_CHUNK_PAGES = 10;
 const NETPBM_HEADER_BYTES = 512;
+const OPTIMIZE_STAGED_CROP_MODIFIED_AT = 'D:20260101000000Z';
 
 interface IPdfOptimizePageRange {
     firstPage: number;
@@ -137,15 +148,84 @@ function parsePageNumber(fileName: string) {
     return Number.parseInt(match[1] ?? '', 10);
 }
 
-async function collectRenderedPages(renderDir: string) {
+interface IRenderedOptimizePage {
+    pageNumber: number;
+    path: string;
+    plan: IPopplerPageRenderPlan;
+}
+
+async function collectRenderedPages(renderDir: string, prefixBaseName: string) {
     const entries = await readdir(renderDir);
     return entries
         .filter((entry) => {
+            if (!entry.startsWith(`${prefixBaseName}-`)) {
+                return false;
+            }
             const extension = extname(entry).toLowerCase();
             return extension === '.ppm' || extension === '.pgm';
         })
         .sort((left, right) => parsePageNumber(left) - parsePageNumber(right))
-        .map((entry) => join(renderDir, entry));
+        .map((entry) => ({
+            pageNumber: parsePageNumber(entry),
+            path: join(renderDir, entry),
+        }));
+}
+
+async function tryStageCanonicalCropPdf(
+    inputPath: string,
+    renderDir: string,
+    pdfPageOpsBinary: string,
+    fractionalPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
+    context: IOptimizeProgressContext,
+): Promise<string | null> {
+    if (fractionalPages.length === 0) {
+        return null;
+    }
+    const mutationsPath = join(renderDir, 'canonical-crop-mutations.json');
+    const stagedPdfPath = join(renderDir, 'canonical-crop-input.pdf');
+    await writeFile(
+        mutationsPath,
+        JSON.stringify(
+            buildCanonicalCropSaveMutationsPayload(
+                fractionalPages.map(({pageNumber, plan}) => ({
+                    pageNumber,
+                    cropMargins: plan.cropMargins!,
+                })),
+            ),
+        ),
+        'utf8',
+    );
+    try {
+        await runNativeToolCommand(
+            pdfPageOpsBinary,
+            [
+                'save-mutations',
+                '--input',
+                inputPath,
+                '--output',
+                stagedPdfPath,
+                '--mutations-file',
+                mutationsPath,
+                '--modified-at',
+                OPTIMIZE_STAGED_CROP_MODIFIED_AT,
+                '--append',
+            ],
+            {
+                timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
+                commandLabel: 'evb-pdf-page-ops(optimize-canonical-crop)',
+                ...signalOptions(context),
+            },
+        );
+        return stagedPdfPath;
+    } catch (error) {
+        if (context.signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
+        return null;
+    } finally {
+        await rm(mutationsPath, {force: true}).catch(() => undefined);
+    }
 }
 
 /** Width and height in pixels from the header pdftoppm writes. */
@@ -175,68 +255,124 @@ async function renderPdfRange(
     inputPath: string,
     renderDir: string,
     range: IPdfOptimizePageRange,
+    rangePageSizes: readonly IPdfPageSize[],
+    pdfPageOpsBinary: string,
     preset: IPdfRasterOptimizePreset,
     context: IOptimizeProgressContext,
     onPageRendered: (pageNumber: number) => void,
-) {
+): Promise<IRenderedOptimizePage[]> {
     const paths = getPdfNativeToolPaths();
-    const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
-        timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
-        commandLabel: 'pdftoppm(pdf-optimize)',
-        // pdftoppm renders a whole page range before it returns; its page
-        // lines move the first stage of a large chunk while it runs.
-        onStderr: createPdftoppmPageProgress(onPageRendered),
-        ...signalOptions(context),
-    };
     const popplerEnv = buildPopplerEnv(paths);
-    if (popplerEnv !== undefined) {
-        commandOptions.env = popplerEnv;
-    }
-
     const grayscale = preset.encoding.kind === 'black-and-white' || preset.encoding.grayscale;
-    // The page's view, as a viewer shows it. Annotations stay live on the
-    // page, so they are not painted into its image too.
-    const args = [
-        '-q',
-        '-progress',
-        '-cropbox',
-        '-hide-annotations',
-        ...(grayscale ? ['-gray'] : []),
-        '-r',
-        String(preset.dpi),
-        '-f',
-        String(range.firstPage),
-        '-l',
-        String(range.lastPage),
-        inputPath,
-        join(renderDir, 'page'),
-    ];
-    await runNativeToolCommand(paths.pdftoppm, args, commandOptions);
-
-    const pagePaths = await collectRenderedPages(renderDir);
     const expectedCount = range.lastPage - range.firstPage + 1;
-    if (pagePaths.length !== expectedCount) {
-        throw new Error(`PDF optimization rendered ${pagePaths.length} pages, expected ${expectedCount}`);
+    if (rangePageSizes.length !== expectedCount) {
+        throw new Error(`PDF optimization received ${rangePageSizes.length} page sizes, expected ${expectedCount}`);
     }
-    return pagePaths;
+
+    const plannedPages = rangePageSizes.map((pageSize) => ({
+        pageNumber: pageSize.pageNumber,
+        plan: resolvePopplerPageRenderPlan(pageSize, preset.dpi),
+    }));
+    const stagedCropPdfPath = await tryStageCanonicalCropPdf(
+        inputPath,
+        renderDir,
+        pdfPageOpsBinary,
+        plannedPages.filter(({plan}) => plan.kind === 'fractional-crop'),
+        context,
+    );
+    const batches = groupConsecutivePopplerRenderPlans(
+        plannedPages.map(({pageNumber, plan}) => {
+            const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
+            const sourcePath = useStagedCropBox ? stagedCropPdfPath : inputPath;
+            const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
+            return {
+                pageNumber,
+                batchKey: `${sourcePath}\u0000${renderArgs.join('\u0000')}`,
+                page: {
+                    sourcePath,
+                    renderArgs,
+                    plan,
+                },
+            };
+        }),
+    );
+
+    const renderedPages: IRenderedOptimizePage[] = [];
+    for (const [partIndex, batch] of batches.entries()) {
+        const firstPage = batch[0]!.pageNumber;
+        const lastPage = batch.at(-1)!.pageNumber;
+        const {sourcePath, renderArgs} = batch[0]!.page;
+        const prefixBaseName = `part-${String(partIndex).padStart(4, '0')}-page`;
+        const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
+            timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
+            commandLabel: 'pdftoppm(pdf-optimize)',
+            // pdftoppm renders a whole page range before it returns; its page
+            // lines move the first stage of a large chunk while it runs.
+            onStderr: createPdftoppmPageProgress(onPageRendered),
+            ...signalOptions(context),
+        };
+        if (popplerEnv !== undefined) {
+            commandOptions.env = popplerEnv;
+        }
+
+        // The page's view, as a viewer shows it. Annotations stay live on the
+        // page, so they are not painted into its image too.
+        const args = [
+            '-q',
+            '-progress',
+            '-hide-annotations',
+            ...renderArgs,
+            ...(grayscale ? ['-gray'] : []),
+            '-f',
+            String(firstPage),
+            '-l',
+            String(lastPage),
+            sourcePath,
+            join(renderDir, prefixBaseName),
+        ];
+        await runNativeToolCommand(paths.pdftoppm, args, commandOptions);
+
+        const partFiles = await collectRenderedPages(renderDir, prefixBaseName);
+        if (partFiles.length !== batch.length) {
+            throw new Error(`PDF optimization rendered ${partFiles.length} pages, expected ${batch.length}`);
+        }
+        const planByPage = new Map(batch.map((entry) => [entry.pageNumber, entry.page.plan]));
+        for (const file of partFiles) {
+            const plan = planByPage.get(file.pageNumber);
+            if (plan === undefined) {
+                throw new Error(`PDF optimization rendered unexpected page ${file.pageNumber}`);
+            }
+            renderedPages.push({
+                pageNumber: file.pageNumber,
+                path: file.path,
+                plan,
+            });
+        }
+    }
+
+    renderedPages.sort((left, right) => left.pageNumber - right.pageNumber);
+    if (renderedPages.length !== expectedCount) {
+        throw new Error(`PDF optimization rendered ${renderedPages.length} pages, expected ${expectedCount}`);
+    }
+    return renderedPages;
 }
 
-async function writeChunkManifest(pagePaths: string[], manifestPath: string, preset: IPdfRasterOptimizePreset) {
+async function writeChunkManifest(renderedPages: readonly IRenderedOptimizePage[], manifestPath: string, preset: IPdfRasterOptimizePreset) {
     const lines: string[] = [];
-    for (const pagePath of pagePaths) {
-        const {width, height} = await readNetpbmDimensions(pagePath);
-        const pageSize = [((width / preset.dpi) * 72).toFixed(6), ((height / preset.dpi) * 72).toFixed(6)];
+    for (const renderedPage of renderedPages) {
+        await readNetpbmDimensions(renderedPage.path);
+        const pageSize = [renderedPage.plan.widthPts.toFixed(6), renderedPage.plan.heightPts.toFixed(6)];
         lines.push(
             preset.encoding.kind === 'black-and-white'
-                ? ['image-bw', ...pageSize, pagePath].join('\t')
-                : ['image-jpeg', ...pageSize, String(preset.encoding.quality), pagePath].join('\t'),
+                ? ['image-bw', ...pageSize, renderedPage.path].join('\t')
+                : ['image-jpeg', ...pageSize, String(preset.encoding.quality), renderedPage.path].join('\t'),
         );
     }
     await writeFile(manifestPath, `${lines.join('\n')}\n`, 'utf8');
 }
 
 async function assembleRenderedChunk(
-    pagePaths: string[],
+    renderedPages: readonly IRenderedOptimizePage[],
     renderDir: string,
     chunkPath: string,
     pageOffset: number,
@@ -245,11 +381,11 @@ async function assembleRenderedChunk(
     context: IOptimizeProgressContext,
 ) {
     const manifestPath = join(renderDir, 'pages.tsv');
-    await writeChunkManifest(pagePaths, manifestPath, preset);
+    await writeChunkManifest(renderedPages, manifestPath, preset);
     // Chunks stay files until the pages are placed, so they are not held to
     // the cap on bytes returned into memory.
     const ok = await writePdfWithNativeImageCombineManifest(manifestPath, chunkPath, {
-        maxPages: pagePaths.length,
+        maxPages: renderedPages.length,
         outputMode: 'file-backed',
         onProgress: (progress) => emitProgress(context, 'assembling', pageOffset + progress.processed, pageCount),
         ...(context.signal ? {signal: context.signal} : {}),
@@ -310,24 +446,46 @@ async function optimizeRasterCopy(
     };
     emitProgress(context, 'rendering', 0, pageCount);
     return usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), async (tempDir) => {
-        for (const range of createPageRanges(pageCount)) {
-            const chunkPath = join(tempDir, `chunk-${String(range.firstPage).padStart(6, '0')}.pdf`);
-            await usingManagedScratchScope('pdfExport-', tempDir, async (renderDir) => {
-                // Ranges run in order from page 1 and each renders every page
-                // it spans, so a finished page's number is the rendered count.
-                const renderedPages = await renderPdfRange(inputPath, renderDir, range, preset, context, (pageNumber) =>
-                    emitProgress(context, 'rendering', pageNumber, pageCount),
-                );
-                emitProgress(context, 'rendering', range.lastPage, pageCount);
-                await assembleRenderedChunk(renderedPages, renderDir, chunkPath, range.firstPage - 1, pageCount, preset, context);
-            });
-            for (let pageNumber = range.firstPage; pageNumber <= range.lastPage; pageNumber += 1) {
-                replacements.push({
-                    pageNumber,
-                    replacement: chunkPath,
-                    replacementPageNumber: pageNumber - range.firstPage + 1,
+        const pdfPageOpsBinary = resolveNativePageOpsPath();
+        if (!pdfPageOpsBinary) {
+            throw new Error('evb-pdf-page-ops is unavailable for PDF optimization');
+        }
+        const pageSizeStore = createPdfPageSizeStore(inputPath, {
+            pdfPageOpsBinary,
+            tempDir,
+            nativeMetadataOnly: true,
+            ...signalOptions(context),
+        });
+        try {
+            for (const range of createPageRanges(pageCount)) {
+                const chunkPath = join(tempDir, `chunk-${String(range.firstPage).padStart(6, '0')}.pdf`);
+                const rangePageSizes = await pageSizeStore.readRange(range.firstPage, range.lastPage + 1);
+                await usingManagedScratchScope('pdfExport-', tempDir, async (renderDir) => {
+                    // Ranges run in order from page 1 and each renders every page
+                    // it spans, so a finished page's number is the rendered count.
+                    const renderedPages = await renderPdfRange(
+                        inputPath,
+                        renderDir,
+                        range,
+                        rangePageSizes,
+                        pdfPageOpsBinary,
+                        preset,
+                        context,
+                        (pageNumber) => emitProgress(context, 'rendering', pageNumber, pageCount),
+                    );
+                    emitProgress(context, 'rendering', range.lastPage, pageCount);
+                    await assembleRenderedChunk(renderedPages, renderDir, chunkPath, range.firstPage - 1, pageCount, preset, context);
+                    for (const [index, renderedPage] of renderedPages.entries()) {
+                        replacements.push({
+                            pageNumber: renderedPage.pageNumber,
+                            replacement: chunkPath,
+                            replacementPageNumber: index + 1,
+                        });
+                    }
                 });
             }
+        } finally {
+            await pageSizeStore.close();
         }
 
         emitProgress(context, 'compressingImages', pageCount, pageCount);

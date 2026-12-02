@@ -1209,8 +1209,8 @@ describe('browser scan cleanup preview plan', () => {
 });
 
 describe('browser OCR raster size', () => {
-    it('renders a UserUnit page in user-space units, as desktop Poppler does', async () => {
-        const {renderBrowserOcrRaster} = await import('@app/platform/browser-api/browserOcrRaster');
+    it('renders a UserUnit page in physical units and enforces the pixel guard on its physical size', async () => {
+        const {getBrowserOcrRasterSize, renderBrowserOcrRaster} = await import('@app/platform/browser-api/browserOcrRaster');
         vi.stubGlobal('document', {createElement: () => ({getContext: () => ({})})});
         onTestFinished(() => {
             vi.unstubAllGlobals();
@@ -1233,10 +1233,14 @@ describe('browser OCR raster size', () => {
             },
         });
 
-        // 85 dpi over a 612x792 unit page is about 723x935 pixels, under the
-        // guard; scaled by UserUnit it was 7225x9350 and refused.
-        await expect(renderBrowserOcrRaster(page, 85, new AbortController().signal)).rejects.toThrow('rendered');
-        expect(renderedWidths).toEqual([(612 * 85) / 72]);
+        // A 612x792 page with UserUnit 10 is physically 85x110 inches. At 85 DPI
+        // it is 7225x9350 pixels (above the 45M pixel guard), matching desktop Poppler.
+        expect(getBrowserOcrRasterSize(page, 85)).toEqual({width: 7225, height: 9350});
+        await expect(renderBrowserOcrRaster(page, 85, new AbortController().signal)).rejects.toThrow('7225 x 9350 pixels, above the limit');
+        // At 30 DPI it is physically 2550x3300 pixels and renders at physical scale.
+        expect(getBrowserOcrRasterSize(page, 30)).toEqual({width: 2550, height: 3300});
+        await expect(renderBrowserOcrRaster(page, 30, new AbortController().signal)).rejects.toThrow('rendered');
+        expect(renderedWidths).toEqual([(612 * 10 * 30) / 72]);
     });
 });
 

@@ -1,18 +1,20 @@
 import {existsSync} from 'fs';
 import {te} from '@electron/te';
-import {copyFile, mkdtemp, mkdir, readdir, rename, rm, unlink} from 'fs/promises';
+import {copyFile, mkdtemp, mkdir, readdir, readFile, rename, rm, unlink, writeFile} from 'fs/promises';
 import {basename, dirname, join} from 'path';
 import {fileURLToPath} from 'url';
 import type {ResourceLimits} from 'worker_threads';
-import {chunkBy, sortBy, uniq} from 'es-toolkit/array';
+import {sortBy, uniq} from 'es-toolkit/array';
 import {clamp} from 'es-toolkit/math';
 import {createAbortError} from '@contracts/isAbortError';
 import {isErrnoException} from '@contracts/runtimeGuards';
 import type {TImageExportProgressPhase} from '@contracts/imageExportPlatformFeature';
 import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {fsyncFile, fsyncDirectory} from '@electron/utils/fsyncPath';
 import {runQpdfCommand} from '@electron/features/page-ops/publicNative';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {buildPopplerEnv, type IPopplerRuntimePaths} from '@electron/native-tools/buildPopplerEnv';
 import {detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
 import {getAppTempDir} from '@electron/utils/appTempDir';
@@ -56,12 +58,21 @@ import {
     validateRenderedImagePageFiles,
 } from '@electron/features/image-export/main/imageExportResourceLimits';
 import {resolveOutputPathConflict, type IStagedImageFile} from '@electron/features/image-export/main/imageExportPathPlanning';
-import {resolveExportRenderDpi, resolveExportRenderSize, selectDpiProbePages} from '@pdf-core/imageExportResolution';
-import {splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
+import {resolveExportRenderDpi, selectDpiProbePages} from '@pdf-core/imageExportResolution';
+import {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
+import {
+    buildCanonicalCropSaveMutationsPayload,
+    buildPopplerPageRenderArgs,
+    groupConsecutivePopplerRenderPlans,
+    resolvePdfPhysicalPageSize,
+    resolvePopplerPageRenderPlan,
+    scalePdfSourceDpiForUserUnit,
+    type IPopplerPageRenderPlan,
+} from '@pdf-core/popplerPageGeometry';
+import {readTiffResolutionDpi, rewriteTiffResolutionDpi, splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
 import UTIF from 'utif';
 import {canUseLocalTiffCombineFallback} from '@electron/features/image-export/main/canUseLocalTiffCombineFallback';
 import {TiffCombineWorkerStartupError} from '@electron/features/image-export/main/tiffCombineWorkerStartupError';
-import {createPdfInfoPageSizeStreamScanner, parsePdfInfoPageSizeLine} from '@electron/features/image-export/main/parsePdfInfoPageSizes';
 import {
     IMAGE_EXPORT_FORMATS,
     buildMultiPageTiffOutputSuffixes,
@@ -101,9 +112,9 @@ function logImageExportMessage(level: 'debug' | 'error' | 'info' | 'warn', messa
     logger[level](message);
 }
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const PDFINFO_PAGE_SIZE_TIMEOUT_MS = 30 * 1000;
 const PDFTOPPM_TIMEOUT_MS = 3 * 60 * 1000;
 const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
+const EXPORT_STAGED_CROP_MODIFIED_AT = 'D:20260101000000Z';
 const DEFAULT_RENDER_DPI = 300;
 const PDF_EXPORT_PPM_CONVERT_MAX_CONCURRENCY = 12;
 const PDF_EXPORT_RENDER_CHUNK_PAGES = 25;
@@ -569,65 +580,62 @@ function throwIfAborted(signal?: AbortSignal) {
     }
 }
 
-async function readExportPageSizes(
-    pdfPath: string,
-    popplerRuntimePaths: IPopplerRuntimePaths & {pdfinfo: string},
-    pageCount: number,
-    signal?: AbortSignal,
-    cancelGroup?: string,
-    firstPage = 1,
-) {
-    const popplerEnv = buildPopplerEnv(popplerRuntimePaths);
-    let longestSidePts = 0;
-    const trackPageSize = (pageSize: IExportPageSize) => {
-        longestSidePts = Math.max(longestSidePts, pageSize.widthPts, pageSize.heightPts);
-    };
-    const onStdout = createPdfInfoPageSizeStreamScanner(trackPageSize);
-    const commandOptions: Parameters<typeof runNativeToolCommand>[2] = {
-        timeoutMs: PDFINFO_PAGE_SIZE_TIMEOUT_MS,
-        commandLabel: 'pdfinfo(export-page-size)',
-        onStdout,
-        // Every byte reaches onStdout; only the retained copy is cut short.
-        rejectOnStdoutTruncation: false,
+function createExportPageSizeStore(pdfPath: string, tempDir: string, signal?: AbortSignal, cancelGroup?: string): IPdfPageSizeStore {
+    const pdfPageOpsBinary = resolveNativePageOpsPath();
+    if (!pdfPageOpsBinary) {
+        throw new Error('evb-pdf-page-ops is unavailable for PDF image export');
+    }
+    return createPdfPageSizeStore(pdfPath, {
+        pdfPageOpsBinary,
+        tempDir,
+        nativeMetadataOnly: true,
         ...(signal ? {signal} : {}),
         ...(cancelGroup ? {cancelGroup} : {}),
-    };
-    if (popplerEnv !== undefined) {
-        commandOptions.env = popplerEnv;
-    }
+        log: logImageExportMessage,
+        runCommand: runNativeToolCommand,
+    });
+}
 
-    const result = await runNativeToolCommand(
-        popplerRuntimePaths.pdfinfo,
-        ['-f', String(firstPage), '-l', String(pageCount), pdfPath],
-        commandOptions,
-    );
-    // Streaming already sees every byte; also parse the bounded stdout
-    // buffer so command runners that never call onStdout still contribute.
-    for (const line of result.stdout.split(/\r?\n/u)) {
-        const pageSize = parsePdfInfoPageSizeLine(line);
-        if (pageSize) {
-            trackPageSize(pageSize);
+async function readExportPhysicalPageGeometrySummary(
+    pageSizeStore: IPdfPageSizeStore,
+    probePages: readonly number[],
+    signal?: AbortSignal,
+) {
+    const probePageSet = new Set(probePages);
+    const probeUserUnitByPage = new Map<number, number>();
+    let longestSidePts = 0;
+
+    // DPI planning only needs the physical longest side and the sampled pages'
+    // UserUnit, so complete per-page metadata is reduced while streaming.
+    await pageSizeStore.forEachChunk((chunk) => {
+        throwIfAborted(signal);
+        for (const page of chunk.pages) {
+            const physical = resolvePdfPhysicalPageSize(page);
+            longestSidePts = Math.max(longestSidePts, physical.widthPts, physical.heightPts);
+            if (probePageSet.has(page.pageNumber)) {
+                probeUserUnitByPage.set(page.pageNumber, physical.userUnit);
+            }
         }
-    }
+    });
 
-    // DPI planning only needs the longest side, so complete per-page
-    // metadata is reduced while streaming instead of being kept dense.
+    const pageSizes: IExportPageSize[] =
+        longestSidePts > 0
+            ? [
+                  {
+                      widthPts: longestSidePts,
+                      heightPts: longestSidePts,
+                  },
+              ]
+            : [];
     return {
-        stdout: result.stdout,
-        pageSizes:
-            longestSidePts > 0
-                ? [
-                      {
-                          widthPts: longestSidePts,
-                          heightPts: longestSidePts,
-                      },
-                  ]
-                : [],
+        pageSizes,
+        probeUserUnitByPage,
     };
 }
 
 async function detectExportRenderDpi(
     pdfPath: string,
+    pageSizeStore: IPdfPageSizeStore,
     popplerRuntimePaths: IPopplerRuntimePaths & {
         pdfinfo: string;
         pdfimages?: string;
@@ -646,27 +654,150 @@ async function detectExportRenderDpi(
             logger.debug(`Export probe failed: ${getErrorMessage(error)}`);
             return value;
         };
-    const [pageSizes, sourceDpi] = await Promise.all([
-        readExportPageSizes(pdfPath, popplerRuntimePaths, pageCount, signal, cancelGroup)
-            .then((result) => result.pageSizes)
-            .catch(fallBack([])),
+    const probePages = selectDpiProbePages(pageCount);
+    const [geometrySummary, sourceDpiDetails] = await Promise.all([
+        readExportPhysicalPageGeometrySummary(pageSizeStore, probePages, signal).catch(
+            fallBack({
+                pageSizes: [] as IExportPageSize[],
+                probeUserUnitByPage: new Map<number, number>(),
+            }),
+        ),
         detectSourceDpiDetails(
             pdfPath,
             popplerRuntimePaths.pdfimages,
             logImageExportMessage,
             buildPopplerEnv(popplerRuntimePaths),
             signal,
-            selectDpiProbePages(pageCount),
-        )
-            .then((result) => result.documentDpi)
-            .catch(fallBack(null)),
+            probePages,
+        ).catch(fallBack(null)),
     ]);
     throwIfAborted(signal);
 
+    let physicalSourceDpi: number | null = null;
+    if (sourceDpiDetails !== null) {
+        let maxPageDpi = 0;
+        for (const pageNumber of probePages) {
+            const raster = await sourceDpiDetails.getPageRaster(pageNumber);
+            if (raster !== undefined && Number.isFinite(raster.dpi) && raster.dpi > 0) {
+                maxPageDpi = Math.max(
+                    maxPageDpi,
+                    scalePdfSourceDpiForUserUnit(raster.dpi, geometrySummary.probeUserUnitByPage.get(pageNumber)),
+                );
+            }
+        }
+        physicalSourceDpi = maxPageDpi > 0 ? maxPageDpi : sourceDpiDetails.documentDpi;
+    }
+
     return {
-        renderDpi: resolveExportRenderDpi(sourceDpi, pageSizes),
-        pageSizes,
+        renderDpi: resolveExportRenderDpi(physicalSourceDpi, geometrySummary.pageSizes),
+        pageSizes: geometrySummary.pageSizes,
     };
+}
+
+async function tryStageExportCanonicalCropPdf(
+    pdfPath: string,
+    tempDir: string,
+    fractionalPages: ReadonlyArray<{pageNumber: number; plan: IPopplerPageRenderPlan}>,
+    signal?: AbortSignal,
+    cancelGroup?: string,
+): Promise<string | null> {
+    if (fractionalPages.length === 0) {
+        return null;
+    }
+    const pdfPageOpsBinary = resolveNativePageOpsPath();
+    if (!pdfPageOpsBinary) {
+        return null;
+    }
+    const mutationsPath = join(tempDir, 'canonical-crop-mutations.json');
+    const stagedPdfPath = join(tempDir, 'canonical-crop-input.pdf');
+    await writeFile(
+        mutationsPath,
+        JSON.stringify(
+            buildCanonicalCropSaveMutationsPayload(
+                fractionalPages.map(({pageNumber, plan}) => ({
+                    pageNumber,
+                    cropMargins: plan.cropMargins!,
+                })),
+            ),
+        ),
+        'utf8',
+    );
+    try {
+        await runNativeToolCommand(
+            pdfPageOpsBinary,
+            [
+                'save-mutations',
+                '--input',
+                pdfPath,
+                '--output',
+                stagedPdfPath,
+                '--mutations-file',
+                mutationsPath,
+                '--modified-at',
+                EXPORT_STAGED_CROP_MODIFIED_AT,
+                '--append',
+            ],
+            {
+                timeoutMs: PDFTOPPM_TIMEOUT_MS,
+                commandLabel: 'evb-pdf-page-ops(export-canonical-crop)',
+                ...(signal ? {signal} : {}),
+                ...(cancelGroup ? {cancelGroup} : {}),
+            },
+        );
+        return stagedPdfPath;
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        logger.debug(`Could not stage contained CropBox PDF for image export; using media slice fallback: ${getErrorMessage(error)}`);
+        await rm(stagedPdfPath, {force: true}).catch(() => undefined);
+        return null;
+    } finally {
+        await rm(mutationsPath, {force: true}).catch(() => undefined);
+    }
+}
+
+async function ensurePhysicalDensityOnDirectPopplerFile(
+    pageFile: IRenderedPageFile,
+    format: 'jpeg' | 'tiff',
+    sourcePath: string,
+    renderArgs: readonly string[],
+    renderDpi: number,
+    tempDir: string,
+    paths: IPopplerRuntimePaths & {pdftoppm: string},
+    commandOptions: Parameters<typeof runNativeToolCommand>[2],
+    signal?: AbortSignal,
+    cancelGroup?: string,
+) {
+    const expectedDpi = Math.min(0xffff, Math.max(1, Math.round(renderDpi)));
+    const bytes = new Uint8Array(await readFile(pageFile.path));
+    if (format === 'jpeg') {
+        const patched = addJpegJfifDensity(bytes, renderDpi);
+        const verified = readJpegJfifDensity(patched);
+        if (verified !== null && Math.round(verified.xDpi) === expectedDpi && Math.round(verified.yDpi) === expectedDpi) {
+            await writeFile(pageFile.path, patched);
+            return;
+        }
+    } else {
+        const patched = rewriteTiffResolutionDpi(bytes, renderDpi);
+        const verified = patched === null ? null : readTiffResolutionDpi(patched);
+        if (verified !== null && Math.abs(verified.xDpi - renderDpi) <= 0.01 && Math.abs(verified.yDpi - renderDpi) <= 0.01) {
+            await writeFile(pageFile.path, patched!);
+            return;
+        }
+    }
+
+    // Fallback when a direct Poppler output lacked writable density tags: render PPM and convert with explicit physical DPI.
+    const fallbackPrefix = join(tempDir, `density-fallback-${pageFile.page}`);
+    await runNativeToolCommand(
+        paths.pdftoppm,
+        [...renderArgs, '-f', String(pageFile.page), '-l', String(pageFile.page), '-singlefile', sourcePath, fallbackPrefix],
+        commandOptions,
+    );
+    throwIfAborted(signal);
+    const convertedPath = await convertRenderedPpmToImage(`${fallbackPrefix}.ppm`, format, signal, cancelGroup, renderDpi);
+    await rm(pageFile.path, {force: true}).catch(() => undefined);
+    pageFile.path = convertedPath;
 }
 
 function emitExportProgress(options: IExportPdfOptions, progress: IImageExportProgressUpdate) {
@@ -686,6 +817,7 @@ function usingExportScratch<T>(options: IExportPdfOptions, prefix: TManagedScrat
 
 async function renderPdfToTempPages(
     pdfPath: string,
+    pageSizeStore: IPdfPageSizeStore,
     format: TImageExportFormat,
     pageRange: IExportPageRange,
     tempDir: string,
@@ -693,7 +825,6 @@ async function renderPdfToTempPages(
     signal?: AbortSignal,
     cancelGroup?: string,
 ): Promise<IRenderedPageFile[]> {
-    const prefix = join(tempDir, 'page');
     const paths = getPdfNativeToolPaths();
     throwIfAborted(signal);
 
@@ -710,54 +841,95 @@ async function renderPdfToTempPages(
         commandOptions.env = popplerEnv;
     }
 
-    const {stdout} = await readExportPageSizes(pdfPath, paths, pageRange.lastPage, signal, cancelGroup, pageRange.firstPage);
-    const lines = stdout.split(/\r?\n/u);
-    const sizes = lines.flatMap((line, index) => {
-        const size = parsePdfInfoPageSizeLine(line);
-        return size ? [resolveExportRenderSize(size, renderDpi, /rot:\s+(?:90|270)\b/u.test(lines[index + 1] ?? ''))] : [];
-    });
-    if (sizes.length !== pageRange.lastPage - pageRange.firstPage + 1) {
+    const expectedCount = pageRange.lastPage - pageRange.firstPage + 1;
+    let windowPageSizes: IPdfPageSize[];
+    try {
+        windowPageSizes = await pageSizeStore.readRange(pageRange.firstPage, pageRange.lastPage + 1);
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        throw new Error('PDF image export is missing page dimensions', {cause: error});
+    }
+    if (windowPageSizes.length !== expectedCount) {
         throw new Error('PDF image export is missing page dimensions');
     }
-    for (const group of chunkBy(
-        sizes.map((size, index) => ({
-            ...size,
-            page: pageRange.firstPage + index,
-        })),
-        (size) => `${size.width}x${size.height}`,
-    )) {
+
+    const plannedPages = windowPageSizes.map((pageSize) => ({
+        pageNumber: pageSize.pageNumber,
+        plan: resolvePopplerPageRenderPlan(pageSize, renderDpi),
+    }));
+    const stagedCropPdfPath = await tryStageExportCanonicalCropPdf(
+        pdfPath,
+        tempDir,
+        plannedPages.filter(({plan}) => plan.kind === 'fractional-crop'),
+        signal,
+        cancelGroup,
+    );
+    const groups = groupConsecutivePopplerRenderPlans(
+        plannedPages.map(({pageNumber, plan}) => {
+            const useStagedCropBox = plan.kind === 'fractional-crop' && stagedCropPdfPath !== null;
+            const sourcePath = useStagedCropBox ? stagedCropPdfPath : pdfPath;
+            const renderArgs = buildPopplerPageRenderArgs(plan, {useStagedCropBox});
+            return {
+                pageNumber,
+                batchKey: `${sourcePath}\u0000${renderArgs.join('\u0000')}`,
+                page: {
+                    sourcePath,
+                    renderArgs,
+                    plan,
+                },
+            };
+        }),
+    );
+
+    const renderedEntries: Array<{
+        page: number;
+        path: string;
+        plan: IPopplerPageRenderPlan;
+        sourcePath: string;
+        renderArgs: readonly string[];
+    }> = [];
+    for (const [groupIndex, group] of groups.entries()) {
+        const prefixBaseName = groups.length === 1 ? 'page' : `group-${String(groupIndex).padStart(4, '0')}-page`;
+        const prefix = join(tempDir, prefixBaseName);
+        const {sourcePath, renderArgs} = group[0]!.page;
         await runNativeToolCommand(
             paths.pdftoppm,
             [
-                '-cropbox',
+                ...renderArgs,
                 ...(renderFormat === 'ppm' ? [] : [`-${renderFormat}`]),
-                '-r',
-                String(renderDpi),
-                '-W',
-                String(group[0]!.width),
-                '-H',
-                String(group[0]!.height),
                 '-f',
-                String(group[0]!.page),
+                String(group[0]!.pageNumber),
                 '-l',
-                String(group.at(-1)!.page),
-                pdfPath,
+                String(group.at(-1)!.pageNumber),
+                sourcePath,
                 prefix,
             ],
             commandOptions,
         );
         throwIfAborted(signal);
+
+        const planByPage = new Map(group.map((entry) => [entry.pageNumber, entry.page]));
+        const matchingNames = (await readdir(tempDir)).filter(
+            (name) => name.startsWith(`${prefixBaseName}-`) && name.endsWith(`.${extension}`),
+        );
+        for (const name of matchingNames) {
+            const page = Number(name.slice(prefixBaseName.length + 1, -extension.length - 1));
+            const entry = planByPage.get(page);
+            if (entry !== undefined) {
+                renderedEntries.push({
+                    page,
+                    path: join(tempDir, name),
+                    plan: entry.plan,
+                    sourcePath: entry.sourcePath,
+                    renderArgs: entry.renderArgs,
+                });
+            }
+        }
     }
 
-    const pageFiles = sortBy(
-        (await readdir(tempDir))
-            .filter((name) => name.startsWith('page-') && name.endsWith(`.${extension}`))
-            .map((name) => ({
-                page: Number(name.slice(5, -extension.length - 1)),
-                path: join(tempDir, name),
-            })),
-        ['page'],
-    );
+    const pageFiles = sortBy(renderedEntries, ['page']);
 
     if (pageFiles.length === 0) {
         throw new Error('No page images were generated from the PDF');
@@ -812,11 +984,29 @@ async function renderPdfToTempPages(
             const unprovenError = workerErrors.find((error) => getUnprovenNativeTerminationDetail(error) !== undefined);
             throw unprovenError ?? firstError ?? workerErrors[0];
         }
+    } else {
+        for (const pageFile of pageFiles) {
+            if (pageFile.plan.userUnit !== 1) {
+                throwIfAborted(signal);
+                await ensurePhysicalDensityOnDirectPopplerFile(
+                    pageFile,
+                    renderFormat,
+                    pageFile.sourcePath,
+                    pageFile.renderArgs,
+                    renderDpi,
+                    tempDir,
+                    paths,
+                    commandOptions,
+                    signal,
+                    cancelGroup,
+                );
+            }
+        }
     }
 
     await validateRenderedImagePageFiles(pageFiles);
 
-    return pageFiles;
+    return pageFiles.map(({page, path}) => ({page, path}));
 }
 
 function normalizePageNumbers(pageNumbers: number[] | undefined): number[] | null {
@@ -892,7 +1082,7 @@ async function usingPreparedSourcePdf<T>(pdfPath: string, options: IExportPdfOpt
     });
 }
 
-async function planExportRender(preparedSourcePdf: string, options: IExportPdfOptions) {
+async function planExportRender(preparedSourcePdf: string, pageSizeStore: IPdfPageSizeStore, options: IExportPdfOptions) {
     const requestedPageCount = getRequestedPageCount(options);
     const pageCount =
         requestedPageCount ??
@@ -903,7 +1093,14 @@ async function planExportRender(preparedSourcePdf: string, options: IExportPdfOp
 
     return {
         pageCount,
-        ...(await detectExportRenderDpi(preparedSourcePdf, getPdfNativeToolPaths(), pageCount, options.signal, options.cancelGroup)),
+        ...(await detectExportRenderDpi(
+            preparedSourcePdf,
+            pageSizeStore,
+            getPdfNativeToolPaths(),
+            pageCount,
+            options.signal,
+            options.cancelGroup,
+        )),
     };
 }
 
@@ -942,22 +1139,23 @@ export async function exportPdfPagesAsImages(
 
     await mkdir(outputDirectory, {recursive: true});
 
-    return usingPreparedSourcePdf(pdfPath, options, async (preparedSourcePdf) => {
-        const {pageCount, renderDpi, pageSizes} = await planExportRender(preparedSourcePdf, options);
-        assertImageExportOutputPathBudget(pageCount);
-        await assertImageExportFreeSpace(outputDirectory, estimateImageExportStagedBytes(pageCount, renderDpi, pageSizes));
-        return usingExportScratch(options, 'pdfExport-', async (stageDir) => {
-            const stagedPaths = Array.from({length: pageCount}, () => makeSiblingTempPath(normalizedPath));
-            await recordManagedScratchPaths(stageDir, stagedPaths);
+    return usingPreparedSourcePdf(pdfPath, options, async (preparedSourcePdf) =>
+        usingExportScratch(options, 'pdfExport-', async (stageDir) => {
+            const pageSizeStore = createExportPageSizeStore(preparedSourcePdf, stageDir, options.signal, options.cancelGroup);
             const stagedFiles: IStagedImageFile[] = [];
-            let processedPages = 0;
-            emitExportProgress(options, {
-                phase: 'rendering',
-                processed: 0,
-                total: pageCount,
-            });
-
             try {
+                const {pageCount, renderDpi, pageSizes} = await planExportRender(preparedSourcePdf, pageSizeStore, options);
+                assertImageExportOutputPathBudget(pageCount);
+                await assertImageExportFreeSpace(outputDirectory, estimateImageExportStagedBytes(pageCount, renderDpi, pageSizes));
+                const stagedPaths = Array.from({length: pageCount}, () => makeSiblingTempPath(normalizedPath));
+                await recordManagedScratchPaths(stageDir, stagedPaths);
+                let processedPages = 0;
+                emitExportProgress(options, {
+                    phase: 'rendering',
+                    processed: 0,
+                    total: pageCount,
+                });
+
                 for (const pageRange of createPageRanges(
                     pageCount,
                     format === 'png' ? PDF_EXPORT_PNG_RENDER_CHUNK_PAGES : PDF_EXPORT_RENDER_CHUNK_PAGES,
@@ -967,6 +1165,7 @@ export async function exportPdfPagesAsImages(
                         let stagedBytes = 0;
                         const pageFiles = await renderPdfToTempPages(
                             preparedSourcePdf,
+                            pageSizeStore,
                             format,
                             pageRange,
                             tempDir,
@@ -1011,9 +1210,11 @@ export async function exportPdfPagesAsImages(
             } catch (error) {
                 await Promise.all(stagedFiles.map((stagedFile) => rm(stagedFile.stagedPath, {force: true}).catch(() => undefined)));
                 throw error;
+            } finally {
+                await pageSizeStore.close().catch(() => undefined);
             }
-        });
-    });
+        }),
+    );
 }
 
 function resolveTiffCombineWorkerPath() {
@@ -1171,23 +1372,25 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
 
     return usingPreparedSourcePdf(pdfPath, options, async (preparedSourcePdf) =>
         usingExportScratch(options, 'pdfExport-', async (tempDir) => {
-            const {pageCount, renderDpi, pageSizes} = await planExportRender(preparedSourcePdf, options);
-            await assertImageExportFreeSpace(outputDirectory, estimateImageExportStagedBytes(pageCount, renderDpi, pageSizes));
-            let renderedPageCount = 0;
-            emitExportProgress(options, {
-                phase: 'rendering',
-                processed: 0,
-                total: pageCount,
-                percent: 0,
-            });
+            const pageSizeStore = createExportPageSizeStore(preparedSourcePdf, tempDir, options.signal, options.cancelGroup);
             const stagedGroupPaths: string[] = [];
-            const expectedRenderWindowCount = Math.max(1, Math.ceil(pageCount / PDF_EXPORT_RENDER_CHUNK_PAGES));
             try {
+                const {pageCount, renderDpi, pageSizes} = await planExportRender(preparedSourcePdf, pageSizeStore, options);
+                await assertImageExportFreeSpace(outputDirectory, estimateImageExportStagedBytes(pageCount, renderDpi, pageSizes));
+                let renderedPageCount = 0;
+                emitExportProgress(options, {
+                    phase: 'rendering',
+                    processed: 0,
+                    total: pageCount,
+                    percent: 0,
+                });
+                const expectedRenderWindowCount = Math.max(1, Math.ceil(pageCount / PDF_EXPORT_RENDER_CHUNK_PAGES));
                 for (const pageRange of createPageRanges(pageCount)) {
                     throwIfAborted(options.signal);
                     const renderDir = await mkdtemp(join(tempDir, 'render-pages-'));
                     const renderedPageFiles = await renderPdfToTempPages(
                         preparedSourcePdf,
+                        pageSizeStore,
                         'tiff',
                         pageRange,
                         renderDir,
@@ -1265,6 +1468,8 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
             } catch (error) {
                 await Promise.all(stagedGroupPaths.map((stagedPath) => rm(stagedPath, {force: true}).catch(() => undefined)));
                 throw error;
+            } finally {
+                await pageSizeStore.close().catch(() => undefined);
             }
         }),
     );

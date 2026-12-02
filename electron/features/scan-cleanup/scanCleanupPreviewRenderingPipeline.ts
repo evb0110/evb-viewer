@@ -14,6 +14,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
 import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import {scaleScanCleanupDpiForPoppler} from '@evb/scan-cleanup/core/types';
 import type {
     IRawPreview,
     IBasePreviewAnalysis,
@@ -110,6 +111,7 @@ export async function runDetailPreview(
     scratch: string,
     dependencies: IScanCleanupRenderingDependencies,
     rasterMaxPixels?: number,
+    userUnit?: number,
 ): Promise<TScanCleanupPreviewWireResult> {
     const fileSystem = dependencies.fileSystem;
     if (!fileSystem) {
@@ -184,7 +186,7 @@ export async function runDetailPreview(
                 fileSystem: {open: fileSystem.open},
             },
             logScanCleanupMessage,
-            plan.renderDpi,
+            scaleScanCleanupDpiForPoppler(plan.renderDpi, userUnit),
             plan.maxSourcePixels,
             sourceCrop,
             handoff.format,

@@ -6,6 +6,7 @@ import type {
     IScanCleanupRasterDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
+import {scaleScanCleanupDpiForPoppler} from '@evb/scan-cleanup/core/types';
 import {
     readScanCleanupPngDimensions as readPngDimensions,
     resolveScanCleanupRasterRenderLimits as resolveRasterRenderLimits,
@@ -373,7 +374,7 @@ export async function renderUnretainedRawRaster(
         pageNumber,
         document.sourcePdfPath,
         scratchPath,
-        dpi,
+        scaleScanCleanupDpiForPoppler(dpi, pageSize?.userUnit),
         undefined,
         signal,
         undefined,
