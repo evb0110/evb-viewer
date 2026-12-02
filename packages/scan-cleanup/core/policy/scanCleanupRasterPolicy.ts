@@ -300,14 +300,28 @@ export function withPhysicalPageRasterSource(
     if (userUnitByPage.size === 0 && !options.live) {
         return source;
     }
-    const resolvedDocumentDpi = options.documentDpiOverride === undefined ? source.documentDpi : options.documentDpiOverride;
-    return {
-        ...source,
-        ...(resolvedDocumentDpi === undefined ? {} : {documentDpi: resolvedDocumentDpi}),
+    const hasOverride = options.documentDpiOverride !== undefined;
+    const wrapped: IScanCleanupPageRasterSource = {
+        get detected() {
+            return source.detected;
+        },
+        get documentDpi() {
+            return hasOverride ? options.documentDpiOverride : source.documentDpi;
+        },
+        get compactLayeredPageCount() {
+            return source.compactLayeredPageCount;
+        },
+        get compactLayeredPageCountComplete() {
+            return source.compactLayeredPageCountComplete;
+        },
         async getPageRaster(pageNumber) {
             return scaleDetectedPageRasterForUserUnit(await source.getPageRaster(pageNumber), userUnitByPage.get(pageNumber));
         },
     };
+    if (source.recordPageRaster !== undefined) {
+        wrapped.recordPageRaster = (pageNumber, raster) => source.recordPageRaster?.(pageNumber, raster);
+    }
+    return wrapped;
 }
 
 export function invalidPdfPageNumbering(reason: string) {
