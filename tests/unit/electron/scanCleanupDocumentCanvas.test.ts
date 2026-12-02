@@ -1268,5 +1268,107 @@ describe('scan cleanup document canvas', () => {
             expect(manualCanvas!.widthPoints).toBeCloseTo(500 * 0.5 + marginPt, 4);
             expect(manualCanvas!.heightPoints).toBeCloseTo(700 * 0.6 + marginPt, 4);
         });
+
+        it('includes retained left/right offcut crops when sizing a cropped matched canvas', () => {
+            const pages = [
+                page({
+                    pageNumber: 1,
+                    widthPoints: 500,
+                    heightPoints: 700,
+                }),
+                page({
+                    pageNumber: 2,
+                    widthPoints: 600,
+                    heightPoints: 700,
+                }),
+            ];
+            const canvas = resolveScanCleanupDocumentCanvas(
+                pages,
+                150,
+                croppedOptions,
+                {
+                    '1': 'single-uncut-page',
+                    '2': 'page-with-offcut',
+                },
+                undefined,
+                {
+                    '1': {
+                        pageNumber: requirePageNumber(1),
+                        layoutClassification: 'single-uncut-page',
+                        rotationDegrees: 0,
+                        outputs: {
+                            full: {
+                                contentBox: {
+                                    xNormalized: 0.25,
+                                    yNormalized: 0.2,
+                                    widthNormalized: 0.4,
+                                    heightNormalized: 0.5,
+                                    rotationDegrees: 0,
+                                },
+                            },
+                        },
+                    },
+                    '2': {
+                        pageNumber: requirePageNumber(2),
+                        layoutClassification: 'page-with-offcut',
+                        rotationDegrees: 0,
+                        automaticSplit: {
+                            xNormalized: 0.72,
+                            rotationDegrees: 0,
+                        },
+                        outputs: {
+                            left: {
+                                contentBox: {
+                                    xNormalized: 0.08,
+                                    yNormalized: 0.1,
+                                    widthNormalized: 0.6,
+                                    heightNormalized: 0.8,
+                                    rotationDegrees: 0,
+                                },
+                            },
+                        },
+                    },
+                },
+            );
+            expect(canvas).not.toBeNull();
+            expect(canvas!.widthPoints).toBeCloseTo(600 * 0.6 + marginPt, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(700 * 0.8 + marginPt, 4);
+        });
+
+        it('scales millimetre margins to scan resolution for placeholder 72 DPI pages', () => {
+            const pages = [
+                page({
+                    pageNumber: 1,
+                    widthPoints: 1_700,
+                    heightPoints: 2_400,
+                    dominantImageWidthPx: 1_700,
+                    dominantImageHeightPx: 2_400,
+                    dominantImageWidthPoints: 1_700,
+                    dominantImageHeightPoints: 2_400,
+                }),
+            ];
+            const canvas = resolveScanCleanupDocumentCanvas(pages, 72, croppedOptions, {'1': 'single-uncut-page'}, undefined, {
+                '1': {
+                    pageNumber: requirePageNumber(1),
+                    layoutClassification: 'single-uncut-page',
+                    rotationDegrees: 0,
+                    outputs: {
+                        full: {
+                            contentBox: {
+                                xNormalized: 0.2,
+                                yNormalized: 0.3,
+                                widthNormalized: 0.1,
+                                heightNormalized: 0.05,
+                                rotationDegrees: 0,
+                            },
+                        },
+                    },
+                },
+            });
+            const scanMarginPt = (((2 + 2) * 72) / 25.4) * (300 / 72);
+            expect(canvas).not.toBeNull();
+            expect(canvas!.widthPoints).toBeCloseTo(1_700 * 0.1 + scanMarginPt, 4);
+            expect(canvas!.heightPoints).toBeCloseTo(2_400 * 0.05 + scanMarginPt, 4);
+        });
     });
 });

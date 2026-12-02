@@ -42,7 +42,13 @@ const importTs = (specifier) =>
 
 const [
     {PREVIEW_DPI, resolvePreviewProcessingDpi, resolvePreviewRasterPlan},
-    {resolveScanCleanupDocumentCanvasDpi, resolveScanCleanupProvisionalDocumentCanvas},
+    {
+        addScanCleanupDocumentCanvasPage,
+        createScanCleanupDocumentCanvasAccumulator,
+        resolveScanCleanupDocumentCanvasDpi,
+        resolveScanCleanupProvisionalDocumentCanvas,
+        resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
+    },
     {buildRunnableNativeScanCleanupManifest},
     {resolveReusablePagePlan},
     {createScanCleanupRenderers},
@@ -1002,6 +1008,7 @@ async function main() {
         // Retain compact geometry/classification facts, never all detection records.
         const pageSizes = [];
         const layoutByPage = {};
+        const canvasAccumulator = createScanCleanupDocumentCanvasAccumulator();
         await detection.resultStore.forEachChunk((results) => {
             for (const result of results) {
                 if (!result.sourcePageMetadata) {
@@ -1009,16 +1016,22 @@ async function main() {
                 }
                 pageSizes.push(result.sourcePageMetadata);
                 layoutByPage[String(result.pageNumber)] = result.classification;
+                addScanCleanupDocumentCanvasPage(
+                    canvasAccumulator,
+                    result.sourcePageMetadata,
+                    defaultOptions,
+                    result.classification,
+                    result.pagePlanEvidence,
+                );
             }
         });
         const previewRasterPlan = resolvePreviewRasterPlan(pageSizes);
         const matchedPreviewDpis = [...previewRasterPlan.renderDpiByPageNumber.values()];
         const matchedPreviewDpi = matchedPreviewDpis.length === 0 ? previewRasterPlan.dpi : Math.min(...matchedPreviewDpis);
-        const documentCanvas = resolveScanCleanupProvisionalDocumentCanvas(
-            pageSizes,
+        const documentCanvas = resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
+            canvasAccumulator,
             matchedPreviewDpi,
             defaultOptions,
-            layoutByPage,
             true,
         );
         const basePreviewDpi =
@@ -1083,7 +1096,12 @@ async function main() {
             const processingDocumentCanvas =
                 documentCanvas === null || requestedPreviewRenderDpi <= basePreviewDpi
                     ? null
-                    : resolveScanCleanupProvisionalDocumentCanvas(pageSizes, requestedPreviewRenderDpi, defaultOptions, layoutByPage, true);
+                    : resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
+                          canvasAccumulator,
+                          requestedPreviewRenderDpi,
+                          defaultOptions,
+                          true,
+                      );
             const previewRenderDpi =
                 args.previewRenderDpi ??
                 (processingDocumentCanvas === null

@@ -365,10 +365,10 @@ export interface IScanCleanupInkSheet {
  * detected offcut drops under 30% of the sheet, so never a near tie). A manual
  * box on a half the layout no longer produces is not an output to place.
  */
-function resolveScanCleanupProducedHalves(
+export function resolveScanCleanupProducedHalves(
     options: Pick<IScanCleanupOptions, 'layoutMode'>,
     pageOverride: IScanCleanupPageOverride,
-    sheet: IScanCleanupInkSheet,
+    sheet: Pick<IScanCleanupInkSheet, 'layoutClassification' | 'evidence'>,
 ): readonly TScanCleanupOutputHalf[] {
     const layout = resolveScanCleanupPageLayout(options.layoutMode, pageOverride.layoutOverride);
     if (layout === 'keep-left' || layout === 'keep-right') {

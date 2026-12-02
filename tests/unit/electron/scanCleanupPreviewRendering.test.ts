@@ -1221,6 +1221,7 @@ export async function scenarioRendersAMatchedLosslessPageTheFinalRunCannotKeepLo
         ...request,
         options: {
             ...request.options,
+            crop: false,
             preserveOriginalQuality: true,
         },
     };

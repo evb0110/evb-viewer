@@ -253,7 +253,15 @@ export async function buildScanCleanupPreviewCanvasAccumulator(
     signal: AbortSignal,
 ) {
     const accumulator = createScanCleanupDocumentCanvasAccumulator();
-    await accumulateScanCleanupPreviewCanvasPages(accumulator, pages, request, detectionResultStore, signal);
+    for (let start = 0; start < pages.length; start += PDF_PAGE_SIZE_STORE_MAX_READ_PAGES) {
+        await accumulateScanCleanupPreviewCanvasPages(
+            accumulator,
+            pages.slice(start, start + PDF_PAGE_SIZE_STORE_MAX_READ_PAGES),
+            request,
+            detectionResultStore,
+            signal,
+        );
+    }
     return accumulator;
 }
 
