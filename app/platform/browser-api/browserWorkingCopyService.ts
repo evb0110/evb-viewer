@@ -4,7 +4,6 @@ import {normalizeNonEmptyStringPaths} from '@contracts/shared';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {ensurePdfExtension, isDjvuFileName, isPdfFileName} from '@app/platform/browser-api/browserFileName';
 import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {containsPdfEncryptMarker, PDF_ENCRYPT_SCAN_REGION_BYTES} from '@pdf-core';
 import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
@@ -26,80 +25,72 @@ async function touchRecentFileForOpen(ref: TDocumentRef, request: IDocumentDirec
     await browserDocumentStore.touchRecentFile(ref);
 }
 
-/**
- * Unlocks the working copy with `password` when it is encrypted and commits the result. `open`: an open's bytes, not
- * an edit (see the store's `write`); its `fileName` also gives the PDF its append base in that revision, as on desktop.
- */
+function mapDecryptFailure(code: string, message: string) {
+    if (code === 'needs-password') {
+        return {outcome: 'needs-password', wasEncrypted: true} as const;
+    }
+    if (code === 'unsupported-filter' || code === 'encrypted') {
+        return {outcome: 'unsupported', wasEncrypted: true} as const;
+    }
+    if (code === 'too-large') {
+        throw buildBrowserByteLimitError(
+            'Unlocking an encrypted PDF',
+            MAX_DOCUMENT_ALLOCATION_BYTES,
+            'files',
+            '. Open it in the desktop app.',
+        );
+    }
+    throw new Error(message);
+}
+
+/** Unlocks the working copy with `password` when encrypted and commits any rewrite. */
 export async function decryptBrowserWorkingCopy(workingPath: string, password?: string, open?: {fileName?: string}) {
     if (password !== undefined && !isPdfDecryptPassword(password)) {
         throw new Error(`PDF password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
     }
-    const revision = await browserDocumentStore.getDocumentRevision(workingPath);
-    const {size} = await browserDocumentStore.stat(workingPath);
-    const head = await browserDocumentStore.readRange(workingPath, 0, Math.min(PDF_ENCRYPT_SCAN_REGION_BYTES, size));
-    let encrypted = containsPdfEncryptMarker(head);
-    if (!encrypted && size > head.byteLength) {
-        const tailStart = Math.max(head.byteLength, size - PDF_ENCRYPT_SCAN_REGION_BYTES);
-        const tail = await browserDocumentStore.readRange(workingPath, tailStart, size - tailStart);
-        encrypted = containsPdfEncryptMarker(tail);
-    }
-    let unlocked: Uint8Array | null = null;
-    if (encrypted) {
-        // Unlocking rewrites the whole file in memory, within the decrypting reader's budget; edits then append to
-        // the plaintext. A larger encrypted file is refused before it is read, with the desktop app as the way to it.
-        if (size > MAX_DOCUMENT_ALLOCATION_BYTES) {
-            throw buildBrowserByteLimitError(
-                'Unlocking an encrypted PDF',
-                MAX_DOCUMENT_ALLOCATION_BYTES,
-                'files',
-                '. Open it in the desktop app.',
-            );
+    const {blob: initialBlob, token} = await browserDocumentStore.readableRevision(workingPath);
+    const decrypt = (source: Blob) => runBrowserPageOpsWorkerRequest('decrypt', {source, password: password ?? ''}, {dedicated: true});
+    let res = await decrypt(initialBlob);
+    let normalized: Blob | null = null;
+    if (isBrowserPageOpsWasmFailure(res)) {
+        if (res.error.code !== 'corrupt-xref' || open?.fileName === undefined) {
+            return mapDecryptFailure(res.error.code, res.error.message);
         }
-        const result = await runBrowserPageOpsWorkerRequest('decrypt', {
-            data: await browserDocumentStore.read(workingPath, {maxBytes: MAX_DOCUMENT_ALLOCATION_BYTES}),
-            password: password ?? '',
-        });
-        if (isBrowserPageOpsWasmFailure(result)) {
-            if (result.error.code === 'needs-password') {
-                return {outcome: 'needs-password', wasEncrypted: true} as const;
-            }
-            if (result.error.code === 'unsupported-filter' || result.error.code === 'encrypted') {
-                return {outcome: 'unsupported', wasEncrypted: true} as const;
-            }
-            throw new Error(result.error.message);
+        normalized = await normalizeAppendBase(initialBlob, open.fileName);
+        if (normalized === null) {
+            throw new Error(res.error.message);
         }
-        unlocked = new Uint8Array(result.data);
+        res = await decrypt(normalized);
+        if (isBrowserPageOpsWasmFailure(res)) {
+            return mapDecryptFailure(res.error.code, res.error.message);
+        }
     }
-    const normalized = open?.fileName === undefined ? null : await normalizeAppendBase(workingPath, unlocked, open.fileName);
+    const unlocked = res.outcome === 'rewritten' ? new Uint8Array(res.data) : null;
+    if (unlocked !== null) {
+        normalized = open?.fileName === undefined ? null : await normalizeAppendBase(unlocked, open.fileName);
+    } else if (normalized === null && open?.fileName !== undefined) {
+        normalized = await normalizeAppendBase(initialBlob, open.fileName);
+    }
     const bytes = normalized ?? unlocked;
     const requiresSaveAsOnFirstSave =
-        open?.fileName !== undefined && bytes !== null
-            ? await probeBrowserPdfSignedOrInconclusive(unlocked ?? (await browserDocumentStore.readableBlob(workingPath)))
-            : false;
+        open?.fileName !== undefined && bytes !== null ? await probeBrowserPdfSignedOrInconclusive(unlocked ?? initialBlob) : false;
     if (bytes) {
-        await browserDocumentStore.write(workingPath, bytes, {expectedDocumentRevisionToken: revision.token, opened: open !== undefined});
+        await browserDocumentStore.write(workingPath, bytes, {expectedDocumentRevisionToken: token, opened: open !== undefined});
     }
     return {
-        outcome: encrypted ? 'decrypted' : 'plain',
-        wasEncrypted: encrypted,
+        outcome: res.wasEncrypted ? 'decrypted' : 'plain',
+        wasEncrypted: res.wasEncrypted,
         ...(requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
     } as const;
 }
 
-/**
- * Desktop's `normalizePdfAppendBase` for a PDF being opened (`unlocked`, or the working copy's bytes): the qpdf rewrite
- * of one whose cross-reference chain an edit cannot extend, so the object numbers the viewer captures belong to the
- * file its edits are saved into; `null` when it stands, as without the engine. A rewrite qpdf refuses refuses the open.
- */
-async function normalizeAppendBase(workingPath: string, unlocked: Uint8Array | null, fileName: string) {
-    // The page tool, which writes every edit, takes no larger base; an empty PDF is refused later.
-    const input = unlocked?.slice() ?? (await browserDocumentStore.readableBlob(workingPath));
+async function normalizeAppendBase(input: Uint8Array | Blob, fileName: string) {
     const size = input instanceof Blob ? input.size : input.byteLength;
     if (size === 0 || size > BROWSER_QPDF_MAX_INPUT_BYTES) {
         return null;
     }
     try {
-        const {output} = await normalizeBrowserPdfAppendBase(input);
+        const {output} = await normalizeBrowserPdfAppendBase(input instanceof Uint8Array ? input.slice() : input);
         if (output) {
             BrowserLogger.warn('working-copy', 'Rewrote a PDF whose base cannot take an edit');
         }

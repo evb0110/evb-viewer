@@ -500,7 +500,7 @@ describe('browser worker request parsers', () => {
                 id: 91,
                 type: 'decrypt',
                 payload: {
-                    data,
+                    source: new Blob([data]),
                     password: '秘密'.repeat(4096),
                 },
             }),

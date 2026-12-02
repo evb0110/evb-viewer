@@ -7,12 +7,16 @@ export const PDF_PAGE_SIZES_SIDECAR_FORMAT = 'evb-pdf-page-sizes' as const;
 export const PDF_PAGE_SIZES_SIDECAR_SCHEMA_VERSION = 1 as const;
 export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = 4194304 as const;
 
+export type TPdfaMetadataReasonWire = 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';
+
 export interface IPdfConformanceFactsWire {
     isSigned: boolean;
     isEncrypted: boolean;
     isTagged: boolean;
     hasAcroForm: boolean;
     hasXfa: boolean;
+    pdfaLevel: string | null;
+    pdfaMetadataReason: TPdfaMetadataReasonWire;
 }
 
 export type TPdfDecryptOutcomeWire =

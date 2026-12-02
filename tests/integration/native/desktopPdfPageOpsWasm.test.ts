@@ -307,6 +307,8 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            pdfaLevel: null,
+            pdfaMetadataReason: 'absent',
         });
 
         const admRes = await runNativeToolCommand(wasmPath!, [
@@ -839,37 +841,58 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         expect(await readFile(preservedOut, 'utf8')).toBe('pre-existing-content');
     }, TIMEOUT_MS);
 
-    it('matches JS full-marker conformance contract across plain, encrypted, PDF/A, and chunk-boundary-splitting PDFs', async () => {
+    it('returns authoritative structural catalog XMP and trailer encryption facts and keeps --markers-only parity', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-desktop-page-ops-conformance-diff-'));
         const wasmPath = resolveNativePageOpsPath()!;
+        const {deflateSync} = await import('node:zlib');
 
-        const writeCustomPdfWithBodyStream = async (fileName: string, streamBytes: Buffer) => {
+        const writeCustomPdf = async (
+            fileName: string,
+            options: {
+                catalogExtra?: string;
+                streamDictExtra?: string;
+                streamBytes: Buffer;
+                extraObjects?: Array<[number, Buffer]>;
+            },
+        ) => {
             const filePath = join(tempRoot, fileName);
             const enc = (text: string) => Buffer.from(text, 'latin1');
             const parts: Buffer[] = [];
             let pos = 0;
-            const offsets: number[] = [0];
+            const offsets = new Map<number, number>();
             const push = (buf: Buffer) => {
                 parts.push(buf);
                 pos += buf.byteLength;
             };
             push(enc('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n'));
-            offsets[1] = pos;
-            push(enc('1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>\nendobj\n'));
-            offsets[2] = pos;
+            offsets.set(1, pos);
+            push(enc(`1 0 obj\n<< /Type /Catalog /Pages 2 0 R ${options.catalogExtra ?? '/Metadata 4 0 R'} >>\nendobj\n`));
+            offsets.set(2, pos);
             push(enc('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n'));
-            offsets[3] = pos;
+            offsets.set(3, pos);
             push(enc('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n'));
-            offsets[4] = pos;
-            push(enc(`4 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${streamBytes.byteLength} >>\nstream\n`));
-            push(streamBytes);
+            offsets.set(4, pos);
+            push(
+                enc(
+                    `4 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${options.streamBytes.byteLength} ${options.streamDictExtra ?? ''} >>\nstream\n`,
+                ),
+            );
+            push(options.streamBytes);
             push(enc('\nendstream\nendobj\n'));
-            const xrefStart = pos;
-            let xref = `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
-            for (let i = 1; i < offsets.length; i += 1) {
-                xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+            for (const [id, body] of options.extraObjects ?? []) {
+                offsets.set(id, pos);
+                push(enc(`${id} 0 obj\n`));
+                push(body);
+                push(enc('\nendobj\n'));
             }
-            xref += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+            const maxId = Math.max(...offsets.keys());
+            const xrefStart = pos;
+            let xref = `xref\n0 ${maxId + 1}\n0000000000 65535 f \n`;
+            for (let i = 1; i <= maxId; i += 1) {
+                const off = offsets.get(i);
+                xref += off === undefined ? '0000000000 65535 f \n' : `${String(off).padStart(10, '0')} 00000 n \n`;
+            }
+            xref += `trailer\n<< /Size ${maxId + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
             push(enc(xref));
             const fullBytes = Buffer.concat(parts);
             await writeFile(filePath, fullBytes);
@@ -880,152 +903,130 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
         await createMultiPagePdf(plainPdf, 2);
 
         const encryptedPdf = join(tempRoot, 'encrypted.pdf');
-        await runQpdf(['--encrypt', 'secret123', 'owner456', '256', '--', plainPdf, encryptedPdf]);
+        await runQpdf(['--object-streams=disable', '--encrypt', 'secret123', 'owner456', '256', '--', plainPdf, encryptedPdf]);
 
-        // Chunk boundary in Rust conformance marker scanner is 4 MiB (4 * 1024 * 1024).
-        const rustChunkBytes = 4 * 1024 * 1024;
-
-        // Construct exact chunk-edge split fixtures by measuring exact stream start offset.
-        const writeExactBoundaryPdf = async (
-            fileName: string,
-            totalStreamBytes: number,
-            placements: Array<{fileOffset: number; text: string}>,
-        ) => {
-            const prefix = Buffer.from(
-                '%PDF-1.7\n%\xE2\xE3\xCF\xD3\n' +
-                    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>\nendobj\n' +
-                    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n' +
-                    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n' +
-                    `4 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${totalStreamBytes} >>\nstream\n`,
-                'latin1',
-            );
-            const streamStart = prefix.byteLength;
-            const streamBytes = Buffer.alloc(totalStreamBytes, 0x20);
-            for (const {fileOffset, text} of placements) {
-                const rel = fileOffset - streamStart;
-                expect(rel).toBeGreaterThanOrEqual(0);
-                expect(rel + text.length).toBeLessThanOrEqual(totalStreamBytes);
-                streamBytes.write(text, rel, 'latin1');
-            }
-            return writeCustomPdfWithBodyStream(fileName, streamBytes);
-        };
+        const plainXmp = Buffer.from(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta>',
+            'utf8',
+        );
+        const attrXmp = Buffer.from(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="b"/></rdf:RDF></x:xmpmeta>',
+            'utf8',
+        );
+        const altPrefixXmp = Buffer.from(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pa="http://www.aiim.org/pdfa/ns/id/"><pa:part>3</pa:part><pa:conformance>u</pa:conformance></rdf:Description></rdf:RDF></x:xmpmeta>',
+            'utf8',
+        );
+        const pdfa4Xmp = Buffer.from(
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>4</pdfaid:part></rdf:Description></rdf:RDF></x:xmpmeta>',
+            'utf8',
+        );
+        const overCapXmp = Buffer.alloc(2 * 1024 * 1024 + 64, 0x20);
+        plainXmp.copy(overCapXmp, 0);
 
         const fixtures: Array<{
             label: string;
             filePath: string;
             expectedPdfa: string | null;
+            expectedReason: string;
             expectedEncrypted: boolean;
         }> = [
-            {label: 'plain', filePath: plainPdf, expectedPdfa: null, expectedEncrypted: false},
-            {label: 'encrypted', filePath: encryptedPdf, expectedPdfa: null, expectedEncrypted: true},
+            {label: 'plain', filePath: plainPdf, expectedPdfa: null, expectedReason: 'absent', expectedEncrypted: false},
+            {label: 'encrypted', filePath: encryptedPdf, expectedPdfa: null, expectedReason: 'absent', expectedEncrypted: true},
             {
-                label: 'pdfa-1b',
-                filePath: (
-                    await writeCustomPdfWithBodyStream(
-                        'pdfa-1b.pdf',
-                        Buffer.from('<pdfaid:part>1</pdfaid:part><pdfaid:conformance>b</pdfaid:conformance>', 'latin1'),
-                    )
-                ).filePath,
-                expectedPdfa: 'PDF/A-1B',
+                label: 'xmp-plain',
+                filePath: (await writeCustomPdf('xmp-plain.pdf', {streamBytes: plainXmp})).filePath,
+                expectedPdfa: 'PDF/A-2B',
+                expectedReason: 'present',
                 expectedEncrypted: false,
             },
             {
-                label: 'pdfa-2b',
+                label: 'xmp-rdf-attributes',
+                filePath: (await writeCustomPdf('xmp-rdf-attributes.pdf', {streamBytes: attrXmp})).filePath,
+                expectedPdfa: 'PDF/A-2B',
+                expectedReason: 'present',
+                expectedEncrypted: false,
+            },
+            {
+                label: 'xmp-flate',
                 filePath: (
-                    await writeCustomPdfWithBodyStream(
-                        'pdfa-2b.pdf',
-                        Buffer.from('<pdfaid:part>2</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>', 'latin1'),
-                    )
+                    await writeCustomPdf('xmp-flate.pdf', {
+                        streamDictExtra: '/Filter /FlateDecode',
+                        streamBytes: deflateSync(plainXmp),
+                    })
                 ).filePath,
                 expectedPdfa: 'PDF/A-2B',
+                expectedReason: 'present',
                 expectedEncrypted: false,
             },
             {
-                label: 'pdfa-3b',
-                filePath: (
-                    await writeCustomPdfWithBodyStream(
-                        'pdfa-3b.pdf',
-                        Buffer.from('<PDFAID:PART> 3 </PDFAID:PART><PDFAID:CONFORMANCE>\tb\n</PDFAID:CONFORMANCE>', 'latin1'),
-                    )
-                ).filePath,
-                expectedPdfa: 'PDF/A-3B',
+                label: 'xmp-alt-prefix',
+                filePath: (await writeCustomPdf('xmp-alt-prefix.pdf', {streamBytes: altPrefixXmp})).filePath,
+                expectedPdfa: 'PDF/A-3U',
+                expectedReason: 'present',
                 expectedEncrypted: false,
             },
             {
-                label: 'pdfa-4-no-conformance',
-                filePath: (
-                    await writeCustomPdfWithBodyStream('pdfa-4.pdf', Buffer.from('<pdfaid:part>4</pdfaid:part>', 'latin1'))
-                ).filePath,
+                label: 'xmp-pdfa4',
+                filePath: (await writeCustomPdf('xmp-pdfa4.pdf', {streamBytes: pdfa4Xmp})).filePath,
                 expectedPdfa: 'PDF/A-4',
+                expectedReason: 'present',
                 expectedEncrypted: false,
             },
             {
-                label: 'chunk-boundary-split-pdfa-and-encrypt',
-                filePath: (
-                    await writeExactBoundaryPdf('chunk-split.pdf', rustChunkBytes * 2 + 1024, [
-                        {fileOffset: rustChunkBytes - 10, text: '<pdfaid:part>2</pdfaid:part>'},
-                        {fileOffset: rustChunkBytes * 2 - 12, text: '<pdfaid:conformance>u</pdfaid:conformance>'},
-                        {fileOffset: rustChunkBytes * 2 + 100, text: '/Encrypt 99 0 R'},
-                    ])
-                ).filePath,
-                expectedPdfa: 'PDF/A-2U',
-                expectedEncrypted: true,
+                label: 'xmp-orphan',
+                filePath: (await writeCustomPdf('xmp-orphan.pdf', {catalogExtra: '', streamBytes: plainXmp})).filePath,
+                expectedPdfa: null,
+                expectedReason: 'absent',
+                expectedEncrypted: false,
             },
             {
-                label: 'chunk-boundary-encrypted-word-no-false-positive',
+                label: 'xmp-over-2mib',
+                filePath: (await writeCustomPdf('xmp-over-2mib.pdf', {streamBytes: overCapXmp})).filePath,
+                expectedPdfa: null,
+                expectedReason: 'too-large',
+                expectedEncrypted: false,
+            },
+            {
+                label: 'bad-acroform',
                 filePath: (
-                    await writeExactBoundaryPdf('chunk-encrypted-word.pdf', rustChunkBytes + 512, [
-                        {fileOffset: rustChunkBytes - '/Encrypt'.length, text: '/Encrypted'},
-                    ])
+                    await writeCustomPdf('bad-acroform.pdf', {
+                        catalogExtra: '/AcroForm 17',
+                        streamBytes: Buffer.from('', 'latin1'),
+                    })
                 ).filePath,
                 expectedPdfa: null,
+                expectedReason: 'absent',
                 expectedEncrypted: false,
             },
             {
-                label: 'chunk-boundary-long-whitespace-pdfa',
+                label: 'unreachable-bad-object',
                 filePath: (
-                    await writeExactBoundaryPdf('chunk-long-ws.pdf', rustChunkBytes + 16_384, [
-                        {
-                            fileOffset: rustChunkBytes - 7_000,
-                            text: `<pdfaid:part>${' '.repeat(9_000)}2</pdfaid:part><pdfaid:conformance>b</pdfaid:conformance>`,
-                        },
-                    ])
-                ).filePath,
-                expectedPdfa: 'PDF/A-2B',
-                expectedEncrypted: false,
-            },
-            {
-                label: 'oversized-64k-pdfa-token-ignored-within-stdout-budget',
-                filePath: (
-                    await writeCustomPdfWithBodyStream(
-                        'oversized-token.pdf',
-                        Buffer.from(`<pdfaid:part>${'X'.repeat(65_536)}</pdfaid:part>`, 'latin1'),
-                    )
+                    await writeCustomPdf('unreachable-bad-object.pdf', {
+                        catalogExtra: '',
+                        streamBytes: Buffer.from('', 'latin1'),
+                        extraObjects: [[5, Buffer.from('<< /Broken', 'latin1')]],
+                    })
                 ).filePath,
                 expectedPdfa: null,
+                expectedReason: 'absent',
                 expectedEncrypted: false,
             },
             {
-                label: 'windows-1252-0x9a-conformance-parity',
+                label: 'encrypt-comment',
                 filePath: (
-                    await writeCustomPdfWithBodyStream(
-                        'win1252-9a.pdf',
-                        Buffer.concat([
-                            Buffer.from('<pdfaid:part>2</pdfaid:part><pdfaid:conformance>', 'latin1'),
-                            Buffer.from([0x9a]),
-                            Buffer.from('</pdfaid:conformance>', 'latin1'),
-                        ]),
-                    )
+                    await writeCustomPdf('encrypt-comment.pdf', {
+                        catalogExtra: '',
+                        streamBytes: Buffer.from('% /Encrypt 99 0 R\n', 'latin1'),
+                    })
                 ).filePath,
-                expectedPdfa: 'PDF/A-2\u0160',
+                expectedPdfa: null,
+                expectedReason: 'absent',
                 expectedEncrypted: false,
             },
         ];
 
         for (const fixture of fixtures) {
-            const rawBytes = await readFile(fixture.filePath);
-            const jsMarkers = scanPdfMarkerEvidence(rawBytes);
-
             const structuralRes = await runNativeToolCommand(wasmPath, ['pdf-conformance', '--input', fixture.filePath]);
             const structuralFacts = JSON.parse(structuralRes.stdout) as {
                 isSigned: boolean;
@@ -1033,19 +1034,30 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
                 isTagged: boolean;
                 hasAcroForm: boolean;
                 hasXfa: boolean;
+                pdfaLevel: string | null;
+                pdfaMetadataReason: string;
             };
-            expect(structuralFacts).not.toHaveProperty('pdfaLevel');
+            expect(structuralFacts.pdfaMetadataReason, `${fixture.label}: metadata reason`).toBe(fixture.expectedReason);
 
-            const expectedProfile = createPdfConformanceProfile(structuralFacts, jsMarkers);
+            const expectedProfile = createPdfConformanceProfile(structuralFacts);
             const rustProfile = await analyzePdfConformancePath(fixture.filePath);
 
-            expect(rustProfile, `differential mismatch on ${fixture.label}`).toEqual(expectedProfile);
+            expect(rustProfile, `profile mismatch on ${fixture.label}`).toEqual(expectedProfile);
             expect(rustProfile.pdfaLevel, `pdfaLevel mismatch on ${fixture.label}`).toBe(fixture.expectedPdfa);
             expect(rustProfile.isEncrypted, `isEncrypted mismatch on ${fixture.label}`).toBe(fixture.expectedEncrypted);
         }
 
-        // Corrupt-xref PDF whose /Encrypt and PDF/A markers sit in a comment that qpdf drops on repair:
-        // desktop analyzePdfConformancePath must scan markers from the original file via --markers-only.
+        // Markers-only explicit fallback keeps parity with JS scanPdfMarkerEvidence across chunk boundaries.
+        const rustChunkBytes = 4 * 1024 * 1024;
+        const markerBuf = Buffer.alloc(rustChunkBytes + 256, 0x20);
+        markerBuf.write('<pdfaid:part>2</pdfaid:part>', rustChunkBytes - 10, 'latin1');
+        markerBuf.write('<pdfaid:conformance>u</pdfaid:conformance> /Encrypt 99 0 R', rustChunkBytes + 64, 'latin1');
+        const markerFixture = await writeCustomPdf('markers-only-boundary.pdf', {catalogExtra: '', streamBytes: markerBuf});
+        const markersOnlyRes = await runNativeToolCommand(wasmPath, ['pdf-conformance', '--input', markerFixture.filePath, '--markers-only']);
+        expect(JSON.parse(markersOnlyRes.stdout)).toEqual(scanPdfMarkerEvidence(markerFixture.fullBytes));
+
+        // Corrupt-xref PDF whose /Encrypt and PDF/A markers sit only in a PDF comment:
+        // after qpdf repairs xref, authoritative structural facts win (not raw comment markers).
         const corruptWithComment = join(tempRoot, 'corrupt-comment-markers.pdf');
         const corruptContent =
             '%PDF-1.7\n' +
@@ -1057,7 +1069,7 @@ describe('desktop evb-pdf-page-ops.wasm host-file streaming integration', () => 
             'trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n';
         await writeFile(corruptWithComment, Buffer.from(corruptContent, 'latin1'));
         const corruptProfile = await analyzePdfConformancePath(corruptWithComment);
-        expect(corruptProfile.isEncrypted).toBe(true);
-        expect(corruptProfile.pdfaLevel).toBe('PDF/A-2B');
+        expect(corruptProfile.isEncrypted).toBe(false);
+        expect(corruptProfile.pdfaLevel).toBeNull();
     }, TIMEOUT_MS);
 });

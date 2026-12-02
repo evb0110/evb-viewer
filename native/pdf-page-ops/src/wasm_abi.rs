@@ -290,7 +290,7 @@ fn generated_typescript_is_current() {
 
 #[cfg(test)]
 fn generated_wire_schema() -> String {
-    use crate::conformance::PdfConformanceFacts;
+    use crate::conformance::{PdfConformanceFacts, PdfaMetadataReason};
     use crate::decrypt::{
         DecryptOutcome, DecryptOutcomeReport, DECRYPT_OUTCOME_FORMAT,
         DECRYPT_OUTCOME_SCHEMA_VERSION,
@@ -321,6 +321,8 @@ fn generated_wire_schema() -> String {
         is_tagged: false,
         has_acro_form: false,
         has_xfa: false,
+        pdfa_level: None,
+        pdfa_metadata_reason: PdfaMetadataReason::Absent,
     })
     .unwrap();
     assert_exact_keys(
@@ -331,9 +333,22 @@ fn generated_wire_schema() -> String {
             "isTagged",
             "hasAcroForm",
             "hasXfa",
+            "pdfaLevel",
+            "pdfaMetadataReason",
         ],
         "PdfConformanceFacts",
     );
+    assert!(conformance_json["pdfaLevel"].is_null());
+    assert_eq!(conformance_json["pdfaMetadataReason"], "absent");
+    for (reason, wire) in [
+        (PdfaMetadataReason::Present, "present"),
+        (PdfaMetadataReason::Absent, "absent"),
+        (PdfaMetadataReason::NoClaim, "no-claim"),
+        (PdfaMetadataReason::TooLarge, "too-large"),
+        (PdfaMetadataReason::Malformed, "malformed"),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), wire);
+    }
 
     let decrypt_opened_json = serde_json::to_value(DecryptOutcomeReport {
         format: DECRYPT_OUTCOME_FORMAT.to_string(),
@@ -462,12 +477,15 @@ fn generated_wire_schema() -> String {
          export const PDF_PAGE_SIZES_SIDECAR_FORMAT = '{PAGE_SIZES_SIDECAR_FORMAT}' as const;\n\
          export const PDF_PAGE_SIZES_SIDECAR_SCHEMA_VERSION = {PAGE_SIZES_SIDECAR_SCHEMA_VERSION} as const;\n\
          export const PDF_PAGE_SIZES_SIDECAR_CHUNK_BYTES = {PAGE_SIZES_SIDECAR_CHUNK_BYTES} as const;\n\n\
+         export type TPdfaMetadataReasonWire = 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';\n\n\
          export interface IPdfConformanceFactsWire {{\n\
          \x20   isSigned: boolean;\n\
          \x20   isEncrypted: boolean;\n\
          \x20   isTagged: boolean;\n\
          \x20   hasAcroForm: boolean;\n\
          \x20   hasXfa: boolean;\n\
+         \x20   pdfaLevel: string | null;\n\
+         \x20   pdfaMetadataReason: TPdfaMetadataReasonWire;\n\
          }}\n\n\
          export type TPdfDecryptOutcomeWire =\n\
          \x20   | {{\n\

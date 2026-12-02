@@ -287,24 +287,19 @@ fn read_source(
             let with_markers = (after_page & CONFORMANCE_FLAG_WITH_MARKERS) != 0;
             let markers_only = (after_page & CONFORMANCE_FLAG_MARKERS_ONLY) != 0;
             if markers_only && (strict || with_markers) {
-                return Err("pdf-conformance --markers-only cannot be combined with --strict or --with-markers".into());
+                return Err(
+                    "pdf-conformance --markers-only cannot be combined with --strict or --with-markers"
+                        .into(),
+                );
             }
-            if markers_only {
-                let markers = scan_pdf_marker_evidence(&HostSource(0), len, false)?;
-                return encode_bytes(RESPONSE_JSON, serde_json::to_vec(&markers)?);
-            }
-            let source = if strict {
-                SourcePdf::open_strict_verify(HostSource(0), len)?
+            let payload = if markers_only {
+                serde_json::to_vec(&scan_pdf_marker_evidence(&HostSource(0), len, false)?)?
             } else {
-                SourcePdf::open_conformance(HostSource(0), len)?
-            };
-            let facts = pdf_conformance_facts(&source.document)?;
-            let payload = if with_markers {
-                let (bytes, source_len) = source.raw_source();
-                let markers = scan_pdf_marker_evidence(bytes, source_len, facts.is_encrypted)?;
-                serde_json::to_vec(&facts.with_markers(markers))?
-            } else {
-                serde_json::to_vec(&facts)?
+                serde_json::to_vec(&pdf_conformance_facts_from_source(
+                    &HostSource(0),
+                    len,
+                    strict,
+                )?)?
             };
             encode_bytes(RESPONSE_JSON, payload)
         }

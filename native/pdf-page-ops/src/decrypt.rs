@@ -317,32 +317,25 @@ pub(crate) fn write_decrypted_pdf_with_password(
 }
 
 /// Decrypts a file-backed source into `sink`, returning the `DecryptOutcomeReport`.
-/// An unencrypted input reports `opened` without touching `sink`.
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+/// An unencrypted input reports `opened` without touching `sink` or allocating
+/// the whole document buffer.
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 pub(crate) fn decrypt_source_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
     password: Option<&str>,
     sink: &mut W,
 ) -> Result<DecryptOutcomeReport> {
+    if SourcePdf::trailer_encrypt_entry(&source, len)?.is_none() {
+        return Ok(opened_report());
+    }
     if len > MAX_ENCODED_PDF_BYTES as u64 {
-        match SourcePdf::open_plaintext(source, len) {
-            Ok(_) => return Ok(opened_report()),
-            Err(error) => {
-                if error
-                    .downcast_ref::<NativeError>()
-                    .is_some_and(|native| native.code == NativeErrorCode::Encrypted)
-                {
-                    return Err(domain_error(
-                        NativeErrorCode::TooLarge,
-                        format!(
-                            "Encrypted PDF input exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling and cannot be decrypted by the bounded reader"
-                        ),
-                    ));
-                }
-                return Err(error);
-            }
-        }
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            format!(
+                "Encrypted PDF input exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling and cannot be decrypted by the bounded reader"
+            ),
+        ));
     }
     let len_usize = usize::try_from(len)?;
     let mut bytes = Vec::new();
@@ -428,6 +421,75 @@ mod tests {
         assert_eq!(
             decrypt_outcome_sidecar_path(Path::new("/tmp/work/decrypted.pdf")),
             PathBuf::from("/tmp/work/decrypted.pdf.decrypt.json")
+        );
+    }
+
+    #[test]
+    fn decrypt_source_to_sink_opens_plaintext_with_encrypt_comment_without_reading_body_stream() {
+        use std::cell::Cell;
+
+        struct TrackingByteSource<'a> {
+            bytes: &'a [u8],
+            bytes_read: Cell<usize>,
+        }
+
+        impl ByteSource for TrackingByteSource<'_> {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                self.bytes_read.set(self.bytes_read.get() + buffer.len());
+                self.bytes.read_at(offset, buffer)
+            }
+
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                self.bytes.copy_range(offset, len, output)
+            }
+        }
+
+        // Plaintext PDF with a large stream containing `% /Encrypt` comment bytes
+        // and NO trailer `/Encrypt`.
+        let mut pdf = b"%PDF-1.7\n%\xf0\xf1\xf2\xf3\n".to_vec();
+        let o1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let o2 = pdf.len();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        let o3 = pdf.len();
+        pdf.extend_from_slice(
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 200 200] /Contents 4 0 R >>\nendobj\n",
+        );
+        let o4 = pdf.len();
+        let mut stream_body = b"% /Encrypt 99 0 R\n".to_vec();
+        stream_body.resize(512 * 1024, b' ');
+        pdf.extend_from_slice(
+            format!("4 0 obj\n<< /Length {} >>\nstream\n", stream_body.len()).as_bytes(),
+        );
+        pdf.extend_from_slice(&stream_body);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 5\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \n{o3:010} 00000 n \n{o4:010} 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+
+        let source = TrackingByteSource {
+            bytes: &pdf,
+            bytes_read: Cell::new(0),
+        };
+        let mut sink = Vec::new();
+        let report = decrypt_source_to_sink(&source, pdf.len() as u64, None, &mut sink).unwrap();
+        assert_eq!(report.outcome, DecryptOutcome::Opened);
+        assert!(!report.was_encrypted);
+        assert_eq!(report.revision, None);
+        assert!(sink.is_empty(), "plaintext open must not write to sink");
+        assert!(
+            source.bytes_read.get() < 128 * 1024,
+            "plaintext open must not allocate or read the full 512 KiB stream (read {} bytes)",
+            source.bytes_read.get()
         );
     }
 }

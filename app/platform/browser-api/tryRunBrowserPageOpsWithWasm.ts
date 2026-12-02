@@ -44,6 +44,7 @@ import {
     type IPageStructureFiles,
     type IPdfPageOpsWasmExports,
 } from '@app/platform/browser/pdfPageEngine';
+import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDecryptFileWasm';
 import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
@@ -73,7 +74,7 @@ type TBrowserPageOpsWasmRequestType = keyof IBrowserPageOpsWasmRequestMap;
 type TFileReadType =
     'getPageGeometry' | 'readPageSizes' | 'appendAdmission' | 'parseAnnotations' | 'readCatalog' | 'conformance' | 'ocrTextVisibility';
 /** Requests that carry their document in the request buffer. */
-type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree'>;
+type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree' | 'decrypt'>;
 
 type TBrowserPageOpsWasmRequest = {
     [K in TByteRequestType]: {
@@ -100,20 +101,15 @@ function buildStandardFrame(options: {
     pageNumber?: number;
     data?: Uint8Array;
     insertionData?: Uint8Array;
-    password?: Uint8Array;
 }) {
     const pages = (options.pages ?? []).map(toWasmU32);
     const pageNumber = toWasmU32(options.pageNumber ?? 0);
     const data = options.data ?? new Uint8Array();
     const insertionData = options.insertionData ?? new Uint8Array();
-    const password = options.password ?? new Uint8Array();
     const headerBytes = REQUEST_HEADER.bytes;
     const dataLength = toWasmU32(data.byteLength);
     const insertionDataLength = toWasmU32(insertionData.byteLength);
-    const passwordLength = toWasmU32(password.byteLength);
-    const output: Uint8Array<ArrayBuffer> = new Uint8Array(
-        headerBytes + pages.length * U32_BYTES + dataLength + insertionDataLength + passwordLength,
-    );
+    const output: Uint8Array<ArrayBuffer> = new Uint8Array(headerBytes + pages.length * U32_BYTES + dataLength + insertionDataLength);
     const view = new DataView(output.buffer);
     writeMagic(output, REQUEST_HEADER.magic);
     writeU32(view, REQUEST_HEADER.version, REQUEST_VERSION);
@@ -127,7 +123,7 @@ function buildStandardFrame(options: {
     view.setFloat64(REQUEST_HEADER.right, 0, true);
     writeU32(view, REQUEST_HEADER.dataLength, dataLength);
     writeU32(view, REQUEST_HEADER.insertionDataLength, insertionDataLength);
-    writeU32(view, REQUEST_HEADER.passwordLength, passwordLength);
+    writeU32(view, REQUEST_HEADER.passwordLength, 0);
     let offset: number = headerBytes;
     for (const page of pages) {
         offset = writeU32(view, offset, page);
@@ -135,15 +131,7 @@ function buildStandardFrame(options: {
     output.set(data, offset);
     offset += dataLength;
     output.set(insertionData, offset);
-    offset += insertionDataLength;
-    output.set(password, offset);
-    const passwordOffset = offset;
-    password.fill(0);
-    return {
-        data: output,
-        passwordOffset,
-        passwordLength,
-    };
+    return output;
 }
 
 /**
@@ -169,7 +157,7 @@ export function evictCachedBrowserPageOpsDocument(keyPrefix?: string) {
             operation: OPERATION_CODES.closeDocument,
             pageNumber: slot.handle,
         });
-        callPdfPageOpsWasm(slot.tool, frame.data);
+        callPdfPageOpsWasm(slot.tool, frame);
     } catch {
         // Instance may already have been discarded after a trap.
     } finally {
@@ -203,7 +191,6 @@ function getRequestPages(request: TBrowserPageOpsWasmRequest): number[] {
         case 'overlayText':
         case 'recompressImages':
         case 'replacePageImages':
-        case 'decrypt':
         case 'textBoxAppearance':
             return [];
     }
@@ -211,7 +198,6 @@ function getRequestPages(request: TBrowserPageOpsWasmRequest): number[] {
 
 function getRequestData(request: TBrowserPageOpsWasmRequest): Uint8Array {
     switch (request.type) {
-        case 'decrypt':
         case 'printLayout':
         case 'inspectScanCleanupPdf':
         case 'splitPages':
@@ -234,10 +220,6 @@ function getInsertionData(request: TBrowserPageOpsWasmRequest): Uint8Array {
         return new TextEncoder().encode(`${request.payload.viewMode} ${request.payload.orientation}`);
     }
     return new Uint8Array();
-}
-
-function getPassword(request: TBrowserPageOpsWasmRequest) {
-    return request.type === 'decrypt' ? new TextEncoder().encode(request.payload.password) : new Uint8Array();
 }
 
 interface IInstructedWasmRequest {
@@ -275,7 +257,6 @@ function getInstructedRequest(request: TBrowserPageOpsWasmRequest): IInstructedW
                 attachments: request.payload.replacementPdfs,
             };
         case 'textBoxAppearance':
-        case 'decrypt':
         case 'printLayout':
         case 'inspectScanCleanupPdf':
             return null;
@@ -309,11 +290,7 @@ function buildInstructedWasmRequest(operation: number, payload: IInstructedWasmR
         output.set(attachment, offset);
         offset += attachment.byteLength;
     }
-    return {
-        data: output,
-        passwordOffset: 0,
-        passwordLength: 0,
-    };
+    return output;
 }
 
 function buildWasmRequest(request: TBrowserPageOpsWasmRequest) {
@@ -326,7 +303,6 @@ function buildWasmRequest(request: TBrowserPageOpsWasmRequest) {
         pages: getRequestPages(request),
         data: getRequestData(request),
         insertionData: getInsertionData(request),
-        password: getPassword(request),
     });
 }
 
@@ -502,15 +478,7 @@ function runWasmRequest<K extends TByteRequestType>(
         return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Page operation WASM request failed');
     }
 
-    const called = callPdfPageOpsWasm(tool, builtRequest.data, {
-        ...(builtRequest.passwordLength > 0
-            ? {
-                  scrubRange: {
-                      offset: builtRequest.passwordOffset,
-                      length: builtRequest.passwordLength,
-                  },
-              }
-            : {}),
+    const called = callPdfPageOpsWasm(tool, builtRequest, {
         // Preserve an active cached Document instance while unrelated requests run.
         ...(cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : {}),
     });
@@ -550,7 +518,7 @@ async function runCachedScanCleanupRaster(
             pageNumber: handle,
             insertionData: requestJson,
         });
-        return callPdfPageOpsWasm(activeTool, frame.data, {skipHighWaterRelease: true});
+        return callPdfPageOpsWasm(activeTool, frame, {skipHighWaterRelease: true});
     };
 
     if (cachedDocument !== null && cachedDocument.key === cacheKey && cachedDocument.tool === tool) {
@@ -592,7 +560,7 @@ async function runCachedScanCleanupRaster(
         pageNumber: handle,
         data: bytes,
     });
-    const opened = callPdfPageOpsWasm(tool, openFrame.data, {skipHighWaterRelease: true});
+    const opened = callPdfPageOpsWasm(tool, openFrame, {skipHighWaterRelease: true});
     if (opened.status === 'failed') {
         releasePdfPageOpsWasmAboveHighWater(tool);
         return opened;
@@ -761,6 +729,14 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
+    }
+    if (type === 'decrypt') {
+        return runBrowserDecryptFileWasm(
+            tool,
+            payload as IBrowserPageOpsWasmRequestMap['decrypt'],
+            cachedDocument?.tool === tool,
+            evictIfAboveHighWater,
+        ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
     }
     if (type === 'repairPageTree') {
         return runRepairPageTree(tool, payload as IBrowserPageOpsWasmRequestMap['repairPageTree']) as Promise<

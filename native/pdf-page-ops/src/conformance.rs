@@ -3,6 +3,12 @@ use serde::Serialize;
 
 const PDF_REFERENCE_LIMIT: usize = 128;
 pub(crate) const PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// Explicit encoded and decoded byte cap for catalog `/Metadata` XMP parsing.
+pub(crate) const MAX_CONFORMANCE_METADATA_BYTES: usize = 2 * 1024 * 1024;
+const MAX_XMP_XML_DEPTH: usize = 256;
+const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
+const RDF_NS_URI: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const PDFA_ID_NS_URI: &str = "http://www.aiim.org/pdfa/ns/id/";
 /// Upper bound for a single `<pdfaid:part>` or `<pdfaid:conformance>` token so
 /// malformed/oversized XMP claims never grow WASM memory or exceed the 64 KiB
 /// native conformance JSON response cap.
@@ -21,6 +27,16 @@ const WINDOWS_1252_80_9F: [char; 32] = [
     '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
 ];
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum PdfaMetadataReason {
+    Present,
+    Absent,
+    NoClaim,
+    TooLarge,
+    Malformed,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PdfConformanceFacts {
@@ -29,6 +45,8 @@ pub(crate) struct PdfConformanceFacts {
     pub(crate) is_tagged: bool,
     pub(crate) has_acro_form: bool,
     pub(crate) has_xfa: bool,
+    pub(crate) pdfa_level: Option<String>,
+    pub(crate) pdfa_metadata_reason: PdfaMetadataReason,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -36,30 +54,6 @@ pub(crate) struct PdfConformanceFacts {
 pub(crate) struct PdfMarkerEvidence {
     pub(crate) is_encrypted: bool,
     pub(crate) pdfa_level: Option<String>,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PdfConformanceFactsWithMarkers {
-    pub(crate) is_signed: bool,
-    pub(crate) is_encrypted: bool,
-    pub(crate) is_tagged: bool,
-    pub(crate) has_acro_form: bool,
-    pub(crate) has_xfa: bool,
-    pub(crate) pdfa_level: Option<String>,
-}
-
-impl PdfConformanceFacts {
-    pub(crate) fn with_markers(self, markers: PdfMarkerEvidence) -> PdfConformanceFactsWithMarkers {
-        PdfConformanceFactsWithMarkers {
-            is_signed: self.is_signed,
-            is_encrypted: self.is_encrypted || markers.is_encrypted,
-            is_tagged: self.is_tagged,
-            has_acro_form: self.has_acro_form,
-            has_xfa: self.has_xfa,
-            pdfa_level: markers.pdfa_level,
-        }
-    }
 }
 
 /// Matches JS `/\s/u` over WHATWG `latin1` (Windows-1252) decoded bytes (`0x00..=0xFF`).
@@ -557,6 +551,28 @@ fn scan_pdf_marker_evidence_with_chunk_size<S: ByteSource>(
     })
 }
 
+fn resolve_reference_with_id<'a>(
+    document: &'a Document,
+    object: &'a Object,
+) -> Result<Option<(Option<ObjectId>, &'a Object)>> {
+    let mut current = object;
+    let mut terminal_id = None;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Ok(object_id) = current.as_reference() else {
+            return Ok(Some((terminal_id, current)));
+        };
+        terminal_id = Some(object_id);
+        match document.get_object(object_id) {
+            Ok(next) => current = next,
+            Err(lopdf::Error::ObjectNotFound(_)) => return Ok(None),
+            Err(error) => {
+                return Err(format!("Failed to resolve PDF object {object_id:?}: {error}").into())
+            }
+        }
+    }
+    Err("PDF reference chain exceeded the conformance dereference limit".into())
+}
+
 fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a Object> {
     let mut current = object;
     for _ in 0..PDF_REFERENCE_LIMIT {
@@ -588,10 +604,30 @@ fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool
             .is_some_and(is_signature_dictionary)
 }
 
+fn required_dictionary<'a>(
+    document: &'a Document,
+    value: &'a Object,
+    field_name: &str,
+) -> Result<&'a Dictionary> {
+    if matches!(value, Object::Null) {
+        return Err(format!("PDF {field_name} is missing").into());
+    }
+    let object = resolved_object(document, value)?;
+    if matches!(object, Object::Null) {
+        return Err(format!("PDF {field_name} is missing").into());
+    }
+    object.as_dict().map_err(|error| {
+        format!("PDF conformance {field_name} is not a dictionary: {error}").into()
+    })
+}
+
+/// Resolves an optional catalog dictionary (`/AcroForm`, `/StructTreeRoot`,
+/// `/Perms`): missing, null, free/dangling references, and wrong-typed values
+/// read as absent without discarding other conformance facts, while reference
+/// cycles still propagate an error (L-48).
 fn optional_dictionary<'a>(
     document: &'a Document,
     value: Option<&'a Object>,
-    field_name: &str,
 ) -> Result<Option<&'a Dictionary>> {
     let Some(value) = value else {
         return Ok(None);
@@ -599,28 +635,766 @@ fn optional_dictionary<'a>(
     if matches!(value, Object::Null) {
         return Ok(None);
     }
-    let object = resolved_object(document, value)?;
-    if matches!(object, Object::Null) {
+    let Some((_, object)) = resolve_reference_with_id(document, value)? else {
         return Ok(None);
+    };
+    Ok(object.as_dict().ok())
+}
+
+fn is_xml_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\r' | '\n')
+}
+
+fn is_xml_name_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic()
+        || ch == '_'
+        || ch == ':'
+        || matches!(
+            ch as u32,
+            0xC0..=0xD6
+                | 0xD8..=0xF6
+                | 0xF8..=0x2FF
+                | 0x370..=0x37D
+                | 0x37F..=0x1FFF
+                | 0x200C..=0x200D
+                | 0x2070..=0x218F
+                | 0x2C00..=0x2FEF
+                | 0x3001..=0xD7FF
+                | 0xF900..=0xFDCF
+                | 0xFDF0..=0xFFFD
+                | 0x10000..=0xEFFFF
+        )
+}
+
+fn is_xml_name_char(ch: char) -> bool {
+    is_xml_name_start(ch)
+        || ch.is_ascii_digit()
+        || matches!(ch, '-' | '.' | '\u{B7}')
+        || matches!(ch as u32, 0x0300..=0x036F | 0x203F..=0x2040)
+}
+
+fn is_valid_xml_char(code: u32) -> Option<char> {
+    if matches!(
+        code,
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    ) {
+        char::from_u32(code)
+    } else {
+        None
     }
-    object.as_dict().map(Some).map_err(|error| {
-        format!("PDF conformance {field_name} is not a dictionary: {error}").into()
+}
+
+fn decode_xmp_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return std::str::from_utf8(rest)
+            .ok()
+            .map(std::borrow::Cow::Borrowed);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+        let decoded = char::decode_utf16(units)
+            .collect::<std::result::Result<String, _>>()
+            .ok()?;
+        return (decoded.len() <= MAX_CONFORMANCE_METADATA_BYTES)
+            .then_some(std::borrow::Cow::Owned(decoded));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        let decoded = char::decode_utf16(units)
+            .collect::<std::result::Result<String, _>>()
+            .ok()?;
+        return (decoded.len() <= MAX_CONFORMANCE_METADATA_BYTES)
+            .then_some(std::borrow::Cow::Owned(decoded));
+    }
+    std::str::from_utf8(bytes)
+        .ok()
+        .map(std::borrow::Cow::Borrowed)
+}
+
+fn decode_xml_entity(raw: &str) -> Option<char> {
+    match raw {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let num = raw.strip_prefix('#')?;
+            let code = if let Some(hex) = num.strip_prefix('x') {
+                if hex.is_empty() || hex.len() > 8 {
+                    return None;
+                }
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                if num.is_empty() || num.len() > 10 {
+                    return None;
+                }
+                num.parse::<u32>().ok()?
+            };
+            is_valid_xml_char(code)
+        }
+    }
+}
+
+fn split_qname(qname: &str) -> Option<(Option<&str>, &str)> {
+    match qname.split_once(':') {
+        None => (!qname.is_empty()).then_some((None, qname)),
+        Some((prefix, local)) => {
+            if prefix.is_empty() || local.is_empty() || local.contains(':') {
+                None
+            } else {
+                Some((Some(prefix), local))
+            }
+        }
+    }
+}
+
+fn normalize_pdfa_token(raw: &str, uppercase: bool) -> Option<String> {
+    let trimmed = raw.trim_matches(is_xml_whitespace);
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_PDFA_MARKER_TOKEN_BYTES
+        || trimmed.chars().any(is_xml_whitespace)
+    {
+        return None;
+    }
+    Some(if uppercase {
+        trimmed.to_uppercase()
+    } else {
+        trimmed.to_string()
     })
 }
 
-pub(crate) fn pdf_conformance_facts(document: &Document) -> Result<PdfConformanceFacts> {
+fn merge_claim_slot(slot: &mut Option<String>, incoming: String) -> bool {
+    match slot {
+        Some(existing) if *existing != incoming => false,
+        Some(_) => true,
+        None => {
+            *slot = Some(incoming);
+            true
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PdfaCaptureField {
+    Part,
+    Conformance,
+}
+
+struct XmpElementFrame<'a> {
+    qname: &'a str,
+    ns_uri: Option<String>,
+    local: &'a str,
+    ns_bindings: Vec<(Option<String>, String)>,
+    is_top_rdf_description: bool,
+    desc_part: Option<String>,
+    desc_conformance: Option<String>,
+    capture_field: Option<PdfaCaptureField>,
+    capture_buf: String,
+    capture_has_child: bool,
+}
+
+struct XmpXmlParser<'a> {
+    input: &'a str,
+    pos: usize,
+    stack: Vec<XmpElementFrame<'a>>,
+    saw_root: bool,
+    claimed_part: Option<String>,
+    claimed_conformance: Option<String>,
+}
+
+impl<'a> XmpXmlParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            pos: 0,
+            stack: Vec::new(),
+            saw_root: false,
+            claimed_part: None,
+            claimed_conformance: None,
+        }
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.input[self.pos..]
+    }
+
+    fn peek_char(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn skip_ws(&mut self) -> bool {
+        let start = self.pos;
+        while let Some(ch) = self.peek_char() {
+            if is_xml_whitespace(ch) {
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        self.pos > start
+    }
+
+    fn parse_name(&mut self) -> Option<&'a str> {
+        let start = self.pos;
+        let first = self.peek_char()?;
+        if !is_xml_name_start(first) {
+            return None;
+        }
+        self.pos += first.len_utf8();
+        while let Some(ch) = self.peek_char() {
+            if is_xml_name_char(ch) {
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        Some(&self.input[start..self.pos])
+    }
+
+    fn resolve_ns(
+        &self,
+        local_bindings: &[(Option<String>, String)],
+        prefix: Option<&str>,
+    ) -> Option<Option<String>> {
+        if let Some(p) = prefix {
+            if p == "xml" {
+                return Some(Some(XML_NS_URI.to_string()));
+            }
+            for (k, v) in local_bindings.iter().rev() {
+                if k.as_deref() == Some(p) {
+                    return Some(Some(v.clone()));
+                }
+            }
+            for frame in self.stack.iter().rev() {
+                for (k, v) in frame.ns_bindings.iter().rev() {
+                    if k.as_deref() == Some(p) {
+                        return Some(Some(v.clone()));
+                    }
+                }
+            }
+            None
+        } else {
+            for (k, v) in local_bindings.iter().rev() {
+                if k.is_none() {
+                    return Some((!v.is_empty()).then(|| v.clone()));
+                }
+            }
+            for frame in self.stack.iter().rev() {
+                for (k, v) in frame.ns_bindings.iter().rev() {
+                    if k.is_none() {
+                        return Some((!v.is_empty()).then(|| v.clone()));
+                    }
+                }
+            }
+            Some(None)
+        }
+    }
+
+    fn parse_attr_value(&mut self) -> Option<String> {
+        let quote = self.peek_char()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while let Some(ch) = self.peek_char() {
+            if ch == quote {
+                self.pos += 1;
+                return Some(out);
+            }
+            if ch == '<' {
+                return None;
+            }
+            if ch == '&' {
+                self.pos += 1;
+                let semi = self.rest().find(';')?;
+                let entity = &self.rest()[..semi];
+                let decoded = decode_xml_entity(entity)?;
+                self.pos += semi + 1;
+                out.push(decoded);
+            } else {
+                self.pos += ch.len_utf8();
+                out.push(ch);
+            }
+        }
+        None
+    }
+
+    fn parse_comment(&mut self) -> Option<()> {
+        // Caller already verified prefix `<!--`.
+        self.pos += 4;
+        let end = self.rest().find("-->")?;
+        if self.rest()[..end].contains("--") {
+            return None;
+        }
+        self.pos += end + 3;
+        Some(())
+    }
+
+    fn parse_pi(&mut self) -> Option<()> {
+        // Caller already verified prefix `<?`.
+        self.pos += 2;
+        let _target = self.parse_name()?;
+        let end = self.rest().find("?>")?;
+        self.pos += end + 2;
+        Some(())
+    }
+
+    fn parse_cdata(&mut self) -> Option<()> {
+        if self.stack.is_empty() {
+            return None;
+        }
+        // Caller already verified prefix `<![CDATA[`.
+        self.pos += 9;
+        let end = self.rest().find("]]>")?;
+        let text = &self.rest()[..end];
+        self.pos += end + 3;
+        self.append_captured_text(text)
+    }
+
+    fn append_captured_text(&mut self, text: &str) -> Option<()> {
+        let Some(top) = self.stack.last_mut() else {
+            return Some(());
+        };
+        if top.capture_field.is_some() {
+            if top.capture_has_child {
+                return None;
+            }
+            // Keep bounded memory even for leading/trailing whitespace padding.
+            for ch in text.chars() {
+                if top.capture_buf.is_empty() && is_xml_whitespace(ch) {
+                    continue;
+                }
+                if top.capture_buf.len() + ch.len_utf8() > MAX_PDFA_MARKER_TOKEN_BYTES * 2 {
+                    if !is_xml_whitespace(ch) {
+                        return None;
+                    }
+                    continue;
+                }
+                top.capture_buf.push(ch);
+            }
+        }
+        Some(())
+    }
+
+    fn finish_frame(&mut self, frame: XmpElementFrame<'a>) -> Option<()> {
+        if let Some(field) = frame.capture_field {
+            if frame.capture_has_child {
+                return None;
+            }
+            let uppercase = matches!(field, PdfaCaptureField::Conformance);
+            let value = normalize_pdfa_token(&frame.capture_buf, uppercase)?;
+            let parent = self.stack.last_mut()?;
+            let target = match field {
+                PdfaCaptureField::Part => &mut parent.desc_part,
+                PdfaCaptureField::Conformance => &mut parent.desc_conformance,
+            };
+            if !merge_claim_slot(target, value) {
+                return None;
+            }
+        }
+        if frame.is_top_rdf_description {
+            if let Some(part) = frame.desc_part {
+                if !merge_claim_slot(&mut self.claimed_part, part) {
+                    return None;
+                }
+            }
+            if let Some(conf) = frame.desc_conformance {
+                if !merge_claim_slot(&mut self.claimed_conformance, conf) {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn parse_start_tag(&mut self) -> Option<()> {
+        if self.stack.is_empty() {
+            if self.saw_root {
+                return None;
+            }
+            self.saw_root = true;
+        }
+        if self.stack.len() >= MAX_XMP_XML_DEPTH {
+            return None;
+        }
+        if let Some(parent) = self.stack.last_mut() {
+            if parent.capture_field.is_some() {
+                parent.capture_has_child = true;
+                return None;
+            }
+        }
+        // Consume '<'.
+        self.pos += 1;
+        let qname = self.parse_name()?;
+        let (el_prefix, el_local) = split_qname(qname)?;
+
+        let mut raw_attrs: Vec<(&'a str, String)> = Vec::new();
+        let mut raw_attr_names: HashSet<&'a str> = HashSet::new();
+        let mut ns_bindings: Vec<(Option<String>, String)> = Vec::new();
+        let self_closing = loop {
+            let had_ws = self.skip_ws();
+            if self.rest().starts_with("/>") {
+                self.pos += 2;
+                break true;
+            }
+            if self.rest().starts_with('>') {
+                self.pos += 1;
+                break false;
+            }
+            if !had_ws {
+                return None;
+            }
+            let attr_name = self.parse_name()?;
+            if !raw_attr_names.insert(attr_name) {
+                return None;
+            }
+            self.skip_ws();
+            if !self.rest().starts_with('=') {
+                return None;
+            }
+            self.pos += 1;
+            self.skip_ws();
+            let attr_value = self.parse_attr_value()?;
+            if attr_name == "xmlns" {
+                ns_bindings.push((None, attr_value));
+            } else if let Some(prefix) = attr_name.strip_prefix("xmlns:") {
+                if prefix.is_empty()
+                    || prefix.contains(':')
+                    || prefix == "xmlns"
+                    || attr_value.is_empty()
+                {
+                    return None;
+                }
+                ns_bindings.push((Some(prefix.to_string()), attr_value));
+            } else {
+                raw_attrs.push((attr_name, attr_value));
+            }
+        };
+
+        let ns_uri = self.resolve_ns(&ns_bindings, el_prefix)?;
+        let mut seen_expanded_attrs: HashSet<(Option<String>, &str)> = HashSet::new();
+        let is_top_rdf_description = ns_uri.as_deref() == Some(RDF_NS_URI)
+            && el_local == "Description"
+            && match self.stack.last() {
+                None => true,
+                Some(parent) => {
+                    parent.ns_uri.as_deref() == Some(RDF_NS_URI) && parent.local == "RDF"
+                }
+            };
+        let mut desc_part = None;
+        let mut desc_conformance = None;
+
+        for (attr_qname, attr_value) in raw_attrs {
+            let (attr_prefix, attr_local) = split_qname(attr_qname)?;
+            // Per Namespaces in XML 1.0, default namespace NEVER applies to unprefixed attributes.
+            let attr_ns = match attr_prefix {
+                Some(p) => self.resolve_ns(&ns_bindings, Some(p))?,
+                None => None,
+            };
+            if !seen_expanded_attrs.insert((attr_ns.clone(), attr_local)) {
+                return None;
+            }
+            if is_top_rdf_description && attr_ns.as_deref() == Some(PDFA_ID_NS_URI) {
+                if attr_local == "part" {
+                    let value = normalize_pdfa_token(&attr_value, false)?;
+                    if !merge_claim_slot(&mut desc_part, value) {
+                        return None;
+                    }
+                } else if attr_local == "conformance" {
+                    let value = normalize_pdfa_token(&attr_value, true)?;
+                    if !merge_claim_slot(&mut desc_conformance, value) {
+                        return None;
+                    }
+                }
+            }
+        }
+
+        let capture_field = if self
+            .stack
+            .last()
+            .is_some_and(|parent| parent.is_top_rdf_description)
+            && ns_uri.as_deref() == Some(PDFA_ID_NS_URI)
+        {
+            match el_local {
+                "part" => Some(PdfaCaptureField::Part),
+                "conformance" => Some(PdfaCaptureField::Conformance),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let frame = XmpElementFrame {
+            qname,
+            ns_uri,
+            local: el_local,
+            ns_bindings,
+            is_top_rdf_description,
+            desc_part,
+            desc_conformance,
+            capture_field,
+            capture_buf: String::new(),
+            capture_has_child: false,
+        };
+        if self_closing {
+            self.finish_frame(frame)?;
+        } else {
+            self.stack.push(frame);
+        }
+        Some(())
+    }
+
+    fn parse_end_tag(&mut self) -> Option<()> {
+        // Consume `</`.
+        self.pos += 2;
+        let qname = self.parse_name()?;
+        self.skip_ws();
+        if !self.rest().starts_with('>') {
+            return None;
+        }
+        self.pos += 1;
+        let frame = self.stack.pop()?;
+        if frame.qname != qname {
+            return None;
+        }
+        self.finish_frame(frame)
+    }
+
+    fn parse_text(&mut self) -> Option<()> {
+        let start = self.pos;
+        let next_lt = self.rest().find('<').unwrap_or(self.rest().len());
+        let raw = &self.input[start..start + next_lt];
+        self.pos += next_lt;
+
+        if self.stack.is_empty() {
+            return raw.chars().all(is_xml_whitespace).then_some(());
+        }
+
+        // Always validate `]]>` prohibition and entity/character references even
+        // outside captured elements so external/general entities fail closed.
+        if raw.contains("]]>") {
+            return None;
+        }
+        let capturing = self
+            .stack
+            .last()
+            .is_some_and(|top| top.capture_field.is_some());
+        let mut rest = raw;
+        while let Some(amp) = rest.find('&') {
+            if capturing {
+                self.append_captured_text(&rest[..amp])?;
+            }
+            let after_amp = &rest[amp + 1..];
+            let semi = after_amp.find(';')?;
+            let decoded = decode_xml_entity(&after_amp[..semi])?;
+            if capturing {
+                let mut buf = [0u8; 4];
+                self.append_captured_text(decoded.encode_utf8(&mut buf))?;
+            }
+            rest = &after_amp[semi + 1..];
+        }
+        if capturing && !rest.is_empty() {
+            self.append_captured_text(rest)?;
+        }
+        Some(())
+    }
+
+    fn parse(mut self) -> Option<(Option<String>, Option<String>)> {
+        while self.pos < self.input.len() {
+            if self.rest().starts_with("<!--") {
+                self.parse_comment()?;
+            } else if self.rest().starts_with("<![CDATA[") {
+                self.parse_cdata()?;
+            } else if self.rest().starts_with("<!") {
+                // Reject DOCTYPE, ENTITY, ELEMENT, ATTLIST, NOTATION declarations.
+                return None;
+            } else if self.rest().starts_with("<?") {
+                self.parse_pi()?;
+            } else if self.rest().starts_with("</") {
+                self.parse_end_tag()?;
+            } else if self.rest().starts_with('<') {
+                self.parse_start_tag()?;
+            } else {
+                self.parse_text()?;
+            }
+        }
+        if !self.stack.is_empty() || !self.saw_root {
+            return None;
+        }
+        Some((self.claimed_part, self.claimed_conformance))
+    }
+}
+
+pub(crate) fn parse_xmp_pdfa_level(bytes: &[u8]) -> (Option<String>, PdfaMetadataReason) {
+    let Some(text) = decode_xmp_text(bytes) else {
+        return (None, PdfaMetadataReason::Malformed);
+    };
+    let Some((part, conformance)) = XmpXmlParser::new(&text).parse() else {
+        return (None, PdfaMetadataReason::Malformed);
+    };
+    match part {
+        Some(part_value) => {
+            let conformance_value = conformance.unwrap_or_default();
+            (
+                Some(format!("PDF/A-{part_value}{conformance_value}")),
+                PdfaMetadataReason::Present,
+            )
+        }
+        None => (None, PdfaMetadataReason::NoClaim),
+    }
+}
+
+enum MetadataFilterSpec {
+    Unfiltered,
+    Direct,
+    Resolved(Object),
+    Invalid,
+}
+
+fn validate_metadata_filter(document: &Document, dict: &Dictionary) -> Result<MetadataFilterSpec> {
+    let Ok(raw_filter) = dict.get(b"Filter") else {
+        return Ok(MetadataFilterSpec::Unfiltered);
+    };
+    if matches!(raw_filter, Object::Null) {
+        return Ok(MetadataFilterSpec::Unfiltered);
+    }
+    let was_indirect = matches!(raw_filter, Object::Reference(_));
+    let Some((_, resolved)) = resolve_reference_with_id(document, raw_filter)? else {
+        return Ok(MetadataFilterSpec::Invalid);
+    };
+    match resolved {
+        Object::Null => Ok(MetadataFilterSpec::Unfiltered),
+        Object::Name(name) => Ok(if was_indirect {
+            MetadataFilterSpec::Resolved(Object::Name(name.clone()))
+        } else {
+            MetadataFilterSpec::Direct
+        }),
+        Object::Array(items) => {
+            if items.is_empty() {
+                return Ok(MetadataFilterSpec::Unfiltered);
+            }
+            let mut needs_replace = was_indirect;
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if matches!(item, Object::Reference(_)) {
+                    needs_replace = true;
+                }
+                let Some((_, resolved_item)) = resolve_reference_with_id(document, item)? else {
+                    return Ok(MetadataFilterSpec::Invalid);
+                };
+                let Object::Name(name) = resolved_item else {
+                    return Ok(MetadataFilterSpec::Invalid);
+                };
+                out.push(Object::Name(name.clone()));
+            }
+            Ok(if needs_replace {
+                MetadataFilterSpec::Resolved(Object::Array(out))
+            } else {
+                MetadataFilterSpec::Direct
+            })
+        }
+        _ => Ok(MetadataFilterSpec::Invalid),
+    }
+}
+
+fn read_catalog_pdfa_level<'d>(
+    document: &'d Document,
+    catalog: &'d Dictionary,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<(Option<String>, PdfaMetadataReason)> {
+    let Ok(raw_metadata) = catalog.get(b"Metadata") else {
+        return Ok((None, PdfaMetadataReason::Absent));
+    };
+    if matches!(raw_metadata, Object::Null) {
+        return Ok((None, PdfaMetadataReason::Absent));
+    }
+    let Some((terminal_id, resolved)) = resolve_reference_with_id(document, raw_metadata)? else {
+        return Ok((None, PdfaMetadataReason::Absent));
+    };
+    let Object::Stream(stream) = resolved else {
+        return Ok((None, PdfaMetadataReason::Absent));
+    };
+    // Explicit check on already-materialized stream bytes because
+    // `SourcePdf::with_bytes` bypasses its range cap for a borrowed stream.
+    if stream.content.len() > MAX_CONFORMANCE_METADATA_BYTES {
+        return Ok((None, PdfaMetadataReason::TooLarge));
+    }
+    let loaded = match terminal_id {
+        Some(id) => match read_stream(id, stream, MAX_CONFORMANCE_METADATA_BYTES) {
+            Ok(loaded) => loaded,
+            Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                ..
+            })) => {
+                return Ok((None, PdfaMetadataReason::TooLarge));
+            }
+            Err(lopdf::Error::IO(error)) => return Err(io_domain_error(error)),
+            Err(error) => return Err(error.into()),
+        },
+        None => std::borrow::Cow::Borrowed(stream),
+    };
+    if loaded.content.len() > MAX_CONFORMANCE_METADATA_BYTES {
+        return Ok((None, PdfaMetadataReason::TooLarge));
+    }
+    let decoded_buf: Vec<u8>;
+    let xmp_bytes: &[u8] = match validate_metadata_filter(document, &loaded.dict)? {
+        MetadataFilterSpec::Unfiltered => &loaded.content,
+        MetadataFilterSpec::Invalid => return Ok((None, PdfaMetadataReason::Malformed)),
+        spec @ (MetadataFilterSpec::Direct | MetadataFilterSpec::Resolved(_)) => {
+            let mut stream_for_decode = loaded;
+            if let MetadataFilterSpec::Resolved(resolved_filter) = spec {
+                stream_for_decode
+                    .to_mut()
+                    .dict
+                    .set(b"Filter", resolved_filter);
+            }
+            match decompressed_stream_with_limit_in_document(
+                document,
+                &stream_for_decode,
+                MAX_CONFORMANCE_METADATA_BYTES,
+            ) {
+                Ok(decoded) => {
+                    if decoded.len() > MAX_CONFORMANCE_METADATA_BYTES {
+                        return Ok((None, PdfaMetadataReason::TooLarge));
+                    }
+                    decoded_buf = decoded;
+                    &decoded_buf
+                }
+                Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                    ..
+                })) => return Ok((None, PdfaMetadataReason::TooLarge)),
+                Err(_) => return Ok((None, PdfaMetadataReason::Malformed)),
+            }
+        }
+    };
+    Ok(parse_xmp_pdfa_level(xmp_bytes))
+}
+
+fn pdf_conformance_facts_with_reader<'d>(
+    document: &'d Document,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<PdfConformanceFacts> {
     let root = document
         .trailer
         .get(b"Root")
         .map_err(|error| format!("PDF trailer is missing /Root: {error}"))?;
-    let catalog =
-        optional_dictionary(document, Some(root), "catalog")?.ok_or("PDF catalog is missing")?;
-    let acro_form = optional_dictionary(document, catalog.get(b"AcroForm").ok(), "AcroForm")?;
-    let struct_tree_root = optional_dictionary(
-        document,
-        catalog.get(b"StructTreeRoot").ok(),
-        "StructTreeRoot",
-    )?;
+    let catalog = required_dictionary(document, root, "catalog")?;
+    let acro_form = optional_dictionary(document, catalog.get(b"AcroForm").ok())?;
+    let struct_tree_root = optional_dictionary(document, catalog.get(b"StructTreeRoot").ok())?;
+    let _perms = optional_dictionary(document, catalog.get(b"Perms").ok())?;
+    let (pdfa_level, pdfa_metadata_reason) =
+        read_catalog_pdfa_level(document, catalog, read_stream)?;
     Ok(PdfConformanceFacts {
         is_signed: document.objects.values().any(|object| match object {
             Object::Dictionary(dictionary) => dictionary_is_signature(document, dictionary),
@@ -635,61 +1409,196 @@ pub(crate) fn pdf_conformance_facts(document: &Document) -> Result<PdfConformanc
         has_acro_form: acro_form.is_some(),
         has_xfa: match acro_form.and_then(|dictionary| dictionary.get(b"XFA").ok()) {
             None => false,
-            Some(value) => {
-                let mut current = value;
-                let mut steps = 0;
-                loop {
-                    let Ok(object_id) = current.as_reference() else {
-                        break !matches!(current, Object::Null);
-                    };
-                    if steps >= PDF_REFERENCE_LIMIT {
-                        return Err(
-                            "PDF reference chain exceeded the conformance dereference limit".into(),
-                        );
-                    }
-                    steps += 1;
-                    match document.get_object(object_id) {
-                        Ok(next) => current = next,
-                        Err(lopdf::Error::ObjectNotFound(_)) => break false,
-                        Err(error) => {
-                            return Err(format!(
-                                "Failed to resolve PDF object {object_id:?}: {error}"
-                            )
-                            .into())
-                        }
-                    }
+            Some(value) => resolve_reference_with_id(document, value)?
+                .is_some_and(|(_, resolved)| !matches!(resolved, Object::Null)),
+        },
+        pdfa_level,
+        pdfa_metadata_reason,
+    })
+}
+
+pub(crate) fn pdf_conformance_facts<S: ByteSource>(
+    source: &SourcePdf<S>,
+) -> Result<PdfConformanceFacts> {
+    pdf_conformance_facts_with_reader(&source.document, |id, stream, max_bytes| {
+        source.with_bytes(id, stream, max_bytes)
+    })
+}
+
+pub(crate) fn pdf_conformance_facts_from_document(
+    document: &Document,
+) -> Result<PdfConformanceFacts> {
+    pdf_conformance_facts_with_reader(document, |_, stream, _| {
+        Ok(std::borrow::Cow::Borrowed(stream))
+    })
+}
+
+fn verify_decrypted_conformance_completeness(document: &Document) -> Result<()> {
+    for (&number, entry) in &document.reference_table.entries {
+        if matches!(entry, lopdf::xref::XrefEntry::Compressed { .. })
+            && !document.objects.contains_key(&(number, 0))
+        {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                format!("Decrypted conformance load dropped compressed PDF object {number} 0"),
+            ));
+        }
+    }
+    let mut pending = Vec::new();
+    let mut visited = HashSet::new();
+    collect_references(&document.trailer, &mut pending);
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if visited.len() > MAX_PDF_OBJECTS {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
+            ));
+        }
+        if let Some(object) = document.objects.get(&id) {
+            collect_object_references(object, &mut pending);
+        } else if matches!(
+            document.reference_table.entries.get(&id.0),
+            Some(lopdf::xref::XrefEntry::Normal { generation, .. }) if *generation == id.1
+        ) || matches!(
+            document.reference_table.entries.get(&id.0),
+            Some(lopdf::xref::XrefEntry::Compressed { .. }) if id.1 == 0
+        ) {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                format!(
+                    "Decrypted conformance load dropped reachable PDF object {} {}",
+                    id.0, id.1
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn try_empty_password_conformance_document<S: ByteSource>(
+    bytes: &S,
+    len: u64,
+    encrypt_entry: Object,
+) -> Result<Option<Document>> {
+    let Ok(len_usize) = usize::try_from(len) else {
+        return Ok(None);
+    };
+    if len_usize > MAX_ENCODED_PDF_BYTES {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(len_usize).map_err(|_| {
+        domain_error(
+            NativeErrorCode::TooLarge,
+            "PDF input exceeds available memory",
+        )
+    })?;
+    data.resize(len_usize, 0);
+    bytes.read_at(0, &mut data).map_err(io_domain_error)?;
+    match load_pdf_bytes_bounded(&data, Some("")) {
+        Ok(mut document) => {
+            if document.is_encrypted() {
+                return Ok(None);
+            }
+            verify_decrypted_conformance_completeness(&document)?;
+            document.trailer.set(b"Encrypt", encrypt_entry);
+            Ok(Some(document))
+        }
+        Err(error)
+            if error.downcast_ref::<NativeError>().is_some_and(|native| {
+                matches!(native.code, NativeErrorCode::TooLarge | NativeErrorCode::Io)
+            }) =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+pub(crate) fn pdf_conformance_facts_from_source<S: ByteSource>(
+    bytes: &S,
+    len: u64,
+    strict: bool,
+) -> Result<PdfConformanceFacts> {
+    if strict {
+        let source = SourcePdf::open_strict_verify(bytes, len)?;
+        return pdf_conformance_facts(&source);
+    }
+    match SourcePdf::open_conformance(bytes, len) {
+        Ok(source) => {
+            if let Some(encrypt_entry) = source
+                .document
+                .trailer
+                .get(b"Encrypt")
+                .ok()
+                .filter(|value| !matches!(value, Object::Null))
+                .cloned()
+            {
+                if let Some(decrypted) =
+                    try_empty_password_conformance_document(bytes, len, encrypt_entry)?
+                {
+                    return pdf_conformance_facts_from_document(&decrypted);
                 }
             }
-        },
-    })
+            pdf_conformance_facts(&source)
+        }
+        Err(error) => {
+            if error.downcast_ref::<NativeError>().is_some_and(|native| {
+                matches!(native.code, NativeErrorCode::TooLarge | NativeErrorCode::Io)
+            }) {
+                return Err(error);
+            }
+            let encrypt_entry = match SourcePdf::trailer_encrypt_entry(bytes, len) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return Err(error),
+                Err(probe_err)
+                    if probe_err
+                        .downcast_ref::<NativeError>()
+                        .is_some_and(|native| {
+                            matches!(native.code, NativeErrorCode::TooLarge | NativeErrorCode::Io)
+                        }) =>
+                {
+                    return Err(probe_err);
+                }
+                Err(_) => return Err(error),
+            };
+            if len > MAX_ENCODED_PDF_BYTES as u64 {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    format!(
+                        "Encrypted PDF input exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
+                    ),
+                ));
+            }
+            match try_empty_password_conformance_document(bytes, len, encrypt_entry)? {
+                Some(decrypted) => pdf_conformance_facts_from_document(&decrypted),
+                None => Err(domain_error(
+                    NativeErrorCode::NeedsPassword,
+                    "The encrypted PDF requires a password to inspect conformance structure",
+                )),
+            }
+        }
+    }
 }
 
 pub(crate) fn write_pdf_conformance(
     input_path: &Path,
     strict: bool,
-    with_markers: bool,
+    _with_markers: bool,
     markers_only: bool,
     output: &mut impl Write,
 ) -> Result<()> {
+    let (file, len) = open_source_file(input_path)?;
     if markers_only {
-        let (file, len) = open_source_file(input_path)?;
         let markers = scan_pdf_marker_evidence(&file, len, false)?;
         serde_json::to_writer(output, &markers)?;
         return Ok(());
     }
-    let source = if strict {
-        SourcePdf::open_strict_verify_path(input_path)?
-    } else {
-        SourcePdf::open_conformance_path(input_path)?
-    };
-    let facts = pdf_conformance_facts(&source.document)?;
-    if with_markers {
-        let (bytes, len) = source.raw_source();
-        let markers = scan_pdf_marker_evidence(bytes, len, facts.is_encrypted)?;
-        serde_json::to_writer(output, &facts.with_markers(markers))?;
-    } else {
-        serde_json::to_writer(output, &facts)?;
-    }
+    let facts = pdf_conformance_facts_from_source(&file, len, strict)?;
+    serde_json::to_writer(output, &facts)?;
     Ok(())
 }
 
@@ -981,10 +1890,10 @@ mod tests {
     }
 
     #[test]
-    fn write_pdf_conformance_toggles_marker_fields_cleanly() {
+    fn write_pdf_conformance_returns_authoritative_pdfa_and_keeps_markers_only_fallback() {
         let mut document = Document::with_version("1.7");
         let pages_id = document.new_object_id();
-        let xmp = b"<?xpacket begin=''?><x:xmpmeta><pdfaid:part>2</pdfaid:part><pdfaid:conformance>b</pdfaid:conformance></x:xmpmeta>";
+        let xmp = br#"<?xpacket begin=''?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>2</pdfaid:part><pdfaid:conformance>b</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let metadata_id = document.add_object(Stream::new(
             dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
             xmp.to_vec(),
@@ -1027,13 +1936,13 @@ mod tests {
 
         structural_result.unwrap();
         let structural_json: serde_json::Value = serde_json::from_slice(&structural_out).unwrap();
-        assert!(structural_json.get("pdfaLevel").is_none());
+        assert_eq!(structural_json["pdfaLevel"], "PDF/A-2B");
+        assert_eq!(structural_json["pdfaMetadataReason"], "present");
         assert_eq!(structural_json["isEncrypted"], false);
 
         full_result.unwrap();
         let full_json: serde_json::Value = serde_json::from_slice(&full_out).unwrap();
-        assert_eq!(full_json["pdfaLevel"], "PDF/A-2B");
-        assert_eq!(full_json["isEncrypted"], false);
+        assert_eq!(full_json, structural_json);
 
         markers_only_result.unwrap();
         let markers_json: serde_json::Value = serde_json::from_slice(&markers_only_out).unwrap();
@@ -1073,14 +1982,18 @@ mod tests {
             document
         };
 
-        assert!(!pdf_conformance_facts(&base_doc(None)).unwrap().has_xfa);
         assert!(
-            !pdf_conformance_facts(&base_doc(Some(Object::Null)))
+            !pdf_conformance_facts_from_document(&base_doc(None))
                 .unwrap()
                 .has_xfa
         );
         assert!(
-            !pdf_conformance_facts(&base_doc(Some(Object::Reference((999_999, 0)))))
+            !pdf_conformance_facts_from_document(&base_doc(Some(Object::Null)))
+                .unwrap()
+                .has_xfa
+        );
+        assert!(
+            !pdf_conformance_facts_from_document(&base_doc(Some(Object::Reference((999_999, 0)))))
                 .unwrap()
                 .has_xfa
         );
@@ -1101,16 +2014,20 @@ mod tests {
             .as_dict_mut()
             .unwrap()
             .set("XFA", Object::Reference(null_id));
-        assert!(!pdf_conformance_facts(&indirect_null_doc).unwrap().has_xfa);
+        assert!(
+            !pdf_conformance_facts_from_document(&indirect_null_doc)
+                .unwrap()
+                .has_xfa
+        );
 
         // Any non-null value, including a damaged packet, stays true.
         assert!(
-            pdf_conformance_facts(&base_doc(Some(Object::Integer(42))))
+            pdf_conformance_facts_from_document(&base_doc(Some(Object::Integer(42))))
                 .unwrap()
                 .has_xfa
         );
         assert!(
-            pdf_conformance_facts(&base_doc(Some(Object::Array(vec![
+            pdf_conformance_facts_from_document(&base_doc(Some(Object::Array(vec![
                 Object::string_literal("datasets"),
                 Object::Reference((999_999, 0)),
             ]))))
@@ -1138,7 +2055,9 @@ mod tests {
             .as_dict_mut()
             .unwrap()
             .set("XFA", Object::Reference(cycle_a));
-        let cycle_error = pdf_conformance_facts(&cycle_doc).unwrap_err().to_string();
+        let cycle_error = pdf_conformance_facts_from_document(&cycle_doc)
+            .unwrap_err()
+            .to_string();
         assert!(
             cycle_error.contains("reference cycle") || cycle_error.contains("dereference limit"),
             "{cycle_error}"

@@ -4,6 +4,7 @@ import {
     PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS,
 } from '@contracts/nativePdfMutations';
 import {PDF_DECRYPT_PASSWORD_SCHEMA} from '@contracts/pdfDecryptSchemas';
+import {PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION} from '@contracts/pdfPageOpsWire.generated';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
 import type {ICropMargins} from '@contracts/shared';
@@ -140,7 +141,7 @@ const workerRequestPayloadSchemas = {
     readCatalog: v.object({source: v.instance(Blob)}),
     conformance: v.object({source: v.instance(Blob)}),
     decrypt: v.object({
-        data: pdfBytesSchema,
+        source: v.instance(Blob),
         password: PDF_DECRYPT_PASSWORD_SCHEMA,
     }),
     printLayout: v.object({
@@ -303,13 +304,33 @@ const reportedIncrementResultSchema = <TReport extends v.GenericSchema>(report: 
         ...pageMutationResultSchema.entries,
         report,
     });
+const pdfaMetadataReasonSchema = v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']);
 const conformanceFactsSchema = v.object({
     isSigned: v.boolean(),
     isEncrypted: v.boolean(),
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    pdfaLevel: v.nullable(v.string()),
+    pdfaMetadataReason: pdfaMetadataReasonSchema,
 });
+const decryptFileResultSchema = v.union([
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('opened'),
+        wasEncrypted: v.literal(false),
+        revision: v.null(),
+    }),
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('rewritten'),
+        wasEncrypted: v.literal(true),
+        revision: v.nullable(v.pipe(v.number(), v.safeInteger())),
+        data: pdfBytesSchema,
+    }),
+]);
 // The shared decoder enforces recursive bookmark depth and aggregate item budgets.
 const catalogResultSchema = v.pipe(
     v.unknown(),
@@ -355,7 +376,7 @@ const workerResultSchemas = {
         ),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
-    decrypt: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    decrypt: v.union([decryptFileResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     printLayout: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     // `written`: the output's page count and length, and its bytes when the request named no file.
     pageStructure: v.union([

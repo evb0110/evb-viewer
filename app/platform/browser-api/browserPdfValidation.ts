@@ -7,12 +7,7 @@ import type {IPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
 import {isAbortError} from '@contracts/isAbortError';
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {
-    createPdfConformanceProfile,
-    scanPdfMarkerEvidence,
-    PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES,
-    PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES,
-} from '@pdf-core/pdfConformanceHelpers';
+import {createPdfConformanceProfile} from '@pdf-core/pdfConformanceHelpers';
 import {
     extractQpdfWarnings,
     isQpdfSuccessExitCode,
@@ -33,31 +28,9 @@ import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 
 const COMPATIBILITY_WARNING = `qpdf validation is unavailable above the ${Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024))} MiB browser input limit; only browser loadability was checked.`;
 
-// Slices of 16 of the shared scanner's overlapping windows, each starting where
-// one of its windows starts, so the scan reads exactly the windows desktop's
-// whole-file scan reads, one slice in memory at a time.
-const MARKER_SCAN_SLICE_STRIDE = 16 * (PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES - PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES);
-
-async function scanPdfMarkerEvidenceInSlices(source: Blob) {
-    let evidence = scanPdfMarkerEvidence(new Uint8Array());
-    for (
-        let offset = 0;
-        offset === 0 || offset + PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES < source.size;
-        offset += MARKER_SCAN_SLICE_STRIDE
-    ) {
-        const slice = source.slice(offset, offset + MARKER_SCAN_SLICE_STRIDE + PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES);
-        const found = scanPdfMarkerEvidence(new Uint8Array(await slice.arrayBuffer()));
-        evidence = {
-            isEncrypted: evidence.isEncrypted || found.isEncrypted,
-            pdfaLevel: evidence.pdfaLevel ?? found.pdfaLevel,
-        };
-    }
-    return evidence;
-}
-
 /**
- * The engine reads the document's objects by range in a worker; no whole PDF
- * enters its memory, which this thread's fallback would read it into.
+ * The engine reads the document's objects and catalog `/Metadata` by range in
+ * a worker; no whole PDF enters its memory.
  */
 function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
     return runBrowserPageOpsWorkerRequest(
@@ -78,29 +51,27 @@ export async function analyzeBrowserPdfConformanceData(
     options: IPdfConformanceAnalysisOptions & {signal?: AbortSignal} = {},
 ): Promise<IPdfConformanceProfile> {
     const facts = await readPdfStructuralFacts(new Blob([data as BlobPart]), options.signal);
-    return createPdfConformanceProfile(facts, options.purpose === 'save-restrictions' ? undefined : scanPdfMarkerEvidence(data));
+    return createPdfConformanceProfile(facts);
 }
 
 /**
- * Desktop's analysis of a stored document: its structure from the engine and,
- * for the full profile, marker evidence from every byte, both read from its
- * file by range. A document whose structure cannot be read, or that changed
- * meanwhile, has no profile; facts it does not have must not authorize a
- * rewrite.
+ * Desktop's analysis of a stored document: authoritative structure and catalog
+ * `/Metadata` XMP read from its file by range. A document whose structure
+ * cannot be read, or that changed meanwhile, has no profile; facts it does not
+ * have must not authorize a rewrite.
  */
 export async function analyzeBrowserPdfConformance(
     path: string,
-    options: IPdfConformanceAnalysisOptions = {},
+    _options: IPdfConformanceAnalysisOptions = {},
 ): Promise<IPdfConformanceProfile> {
     const {blob: source, token, byteRevision, instance} = await browserDocumentStore.readableRevision(path);
-    const markerEvidence = options.purpose === 'save-restrictions' ? undefined : await scanPdfMarkerEvidenceInSlices(source);
     const facts = await readPdfStructuralFacts(source);
     await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
         strict: true,
         expectedInstance: instance,
         ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
     });
-    return createPdfConformanceProfile(facts, markerEvidence);
+    return createPdfConformanceProfile(facts);
 }
 
 function validationResult(isValid: boolean, errors: string[] = [], warnings: string[] = []): IPdfValidationResult {

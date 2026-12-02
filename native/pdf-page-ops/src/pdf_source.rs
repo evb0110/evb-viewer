@@ -128,9 +128,8 @@ enum OpenMode {
     Decrypting,
     /// Any terminal revision; encryption refused from the index.
     Plaintext,
-    /// Any terminal revision for conformance inspection: preserves `/Encrypt`
-    /// in the trailer even when empty-password decryption succeeds, and tolerates
-    /// unreadable encrypted object streams when a user password is required.
+    /// Any terminal revision for conformance inspection: tolerates parse errors
+    /// on unreachable objects while failing closed on reachable objects.
     Conformance,
     /// Strict structural verification for save promotion: qpdf's terminal
     /// revision, no bytes before the header, exact declared stream lengths
@@ -268,70 +267,47 @@ pub(crate) struct SourcePdf<S> {
 }
 
 impl SourcePdf<File> {
-    /// The PDF in the file at `path`, as `open` reads it, whose page tree
-    /// yields its first and last pages, as an append base's must.
+    fn open_mode_path(path: &Path, mode: OpenMode) -> Result<Self> {
+        let (file, len) = open_source_file(path)?;
+        let pdf = Self::open_indexed(file, len, mode, &[])?;
+        PageTreeResolver::with_both_ends(&pdf.document).map_err(page_tree_damaged)?;
+        Ok(pdf)
+    }
+
     pub(crate) fn open_path(path: &Path) -> Result<Self> {
-        let (file, len) = open_source_file(path)?;
-        let pdf = Self::open(file, len)?;
-        PageTreeResolver::with_both_ends(&pdf.document).map_err(page_tree_damaged)?;
-        Ok(pdf)
+        Self::open_mode_path(path, OpenMode::Decrypting)
     }
 
-    /// The PDF in the file at `path`, as `open_plaintext` reads it, whose page
-    /// tree yields its first and last pages.
     pub(crate) fn open_plaintext_path(path: &Path) -> Result<Self> {
-        let (file, len) = open_source_file(path)?;
-        let pdf = Self::open_plaintext(file, len)?;
-        PageTreeResolver::with_both_ends(&pdf.document).map_err(page_tree_damaged)?;
-        Ok(pdf)
+        Self::open_mode_path(path, OpenMode::Plaintext)
     }
 
-    /// The PDF in the file at `path` for conformance inspection.
-    pub(crate) fn open_conformance_path(path: &Path) -> Result<Self> {
-        let (file, len) = open_source_file(path)?;
-        Self::open_conformance(file, len)
+    fn classify_structure<T>(result: Result<T>) -> Result<T> {
+        result.map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
     }
 
-    /// Strict structural verification of the file at `path` without stream decoding.
-    pub(crate) fn open_strict_verify_path(path: &Path) -> Result<Self> {
-        let (file, len) = open_source_file(path)?;
-        Self::open_strict_verify(file, len)
-    }
-
-    /// The PDF in the file at `path` as the base of an incremental append,
-    /// with the source that reads the streams the base leaves unread.
     pub(crate) fn open_append_base_path(path: &Path) -> Result<(Self, IncrementalDocument)> {
         let (file, len) = open_source_file(path)?;
-        let mut source = Self::open_append_base(file, len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        let base = source
-            .take_append_base()
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        let mut source = Self::classify_structure(Self::open_append_base(file, len))?;
+        let base = Self::classify_structure(source.take_append_base())?;
         Ok((source, base))
     }
 
-    /// The PDF in the file at `path` as a validated page-geometry append base
-    /// (for crop and remove-crop), reading only the catalog, page tree, and
-    /// inherited page geometry attributes.
     pub(crate) fn open_page_geometry_append_base_path(
         path: &Path,
     ) -> Result<(IncrementalDocument, PageTreeResolver)> {
         let (file, len) = open_source_file(path)?;
-        let (_, base, resolver) = Self::open_page_geometry_append_base(file, len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        let (_, base, resolver) =
+            Self::classify_structure(Self::open_page_geometry_append_base(file, len))?;
         Ok((base, resolver))
     }
 
-    /// The PDF in the file at `path` as a targeted append base for replacing
-    /// images on `page_numbers`, loading only the page tree and the targeted
-    /// pages' content and resource graphs.
     pub(crate) fn open_page_content_append_base_path(
         path: &Path,
         page_numbers: &[u32],
     ) -> Result<(Self, IncrementalDocument)> {
         let (file, len) = open_source_file(path)?;
-        Self::open_page_content_append_base(file, len, page_numbers)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
+        Self::classify_structure(Self::open_page_content_append_base(file, len, page_numbers))
     }
 }
 
@@ -343,51 +319,46 @@ pub(crate) fn open_source_file(path: &Path) -> Result<(File, u64)> {
 }
 
 impl<S: ByteSource> SourcePdf<S> {
-    /// Indexes `bytes` and parses every object its trailer reaches. An
-    /// encrypted input is read decrypted when the empty password opens it;
-    /// otherwise it needs a password this route does not take.
+    /// Indexes `bytes` and parses every object its trailer reaches.
     pub(crate) fn open(bytes: S, len: u64) -> Result<Self> {
         Self::open_indexed(bytes, len, OpenMode::Decrypting, &[])
     }
 
-    /// A read that takes only plaintext: encryption, which the index shows,
-    /// is refused before any object is read or decrypted. Any terminal
-    /// revision the index reads will do, since nothing is appended.
+    /// Plaintext-only read; encryption is refused from the index.
+    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn open_plaintext(bytes: S, len: u64) -> Result<Self> {
         Self::open_indexed(bytes, len, OpenMode::Plaintext, &[])
     }
 
-    /// Reads trailer, catalog, form and signature structure for conformance
-    /// inspection without requiring a user password or loading stream bytes.
+    /// Reads trailer, catalog, form and signature structure for conformance.
     pub(crate) fn open_conformance(bytes: S, len: u64) -> Result<Self> {
         Self::open_indexed(bytes, len, OpenMode::Conformance, &[])
     }
 
-    /// Strict structural verification without stream decoding: enforces qpdf's
-    /// terminal xref locator, exact declared stream lengths (no recovery),
-    /// unique dictionary keys, and a readable page tree.
+    /// Strict structural verification without stream decoding.
     pub(crate) fn open_strict_verify(bytes: S, len: u64) -> Result<Self> {
         let pdf = Self::open_indexed(bytes, len, OpenMode::StrictVerify, &[])?;
         PageTreeResolver::with_both_ends(&pdf.document).map_err(page_tree_damaged)?;
         Ok(pdf)
     }
 
-    pub(crate) fn raw_source(&self) -> (&S, u64) {
-        (&self.bytes, self.len)
+    /// The effective trailer's non-null `/Encrypt` entry, read from the index alone.
+    pub(crate) fn trailer_encrypt_entry(bytes: &S, len: u64) -> Result<Option<Object>> {
+        Ok(Reader::new(bytes, len)?
+            .index()?
+            .trailer
+            .get(b"Encrypt")
+            .ok()
+            .filter(|v| !matches!(v, Object::Null))
+            .cloned())
     }
 
-    /// The base of an incremental append. Plaintext objects appended to an
-    /// encrypted file would be unreadable, so encryption, which the index
-    /// shows, is refused before any object is read: the unlock flow rewrites
-    /// such a file first, an empty password included. Bytes before the header
-    /// are refused too: this reader counts offsets from the header, as lopdf
-    /// does, but an appended revision records them from the start of the file.
+    /// Base of an incremental append (plaintext, zero header offset).
     pub(crate) fn open_append_base(bytes: S, len: u64) -> Result<Self> {
         Self::open_indexed(bytes, len, OpenMode::AppendBase, &[])
     }
 
-    /// Like `open_append_base`, returning the loaded skeleton before the
-    /// zero-page guard for append admission and native page-tree repair.
+    /// Like `open_append_base`, before the zero-page guard for repair/admission.
     pub(crate) fn open_append_base_for_repair(bytes: S, len: u64) -> Result<Self> {
         Self::open_indexed(bytes, len, OpenMode::AppendBaseRaw, &[])
     }
@@ -500,10 +471,8 @@ impl<S: ByteSource> SourcePdf<S> {
         SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
         let mut reader = Reader::new(&bytes, len)?;
         reader.strict = matches!(mode, OpenMode::StrictVerify);
+        reader.conformance = matches!(mode, OpenMode::Conformance);
         let index = match mode {
-            // An append extends the revision every reader takes as the last
-            // one: the one qpdf's locator finds, as admission at open
-            // requires of every base.
             OpenMode::AppendBase | OpenMode::AppendBaseRaw | OpenMode::StrictVerify => {
                 if reader.base != 0 {
                     return Err(corrupt("PDF has bytes before its header"));
@@ -512,51 +481,25 @@ impl<S: ByteSource> SourcePdf<S> {
             }
             OpenMode::Decrypting | OpenMode::Plaintext | OpenMode::Conformance => reader.index()?,
         };
-        let trailer_encrypted = index.trailer.has(b"Encrypt");
-        if trailer_encrypted {
-            match mode {
-                OpenMode::Decrypting => return Self::open_decrypted(bytes, len, index.start),
-                OpenMode::Conformance | OpenMode::StrictVerify => {
-                    if matches!(mode, OpenMode::Conformance) {
-                        if let Some(encrypt_entry) = index.trailer.get(b"Encrypt").ok().cloned() {
-                            if let Ok(len_usize) = usize::try_from(len) {
-                                if len_usize <= MAX_ENCODED_PDF_BYTES {
-                                    let mut data = vec![0; len_usize];
-                                    bytes.read_at(0, &mut data).map_err(io_domain_error)?;
-                                    if let Ok(mut document) =
-                                        load_pdf_bytes_bounded(&data, Some(""))
-                                    {
-                                        if !document.is_encrypted() {
-                                            document.trailer.set(b"Encrypt", encrypt_entry);
-                                            return Ok(Self {
-                                                document,
-                                                streams: HashMap::new(),
-                                                reals: HashMap::new(),
-                                                bytes,
-                                                len,
-                                                xref_start: index.start,
-                                                xref_budget: index.budget,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                OpenMode::Plaintext => {
-                    return Err(domain_error(
-                        NativeErrorCode::Encrypted,
-                        "Encrypted PDFs are not supported by native page ops",
-                    ));
-                }
-                OpenMode::AppendBase | OpenMode::AppendBaseRaw => {
-                    return Err(domain_error(
-                        NativeErrorCode::Encrypted,
-                        "Unlock the encrypted PDF before editing it",
-                    ));
-                }
+        let trailer_encrypted = index
+            .trailer
+            .get(b"Encrypt")
+            .is_ok_and(|v| !matches!(v, Object::Null));
+        match (trailer_encrypted, mode) {
+            (true, OpenMode::Decrypting) => return Self::open_decrypted(bytes, len, index.start),
+            (true, OpenMode::Plaintext) => {
+                return Err(domain_error(
+                    NativeErrorCode::Encrypted,
+                    "Encrypted PDFs are not supported by native page ops",
+                ));
             }
+            (true, OpenMode::AppendBase | OpenMode::AppendBaseRaw) => {
+                return Err(domain_error(
+                    NativeErrorCode::Encrypted,
+                    "Unlock the encrypted PDF before editing it",
+                ));
+            }
+            _ => {}
         }
         let mut document = Document::with_version(reader.version.clone());
         document.max_id = index.max_number;
@@ -565,25 +508,30 @@ impl<S: ByteSource> SourcePdf<S> {
         let mut loader = Loader::new(&reader, &index);
         let mut pending = Vec::new();
         collect_references(&document.trailer, &mut pending);
-        let mut named = named
-            .iter()
-            .filter(|id| match index.entries.get(&id.0) {
-                Some(XrefEntry::Offset { generation, .. }) => *generation == id.1,
-                Some(XrefEntry::InStream { .. }) => id.1 == 0,
-                _ => false,
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        if matches!(mode, OpenMode::Conformance | OpenMode::StrictVerify) {
-            for (&number, entry) in &index.entries {
-                match entry {
-                    XrefEntry::Offset { generation, .. } => named.push((number, *generation)),
-                    XrefEntry::InStream { .. } => named.push((number, 0)),
-                    XrefEntry::Free => {}
-                }
-            }
-        }
-        while let Some(id) = pending.pop().or_else(|| named.pop()) {
+        pending.extend(named.iter().copied().filter(|id| {
+            matches!(
+                index.entries.get(&id.0),
+                Some(XrefEntry::Offset { generation, .. }) if *generation == id.1
+            ) || matches!(index.entries.get(&id.0), Some(XrefEntry::InStream { .. }) if id.1 == 0)
+        }));
+        let mut orphans = if matches!(mode, OpenMode::Conformance | OpenMode::StrictVerify) {
+            index
+                .entries
+                .iter()
+                .filter_map(|(&n, e)| match *e {
+                    XrefEntry::Offset { generation, .. } => Some((n, generation)),
+                    XrefEntry::InStream { .. } => Some((n, 0)),
+                    XrefEntry::Free => None,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        while let Some((id, reachable)) = pending
+            .pop()
+            .map(|id| (id, true))
+            .or_else(|| orphans.pop().map(|id| (id, false)))
+        {
             if document.objects.contains_key(&id) {
                 continue;
             }
@@ -593,27 +541,22 @@ impl<S: ByteSource> SourcePdf<S> {
                     format!("PDF exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"),
                 ));
             }
-            let object = match loader.load(id) {
-                Ok(object) => object,
-                Err(error) if matches!(mode, OpenMode::Conformance) && trailer_encrypted => {
-                    // Fail closed on resource-limit or I/O errors so partial scans
-                    // never masquerade as complete conformance facts.
-                    let fatal = error.downcast_ref::<NativeError>().is_some_and(|native| {
-                        matches!(native.code, NativeErrorCode::TooLarge | NativeErrorCode::Io)
-                    });
-                    if fatal {
-                        return Err(error);
+            match loader.load(id) {
+                Ok(object) => {
+                    if reachable {
+                        collect_object_references(&object, &mut pending);
                     }
-                    continue;
+                    document.objects.insert(id, object);
                 }
+                Err(error)
+                    if !reachable
+                        && reader.conformance
+                        && !trailer_encrypted
+                        && is_parse_error(&*error) => {}
                 Err(error) => return Err(error),
-            };
-            collect_object_references(&object, &mut pending);
-            document.objects.insert(id, object);
+            }
         }
-        if !matches!(mode, OpenMode::AppendBaseRaw)
-            && (!matches!(mode, OpenMode::Conformance) || !trailer_encrypted)
-        {
+        if !matches!(mode, OpenMode::AppendBaseRaw) && (!reader.conformance || !trailer_encrypted) {
             check_indexed_page_count(&document)?;
         }
         let mut xref_budget = index.budget;
@@ -2132,7 +2075,7 @@ pub(crate) fn load_page_geometry_source<S: ByteSource>(bytes: S, len: u64) -> Re
     Ok(target.document)
 }
 
-fn collect_object_references(object: &Object, pending: &mut Vec<ObjectId>) {
+pub(crate) fn collect_object_references(object: &Object, pending: &mut Vec<ObjectId>) {
     match object {
         Object::Reference(id) => pending.push(*id),
         Object::Array(items) => {
@@ -2146,7 +2089,7 @@ fn collect_object_references(object: &Object, pending: &mut Vec<ObjectId>) {
     }
 }
 
-fn collect_references(dictionary: &Dictionary, pending: &mut Vec<ObjectId>) {
+pub(crate) fn collect_references(dictionary: &Dictionary, pending: &mut Vec<ObjectId>) {
     for (_, value) in dictionary.iter() {
         collect_object_references(value, pending);
     }
@@ -2188,6 +2131,16 @@ fn corrupt(message: impl Into<String>) -> Box<dyn Error> {
     domain_error(NativeErrorCode::CorruptXref, message)
 }
 
+fn malformed_object(message: impl Into<String>) -> Box<dyn Error> {
+    domain_error(NativeErrorCode::InvalidRequest, message)
+}
+
+fn is_parse_error(error: &(dyn Error + 'static)) -> bool {
+    error
+        .downcast_ref::<NativeError>()
+        .is_some_and(|n| matches!(n.code, NativeErrorCode::InvalidRequest))
+}
+
 struct Reader<'a, S: ?Sized> {
     bytes: &'a S,
     len: u64,
@@ -2195,6 +2148,7 @@ struct Reader<'a, S: ?Sized> {
     base: u64,
     version: String,
     strict: bool,
+    conformance: bool,
 }
 
 impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
@@ -2215,6 +2169,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             base: base as u64,
             version,
             strict: false,
+            conformance: false,
         })
     }
 
@@ -2270,6 +2225,11 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 Err(DuplicateKey(key)) => {
                     return Err(corrupt(format!(
                         "PDF object at offset {offset} has duplicate dictionary key /{key}"
+                    )))
+                }
+                Err(MalformedObject) => {
+                    return Err(malformed_object(format!(
+                        "PDF object at offset {offset} is malformed"
                     )))
                 }
                 Err(_) => {
@@ -2599,7 +2559,11 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             if !cursor.keyword(b"obj")? {
                 return Err(Invalid);
             }
-            let object = cursor.object(0)?;
+            let body_ok = expected.is_none_or(|e| e == (number, generation));
+            let object = cursor.object(0).map_err(|err| match err {
+                Invalid if self.conformance && body_ok => MalformedObject,
+                other => other,
+            })?;
             let data = match object {
                 Object::Dictionary(_) if cursor.keyword(b"stream")? => {
                     Some(cursor.stream_data_start()? as u64)
@@ -2742,10 +2706,17 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 )
             })?;
         let raw = Self::read(self.bytes, self.len, start, len)?;
-        Ok(plain_stream_with_limit(
-            &Stream::new(dictionary.clone(), raw),
-            MAX_OBJECT_BYTES,
-        )?)
+        plain_stream_with_limit(&Stream::new(dictionary.clone(), raw), MAX_OBJECT_BYTES).map_err(
+            |err| match err {
+                lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                    ..
+                }) => domain_error(
+                    NativeErrorCode::TooLarge,
+                    "PDF structure stream exceeds its ceiling",
+                ),
+                other => other.into(),
+            },
+        )
     }
 }
 
@@ -2878,7 +2849,7 @@ struct Loader<'r, 'a, S: ?Sized> {
     /// Object streams too large to keep decoded, whose members this view
     /// places in them were parsed at once, and those members not yet taken.
     prefetched_streams: HashSet<u32>,
-    prefetched: HashMap<u32, (Object, RealSpellings)>,
+    prefetched: HashMap<u32, Option<(Object, RealSpellings)>>,
     streams: HashMap<ObjectId, (u64, u64)>,
     reals: HashMap<ObjectId, RealSpellings>,
     /// The values every object parsed so far holds.
@@ -3018,15 +2989,23 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         take: bool,
     ) -> Result<Option<(Object, RealSpellings)>> {
         if self.prefetched_streams.contains(&container) {
-            if !take {
-                return Ok(self.prefetched.get(&number).cloned());
-            }
-            // Charged when parsed; `load` charges what it keeps.
-            let member = self.prefetched.remove(&number);
-            if let Some((object, _)) = &member {
-                self.values -= Self::values_of(object);
-            }
-            return Ok(member);
+            let entry = if take {
+                self.prefetched.remove(&number)
+            } else {
+                self.prefetched.get(&number).cloned()
+            };
+            return match entry {
+                Some(Some(member)) => {
+                    if take {
+                        self.values -= Self::values_of(&member.0);
+                    }
+                    Ok(Some(member))
+                }
+                Some(None) => Err(malformed_object(format!(
+                    "PDF object {number} 0 in stream {container} is malformed"
+                ))),
+                None => Ok(None),
+            };
         }
         let Some(data) = self.compressed(container)? else {
             return Ok(None);
@@ -3038,20 +3017,20 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         let Some(pos) = data.member_start(number, slot) else {
             return Ok(None);
         };
-        Self::parse_member(&data, pos, container, number, self.reader.strict)
+        self.parse_member(&data, pos, container, number)
     }
 
     fn parse_member(
+        &self,
         data: &ObjectStreamData,
         pos: usize,
         container: u32,
         number: u32,
-        strict: bool,
     ) -> Result<Option<(Object, RealSpellings)>> {
         let mut cursor = Cursor {
             bytes: &data.content,
             pos,
-            strict,
+            strict: self.reader.strict,
             ..Cursor::default()
         };
         match cursor.object(0) {
@@ -3062,19 +3041,24 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             Err(DuplicateKey(key)) => Err(corrupt(format!(
                 "PDF object {number} 0 in stream {container} has duplicate dictionary key /{key}"
             ))),
-            Err(_) if strict => Err(corrupt(format!(
-                "PDF object {number} 0 in stream {container} is malformed"
-            ))),
+            Err(_) if self.reader.strict || self.reader.conformance => {
+                let msg = format!("PDF object {number} 0 in stream {container} is malformed");
+                Err(if self.reader.strict {
+                    corrupt(msg)
+                } else {
+                    malformed_object(msg)
+                })
+            }
             Err(_) => Ok(None),
         }
     }
 
-    /// Parses at once every member this view places in `container`, a
-    /// stream too large to keep decoded, so its members do not each decode
-    /// it again. What it parses counts against the read's value ceiling.
     fn prefetch(&mut self, container: u32, data: &ObjectStreamData) -> Result<()> {
         self.prefetched_streams.insert(container);
         for &(number, _) in &data.slots {
+            if self.prefetched.contains_key(&number) {
+                continue;
+            }
             let Some(XrefEntry::InStream {
                 container: owner,
                 index,
@@ -3082,17 +3066,22 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             else {
                 continue;
             };
-            if owner != container || self.prefetched.contains_key(&number) {
-                continue;
-            }
-            let Some(pos) = data.member_start(number, index) else {
+            let Some(pos) = (owner == container)
+                .then(|| data.member_start(number, index))
+                .flatten()
+            else {
                 continue;
             };
-            if let Some(member) =
-                Self::parse_member(data, pos, container, number, self.reader.strict)?
-            {
-                self.charge(&member.0)?;
-                self.prefetched.insert(number, member);
+            match self.parse_member(data, pos, container, number) {
+                Ok(Some(member)) => {
+                    self.charge(&member.0)?;
+                    self.prefetched.insert(number, Some(member));
+                }
+                Ok(None) => {}
+                Err(err) if self.reader.conformance && is_parse_error(&*err) => {
+                    self.prefetched.insert(number, None);
+                }
+                Err(err) => return Err(err),
             }
         }
         Ok(())
@@ -3408,8 +3397,9 @@ enum ParseFailure {
     TooManyObjects,
     /// Strict verification encountered a duplicate dictionary key.
     DuplicateKey(String),
+    MalformedObject,
 }
-use ParseFailure::{Crowded, DuplicateKey, Incomplete, Invalid, TooManyObjects};
+use ParseFailure::{Crowded, DuplicateKey, Incomplete, Invalid, MalformedObject, TooManyObjects};
 
 fn too_many_elements(object: String) -> Box<dyn Error> {
     domain_error(

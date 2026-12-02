@@ -158,22 +158,6 @@ async function handlePageStructureRequest(
     }
 }
 
-async function handleGetPageGeometryRequest(request: IBrowserPageOpsWorkerRequest<'getPageGeometry'>) {
-    return getPageGeometryFromPdfBytes(request.payload.source, request.payload.pageNumber);
-}
-
-async function handleParseAnnotationsRequest(request: IBrowserPageOpsWorkerRequest<'parseAnnotations'>) {
-    return parsePdfAnnotations(request.payload.source);
-}
-
-async function handleReadCatalogRequest(request: IBrowserPageOpsWorkerRequest<'readCatalog'>) {
-    return readPdfCatalog(request.payload.source);
-}
-
-async function handleConformanceRequest(request: IBrowserPageOpsWorkerRequest<'conformance'>) {
-    return readPdfConformance(request.payload.source);
-}
-
 const WASM_WRITER_REQUEST_TYPES = [
     'textBoxAppearance',
     'decrypt',
@@ -231,13 +215,13 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
         case 'pageStructure':
             return handlePageStructureRequest(request);
         case 'getPageGeometry':
-            return handleGetPageGeometryRequest(request);
+            return getPageGeometryFromPdfBytes(request.payload.source, request.payload.pageNumber);
         case 'parseAnnotations':
-            return handleParseAnnotationsRequest(request);
+            return parsePdfAnnotations(request.payload.source);
         case 'readCatalog':
-            return handleReadCatalogRequest(request);
+            return readPdfCatalog(request.payload.source);
         case 'conformance':
-            return handleConformanceRequest(request);
+            return readPdfConformance(request.payload.source);
     }
 }
 
@@ -289,20 +273,6 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
 
     try {
         const data = await handleRequest(request);
-        if (
-            request.type === 'readPageSizes' ||
-            request.type === 'appendAdmission' ||
-            request.type === 'ocrTextVisibility' ||
-            request.type === 'inspectScanCleanupPdf'
-        ) {
-            await postResponse({
-                id: request.id,
-                type: request.type,
-                ok: true,
-                data,
-            });
-            return;
-        }
         if (isWasmWriterRequest(request)) {
             const response = {
                 id: request.id,
@@ -310,10 +280,13 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                 ok: true,
                 data,
             } as TBrowserPageOpsWorkerResponse;
-            if (isBrowserPageOpsWasmFailure(data)) {
+            if (isBrowserPageOpsWasmFailure(data) || !('data' in data) || !(data.data instanceof Uint8Array)) {
                 await postResponse(response);
             } else {
-                const result = data as Exclude<IBrowserPageOpsWorkerResultMap[TWasmWriterRequestType], {status: 'failed'}>;
+                const result = data as Exclude<
+                    IBrowserPageOpsWorkerResultMap[TWasmWriterRequestType],
+                    {status: 'failed'} | {outcome: 'opened'}
+                >;
                 const transferableData =
                     request.type === 'renderScanCleanupRaster'
                         ? packScanCleanupRasterPpm(
@@ -347,48 +320,25 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             );
             return;
         }
-        if (request.type === 'getPageGeometry') {
-            const response = {
-                id: request.id,
-                type: request.type,
-                ok: true,
-                data: data as IBrowserPageOpsWorkerResultMap['getPageGeometry'],
-            } satisfies TBrowserPageOpsWorkerResponse;
-            await postResponse(response);
-            return;
-        }
-
         if (request.type === 'parseAnnotations') {
-            const parseResult = data as IBrowserPageOpsWorkerResultMap['parseAnnotations'];
-            const transferableData = toTransferableUint8Array(parseResult.data);
-            const response = {
-                id: request.id,
-                type: request.type,
-                ok: true,
-                data: {data: transferableData},
-            } satisfies TBrowserPageOpsWorkerResponse;
-            await postResponse(response, [transferableData.buffer]);
+            const transferableData = toTransferableUint8Array((data as IBrowserPageOpsWorkerResultMap['parseAnnotations']).data);
+            await postResponse(
+                {
+                    id: request.id,
+                    type: request.type,
+                    ok: true,
+                    data: {data: transferableData},
+                } satisfies TBrowserPageOpsWorkerResponse,
+                [transferableData.buffer],
+            );
             return;
         }
-
-        if (request.type === 'readCatalog') {
-            const response = {
-                id: request.id,
-                type: 'readCatalog',
-                ok: true,
-                data: data as IBrowserPageOpsWorkerResultMap['readCatalog'],
-            } satisfies TBrowserPageOpsWorkerResponse;
-            await postResponse(response);
-            return;
-        }
-
-        const response = {
+        await postResponse({
             id: request.id,
-            type: 'conformance',
+            type: request.type,
             ok: true,
-            data: data as IBrowserPageOpsWorkerResultMap['conformance'],
-        } satisfies TBrowserPageOpsWorkerResponse;
-        await postResponse(response);
+            data,
+        });
     } catch (error) {
         const errorName =
             typeof error === 'object' && error !== null && typeof Reflect.get(error, 'name') === 'string'

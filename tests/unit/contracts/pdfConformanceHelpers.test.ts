@@ -158,13 +158,14 @@ describe('PDF conformance contract helpers', () => {
         ]);
     });
 
-    it('lets markers widen structural encryption facts and carry PDF/A, never signing', () => {
+    it('uses authoritative structural encryption and PDF/A facts without marker OR-ing', () => {
         const structuralFacts = {
             isSigned: false,
             isEncrypted: false,
             isTagged: true,
             hasAcroForm: true,
             hasXfa: false,
+            pdfaLevel: null,
         };
 
         expect(createPdfConformanceProfile(structuralFacts)).toEqual({
@@ -174,7 +175,8 @@ describe('PDF conformance contract helpers', () => {
             saveRestrictions: ['tagged_pdf_requires_structure_preservation'],
         });
         expect(
-            createPdfConformanceProfile(structuralFacts, {
+            createPdfConformanceProfile({
+                ...structuralFacts,
                 isEncrypted: true,
                 pdfaLevel: 'PDF/A-2B',
             }),
@@ -193,17 +195,14 @@ describe('PDF conformance contract helpers', () => {
     });
 
     it('reads an empty signature field as unsigned for Save and Optimize alike', () => {
-        const emptySignatureField = new TextEncoder().encode('<< /FT /Sig /T (Signature1) >> << /Type /Sig >>');
-        const profile = createPdfConformanceProfile(
-            {
-                isSigned: false,
-                isEncrypted: false,
-                isTagged: false,
-                hasAcroForm: true,
-                hasXfa: false,
-            },
-            scanPdfMarkerEvidence(emptySignatureField),
-        );
+        const profile = createPdfConformanceProfile({
+            isSigned: false,
+            isEncrypted: false,
+            isTagged: false,
+            hasAcroForm: true,
+            hasXfa: false,
+            pdfaLevel: null,
+        });
 
         expect(profile.isSigned).toBe(false);
         expect(profile.saveRestrictions).toEqual([]);

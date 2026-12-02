@@ -110,6 +110,21 @@ const PDF_SOURCE_OPTIONS = {
 } as const;
 const ENCRYPTED_PDF = Uint8Array.from(new TextEncoder().encode('%PDF-1.7\n/Encrypt 1 0 R\n'));
 const DECRYPTED_PDF = Uint8Array.from(new TextEncoder().encode('%PDF-1.7\nplain document\n'));
+const DECRYPT_OPENED = {
+    format: 'evb-pdf-decrypt',
+    schemaVersion: 1,
+    outcome: 'opened',
+    wasEncrypted: false,
+    revision: null,
+} as const;
+const decryptRewritten = (data: Uint8Array = DECRYPTED_PDF) => ({
+    format: 'evb-pdf-decrypt' as const,
+    schemaVersion: 1 as const,
+    outcome: 'rewritten' as const,
+    wasEncrypted: true as const,
+    revision: 6,
+    data,
+});
 
 /** Closes the files the test's store holds open; Node fails a test run whose file handles are only collected. */
 async function closeStoreDocuments() {
@@ -135,6 +150,7 @@ describe('browser working-copy decryption', () => {
         vi.stubGlobal('document', {cookie: ''});
         serviceState.store = new BrowserDocumentStore();
         wasmRun.mockReset();
+        wasmRun.mockResolvedValue(DECRYPT_OPENED);
         pageOpsWorkerOverride.run = null;
         probeSignedOverride.run = null;
         normalizeAppendBaseRun.mockReset();
@@ -157,10 +173,7 @@ describe('browser working-copy decryption', () => {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
         });
-        wasmRun.mockResolvedValueOnce({
-            data: DECRYPTED_PDF,
-            pageCount: 1,
-        });
+        wasmRun.mockResolvedValueOnce(decryptRewritten());
 
         await expect(decryptBrowserWorkingCopy(workingPath, 'correct-password')).resolves.toEqual({
             outcome: 'decrypted',
@@ -169,11 +182,13 @@ describe('browser working-copy decryption', () => {
         expect(wasmRun).toHaveBeenCalledWith(
             'decrypt',
             {
-                data: ENCRYPTED_PDF,
+                source: expect.any(Blob),
                 password: 'correct-password',
             },
             expect.any(Function),
         );
+        const passedBlob = (wasmRun.mock.calls[0]![1] as {source: Blob}).source;
+        expect(new Uint8Array(await passedBlob.arrayBuffer())).toEqual(ENCRYPTED_PDF);
         await expect(browserDocumentStore.read(workingPath)).resolves.toEqual(DECRYPTED_PDF);
     });
 
@@ -207,17 +222,14 @@ describe('browser working-copy decryption', () => {
                 getFile: async () => new File([ENCRYPTED_PDF], 'picked.pdf', {lastModified: 1}),
             });
             const pickedPath = await browserDocumentStore.registerFile(await handle.getFile(), {...PDF_SOURCE_OPTIONS, saveHandle: handle});
-            wasmRun.mockResolvedValueOnce({data: DECRYPTED_PDF, pageCount: 1});
+            wasmRun.mockResolvedValueOnce(decryptRewritten());
             const opened = await openDocumentPaths([pickedPath], undefined, {password: 'correct-password'});
             if (opened?.kind !== 'pdf') {
                 throw new Error('Expected an opened PDF');
             }
             return {workingPath: opened.workingPath, doc: (await browserDocumentStore.requireEntry(opened.workingPath)).doc!};
         };
-        wasmRun.mockResolvedValueOnce({
-            data: DECRYPTED_PDF,
-            pageCount: 1,
-        });
+        wasmRun.mockResolvedValueOnce(decryptRewritten());
 
         const result = await openDocumentPaths([sourcePath], undefined, {password: 'correct-password'});
         if (result?.kind !== 'pdf') {
@@ -338,12 +350,49 @@ describe('browser working-copy decryption', () => {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
         });
-        vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({size: MAX_DOCUMENT_ALLOCATION_BYTES + 1, modifiedAt: 0});
+        wasmRun.mockResolvedValueOnce({
+            status: 'failed',
+            error: {
+                code: 'too-large',
+                message: `Encrypted PDF input exceeds the ${MAX_DOCUMENT_ALLOCATION_BYTES}-byte admission ceiling`,
+            },
+        });
         const read = vi.spyOn(browserDocumentStore, 'read');
 
         await expect(decryptBrowserWorkingCopy(workingPath)).rejects.toThrow('Open it in the desktop app');
         expect(read).not.toHaveBeenCalled();
-        expect(wasmRun).not.toHaveBeenCalled();
+    });
+
+    it('treats literal /Encrypt comment bytes as plaintext when OP_DECRYPT_FILE reports opened', async () => {
+        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const commentPdf = new TextEncoder().encode('%PDF-1.7\n% /Encrypt 99 0 R\n%%EOF\n');
+        const sourcePath = await browserDocumentStore.createStoredDocument('encrypt-comment.pdf', commentPdf, PDF_SOURCE_OPTIONS);
+        wasmRun.mockResolvedValueOnce(DECRYPT_OPENED);
+
+        const result = await openDocumentPaths([sourcePath]);
+        expect(result).toMatchObject({kind: 'pdf', originalPath: sourcePath});
+        expect(result).not.toHaveProperty('wasEncrypted');
+    });
+
+    it('repairs corrupt-xref snapshots before re-running decrypt and probing signatures', async () => {
+        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const damaged = new TextEncoder().encode('%PDF-1.7\ncorrupt-xref\n');
+        const repaired = new TextEncoder().encode('%PDF-1.7\nrepaired-plain\n');
+        const sourcePath = await browserDocumentStore.createStoredDocument('corrupt-open.pdf', damaged, PDF_SOURCE_OPTIONS);
+        wasmRun
+            .mockResolvedValueOnce({status: 'failed', error: {code: 'corrupt-xref', message: 'damaged xref'}})
+            .mockResolvedValueOnce(DECRYPT_OPENED);
+        normalizeAppendBaseRun.mockResolvedValueOnce({
+            verdict: 'repairable',
+            output: new Blob([repaired]),
+            stderr: '',
+        });
+        probeSignedOverride.run = async () => false;
+
+        const result = await openDocumentPaths([sourcePath]);
+        expect(result).toMatchObject({kind: 'pdf', originalPath: sourcePath});
+        expect(result).not.toHaveProperty('wasEncrypted');
+        expect(wasmRun).toHaveBeenCalledTimes(2);
     });
 
     it('rejects an oversized password before invoking the browser writer', async () => {
@@ -362,10 +411,7 @@ describe('browser working-copy decryption', () => {
     it('removes the working copy when publication fails after decryption', async () => {
         const {browserDocumentStore, openDocumentPaths} = await loadService();
         const sourcePath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, PDF_SOURCE_OPTIONS);
-        wasmRun.mockResolvedValueOnce({
-            data: DECRYPTED_PDF,
-            pageCount: 1,
-        });
+        wasmRun.mockResolvedValueOnce(decryptRewritten());
         const remove = vi.spyOn(browserDocumentStore, 'remove');
 
         await expect(
@@ -560,10 +606,7 @@ describe('browser working-copy decryption', () => {
             kind: 'working',
         });
         const writerStarted = Promise.withResolvers<undefined>();
-        const writerResult = Promise.withResolvers<{
-            data: Uint8Array;
-            pageCount: number;
-        }>();
+        const writerResult = Promise.withResolvers<ReturnType<typeof decryptRewritten>>();
         wasmRun.mockImplementationOnce(() => {
             writerStarted.resolve(undefined);
             return writerResult.promise;
@@ -574,10 +617,7 @@ describe('browser working-copy decryption', () => {
         const replacement = new TextEncoder().encode('%PDF-1.7\nNew accepted bytes');
         await browserDocumentStore.write(workingPath, replacement, {expectedDocumentRevisionToken: revision.token});
         const rejection = expect(decryption).rejects.toThrow('STALE_REVISION');
-        writerResult.resolve({
-            data: DECRYPTED_PDF,
-            pageCount: 1,
-        });
+        writerResult.resolve(decryptRewritten());
         await rejection;
         await expect(browserDocumentStore.read(workingPath)).resolves.toEqual(replacement);
     });
@@ -1369,7 +1409,7 @@ describe('browser working-copy decryption', () => {
             probeInputs.push(input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input.slice());
             return true;
         };
-        wasmRun.mockResolvedValueOnce({data: DECRYPTED_PDF, pageCount: 1});
+        wasmRun.mockResolvedValueOnce(decryptRewritten());
         normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
         const signedEncryptedSource = await browserDocumentStore.createStoredDocument(
             'signed-encrypted.pdf',
@@ -1387,7 +1427,7 @@ describe('browser working-copy decryption', () => {
 
         // Unsigned + encrypted: decrypted bytes probe unsigned -> wasEncrypted without requiresSaveAsOnFirstSave.
         probeSignedOverride.run = async () => false;
-        wasmRun.mockResolvedValueOnce({data: DECRYPTED_PDF, pageCount: 1});
+        wasmRun.mockResolvedValueOnce(decryptRewritten());
         normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
         const unsignedEncryptedSource = await browserDocumentStore.createStoredDocument(
             'unsigned-encrypted.pdf',
@@ -1496,6 +1536,7 @@ describe('browser working-copy decryption', () => {
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, {signal: controller.signal})).rejects.toMatchObject({
             name: 'AbortError',
         });
+        pageOpsWorkerOverride.run = null;
     });
 });
 
