@@ -360,6 +360,7 @@ export function runBrowserOcrEngine(
     payload: TBrowserOcrRecognizeRequest['payload'],
     signal: AbortSignal,
 ): Promise<IBrowserOcrEngineResult> {
+    const affinityKey = payload.passes.length === 1 ? payload.passes[0]!.initKey : undefined;
     return runWorkerRequest(
         getRecognizeOwner(),
         {
@@ -375,6 +376,7 @@ export function runBrowserOcrEngine(
             ms: PASS_TIMEOUT_MS * payload.passes.length,
             message: 'Tesseract did not finish within its time limit',
         },
+        affinityKey === undefined ? {} : {affinityKey},
     );
 }
 

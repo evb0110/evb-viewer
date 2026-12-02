@@ -19,7 +19,7 @@ import {uniq} from 'es-toolkit/array';
 import {getMultilingualPassPlanKey, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {planOcrRasterBatches} from '@ocr-core/ocrRasterBatches';
-import {normalizeOcrSourceDpi, resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
+import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import {OcrJobMessages, recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
 import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {getOcrEngineLaneExitPromise} from '@electron/features/ocr/main/ocrEnginePool';
@@ -340,18 +340,8 @@ async function recognizeOcrJobPages(stage: {
                 pageSizeWarningReported = true;
             }
             const {pageSizes} = pageSizeProbe;
-            let finestNormalizedSourceDpi: number | undefined;
-            for (const [pageNumber, rawDpi] of sourceDpiByPage) {
-                const normalized = normalizeOcrSourceDpi(rawDpi, pageSizes.get(pageNumber));
-                if (typeof normalized === 'number') {
-                    sourceDpiByPage.set(pageNumber, normalized);
-                    finestNormalizedSourceDpi = Math.max(finestNormalizedSourceDpi ?? 0, normalized);
-                }
-            }
             const {lanes, cleanupThreads} = getOcrPageConcurrency(targetPages.length, paths, options);
-            const extractionDpi = resolveOcrExtractionDpi(
-                finestNormalizedSourceDpi ?? normalizeOcrSourceDpi(sourceDpi?.documentDpi) ?? options.renderDpi,
-            );
+            const extractionDpi = resolveOcrExtractionDpi(sourceDpi?.documentDpi ?? options.renderDpi);
             const retainedUnprovenRasterPaths = new Set<string>();
             const pendingRasterRemovals = new Set<Promise<void>>();
 

@@ -297,11 +297,13 @@ mounts (`ell+grc` runs as `ell`).
   line-coherence smoothing, and non-flanking neutral-token suppression), so
   changing language order (`['eng', 'heb']` vs `['heb', 'eng']`) or fusion
   logic invalidates stale checkpoints.
-- Pages whose embedded image reports a nominal resolution below 100 DPI (such
-  as 72-PPI 1-pixel-per-point Acrobat exports) are lifted by
-  `normalizeOcrSourceDpi` (`packages/ocr-core/ocrRenderDpi.ts`) up to 200 DPI
-  within a 20 MP / 6000 px raster budget so Tesseract LSTM receives legible
-  glyph heights.
+- When a sub-100-DPI scan renders with tiny measured glyphs (at least 10
+  recognized words of length >= 2 with median word height <= 18 px, such as a
+  1262x1036 72-PPI two-page spread), `recognizeOcrPages` releases the native
+  raster and re-renders that page once at a lifted resolution (up to 200 DPI,
+  bounded by 20 MP and 6000 px per side) so Tesseract LSTM receives legible
+  glyph heights; 72-PPI scans whose glyphs are already legible stay at native
+  resolution with zero upscaling overhead.
 
 On the five `MLOCR-03` mixed cohorts run through `runProductionOcrQualityCase`
 with default recognition options, Stage 1 fusion compared to single-pass `-l`

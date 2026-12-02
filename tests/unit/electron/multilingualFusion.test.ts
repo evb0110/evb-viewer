@@ -20,6 +20,7 @@ import {
     type IMultilingualHocrPass,
 } from '@ocr-core/multilingualFusion';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
+import {resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
 import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractEngine, type ITesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
@@ -1538,6 +1539,111 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lineTexts(fused)).toEqual(['ܘܡܠܦܢܐ ܕܒ̈ܢܝ ܐܢܫܐ ܗܢܘ ܘܢ ܕܒܪܓܬܐ ܡܩܿܒܠܝܢ ܠܗ ܠܫܪܪ̈ܐ']);
         expect(lines(fused)[0]!.direction).toBe('rtl');
     });
+
+    it('never replaces a high-confidence (>= 75) inline word due to continuity penalties', () => {
+        const grc = {direction: 'ltr', lang: 'grc'} as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['See', 20, 80, 70],
+                                ['kosmos', 100, 220, 79],
+                                ['here', 240, 310, 70],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass('grc', hocrPage([hocrParagraph([hocrLine(100, [['κόσμος', 100, 220, 80]], grc)])])),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['See κόσμος here']);
+    });
+
+    it('only drops an uncontested edge sliver when a surviving higher-scoring witness overlaps it', () => {
+        const grc = {direction: 'ltr', lang: 'grc'} as const;
+        const rus = {direction: 'ltr', lang: 'rus'} as const;
+        // Three width-20 single-pass spans on the same line with adjacent 6px (30%) overlaps: 40 <-> 60 <-> 90.
+        // The 60 span is dropped by the surviving 90 span, so 40 has no surviving witness and must stay.
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ab', 0, 20, 40],
+                                ['tail', 200, 300, 95],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'grc',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['κλ', 14, 34, 60],
+                                ['τέλος', 200, 300, 20],
+                            ],
+                            grc,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'rus',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['мир', 28, 48, 90],
+                                ['хвост', 200, 300, 20],
+                            ],
+                            rus,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['ab мир tail']);
+    });
+
+    it('preserves unselected-script letters read only by a non-flanking pass between flanking words', () => {
+        const heb = {direction: 'rtl', lang: 'heb'} as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['See', 20, 80, 95],
+                                ['here', 180, 250, 95],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['Ω', 110, 140, 92]], heb)])])),
+        ]);
+
+        expect(lineTexts(fused)).toEqual(['See Ω here']);
+    });
 });
 
 describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
@@ -1747,20 +1853,150 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
             },
         });
 
-        await page1Blocked.promise;
-        // While page 1 is still stalled in pass 1, lane 2 finishes page 2 completely, checkpoints it,
-        // fires onPageDone, and advances to page 3 without hitting any cross-page chunk barrier.
-        await page3Started.promise;
-        expect(acceptedPages).toContain(2);
-        expect(donePages).toContain(2);
-        // Lane 1 started on `eng`, while staggered lane 2 started on `heb` to warm both scripts immediately.
-        expect(startedPasses).toContain('1:eng');
-        expect(startedPasses).toContain('2:heb');
+        const awaitGate = <T>(promise: Promise<T>, label: string) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            return Promise.race([
+                promise,
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 5_000);
+                }),
+            ]).finally(() => {
+                if (timer !== undefined) {
+                    clearTimeout(timer);
+                }
+            });
+        };
 
-        releasePage1.resolve();
-        const result = await run;
+        let result: Awaited<typeof run>;
+        try {
+            await awaitGate(page1Blocked.promise, 'page 1 pass 1 start');
+            // While page 1 is still stalled in pass 1, lane 2 finishes page 2 completely, checkpoints it,
+            // fires onPageDone, and advances to page 3 without hitting any cross-page chunk barrier.
+            await awaitGate(page3Started.promise, 'page 3 start');
+            expect(acceptedPages).toContain(2);
+            expect(donePages).toContain(2);
+            // Lane 1 started page 1 on `eng`, while staggered lane 2 started page 2 on `heb` to warm both scripts immediately.
+            expect(startedPasses.find((entry) => entry.startsWith('1:'))).toBe('1:eng');
+            expect(startedPasses.find((entry) => entry.startsWith('2:'))).toBe('2:heb');
+            releasePage1.resolve();
+            result = await run;
+        } finally {
+            releasePage1.resolve();
+            await run.catch(() => {});
+        }
         expect(result.errors.items).toEqual([]);
         expect(result.acceptedPages.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+    });
+
+    it('re-renders a sub-100-DPI scan once when its first pass measures tiny glyphs, without touching legible 72-PPI scans', async () => {
+        const makeWordLine = (count: number, wordHeight: number): IHocrPage[] => [
+            {
+                box: [0, 0, 1262, 1036],
+                width: 1262,
+                height: 1036,
+                blocks: [
+                    {
+                        box: [10, 20, 10 + count * 60, 20 + wordHeight],
+                        paragraphs: [
+                            {
+                                box: [10, 20, 10 + count * 60, 20 + wordHeight],
+                                direction: 'ltr',
+                                lang: 'eng',
+                                lines: [
+                                    {
+                                        kind: 'line',
+                                        box: [10, 20, 10 + count * 60, 20 + wordHeight],
+                                        direction: 'ltr',
+                                        lang: 'eng',
+                                        baseline: {slope: 0, intercept: 0},
+                                        words: Array.from({length: count}, (_, index) => ({
+                                            text: `word${index}`,
+                                            box: [10 + index * 60, 20, 60 + index * 60, 20 + wordHeight] as [
+                                                number,
+                                                number,
+                                                number,
+                                                number,
+                                            ],
+                                            confidence: 85,
+                                            direction: 'ltr' as const,
+                                            lang: 'eng',
+                                        })),
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        ];
+
+        // 15 px median word height on a 1262x1036 72-PPI spread triggers a lift to 200 DPI.
+        expect(resolveSmallTextUpsampleDpi(72, {width: 1262, height: 1036}, makeWordLine(12, 15))).toBe(200);
+        // 27 px median word height on an 880x960 72-PPI plate (already legible) stays at native DPI.
+        expect(resolveSmallTextUpsampleDpi(72, {width: 880, height: 960}, makeWordLine(12, 27))).toBeNull();
+        // >= 100 DPI scans never trigger upsampling.
+        expect(resolveSmallTextUpsampleDpi(150, {width: 1262, height: 1036}, makeWordLine(12, 14))).toBeNull();
+        // Huge 72-PPI rasters respect the 20 MP / 6000 px cap.
+        expect(resolveSmallTextUpsampleDpi(72, {width: 4500, height: 4500}, makeWordLine(12, 14))).toBeNull();
+
+        const renderCalls: Array<{pageNumber: number; dpi: number}> = [];
+        const releasedDpis: number[] = [];
+        const engineCalls: Array<{dpi: number; lang: string}> = [];
+        const encodeTinyOrCrispHocr = (dpi: number, lang: string) => {
+            const top = 20;
+            const bottom = dpi < 100 ? 35 : 58;
+            const spans = Array.from({length: 12}, (_, index) => {
+                const left = 10 + index * 60;
+                const right = left + 45;
+                const text = lang === 'eng' ? (dpi < 100 ? `thse${index}` : `three${index}`) : `مرحبا${index}`;
+                return `<span class='ocrx_word' id='w_${index}' title='bbox ${left} ${top} ${right} ${bottom}; x_wconf 92' lang='${lang}'>${text}</span>`;
+            }).join(' ');
+            return encoder.encode(
+                `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 1262 1036'><div class='ocr_carea' title='bbox 10 ${top} 780 ${bottom}'><p class='ocr_par' dir='ltr' lang='${lang}' title='bbox 10 ${top} 780 ${bottom}'><span class='ocr_line' id='l_1' title='bbox 10 ${top} 780 ${bottom}'>${spans}</span></p></div></div></body></html>`,
+            );
+        };
+
+        const accepted: IOcrRecognizedPage[] = [];
+        const result = await recognizeOcrPages<{dpi: number}>({
+            pages: [{pageNumber: 1, languages: ['eng', 'ara']}],
+            extractionDpi: 72,
+            sourceDpiByPage: new Map([[1, 72]]),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber, dpi) => {
+                renderCalls.push({pageNumber, dpi});
+                const scale = dpi / 72;
+                return {image: {dpi}, width: Math.round(1262 * scale), height: Math.round(1036 * scale)};
+            },
+            releaseRaster: (_pageNumber, raster) => {
+                releasedDpis.push(raster.image.dpi);
+            },
+            runEngine: async (request) => {
+                const lang = request.passes[0]!.languages[0]!;
+                engineCalls.push({dpi: request.image.dpi, lang});
+                return {passes: [{stderr: '', outputs: [encodeTinyOrCrispHocr(request.image.dpi, lang)]}]};
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(result.errors.items).toEqual([]);
+        expect(renderCalls).toEqual([
+            {pageNumber: 1, dpi: 72},
+            {pageNumber: 1, dpi: 200},
+        ]);
+        expect(releasedDpis).toEqual([72, 200]);
+        // Pass 1 at 72 DPI detects 15 px words and upgrades immediately before running pass 2.
+        expect(engineCalls).toEqual([
+            {dpi: 72, lang: 'eng'},
+            {dpi: 200, lang: 'eng'},
+            {dpi: 200, lang: 'ara'},
+        ]);
+        expect(ocrPageLayerText(accepted[0]!.layer)).toContain('three0');
     });
 
     it('applies Greek-only micro-sign normalization on fused layers and discards in-flight pages cleanly on cancel', async () => {

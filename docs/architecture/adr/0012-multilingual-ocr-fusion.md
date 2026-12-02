@@ -127,8 +127,8 @@ lane's last warm `initKey` across consecutive pages, with odd lanes staggering
 their initial direction so half the pool warms each script immediately), fuse
 the per-script `IHocrPage[]` readings in canonical Primary-first order, build
 and validate one `OcrStructuredPageLayer` (applying Greek-only `µ -> μ` and the
-16 MiB byte limit), persist only that single fused checkpoint via `acceptPage`,
-release the page's raster, and report progress immediately. Canceling during
+16 MiB byte limit), release the page's raster, persist only that single fused
+checkpoint via `acceptPage`, and report progress immediately. Canceling during
 recognition discards only the in-flight page(s) without persisting partial
 readings and releases every held raster, while completed desktop fused
 checkpoints already accepted remain resumable. Checkpoints record the

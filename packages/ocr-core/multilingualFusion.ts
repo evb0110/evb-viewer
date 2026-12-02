@@ -795,14 +795,14 @@ function scoreSpanByScript(span: ISpan) {
 
 /**
  * Drops uncontested edge slivers: a span containing entries from only one pass
- * whose box strictly overlaps a neighboring script-decided span won by another
- * pass at higher confidence. Such slivers come from a foreign pass slicing the
- * edge of another pass's word (below the >50% span-merge threshold).
+ * whose box strictly overlaps a surviving neighboring script-decided span won
+ * by another pass at higher confidence. Processing candidates in descending
+ * score order ensures every potential higher-scoring witness is decided before
+ * it can justify dropping a lower-scoring span.
  */
 function dropUncontestedEdgeSlivers(spans: readonly ISpan[]) {
-    const toDrop: ISpan[] = [];
-    for (let index = 0; index < spans.length; index += 1) {
-        const span = spans[index]!;
+    const candidates: Array<{span: ISpan; ownScore: number}> = [];
+    for (const span of spans) {
         if (span.scores.size !== 1 || span.winner < 0) {
             continue;
         }
@@ -814,26 +814,28 @@ function dropUncontestedEdgeSlivers(spans: readonly ISpan[]) {
         if (ownScore >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
             continue;
         }
+        candidates.push({span, ownScore});
+    }
+    candidates.sort((a, b) => b.ownScore - a.ownScore);
+    const dropped = new Set<ISpan>();
+    for (const {span, ownScore} of candidates) {
+        const pass = span.winner;
         const spanWidth = span.end - span.start;
-        for (let otherIndex = 0; otherIndex < spans.length; otherIndex += 1) {
-            if (otherIndex === index) {
-                continue;
-            }
-            const other = spans[otherIndex]!;
-            if (other.winner < 0 || other.winner === pass) {
+        for (const other of spans) {
+            if (other === span || dropped.has(other) || other.winner < 0 || other.winner === pass) {
                 continue;
             }
             const overlap = Math.min(span.end, other.end) - Math.max(span.start, other.start);
             if (overlap > 0 && (spanWidth <= 0 || overlap * 4 >= spanWidth)) {
                 const otherScore = other.scores.get(other.winner);
                 if (otherScore !== undefined && otherScore > ownScore) {
-                    toDrop.push(span);
+                    dropped.add(span);
                     break;
                 }
             }
         }
     }
-    for (const span of toDrop) {
+    for (const span of dropped) {
         span.winner = -1;
         span.scores.clear();
         delete span.run;
@@ -842,9 +844,10 @@ function dropUncontestedEdgeSlivers(spans: readonly ISpan[]) {
 
 /**
  * Smooths script-decided spans along a line with a symmetric 1D Viterbi decode.
- * High-confidence readings (>= 75) switch freely with zero penalty, so genuine
- * inline foreign words always survive; lower-confidence cross-script
- * hallucinations pay a continuity penalty on switches (and at line boundaries
+ * Spans whose winning reading scores at least 75 are anchored to their winning
+ * score so genuine high-confidence inline foreign words can never be replaced
+ * by a lower-scoring reading due to continuity penalties; lower-confidence
+ * contested spans pay a continuity penalty on switches (and at line boundaries
  * when another pass has high-confidence support on the line), preventing random
  * low-confidence fragments from interrupting a coherent line or breaking ties
  * in favor of the wrong script.
@@ -855,12 +858,14 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
         return;
     }
     const strongPasses = new Set<number>();
+    const candidatesBySpan: Array<Array<[number, number]>> = [];
     for (const span of decided) {
-        if (span.winner >= 0) {
-            const winScore = span.scores.get(span.winner);
-            if (winScore !== undefined && winScore >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
-                strongPasses.add(span.winner);
-            }
+        const winScore = span.winner >= 0 ? span.scores.get(span.winner) : undefined;
+        if (winScore !== undefined && winScore >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
+            strongPasses.add(span.winner);
+            candidatesBySpan.push([...span.scores.entries()].filter(([, score]) => score === winScore));
+        } else {
+            candidatesBySpan.push([...span.scores.entries()]);
         }
     }
     const isWeakPass = (pass: number) => !strongPasses.has(pass);
@@ -869,18 +874,16 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
         fromPass !== toPass && (isWeakPass(fromPass) || isWeakPass(toPass)) ? LINE_SCRIPT_SWITCH_PENALTY : 0;
 
     const dp: Map<number, {value: number; prev: number}>[] = [];
-    const first = decided[0]!;
     const firstStates = new Map<number, {value: number; prev: number}>();
-    for (const [pass, score] of first.scores) {
+    for (const [pass, score] of candidatesBySpan[0]!) {
         firstStates.set(pass, {value: score - boundaryPenalty(pass), prev: -1});
     }
     dp.push(firstStates);
 
     for (let index = 1; index < decided.length; index += 1) {
-        const span = decided[index]!;
         const prevStates = dp[index - 1]!;
         const nextStates = new Map<number, {value: number; prev: number}>();
-        for (const [pass, score] of span.scores) {
+        for (const [pass, score] of candidatesBySpan[index]!) {
             let bestValue = Number.NEGATIVE_INFINITY;
             let bestPrev = -1;
             for (const [prevPass, prevState] of prevStates) {
@@ -986,6 +989,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
             present.add(piece.pass);
             earliest = Math.min(earliest, piece.pass);
         }
+        const hasUnselectedLetter = span.entries.some((entry) => LETTER.test(entry.piece.word.text));
         if (run) {
             if (present.has(run.winner)) {
                 span.run = run;
@@ -996,7 +1000,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
                     span.run = other;
                     span.winner = other.winner;
                 } else {
-                    span.winner = -1;
+                    span.winner = hasUnselectedLetter ? (present.has(work.anchor) ? work.anchor : earliest) : -1;
                 }
             }
         } else {

@@ -7,7 +7,7 @@ import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, rea
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
 import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
 import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
-import {resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
+import {resolveOcrPageDpi, resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 
@@ -181,24 +181,19 @@ interface IOcrLaneState {
  */
 function planMultilingualPassExecutionOrder(passPlans: readonly IOcrPassPlan[], laneState: IOcrLaneState): number[] {
     const count = passPlans.length;
-    const forward = () => Array.from({length: count}, (_, index) => index);
-    const reverse = () => Array.from({length: count}, (_, index) => count - 1 - index);
+    const indices = Array.from({length: count}, (_, index) => index);
     if (count <= 1) {
-        return forward();
+        return indices;
     }
-    if (laneState.lastPassInitKey !== null) {
-        if (passPlans[count - 1]!.initKey === laneState.lastPassInitKey) {
-            return reverse();
-        }
-        if (passPlans[0]!.initKey === laneState.lastPassInitKey) {
-            return forward();
-        }
-        const matchedIndex = passPlans.findIndex((pass) => pass.initKey === laneState.lastPassInitKey);
-        if (matchedIndex > 0) {
-            return [matchedIndex, ...forward().filter((index) => index !== matchedIndex)];
-        }
+    const matchedIndex =
+        laneState.lastPassInitKey === null ? -1 : passPlans.findIndex((pass) => pass.initKey === laneState.lastPassInitKey);
+    if (matchedIndex === count - 1) {
+        return indices.toReversed();
     }
-    return laneState.laneIndex % 2 === 1 ? reverse() : forward();
+    if (matchedIndex > 0) {
+        return [matchedIndex, ...indices.filter((index) => index !== matchedIndex)];
+    }
+    return matchedIndex === 0 || laneState.laneIndex % 2 === 0 ? indices : indices.toReversed();
 }
 
 /**
@@ -437,116 +432,112 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         return {pages, edits: new Map(edits.map((edit) => [edit.word, edit.to]))};
     };
 
-    const invokeReleaseRaster = (pageNumber: number, raster: IOcrPageRaster<TImage>): Promise<void> | undefined => {
-        try {
-            const released = input.releaseRaster?.(pageNumber, raster);
-            if (released && typeof (released as PromiseLike<unknown>).then === 'function') {
-                return Promise.resolve(released).then(
-                    () => undefined,
-                    () => undefined,
-                );
-            }
-        } catch {
-            // Cleanup failures must not turn a recognized page into an OCR error or abort chunk cleanup.
-        }
-        return undefined;
-    };
-
     const recognizePage = async (request: IOcrPageRequest, laneState: IOcrLaneState): Promise<IOcrRecognizedPage> => {
         const pageNumber = requirePageNumber(request.pageNumber);
         const plan = planMultilingualScriptPasses(request.languages as readonly TOcrLanguageCode[]);
         const pageDiagnostics: IOcrDiagnostic[] = [];
         let raster: IOcrPageRaster<TImage> | null = null;
+        const releaseCurrentRaster = async () => {
+            const current = raster;
+            raster = null;
+            if (!current) {
+                return;
+            }
+            try {
+                await input.releaseRaster?.(pageNumber, current);
+            } catch {
+                // Cleanup failures must not turn a recognized page into an OCR error.
+            }
+        };
         try {
-            const dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
+            let dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
             raster = await input.renderPage(pageNumber, dpi, laneSignal);
+            let pages: IHocrPage[] = [];
+            let edits: ReadonlyMap<number, string> = new Map();
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const passPlans = plan.passes.map((pass) => enginePass(pass.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options));
+                const passPages: IHocrPage[][] = Array.from({length: passPlans.length});
+                const executionOrder = planMultilingualPassExecutionOrder(passPlans, laneState);
+                let upsampled = false;
+                for (let orderIndex = 0; orderIndex < executionOrder.length; orderIndex += 1) {
+                    const passIndex = executionOrder[orderIndex]!;
+                    throwIfAborted(laneSignal);
+                    const passPlan = passPlans[passIndex]!;
+                    const result = await input.runEngine({image: raster.image, passes: [passPlan]}, laneSignal);
+                    throwIfAborted(laneSignal);
+                    laneState.lastPassInitKey = passPlan.initKey;
+                    const recognized = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
+                    if (attempt === 0 && orderIndex === 0) {
+                        const liftedDpi = resolveSmallTextUpsampleDpi(dpi, raster, recognized);
+                        if (liftedDpi !== null) {
+                            await releaseCurrentRaster();
+                            dpi = liftedDpi;
+                            raster = await input.renderPage(pageNumber, dpi, laneSignal);
+                            upsampled = true;
+                            break;
+                        }
+                    }
+                    passPages[passIndex] = recognized;
+                }
+                if (upsampled) {
+                    continue;
+                }
+                if (plan.passes.length === 1) {
+                    pages = passPages[0]!;
+                    const passLanguages = plan.passes[0]!.languages;
+                    if (
+                        canReadEarlyPrintForSelection(request.languages as readonly TOcrLanguageCode[]) &&
+                        hasLongSSignature(hocrPageWords(pages).map((word) => word.text))
+                    ) {
+                        try {
+                            const earlyPrint = await readEarlyPrint(raster, dpi, passLanguages, pages);
+                            if (earlyPrint) {
+                                ({pages, edits} = earlyPrint);
+                            }
+                        } catch (error) {
+                            if (isOcrFatalJobError(error)) {
+                                throw error;
+                            }
+                            throwIfAborted(laneSignal);
+                            pageDiagnostics.push({
+                                code: 'OCR_EARLY_PRINT_UNAVAILABLE',
+                                severity: 'warning',
+                                pageNumber,
+                                message: `The page looks like early print, but the early-print models could not run: ${errorMessage(error)}`,
+                            });
+                        }
+                    }
+                } else {
+                    pages = fuseMultilingualHocrPages(
+                        plan.passes.map((pass, index) => ({
+                            script: pass.script,
+                            languages: pass.languages,
+                            pages: passPages[index] ?? [],
+                        })),
+                    );
+                }
+                break;
+            }
             if (raster.diagnostic) {
                 pageDiagnostics.push(raster.diagnostic);
             }
-            const rasterMeta = {
-                width: raster.width,
-                height: raster.height,
-                ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
-            };
-            let pages: IHocrPage[];
-            let edits: ReadonlyMap<number, string> = new Map();
-            if (plan.passes.length === 1) {
-                const passLanguages = plan.passes[0]!.languages;
-                const passPlan = enginePass(passLanguages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options);
-                const result = await input.runEngine(
-                    {
-                        image: raster.image,
-                        passes: [passPlan],
-                    },
-                    laneSignal,
-                );
-                throwIfAborted(laneSignal);
-                laneState.lastPassInitKey = passPlan.initKey;
-                pages = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
-                if (
-                    canReadEarlyPrintForSelection(request.languages as readonly TOcrLanguageCode[]) &&
-                    hasLongSSignature(hocrPageWords(pages).map((word) => word.text))
-                ) {
-                    try {
-                        const earlyPrint = await readEarlyPrint(raster, dpi, passLanguages, pages);
-                        if (earlyPrint) {
-                            ({pages, edits} = earlyPrint);
-                        }
-                    } catch (error) {
-                        if (isOcrFatalJobError(error)) {
-                            throw error;
-                        }
-                        throwIfAborted(laneSignal);
-                        pageDiagnostics.push({
-                            code: 'OCR_EARLY_PRINT_UNAVAILABLE',
-                            severity: 'warning',
-                            pageNumber,
-                            message: `The page looks like early print, but the early-print models could not run: ${errorMessage(error)}`,
-                        });
-                    }
-                }
-            } else {
-                const passPlans = plan.passes.map((pass) => enginePass(pass.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options));
-                const passPages: IHocrPage[][] = Array.from({length: passPlans.length});
-                for (const passIndex of planMultilingualPassExecutionOrder(passPlans, laneState)) {
-                    throwIfAborted(laneSignal);
-                    const passPlan = passPlans[passIndex]!;
-                    const result = await input.runEngine(
-                        {
-                            image: raster.image,
-                            passes: [passPlan],
-                        },
-                        laneSignal,
-                    );
-                    throwIfAborted(laneSignal);
-                    laneState.lastPassInitKey = passPlan.initKey;
-                    passPages[passIndex] = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
-                }
-                pages = fuseMultilingualHocrPages(
-                    plan.passes.map((pass, index) => ({
-                        script: pass.script,
-                        languages: pass.languages,
-                        pages: passPages[index] ?? [],
-                    })),
-                );
-            }
-            const layer = buildOcrPageLayer(pages, rasterMeta, edits);
+            const layer = buildOcrPageLayer(
+                pages,
+                {
+                    width: raster.width,
+                    height: raster.height,
+                    ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
+                },
+                edits,
+            );
             // Enforce the writer's serialized byte ceiling per page before handing the page to checkpointing.
             encodeOcrStructuredPageLayer(layer);
-            return {
-                pageNumber,
-                layer,
-                diagnostics: pageDiagnostics,
-            };
+            return {pageNumber, layer, diagnostics: pageDiagnostics};
         } catch (error) {
             diagnostics.push(...pageDiagnostics);
             throw error;
         } finally {
-            const releasedRaster = raster;
-            raster = null;
-            if (releasedRaster) {
-                await invokeReleaseRaster(pageNumber, releasedRaster);
-            }
+            await releaseCurrentRaster();
         }
     };
 

@@ -1,33 +1,63 @@
+import type {IHocrPage} from '@ocr-core/hocrReading';
+
 const OCR_DEFAULT_RENDER_DPI = 300;
 const OCR_MIN_RENDER_DPI = 72;
 const OCR_MAX_RENDER_DPI = 1200;
-const OCR_LOW_SOURCE_DPI_THRESHOLD = 100;
-const OCR_LOW_SOURCE_UPSAMPLE_DPI = 200;
-const OCR_LOW_SOURCE_MAX_PIXELS = 20_000_000;
-const OCR_LOW_SOURCE_MAX_DIMENSION_PX = 6000;
+const SMALL_TEXT_LOW_DPI_THRESHOLD = 100;
+const SMALL_TEXT_MIN_WORDS = 10;
+const SMALL_TEXT_MAX_MEDIAN_WORD_HEIGHT_PX = 18;
+const SMALL_TEXT_TARGET_WORD_HEIGHT_PX = 42;
+const SMALL_TEXT_MAX_UPSAMPLE_DPI = 200;
+const SMALL_TEXT_MAX_RASTER_PIXELS = 20_000_000;
+const SMALL_TEXT_MAX_RASTER_SIDE_PX = 6000;
+const SMALL_TEXT_MIN_LIFT_RATIO = 1.25;
 
 /**
- * Lifts nominal 72-PPI / sub-100-DPI scanned pages (commonly produced when an
- * image is embedded at 1 px = 1 PDF point) up to 200 DPI so Tesseract LSTM
- * receives legible glyph heights instead of ~9 px characters. Bounded by
- * page geometry so huge posters never blow past raster memory limits.
+ * Computes a lifted render DPI when a sub-100-DPI scan (for example a 72-PPI
+ * two-page spread) measures tiny word heights in its first pass. Scans
+ * embedded at 72 PPI with already-legible glyphs stay at native resolution.
  */
-export function normalizeOcrSourceDpi(sourceDpi: number | null | undefined, pageSizeInches?: {width: number; height: number} | undefined) {
-    if (sourceDpi === null || sourceDpi === undefined || !Number.isFinite(sourceDpi) || sourceDpi <= 0) {
-        return sourceDpi;
+export function resolveSmallTextUpsampleDpi(
+    dpi: number,
+    raster: {width: number; height: number},
+    pages: readonly IHocrPage[],
+): number | null {
+    if (dpi <= 0 || dpi >= SMALL_TEXT_LOW_DPI_THRESHOLD || raster.width <= 0 || raster.height <= 0) {
+        return null;
     }
-    if (sourceDpi >= OCR_LOW_SOURCE_DPI_THRESHOLD) {
-        return sourceDpi;
+    const heights: number[] = [];
+    for (const page of pages) {
+        for (const block of page.blocks) {
+            for (const paragraph of block.paragraphs) {
+                for (const line of paragraph.lines) {
+                    for (const word of line.words) {
+                        if (word.text.trim().length < 2) {
+                            continue;
+                        }
+                        const height = word.box[3] - word.box[1];
+                        if (height > 0) {
+                            heights.push(height);
+                        }
+                    }
+                }
+            }
+        }
     }
-    let targetDpi = OCR_LOW_SOURCE_UPSAMPLE_DPI;
-    if (pageSizeInches && pageSizeInches.width > 0 && pageSizeInches.height > 0) {
-        const area = pageSizeInches.width * pageSizeInches.height;
-        const maxSide = Math.max(pageSizeInches.width, pageSizeInches.height);
-        const byArea = Math.floor(Math.sqrt(OCR_LOW_SOURCE_MAX_PIXELS / area));
-        const bySide = Math.floor(OCR_LOW_SOURCE_MAX_DIMENSION_PX / maxSide);
-        targetDpi = Math.min(targetDpi, byArea, bySide);
+    if (heights.length < SMALL_TEXT_MIN_WORDS) {
+        return null;
     }
-    return Math.max(sourceDpi, targetDpi);
+    heights.sort((a, b) => a - b);
+    const medianHeight = heights[Math.floor(heights.length / 2)]!;
+    if (medianHeight > SMALL_TEXT_MAX_MEDIAN_WORD_HEIGHT_PX) {
+        return null;
+    }
+    const scaleByHeight = SMALL_TEXT_TARGET_WORD_HEIGHT_PX / medianHeight;
+    const scaleByDpi = SMALL_TEXT_MAX_UPSAMPLE_DPI / dpi;
+    const scaleByArea = Math.sqrt(SMALL_TEXT_MAX_RASTER_PIXELS / (raster.width * raster.height));
+    const scaleBySide = SMALL_TEXT_MAX_RASTER_SIDE_PX / Math.max(raster.width, raster.height);
+    const scale = Math.min(scaleByHeight, scaleByDpi, scaleByArea, scaleBySide);
+    const targetDpi = Math.floor(dpi * scale);
+    return targetDpi >= Math.round(dpi * SMALL_TEXT_MIN_LIFT_RATIO) ? targetDpi : null;
 }
 
 /**

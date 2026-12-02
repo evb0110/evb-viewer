@@ -46,7 +46,7 @@ import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {canReadEarlyPrintForSelection} from '@ocr-core/multilingualFusion';
-import {normalizeOcrSourceDpi, resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
+import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
 import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import {OCR_TEXT_PROBE_UNAVAILABLE, selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
@@ -478,13 +478,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     // In user-space units, as the raster is rendered.
                     pageArea = (viewport.width * viewport.height) / (viewport.userUnit || 1) ** 2;
                     if (renderDpi === undefined) {
-                        const rawSourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal);
-                        const userUnit = viewport.userUnit || 1;
-                        sourceDpi =
-                            normalizeOcrSourceDpi(rawSourceDpi, {
-                                width: viewport.width / (72 * userUnit),
-                                height: viewport.height / (72 * userUnit),
-                            }) ?? undefined;
+                        sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal);
                     }
                 }
                 return {
