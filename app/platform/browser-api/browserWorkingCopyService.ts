@@ -11,16 +11,13 @@ import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
 import {
-    isBrowserQpdfEngineUnavailableError,
+    handleNormalizeBrowserAppendBaseError,
     normalizeBrowserPdfAppendBase,
     probeBrowserPdfSignedOrInconclusive,
     runBrowserQpdfCommand,
 } from '@app/platform/browser-api/browserQpdfEngineClient';
-import {BROWSER_QPDF_ENGINE_ERROR_CODES, BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {SerializableError} from '@contracts/serializableError';
+import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
 
 async function touchRecentFileForOpen(ref: TDocumentRef, request: IDocumentDirectOpenRequest) {
     if (request.recordRecent === false) {
@@ -102,27 +99,13 @@ async function normalizeAppendBase(workingPath: string, unlocked: Uint8Array | n
         return null;
     }
     try {
-        // The engine takes bytes over, so a copy keeps the unlocked bytes. A document's own bytes reach the engine
-        // as the Blob of its file, which the engine's worker reads itself: the window never holds them whole.
         const {output} = await normalizeBrowserPdfAppendBase(input);
         if (output) {
-            BrowserLogger.warn('working-copy', 'Rewrote a PDF whose cross-reference chain cannot take an edit');
+            BrowserLogger.warn('working-copy', 'Rewrote a PDF whose base cannot take an edit');
         }
         return output;
     } catch (error) {
-        if (isBrowserQpdfEngineUnavailableError(error)) {
-            BrowserLogger.warn('working-copy', 'The qpdf engine is unavailable; the PDF opens without append admission', {
-                error: getErrorMessage(error),
-            });
-            return null;
-        }
-        if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.rewriteFailed) {
-            throw new DocumentOpenRefusalError('invalid-pdf', `PDF rewrite failed: ${getErrorMessage(error)}`, {
-                cause: error,
-                fileName,
-            });
-        }
-        throw error;
+        return handleNormalizeBrowserAppendBaseError(error, fileName);
     }
 }
 

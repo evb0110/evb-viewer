@@ -388,6 +388,7 @@ export default {
         openNote: 'Open Note',
         delete: 'Delete',
         inventoryIncompleteTitle: 'Incomplete annotation list',
+        inventoryIncompleteDocumentParseFailure: 'Existing annotations could not be read from this PDF.',
         inventoryIncompleteUnreadablePages: 'Some pages could not be read, so their annotations are missing from this list.',
         inventoryIncompleteScanLimit: 'This document is too large to scan completely, so some annotations are missing from this list.',
         noAnnotationsFound: 'No annotations found.',
@@ -1931,6 +1932,7 @@ export default {
             changedWhileOpening: 'The file changed while it was being opened. Open it again.',
             invalid: 'The file is damaged or is not a supported document.',
             emptyPdf: 'The PDF file is empty (0 bytes)',
+            noPages: 'This PDF has no pages.',
             save: 'Failed to save file',
             originalSavedOtherKept:
                 'The PDF changed elsewhere while it was being saved. The version that was on disk just before your save was kept next to it as {path}. Your changes are still open here; use Save As to keep them.',

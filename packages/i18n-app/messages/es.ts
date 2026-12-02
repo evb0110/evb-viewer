@@ -905,6 +905,7 @@ export default {
         openNote: 'Abrir nota',
         delete: 'Eliminar',
         inventoryIncompleteTitle: 'Lista de anotaciones incompleta',
+        inventoryIncompleteDocumentParseFailure: 'No se pudieron leer las anotaciones existentes de este PDF.',
         inventoryIncompleteUnreadablePages: 'Algunas páginas no se pudieron leer, por lo que sus anotaciones no aparecen en esta lista.',
         inventoryIncompleteScanLimit:
             'Este documento es demasiado grande para analizarlo por completo, por lo que faltan algunas anotaciones en esta lista.',
@@ -1954,6 +1955,7 @@ export default {
             changedWhileOpening: 'El archivo cambió mientras se abría. Vuelve a abrirlo.',
             invalid: 'El archivo está dañado o no es un documento compatible.',
             emptyPdf: 'El archivo PDF está vacío (0 bytes)',
+            noPages: 'Este PDF no tiene páginas.',
             save: 'No se pudo guardar el archivo',
             originalSavedOtherKept:
                 'El PDF cambió en otro programa mientras se guardaba. La versión que estaba en el disco justo antes de su guardado se conservó junto a él como {path}. Sus cambios siguen abiertos aquí; use «Guardar como» para conservarlos.',

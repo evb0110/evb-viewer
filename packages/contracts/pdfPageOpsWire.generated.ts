@@ -48,6 +48,8 @@ export type TPdfNativeSaveReportWire =
         annotationDeleteEffects: IPdfAnnotationDeleteEffectsWire;
     };
 
+export type TPdfAppendAdmissionRepairKindWire = 'xref' | 'page-tree';
+
 export type TPdfAppendAdmissionVerdictWire = 'appendable' | 'repairable' | 'limited' | 'unverified';
 
 export type TPdfDesktopAppendAdmissionWire =
@@ -56,6 +58,11 @@ export type TPdfDesktopAppendAdmissionWire =
         reason: null;
     }
     | {
-        verdict: Exclude<TPdfAppendAdmissionVerdictWire, 'appendable'>;
+        verdict: 'repairable';
+        repairKind: TPdfAppendAdmissionRepairKindWire;
+        reason: string;
+    }
+    | {
+        verdict: 'limited' | 'unverified';
         reason: string;
     };

@@ -16,7 +16,9 @@ import {
     RESPONSE_REPORTED_INCREMENT,
     RESPONSE_REPORTED_PDF,
     RESPONSE_REPORTED_RASTER,
+    RESPONSE_WRITTEN,
     U32_BYTES,
+    WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
 import {
     type IBrowserPageOpsWorkerRequestMap,
@@ -67,11 +69,11 @@ type IBrowserPageOpsWasmResultMap = {
 
 type TBrowserPageOpsWasmRequestType = keyof IBrowserPageOpsWasmRequestMap;
 
-/** Reads that take their document as a Blob, through file framing. */
+/** Requests that take their document as a Blob through file framing. */
 type TFileReadType =
     'getPageGeometry' | 'readPageSizes' | 'appendAdmission' | 'parseAnnotations' | 'readCatalog' | 'conformance' | 'ocrTextVisibility';
 /** Requests that carry their document in the request buffer. */
-type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType>;
+type TByteRequestType = Exclude<TBrowserPageOpsWasmRequestType, TFileReadType | 'repairPageTree'>;
 
 type TBrowserPageOpsWasmRequest = {
     [K in TByteRequestType]: {
@@ -658,6 +660,77 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
     }
 }
 
+/** Repairs eligible page-tree defects on `payload.source`, capturing only the appended incremental tail. */
+async function runRepairPageTree(
+    tool: IPdfPageOpsWasmExports,
+    payload: IBrowserPageOpsWasmRequestMap['repairPageTree'],
+): Promise<IBrowserPageOpsWasmResultMap['repairPageTree'] | IBrowserPageOpsWasmFailure> {
+    const sourceLen = payload.source.size;
+    let tail = new Uint8Array(0);
+    let tailLen = 0;
+    const files: IPageStructureFiles = {
+        sources: [await blobSource(payload.source)],
+        sink: {
+            write: (bytes, at) => {
+                const rel = at - sourceLen;
+                if (rel < 0) {
+                    throw new Error('Page-tree repair wrote before the end of its source');
+                }
+                const end = rel + bytes.byteLength;
+                if (end > tail.byteLength) {
+                    const grown = new Uint8Array(Math.max(end, Math.max(4096, tail.byteLength * 2)));
+                    grown.set(tail.subarray(0, tailLen), 0);
+                    tail = grown;
+                }
+                tail.set(bytes, rel);
+                tailLen = Math.max(tailLen, end);
+            },
+            read: (into, offset) => {
+                const rel = offset - sourceLen;
+                if (rel < 0 || rel + into.byteLength > tailLen) {
+                    throw new Error('Page-tree repair read outside its appended revision');
+                }
+                into.set(tail.subarray(rel, rel + into.byteLength));
+            },
+        },
+        copy: () => Promise.reject(new Error('Page-tree repair copies nothing')),
+    };
+    try {
+        const output = await withOpenFiles(files, async () =>
+            runFileRequest(
+                tool,
+                {
+                    operation: OPERATION_CODES.repairPageTreeFile,
+                    sourceCount: 1,
+                },
+                cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : undefined,
+            ),
+        );
+        if (isBrowserPageOpsWasmFailure(output)) {
+            return output;
+        }
+        if (output.byteLength !== WRITTEN_HEADER.bytes) {
+            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+        }
+        const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+        const kind = view.getUint32(WRITTEN_HEADER.kind, true);
+        const pageCount = view.getUint32(WRITTEN_HEADER.pageCount, true);
+        const writtenLength = view.getFloat64(WRITTEN_HEADER.length, true);
+        if (kind !== RESPONSE_WRITTEN || pageCount < 1 || !Number.isFinite(writtenLength)) {
+            return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+        }
+        if (tailLen > 0 && writtenLength !== sourceLen + tailLen) {
+            return createWasmFailure('invalid-request', 'Page-tree repair output length did not match written bytes');
+        }
+        return {
+            data: toTransferableUint8Array(tail.slice(0, tailLen)),
+            pageCount,
+        };
+    } finally {
+        evictIfAboveHighWater(tool);
+    }
+}
+
 /**
  * Runs a page operation in this thread's engine. `beforeRun` is awaited once
  * the module has loaded and before any input enters the engine; a caller
@@ -686,6 +759,11 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         type === 'ocrTextVisibility'
     ) {
         return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
+    }
+    if (type === 'repairPageTree') {
+        return runRepairPageTree(tool, payload as IBrowserPageOpsWasmRequestMap['repairPageTree']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

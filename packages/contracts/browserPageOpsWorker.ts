@@ -5,7 +5,7 @@ import {
 } from '@contracts/nativePdfMutations';
 import {PDF_DECRYPT_PASSWORD_SCHEMA} from '@contracts/pdfDecryptSchemas';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {BROWSER_APPEND_ADMISSION_VERDICTS} from '@contracts/browserQpdfEngine';
+import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
 import type {ICropMargins} from '@contracts/shared';
 import {PAGE_GEOMETRY_SCHEMA} from '@contracts/decodePageGeometry';
 import {PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA} from '@contracts/documentsPlatformFeatureNativePageSchemas';
@@ -135,6 +135,7 @@ const workerRequestPayloadSchemas = {
     /** Reads take their document as a Blob the engine reads by range. */
     readPageSizes: v.object({source: v.instance(Blob)}),
     appendAdmission: v.object({source: v.instance(Blob)}),
+    repairPageTree: v.object({source: v.instance(Blob)}),
     parseAnnotations: v.object({source: v.instance(Blob)}),
     readCatalog: v.object({source: v.instance(Blob)}),
     conformance: v.object({source: v.instance(Blob)}),
@@ -223,6 +224,11 @@ const workerRequestSchema = v.union([
         id: workerRequestIdSchema,
         type: v.literal('appendAdmission'),
         payload: workerRequestPayloadSchemas.appendAdmission,
+    }),
+    v.object({
+        id: workerRequestIdSchema,
+        type: v.literal('repairPageTree'),
+        payload: workerRequestPayloadSchemas.repairPageTree,
     }),
     v.object({
         id: workerRequestIdSchema,
@@ -364,7 +370,8 @@ const workerResultSchemas = {
     ]),
     getPageGeometry: PAGE_GEOMETRY_SCHEMA,
     readPageSizes: v.union([pageSizesTableSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
-    appendAdmission: v.union([v.object({verdict: v.picklist(BROWSER_APPEND_ADMISSION_VERDICTS)}), BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    appendAdmission: v.union([PDF_APPEND_ADMISSION_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    repairPageTree: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     parseAnnotations: annotationParseResultSchema,
     readCatalog: catalogResultSchema,
     conformance: conformanceFactsSchema,
@@ -433,6 +440,12 @@ const workerSuccessResponseSchema = v.union([
         type: v.literal('appendAdmission'),
         ok: v.literal(true),
         data: workerResultSchemas.appendAdmission,
+    }),
+    v.object({
+        id: workerRequestIdSchema,
+        type: v.literal('repairPageTree'),
+        ok: v.literal(true),
+        data: workerResultSchemas.repairPageTree,
     }),
     v.object({
         id: workerRequestIdSchema,

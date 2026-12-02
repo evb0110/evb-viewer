@@ -98,6 +98,8 @@ export function classifyDocumentOpenError(error: unknown, path: TDocumentRef | n
                 return t('errors.file.djvuRasterLimit');
             case 'empty-pdf':
                 return t('errors.file.emptyPdf');
+            case 'no-pages':
+                return t('errors.file.noPages');
             case 'invalid-pdf':
             case 'browser-byte-limit':
                 return t('errors.file.invalid');

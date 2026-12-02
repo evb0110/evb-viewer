@@ -908,6 +908,7 @@ export default {
         openNote: 'Apri nota',
         delete: 'Elimina',
         inventoryIncompleteTitle: 'Elenco delle annotazioni incompleto',
+        inventoryIncompleteDocumentParseFailure: 'Impossibile leggere le annotazioni esistenti da questo PDF.',
         inventoryIncompleteUnreadablePages:
             'Alcune pagine non sono state lette, quindi le loro annotazioni non compaiono in questo elenco.',
         inventoryIncompleteScanLimit:
@@ -1962,6 +1963,7 @@ export default {
             changedWhileOpening: 'Il file è cambiato durante l’apertura. Aprilo di nuovo.',
             invalid: 'Il file è danneggiato o non è un documento supportato.',
             emptyPdf: 'Il file PDF è vuoto (0 byte)',
+            noPages: 'Questo PDF non contiene pagine.',
             save: 'Impossibile salvare il file',
             originalSavedOtherKept:
                 'Il PDF è stato modificato altrove durante il salvataggio. La versione presente sul disco subito prima del tuo salvataggio è stata conservata accanto come {path}. Le modifiche sono ancora aperte qui; usa «Salva con nome» per conservarle.',

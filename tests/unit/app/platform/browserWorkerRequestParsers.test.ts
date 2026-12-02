@@ -295,6 +295,24 @@ describe('browser worker request parsers', () => {
         ).toBeNull();
         expect(
             parseBrowserPageOpsWorkerRequest({
+                id: 201,
+                type: 'repairPageTree',
+                payload: {source: blobSource},
+            }),
+        ).toEqual({
+            id: 201,
+            type: 'repairPageTree',
+            payload: {source: blobSource},
+        });
+        expect(
+            parseBrowserPageOpsWorkerRequest({
+                id: 202,
+                type: 'repairPageTree',
+                payload: {source: data},
+            }),
+        ).toBeNull();
+        expect(
+            parseBrowserPageOpsWorkerRequest({
                 id: 21,
                 type: 'renderScanCleanupRaster',
                 payload: {

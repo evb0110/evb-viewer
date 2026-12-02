@@ -2630,11 +2630,15 @@ describe('browser page-ops WASM fast path', () => {
         const {evictCachedBrowserPageOpsDocument} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
         const verdict = await wasm.run('appendAdmission', {source: new Blob([pdf.slice()])});
-        expect(verdict).toEqual({verdict: 'appendable'});
+        expect(verdict).toEqual({verdict: 'appendable', reason: null});
 
         const latin1 = Buffer.from(pdf).toString('latin1');
         const damaged = new Uint8Array(Buffer.from(`${latin1.slice(0, latin1.lastIndexOf('startxref'))}startxref\n9\n%%EOF\n`, 'latin1'));
-        expect(await wasm.run('appendAdmission', {source: new Blob([damaged])})).toEqual({verdict: 'repairable'});
+        expect(await wasm.run('appendAdmission', {source: new Blob([damaged])})).toEqual({
+            verdict: 'repairable',
+            repairKind: 'xref',
+            reason: expect.any(String),
+        });
 
         const scanPdf = new Uint8Array(
             await readFile(join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb/input.pdf')),
@@ -2774,5 +2778,78 @@ describe('browser page-ops WASM fast path', () => {
             vi.unstubAllGlobals();
             evictCachedBrowserPageOpsDocument('doc-high-water-throw:rev-1');
         }
+    });
+
+    it('repairs eligible page-tree defects natively via repairPageTree and refuses sole-freed-kid as no-pages', async () => {
+        const buildClassicPdf = (objects: Array<[number, string]>, freeIds: number[] = []) => {
+            const chunks: string[] = ['%PDF-1.7\n'];
+            let offset = chunks[0]!.length;
+            const maxNum = Math.max(...objects.map(([n]) => n), ...freeIds, 0);
+            const offsets = new Map<number, number>();
+            for (const [num, body] of objects) {
+                offsets.set(num, offset);
+                const chunk = `${num} 0 obj\n${body}\nendobj\n`;
+                chunks.push(chunk);
+                offset += chunk.length;
+            }
+            const xrefOffset = offset;
+            const size = maxNum + 1;
+            const xrefLines = [`xref\n0 ${size}\n0000000000 65535 f \n`];
+            for (let num = 1; num < size; num += 1) {
+                if (freeIds.includes(num)) {
+                    xrefLines.push('0000000000 00001 f \n');
+                } else {
+                    const objOffset = offsets.get(num);
+                    xrefLines.push(objOffset === undefined ? '0000000000 65535 f \n' : `${String(objOffset).padStart(10, '0')} 00000 n \n`);
+                }
+            }
+            chunks.push(...xrefLines, `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+            return new TextEncoder().encode(chunks.join(''));
+        };
+
+        const wasm = await loadWasmRunner();
+
+        // count-over -> repairable(page-tree) -> repairPageTree returns incremental tail -> composed Blob is appendable.
+        const countOverBytes = buildClassicPdf([
+            [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+            [2, '<< /Type /Pages /Kids [3 0 R] /Count 3 >>'],
+            [3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>'],
+        ]);
+        const countOverBlob = new Blob([countOverBytes]);
+        expect(await wasm.run('appendAdmission', {source: countOverBlob})).toEqual({
+            verdict: 'repairable',
+            repairKind: 'page-tree',
+            reason: expect.stringContaining('root /Count'),
+        });
+        const repaired = await wasm.run('repairPageTree', {source: countOverBlob});
+        expect(isBrowserPageOpsWasmFailure(repaired)).toBe(false);
+        if (!isBrowserPageOpsWasmFailure(repaired)) {
+            expect(repaired.pageCount).toBe(1);
+            expect(repaired.data.byteLength).toBeGreaterThan(0);
+            const composed = new Blob([countOverBlob, repaired.data as Uint8Array<ArrayBuffer>]);
+            expect(await wasm.run('appendAdmission', {source: composed})).toEqual({
+                verdict: 'appendable',
+                reason: null,
+            });
+        }
+
+        // L-26 sole freed kid -> repairable(page-tree) -> repairPageTree fails with typed `no-pages`.
+        const soleFreeBytes = buildClassicPdf(
+            [
+                [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+                [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+            ],
+            [3],
+        );
+        const soleFreeBlob = new Blob([soleFreeBytes]);
+        expect(await wasm.run('appendAdmission', {source: soleFreeBlob})).toEqual({
+            verdict: 'repairable',
+            repairKind: 'page-tree',
+            reason: expect.stringContaining('invalid or null'),
+        });
+        expect(await wasm.run('repairPageTree', {source: soleFreeBlob})).toEqual({
+            status: 'failed',
+            error: expect.objectContaining({code: 'no-pages'}),
+        });
     });
 });

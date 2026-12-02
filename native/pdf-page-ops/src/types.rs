@@ -357,8 +357,8 @@ pub(crate) fn read_normalized_rect(
     Ok((rect.width() > 0.0 && rect.height() > 0.0).then_some(rect))
 }
 
-const PDF_REFERENCE_LIMIT: usize = 128;
-const PAGE_TREE_DEPTH_LIMIT: usize = 256;
+pub(crate) const PDF_REFERENCE_LIMIT: usize = 128;
+pub(crate) const PAGE_TREE_DEPTH_LIMIT: usize = 256;
 
 #[cfg(test)]
 thread_local! {
@@ -431,28 +431,18 @@ impl PageTreeResolver {
     /// declared `/Count` matches its actual leaf count — checked in one O(P) walk.
     pub(crate) fn validated(document: &impl PdfObjectSource) -> Result<Self> {
         let tree = Self::new(document).map_err(page_tree_damaged)?;
-        let mut in_path = HashSet::new();
-        let mut visited = HashSet::new();
         let mut pages =
             Vec::with_capacity(usize::try_from(tree.page_count).unwrap_or(0).min(16_384));
-        let count = validate_page_tree_node(
+        walk_page_tree(
             document,
             tree.root_pages_id,
-            &mut in_path,
-            &mut visited,
-            0,
-            &mut pages,
+            PageTreeWalkMode::Strict,
+            |id| {
+                pages.push(id);
+                Ok(())
+            },
         )
         .map_err(page_tree_damaged)?;
-        if count != u64::from(tree.page_count) {
-            return Err(page_tree_damaged(
-                format!(
-                    "PDF page tree declared {} pages but contains {count}",
-                    tree.page_count
-                )
-                .into(),
-            ));
-        }
         Ok(Self {
             validated_pages: Some(pages),
             ..tree
@@ -532,20 +522,16 @@ impl PageTreeResolver {
     pub(crate) fn for_each_page_id_with_count<F>(
         &self,
         document: &impl PdfObjectSource,
-        mut visit: F,
+        visit: F,
     ) -> Result<u64>
     where
         F: FnMut(ObjectId) -> Result<()>,
     {
-        let mut in_path = HashSet::new();
-        let mut visited = HashSet::new();
         let count = walk_page_tree(
             document,
             self.root_pages_id,
-            &mut in_path,
-            &mut visited,
-            0,
-            &mut visit,
+            PageTreeWalkMode::Enumerate,
+            visit,
         )?;
         if count != u64::from(self.page_count) {
             return Err(format!(
@@ -559,12 +545,12 @@ impl PageTreeResolver {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PageTreeNodeKind {
+pub(crate) enum PageTreeNodeKind {
     Page,
     Pages,
 }
 
-fn page_tree_node_kind(dictionary: &Dictionary) -> Result<PageTreeNodeKind> {
+pub(crate) fn page_tree_node_kind(dictionary: &Dictionary) -> Result<PageTreeNodeKind> {
     match dictionary.get(b"Type")?.as_name()? {
         b"Page" => Ok(PageTreeNodeKind::Page),
         b"Pages" => Ok(PageTreeNodeKind::Pages),
@@ -576,7 +562,10 @@ fn page_tree_node_kind(dictionary: &Dictionary) -> Result<PageTreeNodeKind> {
     }
 }
 
-fn page_tree_count(document: &impl PdfObjectSource, dictionary: &Dictionary) -> Result<u64> {
+pub(crate) fn page_tree_count(
+    document: &impl PdfObjectSource,
+    dictionary: &Dictionary,
+) -> Result<u64> {
     let count = document.resolved(dictionary.get(b"Count")?)?.as_i64()?;
     if count < 0 {
         return Err("PDF page tree /Count must not be negative".into());
@@ -584,7 +573,10 @@ fn page_tree_count(document: &impl PdfObjectSource, dictionary: &Dictionary) -> 
     u64::try_from(count).map_err(|_| "PDF page tree /Count is invalid".into())
 }
 
-fn page_tree_dictionary(document: &impl PdfObjectSource, node_id: ObjectId) -> Result<&Dictionary> {
+pub(crate) fn page_tree_dictionary(
+    document: &impl PdfObjectSource,
+    node_id: ObjectId,
+) -> Result<&Dictionary> {
     let dictionary = document.dictionary(node_id)?;
     #[cfg(test)]
     if dictionary
@@ -598,7 +590,7 @@ fn page_tree_dictionary(document: &impl PdfObjectSource, node_id: ObjectId) -> R
     Ok(dictionary)
 }
 
-fn page_tree_kids<'a>(
+pub(crate) fn page_tree_kids<'a>(
     document: &'a impl PdfObjectSource,
     dictionary: &'a Dictionary,
 ) -> Result<&'a [Object]> {
@@ -608,7 +600,7 @@ fn page_tree_kids<'a>(
         .as_slice())
 }
 
-fn page_tree_child_id(object: &Object) -> Result<ObjectId> {
+pub(crate) fn page_tree_child_id(object: &Object) -> Result<ObjectId> {
     object
         .as_reference()
         .map_err(|_| "PDF page tree /Kids must contain indirect references".into())
@@ -760,115 +752,6 @@ fn resolve_page_tree_id(
         }
     };
     seen.remove(&node_id);
-    result
-}
-
-fn validate_page_tree_node(
-    document: &impl PdfObjectSource,
-    node_id: ObjectId,
-    in_path: &mut HashSet<ObjectId>,
-    visited: &mut HashSet<ObjectId>,
-    depth: usize,
-    pages: &mut Vec<ObjectId>,
-) -> Result<u64> {
-    if depth >= PAGE_TREE_DEPTH_LIMIT {
-        return Err("PDF page tree exceeded the structural depth limit".into());
-    }
-    if !in_path.insert(node_id) {
-        return Err("PDF page tree contains a reference cycle".into());
-    }
-    if !visited.insert(node_id) {
-        in_path.remove(&node_id);
-        return Err("PDF page tree shares a node across multiple branches".into());
-    }
-
-    let dictionary = page_tree_dictionary(document, node_id)?;
-    let result = match page_tree_node_kind(dictionary)? {
-        PageTreeNodeKind::Page => {
-            pages.push(node_id);
-            Ok(1)
-        }
-        PageTreeNodeKind::Pages => {
-            let declared_count = page_tree_count(document, dictionary)?;
-            let kids = page_tree_kids(document, dictionary)?;
-            let flat_candidate = declared_count == u64::try_from(kids.len()).unwrap_or(u64::MAX);
-            let mut actual_count = 0_u64;
-            for (kid_index, kid) in kids.iter().enumerate() {
-                let kid_id = page_tree_child_id(kid)?;
-                let running_before = actual_count;
-                let kid_count =
-                    validate_page_tree_node(document, kid_id, in_path, visited, depth + 1, pages)?;
-                if flat_candidate && kid_count == 1 && running_before != kid_index as u64 {
-                    return Err(
-                        format!("its counts place another page at {}", running_before + 1).into(),
-                    );
-                }
-                actual_count = actual_count
-                    .checked_add(kid_count)
-                    .ok_or("PDF page tree page count overflow")?;
-            }
-            if actual_count != declared_count {
-                Err(format!(
-                    "PDF page tree node {} {} R declared {declared_count} pages but contains {actual_count}",
-                    node_id.0, node_id.1
-                )
-                .into())
-            } else {
-                Ok(actual_count)
-            }
-        }
-    };
-    in_path.remove(&node_id);
-    result
-}
-
-fn walk_page_tree<F>(
-    document: &impl PdfObjectSource,
-    node_id: ObjectId,
-    in_path: &mut HashSet<ObjectId>,
-    visited: &mut HashSet<ObjectId>,
-    depth: usize,
-    visit: &mut F,
-) -> Result<u64>
-where
-    F: FnMut(ObjectId) -> Result<()>,
-{
-    if depth >= PAGE_TREE_DEPTH_LIMIT {
-        return Err("PDF page tree exceeded the structural depth limit".into());
-    }
-    if !in_path.insert(node_id) {
-        return Err("PDF page tree contains a reference cycle".into());
-    }
-    if !visited.insert(node_id) {
-        in_path.remove(&node_id);
-        return Err("PDF page tree shares a node across multiple branches".into());
-    }
-
-    let dictionary = page_tree_dictionary(document, node_id)?;
-    let result = match page_tree_node_kind(dictionary)? {
-        PageTreeNodeKind::Page => {
-            visit(node_id)?;
-            Ok(1)
-        }
-        PageTreeNodeKind::Pages => {
-            let mut count = 0_u64;
-            for kid in page_tree_kids(document, dictionary)? {
-                let kid_id = page_tree_child_id(kid)?;
-                count = count
-                    .checked_add(walk_page_tree(
-                        document,
-                        kid_id,
-                        in_path,
-                        visited,
-                        depth + 1,
-                        visit,
-                    )?)
-                    .ok_or("PDF page tree page count overflow")?;
-            }
-            Ok(count)
-        }
-    };
-    in_path.remove(&node_id);
     result
 }
 

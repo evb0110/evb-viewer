@@ -139,6 +139,10 @@ enum OpenMode {
     /// The base of an append: qpdf's terminal revision, no bytes before the
     /// header, encryption refused from the index.
     AppendBase,
+    /// Like `AppendBase`, but exposes the parsed skeleton before the zero-page
+    /// guard so append admission and page-tree repair can inspect damaged trees
+    /// (including L-26 sole invalid kids).
+    AppendBaseRaw,
 }
 
 #[cfg(test)]
@@ -382,6 +386,12 @@ impl<S: ByteSource> SourcePdf<S> {
         Self::open_indexed(bytes, len, OpenMode::AppendBase, &[])
     }
 
+    /// Like `open_append_base`, returning the loaded skeleton before the
+    /// zero-page guard for append admission and native page-tree repair.
+    pub(crate) fn open_append_base_for_repair(bytes: S, len: u64) -> Result<Self> {
+        Self::open_indexed(bytes, len, OpenMode::AppendBaseRaw, &[])
+    }
+
     /// An append base that also holds the objects in `named`, with what they
     /// reference, where the index lists them. An append can name an object
     /// the trailer no longer reaches, such as the image of a deleted stamp
@@ -494,7 +504,7 @@ impl<S: ByteSource> SourcePdf<S> {
             // An append extends the revision every reader takes as the last
             // one: the one qpdf's locator finds, as admission at open
             // requires of every base.
-            OpenMode::AppendBase | OpenMode::StrictVerify => {
+            OpenMode::AppendBase | OpenMode::AppendBaseRaw | OpenMode::StrictVerify => {
                 if reader.base != 0 {
                     return Err(corrupt("PDF has bytes before its header"));
                 }
@@ -540,7 +550,7 @@ impl<S: ByteSource> SourcePdf<S> {
                         "Encrypted PDFs are not supported by native page ops",
                     ));
                 }
-                OpenMode::AppendBase => {
+                OpenMode::AppendBase | OpenMode::AppendBaseRaw => {
                     return Err(domain_error(
                         NativeErrorCode::Encrypted,
                         "Unlock the encrypted PDF before editing it",
@@ -601,27 +611,10 @@ impl<S: ByteSource> SourcePdf<S> {
             collect_object_references(&object, &mut pending);
             document.objects.insert(id, object);
         }
-        if !(matches!(mode, OpenMode::Conformance) && trailer_encrypted) {
-            let pages = document.get_pages().len();
-            if pages == 0 {
-                // A page tree that lists no page is damaged; a catalog or tree
-                // root the index cannot find is the index's damage.
-                let tree = document
-                    .catalog()
-                    .and_then(|catalog| catalog.get(b"Pages"))
-                    .and_then(Object::as_reference)
-                    .and_then(|pages| document.get_dictionary(pages));
-                return Err(match tree {
-                    Ok(_) => page_tree_damaged("it lists no pages".into()),
-                    Err(_) => corrupt("PDF has no pages"),
-                });
-            }
-            if pages > MAX_PATH_INPUT_PDF_PAGES {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
-                ));
-            }
+        if !matches!(mode, OpenMode::AppendBaseRaw)
+            && (!matches!(mode, OpenMode::Conformance) || !trailer_encrypted)
+        {
+            check_indexed_page_count(&document)?;
         }
         let mut xref_budget = index.budget;
         xref_budget.values = loader.values;
@@ -788,12 +781,28 @@ impl<S: ByteSource> SourcePdf<S> {
         (*bits == value.to_bits()).then_some(&**text)
     }
 
-    /// Moves the skeleton into the base of an incremental append. This source
-    /// keeps its stream ranges, which read what the base left unread. A page
-    /// tree whose first or last page cannot be found is damaged: writers and
-    /// readers number pages through it.
-    pub(crate) fn take_append_base(&mut self) -> Result<IncrementalDocument> {
-        PageTreeResolver::with_both_ends(&self.document).map_err(page_tree_damaged)?;
+    /// Like `spelling`, prepending `prefix` to `path` for values promoted from
+    /// an inline container (such as a direct page dictionary inside `/Kids`).
+    pub(crate) fn spelling_prefixed(
+        &self,
+        id: ObjectId,
+        prefix: &[u8],
+        path: &[u8],
+        value: f32,
+    ) -> Option<&str> {
+        if prefix.is_empty() {
+            return self.spelling(id, path, value);
+        }
+        let mut full = Vec::with_capacity(prefix.len() + path.len());
+        full.extend_from_slice(prefix);
+        full.extend_from_slice(path);
+        self.spelling(id, &full, value)
+    }
+
+    /// Moves the skeleton into the base of an incremental append without
+    /// running the strict page-tree endpoint check (used by native page-tree
+    /// repair before the repaired tree exists).
+    pub(crate) fn take_append_base_unchecked(&mut self) -> Result<IncrementalDocument> {
         let mut last = [0];
         if self.len > 0 {
             self.bytes
@@ -808,6 +817,40 @@ impl<S: ByteSource> SourcePdf<S> {
             self.streams.keys().copied(),
         )
     }
+
+    /// Moves the skeleton into the base of an incremental append. This source
+    /// keeps its stream ranges, which read what the base left unread. A page
+    /// tree whose first or last page cannot be found is damaged: writers and
+    /// readers number pages through it.
+    pub(crate) fn take_append_base(&mut self) -> Result<IncrementalDocument> {
+        PageTreeResolver::with_both_ends(&self.document).map_err(page_tree_damaged)?;
+        self.take_append_base_unchecked()
+    }
+}
+
+/// Checks that an indexed document has at least one page and stays within
+/// `MAX_PATH_INPUT_PDF_PAGES`, preserving the distinction between a damaged
+/// page tree and an unreachable catalog/tree root.
+pub(crate) fn check_indexed_page_count(document: &Document) -> Result<()> {
+    let pages = document.get_pages().len();
+    if pages == 0 {
+        let tree = document
+            .catalog()
+            .and_then(|catalog| catalog.get(b"Pages"))
+            .and_then(Object::as_reference)
+            .and_then(|pages| document.get_dictionary(pages));
+        return Err(match tree {
+            Ok(_) => page_tree_damaged("it lists no pages".into()),
+            Err(_) => corrupt("PDF has no pages"),
+        });
+    }
+    if pages > MAX_PATH_INPUT_PDF_PAGES {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
+        ));
+    }
+    Ok(())
 }
 
 impl<S: ByteSource> RawStreamSource for SourcePdf<S> {

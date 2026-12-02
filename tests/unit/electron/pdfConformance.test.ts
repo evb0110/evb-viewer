@@ -625,6 +625,19 @@ describe('validatePdfFileForOpening', () => {
         expect(mocks.runNativeToolCommand).not.toHaveBeenCalledWith('/mock/qpdf', expect.arrayContaining(['--check']), expect.anything());
     });
 
+    it('rejects a zero-page PDF with a typed no-pages refusal on opening', async () => {
+        mocks.runNativeToolCommand.mockResolvedValueOnce({
+            stdout: '0\n',
+            stderr: '',
+            exitCode: 0,
+        });
+
+        await expect(validatePdfFileForOpening('/tmp/zero-pages.pdf')).rejects.toMatchObject({
+            code: 'no-pages',
+            message: expect.stringContaining('"code":"no-pages"'),
+        });
+    });
+
     it('rejects a malformed page count', async () => {
         mocks.runNativeToolCommand.mockResolvedValueOnce({
             stdout: 'not-a-page-count\n',
@@ -674,6 +687,21 @@ describe('validatePdfFileForSave', () => {
             stdout: '882\n',
             stderr: '',
             exitCode: 0,
+        });
+    });
+
+    it('reports a distinct zero-page error for save validation', async () => {
+        mocks.runNativeToolCommand.mockResolvedValueOnce({
+            stdout: '0\n',
+            stderr: '',
+            exitCode: 0,
+        });
+
+        await expect(validatePdfFileForSave('/tmp/zero-pages.pdf')).resolves.toEqual({
+            isValid: false,
+            tool: 'qpdf',
+            errors: ['PDF has no pages'],
+            warnings: [],
         });
     });
 

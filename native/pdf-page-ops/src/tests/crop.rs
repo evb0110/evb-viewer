@@ -622,7 +622,7 @@ fn a_large_base_whose_startxref_value_is_not_an_integer_takes_no_append() {
     let len = std::fs::metadata(&pdf).unwrap().len();
     assert!(matches!(
         append_admission(&pdf).unwrap(),
-        AppendAdmission::Repairable(_)
+        AppendAdmission::Repairable { .. }
     ));
     let error = mutate_pdf(Config {
         operation: Operation::RemoveCrop {
@@ -1165,7 +1165,7 @@ fn range_read_geometry_table_single_page_and_append_admission_skip_stream_payloa
             .unwrap();
     assert!(matches!(
         damaged_admission,
-        crate::terminal_xref::AppendAdmission::Repairable(_)
+        crate::terminal_xref::AppendAdmission::Repairable { .. }
     ));
 }
 

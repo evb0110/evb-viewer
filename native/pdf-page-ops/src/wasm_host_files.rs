@@ -156,6 +156,7 @@ pub(crate) fn run_file_request(request: &[u8]) -> Result<Vec<u8>> {
         OP_EMBEDDED_SHAPE_INDEX => return embedded_shape_index_to_sink(&pages, tail, source_count),
         OP_CROP_FILE => return crop_file(after_page != 0, &pages, tail, source_count),
         OP_REMOVE_CROP_FILE => return remove_crop_file(&pages, tail, source_count),
+        OP_REPAIR_PAGE_TREE_FILE => return repair_page_tree_file(&pages, tail, source_count),
         OP_GET_PAGE_GEOMETRY
         | OP_PARSE_ANNOTATIONS
         | OP_READ_CATALOG
@@ -246,37 +247,10 @@ fn read_source(
             } else {
                 append_admission_of_source_desktop(HostSource(0), len)?
             };
-            let json = match admission {
-                AppendAdmission::Appendable => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "appendable" })
-                    } else {
-                        serde_json::json!({ "verdict": "appendable", "reason": null })
-                    }
-                }
-                AppendAdmission::Repairable(reason) => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "repairable" })
-                    } else {
-                        serde_json::json!({ "verdict": "repairable", "reason": reason })
-                    }
-                }
-                AppendAdmission::Limited(reason) => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "limited" })
-                    } else {
-                        serde_json::json!({ "verdict": "limited", "reason": reason })
-                    }
-                }
-                AppendAdmission::Unverified(reason) => {
-                    if after_page == 0 {
-                        serde_json::json!({ "verdict": "unverified" })
-                    } else {
-                        serde_json::json!({ "verdict": "unverified", "reason": reason })
-                    }
-                }
-            };
-            encode_bytes(RESPONSE_JSON, serde_json::to_vec(&json)?)
+            encode_bytes(
+                RESPONSE_JSON,
+                serde_json::to_vec(&append_admission_json(admission))?,
+            )
         }
         OP_PARSE_ANNOTATIONS => encode_bytes(
             RESPONSE_ANNOTATION_PARSE,
@@ -595,6 +569,17 @@ fn remove_crop_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec
     }
     let len = host_source_len(0)?;
     let page_count = remove_crop_from_pages_to_source(HostSource(0), len, pages, |revision| {
+        append_to_source_file(len, revision)
+    })?;
+    Ok(written_response(page_count, SINK_LEN.get()))
+}
+
+fn repair_page_tree_file(pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
+        return Err("repair-page-tree takes one source and no other input".into());
+    }
+    let len = host_source_len(0)?;
+    let page_count = repair_page_tree_to_source(HostSource(0), len, |revision| {
         append_to_source_file(len, revision)
     })?;
     Ok(written_response(page_count, SINK_LEN.get()))

@@ -178,6 +178,7 @@ const WASM_WRITER_REQUEST_TYPES = [
     'textBoxAppearance',
     'decrypt',
     'printLayout',
+    'repairPageTree',
     'splitPages',
     'renderScanCleanupRaster',
     'overlayText',
@@ -218,6 +219,7 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
         case 'printLayout':
         case 'readPageSizes':
         case 'appendAdmission':
+        case 'repairPageTree':
         case 'ocrTextVisibility':
         case 'inspectScanCleanupPdf':
         case 'splitPages':

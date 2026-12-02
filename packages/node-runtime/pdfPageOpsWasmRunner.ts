@@ -2507,6 +2507,33 @@ function dispatchDesktopPageOpsCommand(
             });
         }
 
+        case 'repair-page-tree': {
+            const outputPath = requireOutputPath(parsed);
+            if (sameFileSync(parsed.inputPath, outputPath)) {
+                throw new PdfPageOpsNativeError('invalid-request', 'repair-page-tree requires a distinct --output path');
+            }
+            return withHostFiles(
+                {
+                    sourcePaths: [parsed.inputPath],
+                    outputPath,
+                    ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
+                    lazyAppendBase: true,
+                    verifyWitness: true,
+                },
+                (io) => {
+                    const request = encodeFileRequest({
+                        operation: OPERATION_CODES.repairPageTreeFile,
+                        sourceCount: 1,
+                    });
+                    decodeWrittenResponse(runner.runFileRequest(request, io));
+                    return {
+                        result: okResult(),
+                        commitOutput: true,
+                    };
+                },
+            );
+        }
+
         case 'decrypt': {
             const outputPath = requireOutputPath(parsed);
             const tail = parsed.passwordFile === undefined ? undefined : readPasswordFileBytes(parsed.passwordFile);

@@ -286,7 +286,26 @@ describe('browserPdfValidation', () => {
         expect(data).toEqual(Uint8Array.of(1, 2, 3));
     });
 
-    it.each(['0', '-1', '1.2', '9007199254740992', '1\nwarning'])('refuses invalid page counts: %s', async (stdout) => {
+    it('refuses a 0-page PDF with a typed no-pages open refusal and distinct save error', async () => {
+        storeDocument(Uint8Array.of(1));
+        qpdfRun.mockResolvedValue({
+            exitCode: 0,
+            stdout: '0\n',
+            stderr: '',
+            output: null,
+        });
+        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'opening'})).rejects.toMatchObject({
+            code: 'no-pages',
+        });
+        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'save'})).resolves.toMatchObject({
+            isValid: false,
+            errors: ['PDF has no pages'],
+            warnings: [],
+        });
+    });
+
+    it.each(['-1', '1.2', '9007199254740992', '1\nwarning'])('refuses invalid page counts: %s', async (stdout) => {
         storeDocument(Uint8Array.of(1));
         qpdfRun.mockResolvedValue({
             exitCode: 3,
@@ -578,7 +597,7 @@ describe('browser qpdf engine worker', () => {
         const admittedBlob = await judgeAdmission(blob);
         expect(arrayBufferSpy).not.toHaveBeenCalled();
         expect(admittedBlob.ok).toBe(true);
-        expect(admittedBlob.data).toEqual({verdict: 'appendable'});
+        expect(admittedBlob.data).toEqual({verdict: 'appendable', reason: null});
         expect(fetchedUrls.some((url) => url.includes('evb-qpdf.wasm'))).toBe(false);
         expect(reads.length).toBeGreaterThan(0);
         expect(Math.max(...reads)).toBeLessThanOrEqual(64 * 1024);
@@ -591,7 +610,11 @@ describe('browser qpdf engine worker', () => {
         vi.spyOn(damagedBlob, 'arrayBuffer').mockImplementation(() => {
             throw new Error('appendAdmission must not copy a damaged Blob whole via arrayBuffer()');
         });
-        expect((await judgeAdmission(damagedBlob)).data).toEqual({verdict: 'repairable'});
+        expect((await judgeAdmission(damagedBlob)).data).toEqual({
+            verdict: 'repairable',
+            repairKind: 'xref',
+            reason: expect.any(String),
+        });
         // qpdf derives a repaired file's identifier from the clock; both repairs read one instant.
         vi.useFakeTimers({
             toFake: ['Date'],

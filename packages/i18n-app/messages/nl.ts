@@ -911,6 +911,7 @@ export default {
         openNote: 'Notitie openen',
         delete: 'Verwijderen',
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',
+        inventoryIncompleteDocumentParseFailure: 'Bestaande annotaties konden niet uit deze PDF worden gelezen.',
         inventoryIncompleteUnreadablePages: "Sommige pagina's konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.",
         inventoryIncompleteScanLimit:
             'Dit document is te groot om volledig te analyseren, waardoor sommige annotaties in deze lijst ontbreken.',
@@ -1964,6 +1965,7 @@ export default {
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
+            noPages: "Deze PDF bevat geen pagina's.",
             save: 'Kan bestand niet opslaan',
             originalSavedOtherKept:
                 'De pdf is elders gewijzigd tijdens het opslaan. De versie die vlak voor uw opslag op schijf stond, is ernaast bewaard als {path}. Uw wijzigingen zijn hier nog open; gebruik ‘Opslaan als’ om ze te bewaren.',

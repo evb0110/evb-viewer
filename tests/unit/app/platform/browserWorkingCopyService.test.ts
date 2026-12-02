@@ -1315,7 +1315,7 @@ describe('browser working-copy decryption', () => {
             probeInputs.push(input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input.slice());
             return true;
         };
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: rewrittenBytes, stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: ''});
         const signedDamagedSource = await browserDocumentStore.createStoredDocument(
             'signed-damaged.pdf',
             originalBytes,
@@ -1350,7 +1350,7 @@ describe('browser working-copy decryption', () => {
 
         // (c) Unsigned + damaged xref (normalized): probe returns false, does NOT set requiresSaveAsOnFirstSave.
         probeSignedOverride.run = async () => false;
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: rewrittenBytes, stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: ''});
         const unsignedDamagedSource = await browserDocumentStore.createStoredDocument(
             'unsigned-damaged.pdf',
             originalBytes,

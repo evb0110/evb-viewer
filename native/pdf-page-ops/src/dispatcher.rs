@@ -52,6 +52,7 @@ pub(crate) enum Operation {
         markers_only: bool,
     },
     AppendAdmission,
+    RepairPageTree,
     Decrypt {
         password_file: Option<PathBuf>,
     },
@@ -337,6 +338,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
             markers_only,
         },
         "append-admission" => Operation::AppendAdmission,
+        "repair-page-tree" => Operation::RepairPageTree,
         "decrypt" => Operation::Decrypt { password_file },
         "page-geometry" | "get-page-geometry" => Operation::PageGeometry {
             page_number: page_number.ok_or("Missing --page value")?,
@@ -520,6 +522,9 @@ pub(crate) fn mutate_pdf(config: Config) -> Result<()> {
             let pages = read_pages_file(pages_file)
                 .map_err(|error| reclassify_domain_error(error, NativeErrorCode::InvalidRequest))?;
             return write_remove_crop_pages_path(&config.input_path, output_path, &pages);
+        }
+        Operation::RepairPageTree => {
+            return write_repair_page_tree_path(&config.input_path, output_path);
         }
         Operation::SplitPages { instructions_file } => {
             let instructions = read_split_pages_file(instructions_file)

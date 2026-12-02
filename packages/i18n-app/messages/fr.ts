@@ -912,6 +912,7 @@ export default {
         openNote: 'Ouvrir la note',
         delete: 'Supprimer',
         inventoryIncompleteTitle: "Liste d'annotations incomplète",
+        inventoryIncompleteDocumentParseFailure: "Les annotations existantes n'ont pas pu être lues dans ce PDF.",
         inventoryIncompleteUnreadablePages: "Certaines pages n'ont pas pu être lues, leurs annotations sont donc absentes de cette liste.",
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
@@ -1982,6 +1983,7 @@ export default {
             changedWhileOpening: 'Le fichier a été modifié pendant son ouverture. Ouvrez-le à nouveau.',
             invalid: 'Le fichier est endommagé ou n’est pas un document pris en charge.',
             emptyPdf: 'Le fichier PDF est vide (0 octet)',
+            noPages: 'Ce PDF ne contient aucune page.',
             save: 'Échec de l’enregistrement du fichier',
             originalSavedOtherKept:
                 'Le PDF a été modifié ailleurs pendant l’enregistrement. La version qui se trouvait sur le disque juste avant votre enregistrement a été conservée à côté sous le nom {path}. Vos modifications sont toujours ouvertes ici ; utilisez « Enregistrer sous » pour les conserver.',

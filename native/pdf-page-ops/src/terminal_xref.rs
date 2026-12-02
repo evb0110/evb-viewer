@@ -147,13 +147,34 @@ pub(crate) fn read_terminal_xref_from_file(
     Ok((terminal.offset, xref_type))
 }
 
+/// Which open-time repair removes the damage admission found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppendRepairKind {
+    /// Cross-reference / header / trailer damage repaired by plain qpdf rewrite.
+    Xref,
+    /// Eligible page-tree damage repaired natively by `repair-page-tree`.
+    PageTree,
+}
+
+impl AppendRepairKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Xref => "xref",
+            Self::PageTree => "page-tree",
+        }
+    }
+}
+
 /// What the append path would make of a file, judged before anything edits it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AppendAdmission {
     Appendable,
-    /// The append loaders cannot find or follow the cross-reference chain, a
-    /// damage a full rewrite repairs.
-    Repairable(String),
+    /// The append loaders cannot extend this base, and either a plain qpdf
+    /// rewrite (`Xref`) or native page-tree repair (`PageTree`) removes it.
+    Repairable {
+        kind: AppendRepairKind,
+        reason: String,
+    },
     /// A resource ceiling refuses the file; a rewrite would not change that.
     Limited(String),
     /// The chain reads without recovery, but the loader's object and retained
@@ -164,7 +185,10 @@ pub(crate) enum AppendAdmission {
 
 fn classify_refusal(error: Box<dyn Error>) -> Result<AppendAdmission> {
     match error.downcast_ref::<NativeError>().map(|error| error.code) {
-        Some(NativeErrorCode::CorruptXref) => Ok(AppendAdmission::Repairable(error.to_string())),
+        Some(NativeErrorCode::CorruptXref) => Ok(AppendAdmission::Repairable {
+            kind: AppendRepairKind::Xref,
+            reason: error.to_string(),
+        }),
         Some(NativeErrorCode::TooLarge) => Ok(AppendAdmission::Limited(error.to_string())),
         _ => Err(error),
     }
@@ -188,9 +212,11 @@ pub(crate) fn append_admission(path: &Path) -> Result<AppendAdmission> {
 
 /// Saves open their base through the cross-reference index, which refuses
 /// damage the chain preflight does not reach, such as an entry that points at
-/// another object, as `corrupt-xref`: a rewrite repairs that. A resource
-/// ceiling the index meets is a limit. Any other refusal, such as encryption
-/// the unlock flow removes or a damaged page tree, is the save's to report.
+/// another object, as `corrupt-xref`: a rewrite repairs that. Eligible
+/// page-tree damage (`L-15` / `L-26`) maps to `Repairable { kind: PageTree }`.
+/// A resource ceiling the index meets is a limit. Any other refusal, such as
+/// encryption the unlock flow removes or an unsupported page tree (including
+/// root undercount under Decision D-2), keeps the preexisting verdict.
 fn indexed_base_admission<S: ByteSource>(
     admission: AppendAdmission,
     source: S,
@@ -202,13 +228,42 @@ fn indexed_base_admission<S: ByteSource>(
     ) {
         return Ok(admission);
     }
-    let Err(error) =
-        SourcePdf::open_append_base(source, len).and_then(|mut pdf| pdf.take_append_base())
+    let mut pdf = match SourcePdf::open_append_base_for_repair(source, len) {
+        Ok(pdf) => pdf,
+        Err(error) => {
+            return match error.downcast_ref::<NativeError>().map(|error| error.code) {
+                Some(NativeErrorCode::CorruptXref) => Ok(AppendAdmission::Repairable {
+                    kind: AppendRepairKind::Xref,
+                    reason: error.to_string(),
+                }),
+                Some(NativeErrorCode::TooLarge) => Ok(AppendAdmission::Limited(error.to_string())),
+                // A file that cannot be read was not judged.
+                Some(NativeErrorCode::Io) => Err(error),
+                _ => Ok(admission),
+            };
+        }
+    };
+    match plan_page_tree_repair(&pdf.document) {
+        PageTreeRepairPlan::Repairable(actions) => {
+            return Ok(AppendAdmission::Repairable {
+                kind: AppendRepairKind::PageTree,
+                reason: actions.summary_reason(),
+            });
+        }
+        PageTreeRepairPlan::TooLarge(reason) => {
+            return Ok(AppendAdmission::Limited(reason));
+        }
+        PageTreeRepairPlan::Clean { .. } | PageTreeRepairPlan::Unsupported(_) => {}
+    }
+    let Err(error) = check_indexed_page_count(&pdf.document).and_then(|()| pdf.take_append_base())
     else {
         return Ok(admission);
     };
     match error.downcast_ref::<NativeError>().map(|error| error.code) {
-        Some(NativeErrorCode::CorruptXref) => Ok(AppendAdmission::Repairable(error.to_string())),
+        Some(NativeErrorCode::CorruptXref) => Ok(AppendAdmission::Repairable {
+            kind: AppendRepairKind::Xref,
+            reason: error.to_string(),
+        }),
         Some(NativeErrorCode::TooLarge) => Ok(AppendAdmission::Limited(error.to_string())),
         // A file that cannot be read was not judged.
         Some(NativeErrorCode::Io) => Err(error),
@@ -332,26 +387,34 @@ fn append_admission_from(
     let (tail_start, tail) = read_tail(file, file_len).map_err(io_domain_error)?;
     let terminal = match find_terminal_xref(&tail, file_len) {
         Ok(terminal) => terminal,
-        Err(refusal) => return Ok(AppendAdmission::Repairable(refusal.to_string())),
+        Err(refusal) => {
+            return Ok(AppendAdmission::Repairable {
+                kind: AppendRepairKind::Xref,
+                reason: refusal.to_string(),
+            })
+        }
     };
     if qpdf_terminal_xref(&tail, tail_start, file_len) != Some(terminal.offset) {
-        return Ok(AppendAdmission::Repairable(
-            "PDF terminal startxref is not where qpdf reads it".to_string(),
-        ));
+        return Ok(AppendAdmission::Repairable {
+            kind: AppendRepairKind::Xref,
+            reason: "PDF terminal startxref is not where qpdf reads it".to_string(),
+        });
     }
     if file_len > policy.max_encoded_bytes() as u64 {
         return large_base();
     }
     if !lopdf_reads_header(file)? {
-        return Ok(AppendAdmission::Repairable(
-            "PDF does not start with a header line the PDF reader accepts".to_string(),
-        ));
+        return Ok(AppendAdmission::Repairable {
+            kind: AppendRepairKind::Xref,
+            reason: "PDF does not start with a header line the PDF reader accepts".to_string(),
+        });
     }
     if lopdf_terminal_xref(&tail, tail_start) != Some(terminal.offset) {
-        return Ok(AppendAdmission::Repairable(
-            "PDF terminal startxref is not where or in the form the PDF reader reads it"
+        return Ok(AppendAdmission::Repairable {
+            kind: AppendRepairKind::Xref,
+            reason: "PDF terminal startxref is not where or in the form the PDF reader reads it"
                 .to_string(),
-        ));
+        });
     }
     let input_len = usize::try_from(file_len)?;
     let root = usize::try_from(terminal.offset)?;
@@ -431,19 +494,32 @@ pub(crate) fn read_window(
     Ok(window)
 }
 
-pub(crate) fn write_append_admission(input_path: &Path, output: &mut impl Write) -> Result<()> {
-    let (verdict, reason) = match append_admission(input_path)? {
-        AppendAdmission::Appendable => ("appendable", None),
-        AppendAdmission::Repairable(reason) => ("repairable", Some(reason)),
-        AppendAdmission::Limited(reason) => ("limited", Some(reason)),
-        AppendAdmission::Unverified(reason) => ("unverified", Some(reason)),
-    };
-    serde_json::to_writer(
-        output,
-        &serde_json::json!({
-            "verdict": verdict,
+pub(crate) fn append_admission_json(admission: AppendAdmission) -> serde_json::Value {
+    match admission {
+        AppendAdmission::Appendable => serde_json::json!({
+            "verdict": "appendable",
+            "reason": null,
+        }),
+        AppendAdmission::Repairable { kind, reason } => serde_json::json!({
+            "verdict": "repairable",
+            "repairKind": kind.as_str(),
             "reason": reason,
         }),
+        AppendAdmission::Limited(reason) => serde_json::json!({
+            "verdict": "limited",
+            "reason": reason,
+        }),
+        AppendAdmission::Unverified(reason) => serde_json::json!({
+            "verdict": "unverified",
+            "reason": reason,
+        }),
+    }
+}
+
+pub(crate) fn write_append_admission(input_path: &Path, output: &mut impl Write) -> Result<()> {
+    serde_json::to_writer(
+        output,
+        &append_admission_json(append_admission(input_path)?),
     )?;
     Ok(())
 }
@@ -575,7 +651,13 @@ mod tests {
         );
         if !expected_appendable {
             assert!(
-                matches!(admission, AppendAdmission::Repairable(_)),
+                matches!(
+                    admission,
+                    AppendAdmission::Repairable {
+                        kind: AppendRepairKind::Xref,
+                        ..
+                    }
+                ),
                 "{label}: {admission:?}"
             );
         }

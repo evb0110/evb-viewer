@@ -66,8 +66,8 @@ export const BROWSER_QPDF_RUN_RESULT_SCHEMA = v.object({
 
 export const BROWSER_QPDF_NORMALIZE_RESULT_SCHEMA = v.object({
     verdict: v.picklist(BROWSER_APPEND_ADMISSION_VERDICTS),
-    /** The rewritten base when the verdict was repairable; null when the input stands. */
-    output: v.nullable(v.custom<Uint8Array>((value) => value instanceof Uint8Array)),
+    /** The repaired base when the verdict was repairable; null when the input stands. */
+    output: v.nullable(v.instance(Blob)),
     stderr: diagnosticSchema,
 });
 

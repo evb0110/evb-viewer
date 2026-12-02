@@ -1,4 +1,9 @@
-import {resolveQpdfValidationTimeoutMs, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
+import {
+    getQpdfRewriteArgs,
+    parseQpdfPageCount,
+    resolveQpdfValidationTimeoutMs,
+    shouldKeepPdfOptimizationCandidate,
+} from '@pdf-core/qpdfCommands';
 import {
     getPdfLosslessOptimizationSkipReason,
     scanPdfMarkerEvidence,
@@ -215,5 +220,23 @@ describe('PDF conformance contract helpers', () => {
 
         expect(detectPdfaLevelFromPdfText(pdfaText)).toBe('PDF/A-2B');
         expect(hasPdfEncryptMarkersInPdfText(pdfaText)).toBe(true);
+    });
+
+    it('preserves stream data in qpdf rewrite args without preserving unreferenced objects', () => {
+        const args = getQpdfRewriteArgs('/in.pdf', '/out.pdf');
+        expect(args).toEqual(['--stream-data=preserve', '/in.pdf', '/out.pdf']);
+        expect(args).not.toContain('--preserve-unreferenced');
+    });
+
+    it('distinguishes true 0 page count from positive counts and malformed qpdf output', () => {
+        expect(parseQpdfPageCount('0\n')).toBe(0);
+        expect(parseQpdfPageCount('1')).toBe(1);
+        expect(parseQpdfPageCount('42\r\n')).toBe(42);
+        expect(parseQpdfPageCount('00')).toBeNull();
+        expect(parseQpdfPageCount('01')).toBeNull();
+        expect(parseQpdfPageCount('-1')).toBeNull();
+        expect(parseQpdfPageCount('1.5')).toBeNull();
+        expect(parseQpdfPageCount('not-a-number')).toBeNull();
+        expect(parseQpdfPageCount('')).toBeNull();
     });
 });

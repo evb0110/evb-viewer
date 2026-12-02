@@ -206,6 +206,9 @@ abi! {
         // FILE_REQUEST_HEADER framing over source 0: appends remove-crop
         // revision to host sink for one-based `pages`.
         OP_REMOVE_CROP_FILE = 43 => "removeCropFile";
+        // FILE_REQUEST_HEADER framing over source 0: appends native page-tree
+        // repair revision to host sink. Answers WRITTEN_HEADER.
+        OP_REPAIR_PAGE_TREE_FILE = 44 => "repairPageTreeFile";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {
@@ -495,6 +498,7 @@ fn generated_wire_schema() -> String {
          \x20       identityBindings: IPdfAnnotationIdentityBindingWire[];\n\
          \x20       annotationDeleteEffects: IPdfAnnotationDeleteEffectsWire;\n\
          \x20   }};\n\n\
+         export type TPdfAppendAdmissionRepairKindWire = 'xref' | 'page-tree';\n\n\
          export type TPdfAppendAdmissionVerdictWire = 'appendable' | 'repairable' | 'limited' | 'unverified';\n\n\
          export type TPdfDesktopAppendAdmissionWire =\n\
          \x20   | {{\n\
@@ -502,7 +506,12 @@ fn generated_wire_schema() -> String {
          \x20       reason: null;\n\
          \x20   }}\n\
          \x20   | {{\n\
-         \x20       verdict: Exclude<TPdfAppendAdmissionVerdictWire, 'appendable'>;\n\
+         \x20       verdict: 'repairable';\n\
+         \x20       repairKind: TPdfAppendAdmissionRepairKindWire;\n\
+         \x20       reason: string;\n\
+         \x20   }}\n\
+         \x20   | {{\n\
+         \x20       verdict: 'limited' | 'unverified';\n\
          \x20       reason: string;\n\
          \x20   }};\n"
     )

@@ -737,6 +737,15 @@ struct SerializedIncrementalObjects {
 
 /// A change that writes no object makes no revision: the PDF keeps its bytes.
 pub(crate) fn build_incremental_revision(incremental: &mut IncrementalDocument) -> Result<Vec<u8>> {
+    build_incremental_revision_with_spelling(incremental, |_, _, _| None)
+}
+
+/// Like `build_incremental_revision`, preserving source real-number spellings
+/// for unchanged direct reals in reserialized dictionaries.
+pub(crate) fn build_incremental_revision_with_spelling<'a>(
+    incremental: &mut IncrementalDocument,
+    spelling: impl Fn(ObjectId, &[u8], f32) -> Option<&'a str>,
+) -> Result<Vec<u8>> {
     if collect_incremental_append_object_ids(incremental).is_empty() {
         return Ok(Vec::new());
     }
@@ -747,7 +756,7 @@ pub(crate) fn build_incremental_revision(incremental: &mut IncrementalDocument) 
             .cross_reference_type,
         lopdf::xref::XrefType::CrossReferenceStream
     );
-    let mut serialized = serialize_incremental_objects(incremental)?;
+    let mut serialized = serialize_incremental_objects(incremental, &spelling)?;
     let xref_start = incremental
         .previous_len()
         .checked_add(u64::try_from(serialized.bytes.len())?)
@@ -756,7 +765,7 @@ pub(crate) fn build_incremental_revision(incremental: &mut IncrementalDocument) 
     if use_xref_stream || xref_start > MAX_CLASSIC_XREF_OFFSET {
         if !use_xref_stream {
             ensure_pdf_15_catalog_version(incremental)?;
-            serialized = serialize_incremental_objects(incremental)?;
+            serialized = serialize_incremental_objects(incremental, &spelling)?;
         }
         write_xref_stream_revision(incremental, serialized)
     } else {
@@ -774,8 +783,9 @@ fn ensure_pdf_15_catalog_version(incremental: &mut IncrementalDocument) -> Resul
     Ok(())
 }
 
-fn serialize_incremental_objects(
+fn serialize_incremental_objects<'a>(
     incremental: &IncrementalDocument,
+    spelling: &impl Fn(ObjectId, &[u8], f32) -> Option<&'a str>,
 ) -> Result<SerializedIncrementalObjects> {
     let objects = &incremental.new_document.objects;
     let estimated_bytes = objects
@@ -806,7 +816,12 @@ fn serialize_incremental_objects(
             .checked_add(u64::try_from(revision.len())?)
             .ok_or("Incremental PDF offset overflow")?;
         entries.push((object_id, offset));
-        crate::pdf_writer::write_indirect_object(&mut revision, object_id, object)?;
+        crate::pdf_writer::write_indirect_object_with_spelling(
+            &mut revision,
+            object_id,
+            object,
+            |path, value| spelling(object_id, path, value),
+        )?;
     }
     Ok(SerializedIncrementalObjects {
         bytes: revision,
