@@ -1664,6 +1664,8 @@ export default {
         collapse: 'Recolher marcador',
         expand: 'Expandir marcador',
         untitled: 'Marcador Sem Título',
+        remoteDocumentTarget: 'Documento remoto: {target}',
+        launchTarget: 'Arquivo externo: {target}',
         actions: 'Ações de marcadores',
         topLevelOnly: 'Apenas nível superior',
         expandAll: 'Expandir todos os marcadores',
@@ -1971,6 +1973,11 @@ export default {
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
+            xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
+            xfaFormUnsupportedDescription:
+                'Este PDF usa um formulário XFA dinâmico que o EVB Viewer não consegue exibir. Apenas suas páginas estáticas alternativas são mostradas.',
+            xfaHybridFormUnsupportedDescription:
+                'Este PDF inclui recursos de formulário XFA dinâmico que o EVB Viewer não consegue exibir. Os campos de formulário padrão continuam visíveis, mas o comportamento XFA dinâmico não está disponível.',
         },
         save: {
             validation: 'O documento não passou na verificação de validade, então nada foi gravado.',
@@ -2000,7 +2007,8 @@ export default {
             tooLargeForEdit:
                 'Este PDF é grande demais para o EVB Viewer adicionar esta edição. Suas alterações continuam abertas aqui, mas "Salvar como" e "Reparar PDF e salvar" têm o mesmo limite, então nenhuma forma de salvar consegue gravá-las neste arquivo.',
             unencryptedTitle: 'Salvar sem proteção por senha?',
-            unencryptedDescription: 'Este PDF foi aberto com uma senha. Ao salvá-lo, será criada uma cópia sem proteção por senha.',
+            unencryptedDescription:
+                'Este PDF foi aberto com uma senha ou restrições do documento. Ao salvá-lo, será criada uma cópia sem criptografia e sem proteção por senha, e as restrições de impressão, cópia e modificação do documento não serão mantidas.',
             unencryptedDontShowAgain: 'Não mostrar este aviso novamente',
             unencryptedContinue: 'Continuar',
         },

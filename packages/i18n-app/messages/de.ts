@@ -1680,6 +1680,8 @@ export default {
         collapse: 'Lesezeichen einklappen',
         expand: 'Lesezeichen ausklappen',
         untitled: 'Unbenanntes Lesezeichen',
+        remoteDocumentTarget: 'Externes Dokument: {target}',
+        launchTarget: 'Externe Datei: {target}',
         actions: 'Lesezeichen-Aktionen',
         topLevelOnly: 'Nur oberste Ebene',
         expandAll: 'Alle Lesezeichen ausklappen',
@@ -1991,6 +1993,11 @@ export default {
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
+            xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
+            xfaFormUnsupportedDescription:
+                'Diese PDF verwendet ein dynamisches XFA-Formular, das EVB Viewer nicht anzeigen kann. Es werden nur die statischen Ausweichseiten angezeigt.',
+            xfaHybridFormUnsupportedDescription:
+                'Diese PDF enthält dynamische XFA-Formularfunktionen, die EVB Viewer nicht anzeigen kann. Standard-Formularfelder bleiben sichtbar, aber dynamisches XFA-Verhalten ist nicht verfügbar.',
         },
         save: {
             validation: 'Das Dokument hat die Gültigkeitsprüfung nicht bestanden, es wurde nichts geschrieben.',
@@ -2022,7 +2029,7 @@ export default {
                 'Diese PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
             unencryptedTitle: 'Ohne Passwortschutz speichern?',
             unencryptedDescription:
-                'Dieses PDF wurde mit einem Passwort geöffnet. Beim Speichern wird eine Kopie ohne Passwortschutz erstellt.',
+                'Dieses PDF wurde mit einem Passwort oder Dokumentbeschränkungen geöffnet. Beim Speichern wird eine unverschlüsselte Kopie ohne Passwortschutz erstellt, und die Druck-, Kopier- und Bearbeitungsbeschränkungen des Dokuments werden nicht beibehalten.',
             unencryptedDontShowAgain: 'Diese Warnung nicht mehr anzeigen',
             unencryptedContinue: 'Fortfahren',
         },

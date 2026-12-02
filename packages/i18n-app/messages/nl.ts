@@ -1667,6 +1667,8 @@ export default {
         collapse: 'Bladwijzer inklappen',
         expand: 'Bladwijzer uitklappen',
         untitled: 'Naamloze bladwijzer',
+        remoteDocumentTarget: 'Extern document: {target}',
+        launchTarget: 'Extern bestand: {target}',
         actions: 'Bladwijzeracties',
         topLevelOnly: 'Alleen hoofdniveau',
         expandAll: 'Alle bladwijzers uitklappen',
@@ -1970,6 +1972,11 @@ export default {
                 'Een ander programma heeft deze pdf gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
+            xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
+            xfaFormUnsupportedDescription:
+                'Deze pdf gebruikt een dynamisch XFA-formulier dat EVB Viewer niet kan weergeven. Alleen de statische terugvalpagina’s worden getoond.',
+            xfaHybridFormUnsupportedDescription:
+                'Deze pdf bevat dynamische XFA-formulierfuncties die EVB Viewer niet kan weergeven. Standaardformuliervelden blijven zichtbaar, maar dynamisch XFA-gedrag is niet beschikbaar.',
         },
         save: {
             validation: 'Het document doorstond de geldigheidscontrole niet, dus er is niets weggeschreven.',
@@ -2000,7 +2007,7 @@ export default {
                 "Deze pdf is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar 'Opslaan als' en 'PDF repareren en opslaan' lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.",
             unencryptedTitle: 'Opslaan zonder wachtwoordbeveiliging?',
             unencryptedDescription:
-                'Deze pdf is met een wachtwoord geopend. Bij het opslaan wordt een kopie zonder wachtwoordbeveiliging gemaakt.',
+                'Deze pdf is geopend met een wachtwoord of documentbeperkingen. Bij het opslaan wordt een onversleutelde kopie zonder wachtwoordbeveiliging gemaakt, en de afdruk-, kopieer- en wijzigingsbeperkingen van het document blijven niet behouden.',
             unencryptedDontShowAgain: 'Deze waarschuwing niet meer tonen',
             unencryptedContinue: 'Doorgaan',
         },

@@ -1656,6 +1656,8 @@ export default {
         collapse: 'Contraer marcador',
         expand: 'Expandir marcador',
         untitled: 'Marcador sin título',
+        remoteDocumentTarget: 'Documento remoto: {target}',
+        launchTarget: 'Archivo externo: {target}',
         actions: 'Acciones de marcador',
         topLevelOnly: 'Solo nivel superior',
         expandAll: 'Expandir todos los marcadores',
@@ -1960,6 +1962,11 @@ export default {
                 'Otro programa modificó este PDF después de que EVB Viewer empezara a guardarlo, durante el guardado o más tarde, así que la versión de justo antes de ese guardado se conservó junto a él como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que cierres este aviso.',
             browserStorageTitle: 'El almacenamiento del navegador no está disponible',
             browserStorageDescription: '“{name}” está abierto en memoria, pero no volverá a aparecer tras recargar.',
+            xfaFormUnsupportedTitle: 'Formulario XFA no compatible',
+            xfaFormUnsupportedDescription:
+                'Este PDF utiliza un formulario XFA dinámico que EVB Viewer no puede mostrar. Solo se muestran sus páginas estáticas de respaldo.',
+            xfaHybridFormUnsupportedDescription:
+                'Este PDF incluye funciones de formulario XFA dinámico que EVB Viewer no puede mostrar. Los campos de formulario estándar siguen siendo visibles, pero el comportamiento XFA dinámico no está disponible.',
         },
         save: {
             validation: 'El documento no superó la comprobación de validez, así que no se escribió nada.',
@@ -1989,7 +1996,8 @@ export default {
             tooLargeForEdit:
                 'Este PDF es demasiado grande para que EVB Viewer le añada esta edición. Tus cambios siguen abiertos aquí, pero «Guardar como» y «Reparar PDF y guardar» tienen el mismo límite, así que ninguna forma de guardar puede escribirlos en este archivo.',
             unencryptedTitle: '¿Guardar sin protección con contraseña?',
-            unencryptedDescription: 'Este PDF se abrió con una contraseña. Al guardarlo se creará una copia sin protección con contraseña.',
+            unencryptedDescription:
+                'Este PDF se abrió con una contraseña o restricciones de documento. Al guardarlo se creará una copia sin cifrar ni protección con contraseña, y no se conservarán las restricciones de impresión, copia y modificación del documento.',
             unencryptedDontShowAgain: 'No volver a mostrar este aviso',
             unencryptedContinue: 'Continuar',
         },

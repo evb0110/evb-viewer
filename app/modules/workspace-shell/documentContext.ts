@@ -620,6 +620,8 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         workingCopyPath: file.workingCopyPath,
         documentRevisionInfo: file.documentRevisionInfo,
         documentRevisionToken: file.documentRevisionToken,
+        pdfConformanceProfile: file.pdfConformanceProfile,
+        pdfDocument,
         pdfError: file.pdfError,
         clearViews: () =>
             views.forEachView((port) => {

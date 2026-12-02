@@ -386,6 +386,7 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
         isDirty: pdfFile.isDirty,
         originalPath,
         pdfData: pdfFile.pdfData,
+        pdfConformanceProfile: pdfFile.pdfConformanceProfile,
         pdfRasterDisplayProfile: pdfFile.pdfRasterDisplayProfile,
         pdfReloadSrc: pdfFile.pdfReloadSrc,
         pdfSrc,

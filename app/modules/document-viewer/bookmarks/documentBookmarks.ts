@@ -18,6 +18,7 @@ export interface IDocumentBookmarkTreeItem {
     bold?: boolean | undefined;
     italic?: boolean | undefined;
     color?: string | null | undefined;
+    tooltip?: string | null | undefined;
 }
 
 function normalizeTitle(title: string) {

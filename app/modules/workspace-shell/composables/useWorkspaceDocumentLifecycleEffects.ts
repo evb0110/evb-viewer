@@ -3,6 +3,9 @@ import {tryOnScopeDispose} from '@vueuse/core';
 import {useDocumentTransitions} from '@app/modules/workspace-shell/composables/useDocumentTransitions';
 import type {IDocumentTransitionDeps} from '@app/modules/workspace-shell/composables/useDocumentTransitions';
 import type {TDocumentRef} from '@contracts/documentRef';
+import type {IPdfConformanceProfile} from '@contracts/pdfConformance';
+import {isRecord} from '@contracts/runtimeGuards';
+import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
 import type {IPdfSourceJob, TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
 import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -18,6 +21,49 @@ import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
 import type {TDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
 import {prepareDocumentViewsForRevisionSwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
+
+export type TXfaFormNoticeKind = 'pure' | 'hybrid';
+
+export interface IXfaFormNoticeFacts {
+    hasXfa: boolean;
+    hasAcroForm?: boolean;
+    hasAcroFormFields?: boolean | null;
+    needsRendering?: boolean | null;
+}
+
+/**
+ * Classifies whether an open PDF should show an XFA notice using the structural
+ * `hasXfa` fact. Forms without AcroForm `/Fields` or with `/NeedsRendering true`
+ * are treated as pure XFA; forms with AcroForm fields are hybrid so the notice
+ * does not claim visible AcroForm fields are missing.
+ */
+export function resolveXfaFormNoticeKind(facts: IXfaFormNoticeFacts | null | undefined): TXfaFormNoticeKind | null {
+    if (!facts?.hasXfa) {
+        return null;
+    }
+    if (facts.needsRendering === true) {
+        return 'pure';
+    }
+    if (facts.hasAcroFormFields === false || facts.hasAcroForm === false) {
+        return 'pure';
+    }
+    return 'hybrid';
+}
+
+export async function readPdfDocumentHasAcroFormFields(pdfDocument: IPdfDocument | null | undefined): Promise<boolean | null> {
+    if (!pdfDocument || !('getMetadata' in pdfDocument) || typeof pdfDocument.getMetadata !== 'function') {
+        return null;
+    }
+    try {
+        const metadata: unknown = await pdfDocument.getMetadata();
+        if (!isRecord(metadata) || !isRecord(metadata.info)) {
+            return null;
+        }
+        return typeof metadata.info.IsAcroFormPresent === 'boolean' ? metadata.info.IsAcroFormPresent : null;
+    } catch {
+        return null;
+    }
+}
 
 interface IOcrCompletePayload extends IOcrSearchablePdfResult {
     sourceWorkingCopyPath: TDocumentRef;
@@ -37,6 +83,8 @@ interface IWorkspaceDocumentLifecycleEffectsOptions extends Omit<
     metadata: ReturnType<typeof useMetadataSession>;
     documentRevisionInfo: Ref<IDocumentRevisionInfo | null>;
     documentRevisionToken: Ref<TDocumentRevisionToken | null>;
+    pdfConformanceProfile?: Readonly<Ref<IPdfConformanceProfile | null>>;
+    pdfDocument?: Readonly<Ref<IPdfDocument | null>>;
     /** OCR rewrites the document under every view of it; each keeps its page. */
     views: Pick<TDocumentViews, 'viewPorts' | 'prepareReload'>;
     totalPages: Readonly<Ref<number>>;
@@ -85,8 +133,21 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     const documentFiles = getDocumentFilesCapability();
     const {t} = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast} = useFailureToast();
+    const {presentFailureToast, presentNoticeToast} = useFailureToast();
     let revisionRefreshRequestId = 0;
+    let xfaNoticeRequestId = 0;
+    let xfaNoticeSequence = 0;
+    let noticedXfaWorkingCopyPath: TDocumentRef | null = null;
+    let activeXfaNoticeToastId: string | null = null;
+
+    function dismissActiveXfaNoticeToast() {
+        if (activeXfaNoticeToastId !== null) {
+            if (typeof toast.remove === 'function') {
+                toast.remove(activeXfaNoticeToastId);
+            }
+            activeXfaNoticeToastId = null;
+        }
+    }
 
     function hasCurrentRevisionForPath(path: TDocumentRef) {
         return workingCopyPath.value === path && documentRevisionInfo.value?.documentRef === path && documentRevisionToken.value !== null;
@@ -131,6 +192,63 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         {immediate: true},
     );
 
+    watch(
+        [workingCopyPath, () => options.pdfConformanceProfile?.value ?? null, () => options.pdfDocument?.value ?? null],
+        ([path, profile, currentPdfDocument]) => {
+            if (path !== noticedXfaWorkingCopyPath) {
+                xfaNoticeRequestId += 1;
+                noticedXfaWorkingCopyPath = null;
+                dismissActiveXfaNoticeToast();
+            }
+            if (!path || !profile?.hasXfa || noticedXfaWorkingCopyPath === path) {
+                return;
+            }
+            if (options.pdfDocument && !currentPdfDocument) {
+                return;
+            }
+            const requestId = ++xfaNoticeRequestId;
+            void readPdfDocumentHasAcroFormFields(currentPdfDocument).then((hasAcroFormFields) => {
+                if (
+                    requestId !== xfaNoticeRequestId ||
+                    workingCopyPath.value !== path ||
+                    options.pdfConformanceProfile?.value?.hasXfa !== true ||
+                    noticedXfaWorkingCopyPath === path
+                ) {
+                    return;
+                }
+                const noticeKind = resolveXfaFormNoticeKind({
+                    hasXfa: true,
+                    hasAcroForm: profile.hasAcroForm,
+                    hasAcroFormFields,
+                });
+                if (!noticeKind) {
+                    return;
+                }
+                noticedXfaWorkingCopyPath = path;
+                const toastId = `xfa-form-unsupported:${++xfaNoticeSequence}:${path}`;
+                activeXfaNoticeToastId = toastId;
+                presentNoticeToast({
+                    id: toastId,
+                    tone: 'warning',
+                    title: t('errors.file.xfaFormUnsupportedTitle'),
+                    description: t(
+                        noticeKind === 'pure'
+                            ? 'errors.file.xfaFormUnsupportedDescription'
+                            : 'errors.file.xfaHybridFormUnsupportedDescription',
+                    ),
+                    duration: Number.POSITIVE_INFINITY,
+                    progress: false,
+                    onDismiss: () => {
+                        if (activeXfaNoticeToastId === toastId) {
+                            activeXfaNoticeToastId = null;
+                        }
+                    },
+                });
+            });
+        },
+        {immediate: true},
+    );
+
     const unsubscribeDocumentRevision = documentFiles.onDocumentRevisionChanged((event) => {
         if (event.documentRef !== workingCopyPath.value) {
             return;
@@ -140,6 +258,8 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     });
 
     tryOnScopeDispose(() => {
+        xfaNoticeRequestId += 1;
+        dismissActiveXfaNoticeToast();
         unsubscribeDocumentRevision();
     });
 
