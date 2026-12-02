@@ -2375,6 +2375,7 @@ mod tests {
             SourceContentSupport::Rectilinear {
                 image: &source,
                 to_source: Affine::IDENTITY,
+                acquisition_excluded: None,
             },
             SourceContentSupport::DewarpWithoutRectilinearPlane,
         ] {
@@ -8332,5 +8333,864 @@ mod tests {
             2_000,
             200,
         ));
+    }
+
+    #[test]
+    fn source_support_expansion_excludes_accepted_acquisition_rails() {
+        let mut source = GrayImage::new(800, 1_000, 250);
+        // Dark acquisition rail immediately outside the detected top bound.
+        for y in 18..24 {
+            for x in 100..500 {
+                source.set(x, y, 20);
+            }
+        }
+        // Genuine ink stroke immediately outside the detected right bound.
+        for y in 200..260 {
+            for x in 600..602 {
+                source.set(x, y, 25);
+            }
+        }
+        let mut acquisition_mask = BinaryImage::new(400, 500);
+        for y in 8..13 {
+            for x in 48..255 {
+                acquisition_mask.set(x, y, true);
+            }
+        }
+        let rect = Rect::new(50.0, 12.0, 250.0, 300.0);
+        let mapped = map_analysis_rect_to_source_support(
+            rect,
+            0.5,
+            0.5,
+            800.0,
+            1_000.0,
+            SourceContentSupport::Rectilinear {
+                image: &source,
+                to_source: Affine::IDENTITY,
+                acquisition_excluded: Some((&acquisition_mask, 0.5, 0.5)),
+            },
+        );
+        assert_eq!(
+            mapped.y, 24.0,
+            "raw-ink support must not pull top bound back onto an accepted acquisition rail"
+        );
+        assert_eq!(
+            mapped.right(),
+            601.0,
+            "genuine non-rail source ink must still keep its half-sample support"
+        );
+    }
+
+    #[test]
+    fn shared_acquisition_bar_verdict_removes_l_bar_in_bw_and_mixed_but_respects_ocr_and_manual_crop()
+    {
+        let (w, h) = (900usize, 1_200usize);
+        let mut page = GrayImage::new(w, h, 255);
+        // Continuous-tone book paper inset inside a white scanner surround.
+        for y in 14..h - 14 {
+            for x in 16..w - 14 {
+                let grain = ((x.wrapping_mul(17) ^ y.wrapping_mul(29)) % 14) as u8;
+                page.set(x, y, 246u8.saturating_sub(grain));
+            }
+        }
+        // L-shaped acquisition scanner bar along left and top sheet edges.
+        for y in 14..h - 14 {
+            for x in 16..24 {
+                page.set(x, y, 18);
+            }
+            page.set(24, y, 180);
+        }
+        for x in 16..380 {
+            let thick = 7usize.saturating_sub(x / 100).max(3);
+            for y in 14..14 + thick {
+                page.set(x, y, 18);
+            }
+            page.set(x, 14 + thick, 180);
+        }
+        // Detached folio, running head, header rule, and body text lines.
+        for y in 104..122 {
+            for x in 140..154 {
+                page.set(x, y, 20);
+            }
+        }
+        for word in 0..5 {
+            let x0 = 300 + word * 50;
+            for y in 102..118 {
+                for x in x0..x0 + 32 {
+                    page.set(x, y, 22);
+                }
+            }
+        }
+        for y in 134..136 {
+            for x in 140..780 {
+                page.set(x, y, 24);
+            }
+        }
+        for line in 0..14 {
+            let y0 = 190 + line * 54;
+            for glyph in 0..22 {
+                let x0 = 140 + glyph * 28;
+                for y in y0..y0 + 14 {
+                    for x in x0..x0 + 14 {
+                        page.set(x, y, 26);
+                    }
+                }
+            }
+        }
+        // Midtone illustration block in the lower interior so Mixed exercises
+        // its picture-backed final composition path too.
+        for y in 920..1_080 {
+            for x in 200..700 {
+                let tone = 110u8.saturating_add(((x + y) % 50) as u8);
+                page.set(x, y, tone);
+            }
+        }
+
+        let dark_in_rect = |raster: &CleanupRaster, x0: usize, y0: usize, x1: usize, y1: usize| {
+            let mut count = 0usize;
+            for y in y0.min(raster.height())..y1.min(raster.height()) {
+                for x in x0.min(raster.width())..x1.min(raster.width()) {
+                    if raster.get(x, y) < 128 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+
+        // 1. Uncropped B&W removes the L scanner bar while keeping folio and rule.
+        let bw = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let bw_out = &bw.outputs[0];
+        let bw_scale_x = bw_out.image.width() as f64 / w as f64;
+        let bw_scale_y = bw_out.image.height() as f64 / h as f64;
+        let bw_top_bar = dark_in_rect(
+            &bw_out.image,
+            0,
+            0,
+            (400.0 * bw_scale_x) as usize,
+            (32.0 * bw_scale_y) as usize,
+        );
+        let bw_left_bar = dark_in_rect(
+            &bw_out.image,
+            0,
+            0,
+            (36.0 * bw_scale_x) as usize,
+            bw_out.image.height(),
+        );
+        let bw_folio = dark_in_rect(
+            &bw_out.image,
+            (132.0 * bw_scale_x) as usize,
+            (96.0 * bw_scale_y) as usize,
+            (162.0 * bw_scale_x) as usize,
+            (130.0 * bw_scale_y) as usize,
+        );
+        assert_eq!(bw_top_bar, 0, "B&W must remove top acquisition scanner bar");
+        assert_eq!(bw_left_bar, 0, "B&W must remove left acquisition scanner bar");
+        assert!(bw_folio > 0, "B&W must preserve detached folio");
+
+        // 2. Cropped B&W tightens crop bounds past the L bar onto the folio/header.
+        let bw_cropped = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let cropped_out = &bw_cropped.outputs[0];
+        let cb = cropped_out
+            .metadata
+            .content_box
+            .expect("content box should be detected");
+        assert!(
+            cb.x >= 100.0 && cb.y >= 70.0 && cb.x <= 150.0 && cb.y <= 115.0,
+            "crop box should exclude the L acquisition bar while retaining the folio: {cb:?}"
+        );
+        let cr = cropped_out.metadata.crop_rect;
+        assert!(
+            cr.x >= 80.0 && cr.y >= 55.0 && cr.x <= 150.0 && cr.y <= 115.0,
+            "shipped crop_rect should tighten past the L acquisition bar without clipping the folio: {cr:?}"
+        );
+        let cropped_fwd = cropped_out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let mut cropped_folio_dark = 0usize;
+        for sy in 100..118 {
+            for sx in 135..155 {
+                let ox = (cropped_fwd[0][0] * sx as f64 + cropped_fwd[0][1] * sy as f64 + cropped_fwd[0][2]).round();
+                let oy = (cropped_fwd[1][0] * sx as f64 + cropped_fwd[1][1] * sy as f64 + cropped_fwd[1][2]).round();
+                if ox >= 0.0
+                    && oy >= 0.0
+                    && (ox as usize) < cropped_out.image.width()
+                    && (oy as usize) < cropped_out.image.height()
+                    && cropped_out.image.get(ox as usize, oy as usize) < 128
+                {
+                    cropped_folio_dark += 1;
+                }
+            }
+        }
+        assert!(
+            cropped_folio_dark >= 40,
+            "cropped raster must retain the authored folio (got {cropped_folio_dark} dark samples)"
+        );
+
+        // 3. Uncropped Mixed removes the bar from both foreground and background.
+        let mixed = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Mixed,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let mixed_out = &mixed.outputs[0];
+        assert_eq!(
+            dark_in_rect(&mixed_out.image, 0, 0, 400, 32),
+            0,
+            "Mixed background must not repaint removed top acquisition bar"
+        );
+        assert_eq!(
+            dark_in_rect(&mixed_out.image, 0, 0, 36, h),
+            0,
+            "Mixed background must not repaint removed left acquisition bar"
+        );
+        assert!(
+            dark_in_rect(&mixed_out.image, 132, 96, 162, 130) > 0,
+            "Mixed must preserve detached folio"
+        );
+
+        // 4. OCR mode bypasses the acquisition-edge bar removal path.
+        let ocr = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                ocr_mode: true,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert!(
+            dark_in_rect(&ocr.outputs[0].image, 0, 0, 400, 32) > 500,
+            "OCR mode must not run the new acquisition-edge bar removal path"
+        );
+
+        // 5. Explicit manual content box protects pixels inside the user crop.
+        let manual_boxes = crate::ManualContentBoxes {
+            full: Some(crate::NormalizedRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                rotation: OrthogonalRotation::None,
+            }),
+            ..Default::default()
+        };
+        let manual = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                margins_mm: None,
+                margins_pixels: Some([0.0; 4]),
+                match_page_size: false,
+                manual_content_boxes: manual_boxes,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let m_out = &manual.outputs[0];
+        let m_sx = m_out.image.width() as f64 / w as f64;
+        let m_sy = m_out.image.height() as f64 / h as f64;
+        assert!(
+            dark_in_rect(
+                &m_out.image,
+                0,
+                0,
+                (400.0 * m_sx) as usize,
+                (32.0 * m_sy) as usize
+            ) > 500,
+            "manual content box authority must preserve pixels inside user bounds"
+        );
+    }
+
+    #[test]
+    fn mixed_source_mrc_reuse_is_disabled_when_acquisition_bar_hits_foreground() {
+        let (w, h) = (820usize, 1100usize);
+        let mut page = GrayImage::new(w, h, 255);
+        for y in 14..h - 14 {
+            for x in 14..w - 14 {
+                page.set(x, y, 240 + (((x * 11 + y * 5) % 5) as u8));
+            }
+        }
+        // Top acquisition bar right at the surround edge.
+        for x in 14..600 {
+            for y in 14..22 {
+                page.set(x, y, 14);
+            }
+            page.set(x, 22, 180);
+        }
+        // Continuous-tone photo block so Mixed builds layers.
+        for y in 420..760 {
+            for x in 180..620 {
+                let shade = 70 + (((x - 180) * 90 / 440 + (y - 420) * 60 / 340) as u8);
+                page.set(x, y, shade);
+            }
+        }
+        // Text rows above photo.
+        for row in 0..4 {
+            let y0 = 140 + row * 48;
+            for x in 140..660 {
+                if (x / 10) % 5 != 0 {
+                    for y in y0..y0 + 18 {
+                        page.set(x, y, 22);
+                    }
+                }
+            }
+        }
+        let mut trusted_fg = BinaryImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                if page.get(x, y) < 60 && !(180..620).contains(&x) || (y < 24 && page.get(x, y) < 60)
+                {
+                    trusted_fg.set(x, y, true);
+                }
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 200.0,
+            output_mode: OutputMode::Mixed,
+            layout: crate::LayoutMode::Single,
+            crop_content: false,
+            match_page_size: false,
+            source_has_bilevel_layer: true,
+            trusted_mrc_source_available: true,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        let result = clean_page_with_color_and_calibration_config(
+            &page,
+            None,
+            None,
+            Some(&trusted_fg),
+            None,
+            &options,
+            0,
+            CalibrationConfig::default(),
+            None,
+            None,
+            PageRenderPolicy::COMPLETE,
+            &mut PageStageTimings::default(),
+        )
+        .unwrap();
+        let out = &result.outputs[0];
+        let layers = out
+            .mixed_layers
+            .as_ref()
+            .expect("Mixed output with photo emits layers");
+        assert!(
+            !layers.source_mrc,
+            "source MRC reuse must be disabled when acquisition removal trimmed the foreground"
+        );
+        let mut top_bar_ink = 0usize;
+        for y in 0..28 {
+            for x in 0..600 {
+                if layers.foreground_mask.get(x, y) {
+                    top_bar_ink += 1;
+                }
+            }
+        }
+        assert_eq!(top_bar_ink, 0, "removed acquisition bar must not remain in foreground layer");
+    }
+
+    #[test]
+    fn grayscale_collapse_fallback_whitens_removed_acquisition_bar_on_single_page() {
+        let (w, h) = (820usize, 1100usize);
+        let mut page = GrayImage::new(w, h, 255);
+        for y in 14..h - 14 {
+            for x in 14..w - 14 {
+                page.set(x, y, 246 + (((x * 7 + y * 13) % 4) as u8));
+            }
+        }
+        // Top acquisition bar that will be removed, leaving a pale tonal page
+        // that collapses from B&W and picture-free Mixed to grayscale fallback.
+        for x in 14..640 {
+            for y in 14..24 {
+                page.set(x, y, 12);
+            }
+            page.set(x, 24, 185);
+        }
+        // Smooth pale shaded interior panel so `has_pale_tonal_structure` is
+        // true while bilevel thresholding collapses to empty after bar removal.
+        for y in 360..760 {
+            for x in 180..640 {
+                let shade = 216 + (((x - 180) * 14 / 460 + (y - 360) * 10 / 400) as u8);
+                page.set(x, y, shade);
+            }
+        }
+        for mode in [OutputMode::Bw, OutputMode::Mixed] {
+            let result = clean_page_with_color(
+                &page,
+                None,
+                &CleanupOptions {
+                    dpi: 200.0,
+                    output_mode: mode,
+                    layout: crate::LayoutMode::Single,
+                    crop_content: false,
+                    match_page_size: false,
+                    manual_skew_degrees: Some(0.0),
+                    ..CleanupOptions::default()
+                },
+                0,
+            )
+            .unwrap();
+            let out = &result.outputs[0];
+            assert_eq!(
+                out.metadata.output_mode,
+                OutputMode::Grayscale,
+                "pale tonal page after bar removal must enter grayscale collapse fallback (requested={mode:?})"
+            );
+            let fwd = out
+                .metadata
+                .forward_transform
+                .expect("forward_transform present")
+                .matrix;
+            let mut registered_bar_samples = 0usize;
+            let mut dark_bar_samples = 0usize;
+            for sy in 14..24 {
+                for sx in 14..640 {
+                    let ox = (fwd[0][0] * sx as f64 + fwd[0][1] * sy as f64 + fwd[0][2]).round();
+                    let oy = (fwd[1][0] * sx as f64 + fwd[1][1] * sy as f64 + fwd[1][2]).round();
+                    if ox >= 0.0
+                        && oy >= 0.0
+                        && (ox as usize) < out.image.width()
+                        && (oy as usize) < out.image.height()
+                    {
+                        registered_bar_samples += 1;
+                        if out.image.get(ox as usize, oy as usize) < 245 {
+                            dark_bar_samples += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                registered_bar_samples >= 5000,
+                "expected registered bar samples inside output"
+            );
+            assert_eq!(
+                dark_bar_samples, 0,
+                "removed acquisition bar must be whitened in grayscale fallback output (requested={mode:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_zone_on_opposite_leaf_does_not_change_acquisition_bar_verdict() {
+        let (w, h) = (1600usize, 1100usize);
+        let mut spread = GrayImage::new(w, h, 255);
+        for y in 14..h - 14 {
+            for x in 14..w - 14 {
+                let paper = 242 + (((x * 17 + y * 11) % 4) as u8);
+                spread.set(x, y, paper);
+            }
+        }
+        // Dark center fold at x = 785..815.
+        for y in 14..h - 14 {
+            for x in 785..815 {
+                let d = (x as f64 - 800.0).abs() / 15.0;
+                spread.set(x, y, (110.0 + 130.0 * d).min(242.0) as u8);
+            }
+        }
+        // 450 px inset top bar away from corners on the 800 px left leaf
+        // (clears half-span on the 800 px leaf, would fail on a 1,600 px spread).
+        for x in 150..600 {
+            for y in 14..22 {
+                spread.set(x, y, 16);
+            }
+            spread.set(x, 22, 185);
+        }
+        // Text lines on both leaves so layout splits cleanly into two leaves.
+        for row in 0..10 {
+            let y0 = 160 + row * 72;
+            for &(x0, x1) in &[(120usize, 680usize), (920usize, 1480usize)] {
+                for x in x0..x1 {
+                    if (x / 12) % 6 != 0 {
+                        for y in y0..y0 + 16 {
+                            spread.set(x, y, 24);
+                        }
+                    }
+                }
+            }
+        }
+        let base_options = CleanupOptions {
+            dpi: 150.0,
+            output_mode: OutputMode::Bw,
+            layout: crate::LayoutMode::TwoPage,
+            crop_content: false,
+            match_page_size: false,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        let without_zone = clean_page_with_color(&spread, None, &base_options, 0).unwrap();
+        let mut with_zone_options = base_options.clone();
+        with_zone_options
+            .manual_zones
+            .fill
+            .push(crate::NormalizedZonePolygon {
+                points: vec![
+                    crate::NormalizedZonePoint { x: 0.65, y: 0.4 },
+                    crate::NormalizedZonePoint { x: 0.85, y: 0.4 },
+                    crate::NormalizedZonePoint { x: 0.85, y: 0.6 },
+                    crate::NormalizedZonePoint { x: 0.65, y: 0.6 },
+                ],
+                rotation: OrthogonalRotation::None,
+            });
+        let with_zone = clean_page_with_color(&spread, None, &with_zone_options, 0).unwrap();
+        assert_eq!(without_zone.outputs.len(), 2);
+        assert_eq!(with_zone.outputs.len(), 2);
+        let left_no_zone = &without_zone.outputs[0];
+        let left_with_zone = &with_zone.outputs[0];
+        let bar_ink = |img: &CleanupRaster| {
+            let sx = img.width() as f64 / 800.0;
+            let sy = img.height() as f64 / h as f64;
+            let mut count = 0usize;
+            for y in 0..(28.0 * sy) as usize {
+                for x in (140.0 * sx) as usize..(610.0 * sx) as usize {
+                    if img.get(x, y) < 128 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        assert_eq!(bar_ink(&left_no_zone.image), 0, "left leaf bar removed without manual zone");
+        assert_eq!(
+            bar_ink(&left_with_zone.image),
+            0,
+            "manual zone on right leaf must not bring back left leaf acquisition bar"
+        );
+    }
+
+    #[test]
+    fn blank_page_with_only_acquisition_bar_keeps_full_leaf_canvas() {
+        let (w, h) = (820usize, 1100usize);
+        let mut page = GrayImage::new(w, h, 255);
+        for y in 14..h - 14 {
+            for x in 14..w - 14 {
+                page.set(x, y, 244 + (((x * 13 + y * 7) % 4) as u8));
+            }
+        }
+        for x in 14..640 {
+            for y in 14..22 {
+                page.set(x, y, 14);
+            }
+            page.set(x, 22, 185);
+        }
+        let result = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let out = &result.outputs[0];
+        assert!(
+            out.metadata.content_box.is_none(),
+            "bar-only blank page should not invent a content box"
+        );
+        assert_eq!(
+            (out.metadata.crop_rect.width as usize, out.metadata.crop_rect.height as usize),
+            (w, h),
+            "no-content page keeps the deliberate full-leaf canvas"
+        );
+    }
+
+    #[test]
+    fn header_rule_survives_tightened_crop_and_600_dpi_enlargement() {
+        let (w, h) = (1000usize, 1500usize);
+        let mut page = GrayImage::new(w, h, 255);
+        for y in 14..h - 14 {
+            for x in 14..w - 14 {
+                page.set(x, y, 238 + (((x * 13 + y * 7) % 5) as u8));
+            }
+        }
+        // L-corner acquisition bars at the sheet surround on left and top.
+        for x in 14..680 {
+            for y in 14..24 {
+                page.set(x, y, 16);
+            }
+            page.set(x, 24, 180);
+        }
+        for y in 14..1380 {
+            for x in 14..26 {
+                page.set(x, y, 16);
+            }
+            page.set(26, y, 180);
+        }
+        // Running head above the rule.
+        for x in 360..640 {
+            if (x / 10) % 5 != 0 {
+                for y in 110..124 {
+                    page.set(x, y, 24);
+                }
+            }
+        }
+        // Thin printed horizontal header rule spanning x=160..860, y=140..142.
+        for x in 160..860 {
+            page.set(x, 139, 175);
+            page.set(x, 140, 26);
+            page.set(x, 141, 68);
+            page.set(x, 142, 175);
+        }
+        // Body text lines below so the page has normal stroke distribution.
+        for row in 0..14 {
+            let y0 = 210 + row * 80;
+            for x in 160..860 {
+                if (x / 12) % 6 != 0 {
+                    for y in y0..y0 + 18 {
+                        page.set(x, y, 24);
+                    }
+                }
+            }
+        }
+        let cropped = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let uncropped = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let out = &cropped.outputs[0];
+        let uncropped_out = &uncropped.outputs[0];
+        assert!(
+            out.metadata.render_dpi >= 599.0,
+            "200 DPI continuous-tone B&W leaf should enlarge to 600 DPI (got {})",
+            out.metadata.render_dpi
+        );
+        let cb = out
+            .metadata
+            .content_box
+            .expect("authored page has content box");
+        assert!(
+            cb.x > 100.0 && cb.y > 70.0,
+            "crop should tighten past the removed left and top acquisition bars (got {:?})",
+            cb
+        );
+        let sample_rule = |image: &CleanupRaster, fwd: [[f64; 3]; 3], rows: std::ops::RangeInclusive<usize>| {
+            let mut dark_samples = 0usize;
+            for sy in rows {
+                for sx in 162..858 {
+                    let ox = (fwd[0][0] * sx as f64 + fwd[0][1] * sy as f64 + fwd[0][2]).round();
+                    let oy = (fwd[1][0] * sx as f64 + fwd[1][1] * sy as f64 + fwd[1][2]).round();
+                    if ox >= 0.0
+                        && oy >= 0.0
+                        && (ox as usize) < image.width()
+                        && (oy as usize) < image.height()
+                        && image.get(ox as usize, oy as usize) < 128
+                    {
+                        dark_samples += 1;
+                    }
+                }
+            }
+            dark_samples
+        };
+        let cropped_fwd = out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let uncropped_fwd = uncropped_out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let cropped_core = sample_rule(&out.image, cropped_fwd, 140..=141);
+        let expected_core = (858 - 162) * 2;
+        assert_eq!(
+            cropped_core, expected_core,
+            "every core sample of the printed header rule (rows 140..=141) must remain dark"
+        );
+        let cropped_samples = sample_rule(&out.image, cropped_fwd, 139..=142);
+        let uncropped_samples = sample_rule(&uncropped_out.image, uncropped_fwd, 139..=142);
+        assert!(
+            cropped_samples >= uncropped_samples,
+            "tightened crop and 600 DPI render must preserve aggregate header rule stroke weight (cropped={cropped_samples}, uncropped={uncropped_samples})"
+        );
+    }
+
+    #[test]
+    fn cropped_mixed_preserves_printed_table_rule_while_removing_acquisition_bar() {
+        let (w, h) = (1000usize, 1500usize);
+        let mut page = GrayImage::new(w, h, 255);
+        for y in 14..h - 14 {
+            for x in 14..w - 14 {
+                page.set(x, y, 238 + (((x * 13 + y * 7) % 5) as u8));
+            }
+        }
+        // Top and left acquisition bars at the sheet surround.
+        for x in 14..680 {
+            for y in 14..26 {
+                page.set(x, y, 16);
+            }
+            page.set(x, 26, 180);
+        }
+        for y in 14..1380 {
+            for x in 14..26 {
+                page.set(x, y, 16);
+            }
+            page.set(26, y, 180);
+        }
+        // Running head near top of authored content.
+        for x in 360..640 {
+            if (x / 10) % 5 != 0 {
+                for y in 120..136 {
+                    page.set(x, y, 24);
+                }
+            }
+        }
+        // Crisp dark-core printed horizontal table rule with anti-aliased fringe
+        // that lands inside the 32 mm boundary-shadow depth once the top bar is cropped.
+        for x in 160..860 {
+            page.set(x, 250, 165);
+            page.set(x, 251, 35);
+            page.set(x, 252, 42);
+            page.set(x, 253, 165);
+        }
+        // Continuous-tone photo block so Mixed builds foreground/background layers.
+        for y in 620..1080 {
+            for x in 200..800 {
+                let shade = 65 + (((x - 200) * 95 / 600 + (y - 620) * 65 / 460) as u8);
+                page.set(x, y, shade);
+            }
+        }
+        let result = clean_page_with_color(
+            &page,
+            None,
+            &CleanupOptions {
+                dpi: 200.0,
+                output_mode: OutputMode::Mixed,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        let out = &result.outputs[0];
+        assert_eq!(out.metadata.output_mode, OutputMode::Mixed);
+        let fwd = out
+            .metadata
+            .forward_transform
+            .expect("forward_transform present")
+            .matrix;
+        let mut bar_ink = 0usize;
+        for sy in 14..26 {
+            for sx in 14..680 {
+                let ox = (fwd[0][0] * sx as f64 + fwd[0][1] * sy as f64 + fwd[0][2]).round();
+                let oy = (fwd[1][0] * sx as f64 + fwd[1][1] * sy as f64 + fwd[1][2]).round();
+                if ox >= 0.0
+                    && oy >= 0.0
+                    && (ox as usize) < out.image.width()
+                    && (oy as usize) < out.image.height()
+                    && out.image.get(ox as usize, oy as usize) < 128
+                {
+                    bar_ink += 1;
+                }
+            }
+        }
+        assert_eq!(bar_ink, 0, "acquisition bar must be removed in cropped Mixed output");
+        let mut rule_core_dark = 0usize;
+        let total_rule_core = (858 - 162) * 2;
+        for sy in 251..=252 {
+            for sx in 162..858 {
+                let ox = (fwd[0][0] * sx as f64 + fwd[0][1] * sy as f64 + fwd[0][2]).round();
+                let oy = (fwd[1][0] * sx as f64 + fwd[1][1] * sy as f64 + fwd[1][2]).round();
+                if ox >= 0.0
+                    && oy >= 0.0
+                    && (ox as usize) < out.image.width()
+                    && (oy as usize) < out.image.height()
+                    && out.image.get(ox as usize, oy as usize) < 128
+                {
+                    rule_core_dark += 1;
+                }
+            }
+        }
+        assert_eq!(
+            rule_core_dark, total_rule_core,
+            "cropped Mixed output must preserve every dark-core pixel of the printed table rule"
+        );
     }
 }

@@ -14,11 +14,13 @@ fn leaves_non_spread_input_unchanged() {
         8,
         Rect::new(0.0, 0.0, 8.0, 8.0),
     );
-    let Output { kept, removed } = run(Input {
+    let Output { kept, removed, .. } = run(Input {
         binary: &binary,
         picture_mask: None,
         text_mask: None,
         text_vicinity_mask: None,
+        acquisition_edge_mask: None,
+        manual_protected_mask: None,
         half: PageHalf::Full,
         split: &split,
         region: Rect::new(0.0, 0.0, 8.0, 8.0),
@@ -26,6 +28,7 @@ fn leaves_non_spread_input_unchanged() {
         source_content_box: None,
         blank_leaf: false,
         dpi: 300.0,
+        canonical_dpi: 300.0,
     });
     assert_eq!(kept, binary);
     assert_eq!(removed.count_black(), 0);

@@ -55,6 +55,7 @@ enum ContentAnalysisPurpose<'a> {
     Crop {
         manual_picture_authority: Option<&'a BinaryImage>,
         faint_stroke_masks: [Option<&'a BinaryImage>; 2],
+        acquisition_artifacts: Option<&'a BinaryImage>,
     },
 }
 
@@ -90,6 +91,7 @@ pub fn detect_content_and_margins_with_calibration_config(
         ContentAnalysisPurpose::Crop {
             manual_picture_authority: None,
             faint_stroke_masks: [None, None],
+            acquisition_artifacts: None,
         },
         calibration,
     )
@@ -121,6 +123,7 @@ pub(crate) fn detect_content_and_margins_calibrated(
         picture_mask,
         None,
         [None, None],
+        None,
         dpi,
         margins_mm,
         margins_pixels,
@@ -128,11 +131,13 @@ pub(crate) fn detect_content_and_margins_calibrated(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     source: &GrayImage,
     picture_mask: Option<&BinaryImage>,
     crop_authoritative_picture_mask: Option<&BinaryImage>,
     faint_stroke_masks: [Option<&BinaryImage>; 2],
+    acquisition_artifacts: Option<&BinaryImage>,
     dpi: f64,
     margins_mm: Option<[f64; 4]>,
     margins_pixels: Option<[f64; 4]>,
@@ -144,6 +149,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
         ContentAnalysisPurpose::Crop {
             manual_picture_authority: crop_authoritative_picture_mask,
             faint_stroke_masks,
+            acquisition_artifacts,
         },
         calibration,
     )
@@ -175,22 +181,42 @@ fn detect_content_at_analysis_scale(
     purpose: ContentAnalysisPurpose<'_>,
     calibration: PageCalibration,
 ) -> ContentScan {
-    let (manual_picture_authority, [preserved_strokes, rejected_strokes]) = match purpose {
-        ContentAnalysisPurpose::Semantic => (None, [None, None]),
-        ContentAnalysisPurpose::Crop {
-            manual_picture_authority,
-            faint_stroke_masks,
-        } => (manual_picture_authority, faint_stroke_masks),
-    };
-    for mask in [picture_mask, manual_picture_authority]
-        .into_iter()
-        .flatten()
+    let (manual_picture_authority, [preserved_strokes, rejected_strokes], acquisition_artifacts) =
+        match purpose {
+            ContentAnalysisPurpose::Semantic => (None, [None, None], None),
+            ContentAnalysisPurpose::Crop {
+                manual_picture_authority,
+                faint_stroke_masks,
+                acquisition_artifacts,
+            } => (
+                manual_picture_authority,
+                faint_stroke_masks,
+                acquisition_artifacts,
+            ),
+        };
+    for mask in [
+        picture_mask,
+        manual_picture_authority,
+        acquisition_artifacts,
+    ]
+    .into_iter()
+    .flatten()
     {
         assert_eq!(
             (working.width(), working.height()),
             (mask.width(), mask.height())
         );
     }
+    let effective_acquisition = acquisition_artifacts
+        .filter(|mask| mask.count_black() > 0)
+        .map(|mask| {
+            let expanded = dilate(mask, 1, 1);
+            manual_picture_authority.map_or(expanded.clone(), |manual| expanded.subtract(manual))
+        });
+    let filtered_picture_mask = picture_mask
+        .zip(effective_acquisition.as_ref())
+        .map(|(mask, acq)| mask.subtract(acq));
+    let effective_picture_mask = filtered_picture_mask.as_ref().or(picture_mask);
     let binary = threshold_local(
         working,
         25,
@@ -204,6 +230,10 @@ fn detect_content_at_analysis_scale(
     );
     let (rails, rail_reach) = side_edge_rails(&binary, None);
     let borders = border_artifact_mask_from_binary(working, &binary).or(&rails);
+    let borders = match effective_acquisition.as_ref() {
+        Some(acq) => borders.or(acq),
+        None => borders,
+    };
     // Picture ownership is semantic/render state, but content bounds need a
     // stricter authority. Qualify it after the spread has been split into
     // local pages: a central gutter is not an outer-sheet rail, while each
@@ -217,7 +247,7 @@ fn detect_content_at_analysis_scale(
         ContentAnalysisPurpose::Crop {
             manual_picture_authority,
             ..
-        } => picture_mask.map(|mask| {
+        } => effective_picture_mask.map(|mask| {
             let mut qualification = qualify_picture_mask_for_crop_with_authority(
                 mask,
                 manual_picture_authority,
@@ -256,7 +286,7 @@ fn detect_content_at_analysis_scale(
     let analysis_picture_mask = early_picture_qualification
         .as_ref()
         .map(|qualification| &qualification.included)
-        .or(picture_mask);
+        .or(effective_picture_mask);
     let crop_artifacts = early_picture_qualification
         .as_ref()
         .map(|qualification| borders.or(&qualification.excluded));
@@ -275,7 +305,7 @@ fn detect_content_at_analysis_scale(
             let rescued = rescue_component_scoped_faint_strokes(
                 &despeckled,
                 working,
-                picture_mask,
+                effective_picture_mask,
                 None,
                 Some(crop_artifacts.as_ref().unwrap_or(&borders)),
                 BinarizationMode::Wolf,
@@ -460,7 +490,7 @@ fn detect_content_at_analysis_scale(
     if !ordinary_evidence && !sparse_text_evidence {
         bounds = None;
     }
-    if let Some(picture_bounds) = picture_mask.and_then(|mask| {
+    if let Some(picture_bounds) = effective_picture_mask.and_then(|mask| {
         crop_qualified_picture_bounds_with_authority(
             mask,
             manual_picture_authority,
@@ -472,7 +502,11 @@ fn detect_content_at_analysis_scale(
     }
     // The kept-ink census owns this extent. Accepted edge trims still
     // constrain it; shallow ink never acquires picture ownership.
-    if let Some(stroke_bounds) = preserved_strokes.and_then(binary_bounds) {
+    let filtered_preserved_strokes = preserved_strokes
+        .zip(effective_acquisition.as_ref())
+        .map(|(mask, acq)| mask.subtract(acq));
+    let effective_preserved_strokes = filtered_preserved_strokes.as_ref().or(preserved_strokes);
+    if let Some(stroke_bounds) = effective_preserved_strokes.and_then(binary_bounds) {
         bounds = union_picture_bounds(bounds, stroke_bounds, trim_authority);
     }
     if bounds.is_some_and(|bounds| is_edge_sliver(bounds, working.width(), working.height())) {
@@ -3821,6 +3855,7 @@ mod tests {
             Some(&expanded_picture),
             Some(&manual_authority),
             [None, None],
+            None,
             150.0,
             None,
             Some([0.0; 4]),
@@ -3869,6 +3904,7 @@ mod tests {
             Some(&expanded_picture),
             Some(&manual_authority),
             [None, None],
+            None,
             150.0,
             None,
             Some([0.0; 4]),

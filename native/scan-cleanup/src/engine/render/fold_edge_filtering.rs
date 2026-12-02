@@ -8,6 +8,8 @@ pub(crate) struct Input<'a> {
     pub picture_mask: Option<&'a BinaryImage>,
     pub text_mask: Option<&'a BinaryImage>,
     pub text_vicinity_mask: Option<&'a BinaryImage>,
+    pub acquisition_edge_mask: Option<&'a BinaryImage>,
+    pub manual_protected_mask: Option<&'a BinaryImage>,
     pub half: PageHalf,
     pub split: &'a SplitResult,
     pub region: Rect,
@@ -15,11 +17,13 @@ pub(crate) struct Input<'a> {
     pub source_content_box: Option<Rect>,
     pub blank_leaf: bool,
     pub dpi: f64,
+    pub canonical_dpi: f64,
 }
 
 pub(crate) struct Output {
     pub kept: BinaryImage,
     pub removed: BinaryImage,
+    pub acquisition_removed: Option<BinaryImage>,
 }
 
 struct FoldGeometryInput<'a> {
@@ -381,6 +385,8 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         picture_mask,
         text_mask,
         text_vicinity_mask,
+        acquisition_edge_mask,
+        manual_protected_mask,
         half,
         split,
         region,
@@ -388,8 +394,9 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         source_content_box,
         blank_leaf,
         dpi,
+        canonical_dpi,
     } = input;
-    if split.classification != LayoutClassification::TwoPageSpread
+    let (mut kept, removed) = if split.classification != LayoutClassification::TwoPageSpread
         || half == PageHalf::Full
         || binary.width() == 0
         || binary.height() == 0
@@ -408,45 +415,64 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         } else {
             BinaryImage::new(binary.width(), binary.height())
         };
-        return Output {
-            kept: binary.subtract(&removed),
-            removed,
-        };
-    }
-    debug_assert!(picture_mask
-        .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
-    debug_assert!(text_mask
-        .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
-    debug_assert!(text_vicinity_mask
-        .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
+        (binary.subtract(&removed), removed)
+    } else {
+        debug_assert!(picture_mask
+            .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
+        debug_assert!(text_mask
+            .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
+        debug_assert!(text_vicinity_mask
+            .is_none_or(|mask| (mask.width(), mask.height()) == (binary.width(), binary.height())));
 
-    let Some(fold_geometry) = prepare_fold_geometry(FoldGeometryInput {
-        half,
-        region,
-        render_plan,
-        source_content_box,
-    }) else {
-        return Output {
-            kept: binary.clone(),
-            removed: BinaryImage::new(binary.width(), binary.height()),
-        };
+        if let Some(fold_geometry) = prepare_fold_geometry(FoldGeometryInput {
+            half,
+            region,
+            render_plan,
+            source_content_box,
+        }) {
+            let filter_context = prepare_filter_context(FilterContextInput {
+                binary,
+                picture_mask,
+                text_mask,
+                text_vicinity_mask,
+                half,
+                fold_geometry: &fold_geometry,
+                blank_leaf,
+                dpi,
+                split,
+            });
+            let rail_labels = classify_rail_candidates(&filter_context);
+            let kept = retain_fragments(&filter_context, &rail_labels);
+            let removed = binary.subtract(&kept);
+            (kept, removed)
+        } else {
+            (
+                binary.clone(),
+                BinaryImage::new(binary.width(), binary.height()),
+            )
+        }
     };
-    let filter_context = prepare_filter_context(FilterContextInput {
-        binary,
-        picture_mask,
-        text_mask,
-        text_vicinity_mask,
-        half,
-        fold_geometry: &fold_geometry,
-        blank_leaf,
-        dpi,
-        split,
-    });
-
-    let rail_labels = classify_rail_candidates(&filter_context);
-    let kept = retain_fragments(&filter_context, &rail_labels);
-    let removed = binary.subtract(&kept);
-    Output { kept, removed }
+    let mut acquisition_removed = None;
+    if let Some(acquisition_mask) =
+        acquisition_edge_mask.filter(|_| binary.width() > 0 && binary.height() > 0)
+    {
+        let (acq_binary_removed, acq_bg_removed) = remove_acquisition_edge_bars(
+            &kept,
+            acquisition_mask,
+            manual_protected_mask,
+            dpi,
+            canonical_dpi,
+        );
+        kept = kept.subtract(&acq_binary_removed);
+        if acq_bg_removed.count_black() > 0 {
+            acquisition_removed = Some(acq_bg_removed);
+        }
+    }
+    Output {
+        kept,
+        removed,
+        acquisition_removed,
+    }
 }
 
 fn classify_rail_candidates(context: &FilterContext<'_>) -> Vec<bool> {
