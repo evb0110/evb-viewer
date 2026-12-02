@@ -43,10 +43,9 @@ import {
 import type {IRecentReadingView} from '@contracts/recentReadingView';
 import {createEpochMs} from '@contracts/timestamps';
 
-const DOCUMENT_LOCK_PREFIX = 'evb-document:';
 const DOCUMENT_LOCK_WAIT_MS = 10_000;
 const BROWSER_REVISION_CODEC = createRevisionTokenCodec('browser');
-export const browserDocumentLockName = (id: string) => `${DOCUMENT_LOCK_PREFIX}${id}`;
+export const browserDocumentLockName = (id: string) => `evb-document:${id}`;
 
 type TEntryKind = 'source' | 'working' | 'output';
 type TRetention = 'durable' | 'transient';
@@ -100,7 +99,7 @@ export interface ICreateStoredDocumentOptions extends IEntryOptions {
 }
 
 interface IWriteOptions {
-    expectedDocumentRevisionToken?: TDocumentRevisionToken | null | undefined;
+    expectedDocumentRevisionToken?: TExpectedToken;
     opened?: boolean;
     strictRevisionToken?: boolean;
     expectedByteRevision?: number | undefined;
@@ -114,8 +113,7 @@ export class BrowserDocumentSourceChangedError extends Error {
     }
 }
 
-const bytesBlob = (data: Uint8Array | ArrayBuffer | Blob) =>
-    data instanceof Blob ? data : new Blob([data instanceof Uint8Array ? (data as Uint8Array<ArrayBuffer>) : new Uint8Array(data)]);
+const bytesBlob = (data: Uint8Array | ArrayBuffer | Blob) => (data instanceof Blob ? data : new Blob([data as BlobPart]));
 const isErrorName = (error: unknown, name: string) => error instanceof Error && error.name === name;
 const entryMeta = (options: IEntryOptions, extra: TEntryMeta = {}): TEntryMeta => {
     const kind = options.kind ?? 'source';
@@ -130,6 +128,7 @@ const entryMeta = (options: IEntryOptions, extra: TEntryMeta = {}): TEntryMeta =
 
 export class BrowserDocumentStore {
     private readonly entries = new Map<string, IBrowserDocumentEntry>();
+    private readonly opening = new Set<readonly (string | undefined)[]>();
     private readonly hydrating = new Map<string, Promise<IBrowserDocumentEntry | null>>();
     private readonly fileRefs = new WeakMap<File, TDocumentRef>();
     private readonly namedSources = new Map<string, TDocumentRef>();
@@ -167,7 +166,7 @@ export class BrowserDocumentStore {
     }
 
     private durableEntries() {
-        return [...this.entries.values()].filter((e) => e.doc && !e.memoryOnly && !e.closed);
+        return this.openEntries().filter((e) => e.doc && !e.memoryOnly && !e.closed);
     }
 
     private reopenDurableStore(failed?: IDocumentStore): Promise<void> {
@@ -374,49 +373,61 @@ export class BrowserDocumentStore {
         return ref;
     }
 
+    public async withPendingOpen<T>(refs: readonly string[], task: () => Promise<T>) {
+        const pin = refs.flatMap((ref) => [ref, this.entries.get(ref)?.sourceRef]);
+        this.opening.add(pin);
+        try {
+            return await task();
+        } finally {
+            this.opening.delete(pin);
+        }
+    }
+
     public async cloneAsWorkingCopy(sourceRef: string, fileName?: string, ref?: TDocumentRef, data?: Uint8Array | Blob) {
-        const source = await this.requireEntry(sourceRef);
-        const name = fileName ?? source.fileName;
-        const workingRef = ref ?? createBrowserDocumentRef(name);
-        const meta = {
-            kind: 'working',
-            retention: 'transient',
-            fileName: name,
-            mimeType: source.mimeType,
-            saveKind: 'pdf',
-            sourceRef: source.kind === 'working' && source.sourceRef ? source.sourceRef : source.ref,
-        } as const;
-        let entry: IBrowserDocumentEntry;
-        if (source.saveHandle) {
-            const key = browserDocumentRefId(source.ref);
-            await storeFileHandle(key, source.saveHandle);
-            entry = await this.createEntry(workingRef, {destination: handleDestination(key)}, meta);
-            entry.file = await readPickedFile(key, source.saveHandle);
-        } else if (source.doc && source.store) {
-            const id = browserDocumentRefId(workingRef);
-            const release = await this.lock(id, 0);
-            const store = source.store;
-            try {
-                const forked = this.docEntry(workingRef, await forkDocument(store, source.doc.id, id), store, release, meta);
-                forked.memoryOnly = source.memoryOnly;
-                entry = await this.hold(forked);
-            } catch (error) {
-                release();
-                if (!isErrorName(error, 'QuotaExceededError')) {
-                    throw error;
+        return this.withPendingOpen([sourceRef], async () => {
+            const source = await this.requireEntry(sourceRef);
+            const name = fileName ?? source.fileName;
+            const workingRef = ref ?? createBrowserDocumentRef(name);
+            const meta = {
+                kind: 'working',
+                retention: 'transient',
+                fileName: name,
+                mimeType: source.mimeType,
+                saveKind: 'pdf',
+                sourceRef: source.kind === 'working' && source.sourceRef ? source.sourceRef : source.ref,
+            } as const;
+            let entry: IBrowserDocumentEntry;
+            if (source.saveHandle) {
+                const key = browserDocumentRefId(source.ref);
+                await storeFileHandle(key, source.saveHandle);
+                entry = await this.createEntry(workingRef, {destination: handleDestination(key)}, meta);
+                entry.file = await readPickedFile(key, source.saveHandle);
+            } else if (source.doc && source.store) {
+                const id = browserDocumentRefId(workingRef);
+                const release = await this.lock(id, 0);
+                const store = source.store;
+                try {
+                    const forked = this.docEntry(workingRef, await forkDocument(store, source.doc.id, id), store, release, meta);
+                    forked.memoryOnly = source.memoryOnly;
+                    entry = await this.hold(forked);
+                } catch (error) {
+                    release();
+                    if (!isErrorName(error, 'QuotaExceededError')) {
+                        throw error;
+                    }
+                    // No room: copy into memory.
+                    await store.port.remove(`documents/${id}`).catch(() => undefined);
+                    entry = await this.createEntry(workingRef, {source: await this.readableBlob(source.ref), imported: true}, meta);
                 }
-                // No room: copy into memory.
-                await store.port.remove(`documents/${id}`).catch(() => undefined);
-                entry = await this.createEntry(workingRef, {source: await this.readableBlob(source.ref), imported: true}, meta);
+                entry.file = source.doc.state().current ? null : source.file;
+            } else {
+                entry = await this.createEntry(workingRef, {source: await this.fileOf(source), imported: true}, meta);
             }
-            entry.file = source.doc.state().current ? null : source.file;
-        } else {
-            entry = await this.createEntry(workingRef, {source: await this.fileOf(source), imported: true}, meta);
-        }
-        if (data) {
-            await this.mutate(entry, this.tokenOf(entry), {kind: 'rewrite', source: bytesBlob(data), drafts: 'clear'}, 'write');
-        }
-        return workingRef;
+            if (data) {
+                await this.mutate(entry, this.tokenOf(entry), {kind: 'rewrite', source: bytesBlob(data), drafts: 'clear'}, 'write');
+            }
+            return workingRef;
+        });
     }
 
     public async ensureEntry(ref: string): Promise<IBrowserDocumentEntry | null> {
@@ -426,20 +437,20 @@ export class BrowserDocumentStore {
             await this.syncDurableStore(known);
             return known;
         }
-        let hydration = this.hydrating.get(ref);
-        if (!hydration) {
-            hydration = this.hydrate(ref).finally(() => this.hydrating.delete(ref));
-            this.hydrating.set(ref, hydration);
-        }
+        const hydration = this.hydrating.get(ref) ?? this.hydrate(ref).finally(() => this.hydrating.delete(ref));
+        this.hydrating.set(ref, hydration);
         return hydration;
     }
 
-    public async requireEntry(ref: string): Promise<IBrowserDocumentEntry> {
+    public async requireEntry(ref: string, refresh = false): Promise<IBrowserDocumentEntry> {
         const entry = await this.ensureEntry(ref);
         if (!entry) {
             throw new DocumentOpenRefusalError('not-found', `Browser document not found: ${ref}`, {
                 fileName: getBrowserDocumentFileName(ref),
             });
+        }
+        if (refresh) {
+            await this.refreshPickedFile(entry);
         }
         return entry;
     }
@@ -476,15 +487,12 @@ export class BrowserDocumentStore {
     }
 
     public async getContentSnapshot(ref: string): Promise<{size: number; modifiedAt: number; contentSignature: string}> {
-        const entry = await this.requireEntry(ref);
-        await this.refreshPickedFile(entry);
+        const entry = await this.requireEntry(ref, true);
         return {size: await this.sizeOf(entry), modifiedAt: entry.updatedAt, contentSignature: this.tokenOf(entry)};
     }
 
     public async getDocumentRevision(ref: string): Promise<IDocumentRevisionInfo> {
-        const entry = await this.requireEntry(ref);
-        await this.refreshPickedFile(entry);
-        return this.revisionInfo(entry);
+        return this.revisionInfo(await this.requireEntry(ref, true));
     }
 
     private verifyEntryRevision(entry: IBrowserDocumentEntry, expected: TExpectedToken, options: TRevisionOptions = {}) {
@@ -517,8 +525,7 @@ export class BrowserDocumentStore {
     }
 
     public async assertDocumentRevisionCurrent(ref: string, expected: TExpectedToken, options: TRevisionOptions = {}) {
-        const entry = await this.requireEntry(ref);
-        await this.refreshPickedFile(entry);
+        const entry = await this.requireEntry(ref, true);
         this.verifyEntryRevision(entry, expected, {
             ...options,
             allowStagedBase: options.allowStagedBase ?? entry.session?.hasPendingAppend() ?? false,
@@ -547,7 +554,6 @@ export class BrowserDocumentStore {
                 ...(options.opened ? (entry.doc?.state().destination ? {openOnly: true} : {imported: true}) : {}),
             },
             options.opened ? 'open' : 'write',
-            true,
             options,
         );
         return true;
@@ -578,7 +584,7 @@ export class BrowserDocumentStore {
             if (!bytes) {
                 throw new Error('The rewrite returned no bytes');
             }
-            return this.mutate(entry, token, {kind: 'rewrite', source: bytesBlob(bytes), drafts: 'clear', imported}, 'write', true, {
+            return this.mutate(entry, token, {kind: 'rewrite', source: bytesBlob(bytes), drafts: 'clear', imported}, 'write', {
                 expectedByteRevision: capturedEpoch,
                 expectedInstance: capturedInstance,
             });
@@ -603,9 +609,8 @@ export class BrowserDocumentStore {
 
     /** Pairs `readableBlob` with its revision token, refusing as stale if the bytes changed meanwhile. */
     public async readableRevision(ref: string, expected?: {token: TExpectedToken}) {
-        const entry = await this.requireEntry(ref);
+        const entry = await this.requireEntry(ref, true);
         const instance = entry.instance;
-        await this.refreshPickedFile(entry);
         if (expected) {
             this.verifyEntryRevision(entry, expected.token);
         }
@@ -777,17 +782,12 @@ export class BrowserDocumentStore {
     public unload(ref: string) {
         const entry = this.entries.get(ref);
         if (entry?.doc && !entry.memoryOnly) {
-            this.entries.delete(ref);
             void this.closeEntry(entry);
         }
     }
 
     public async remove(ref: string) {
-        const entry = this.entries.get(ref);
-        if (entry) {
-            this.entries.delete(ref);
-            await this.closeEntry(entry, true);
-        }
+        await this.closeEntry(this.entries.get(ref), true);
         for (const listener of this.removalListeners) {
             listener(ref);
         }
@@ -796,10 +796,17 @@ export class BrowserDocumentStore {
 
     public async cleanupDetachedDocument(ref: string) {
         const entry = this.entries.get(ref);
-        if (!entry || (entry.retention === 'durable' && entry.kind !== 'working')) {
-            if (entry) {
-                this.unload(ref);
-            }
+        if (!entry) {
+            return false;
+        }
+        if (
+            entry.retention === 'durable' &&
+            entry.kind !== 'working' &&
+            (!entry.memoryOnly ||
+                [...this.opening].some((refs) => refs.includes(ref)) ||
+                this.openEntries().some((other) => other !== entry && !other.closed && other.sourceRef === ref))
+        ) {
+            this.unload(ref);
             return false;
         }
         await this.remove(ref);
@@ -807,11 +814,7 @@ export class BrowserDocumentStore {
     }
 
     public async release(ref: string) {
-        const entry = this.entries.get(ref);
-        if (entry) {
-            this.entries.delete(ref);
-            await this.closeEntry(entry);
-        }
+        await this.closeEntry(this.entries.get(ref));
     }
 
     public nameSource(ref: string, sourceRef: TDocumentRef) {
@@ -915,29 +918,27 @@ export class BrowserDocumentStore {
 
     private baseEntry(ref: TDocumentRef, meta: TEntryMeta, extra?: Partial<IBrowserDocumentEntry>): IBrowserDocumentEntry {
         const fileName = meta.fileName ?? getBrowserDocumentFileName(ref);
-        return Object.assign(
-            {
-                ref,
-                fileName,
-                mimeType: meta.mimeType ?? (/\.pdf$/iu.test(fileName) ? 'application/pdf' : 'application/octet-stream'),
-                kind: meta.kind ?? 'source',
-                retention: meta.retention ?? 'durable',
-                saveKind: meta.saveKind ?? (/\.docx$/iu.test(fileName) ? 'docx' : /\.pdf$/iu.test(fileName) ? 'pdf' : 'generic'),
-                saveName: fileName,
-                saveHandle: null,
-                ...(meta.sourceRef ? {sourceRef: meta.sourceRef} : {}),
-                memoryOnly: false,
-                fileSize: 0,
-                updatedAt: Date.now(),
-                doc: null,
-                session: null,
-                store: null,
-                file: null,
-                release: null,
-                instance: Symbol('browser-document-entry'),
-            },
-            extra,
-        );
+        return {
+            ref,
+            fileName,
+            mimeType: meta.mimeType ?? (/\.pdf$/iu.test(fileName) ? 'application/pdf' : 'application/octet-stream'),
+            kind: meta.kind ?? 'source',
+            retention: meta.retention ?? 'durable',
+            saveKind: meta.saveKind ?? (/\.docx$/iu.test(fileName) ? 'docx' : /\.pdf$/iu.test(fileName) ? 'pdf' : 'generic'),
+            saveName: fileName,
+            saveHandle: null,
+            ...(meta.sourceRef ? {sourceRef: meta.sourceRef} : {}),
+            memoryOnly: false,
+            fileSize: 0,
+            updatedAt: Date.now(),
+            doc: null,
+            session: null,
+            store: null,
+            file: null,
+            release: null,
+            instance: Symbol('browser-document-entry'),
+            ...extra,
+        };
     }
 
     private createSession(entry: IBrowserDocumentEntry, doc: DocumentDirectory) {
@@ -964,15 +965,8 @@ export class BrowserDocumentStore {
                 {saveHandle: handle, saveName: meta.saveName ?? handle.name, file: current, fileSize: current?.size ?? 0},
             ),
         );
-        await this.persistHandle(entry);
+        await (entry.retention === 'durable' ? storeFileHandle : rememberFileHandle)(browserDocumentRefId(ref), handle);
         return entry;
-    }
-
-    private async persistHandle(entry: IBrowserDocumentEntry) {
-        if (entry.saveHandle) {
-            const key = browserDocumentRefId(entry.ref);
-            await (entry.retention === 'durable' ? storeFileHandle : rememberFileHandle)(key, entry.saveHandle);
-        }
     }
 
     private async lock(id: string, waitMs: number) {
@@ -1059,7 +1053,13 @@ export class BrowserDocumentStore {
         }
     }
 
-    private async closeEntry(entry: IBrowserDocumentEntry, removeBytes = false) {
+    private async closeEntry(entry: IBrowserDocumentEntry | undefined, removeBytes = false) {
+        if (!entry) {
+            return;
+        }
+        if (this.entries.get(entry.ref) === entry) {
+            this.entries.delete(entry.ref);
+        }
         entry.closed = true;
         try {
             await entry.endStream?.(canceledWrite());
@@ -1127,10 +1127,10 @@ export class BrowserDocumentStore {
         );
     }
 
-    private revisionInfo(entry: IBrowserDocumentEntry, documentRef = entry.ref): IDocumentRevisionInfo {
+    private revisionInfo(entry: IBrowserDocumentEntry): IDocumentRevisionInfo {
         return {
             version: 1,
-            documentRef,
+            documentRef: entry.ref,
             authority: 'browser-document-store',
             token: this.tokenOf(entry),
             contentRevision: entry.session?.contentRevision() ?? 1,
@@ -1174,7 +1174,6 @@ export class BrowserDocumentStore {
         token: TExpectedToken,
         mutation: TMutation,
         reason: TDocumentRevisionChangeReason,
-        announce = true,
         options: Pick<IWriteOptions, 'strictRevisionToken' | 'expectedByteRevision' | 'expectedInstance'> = {},
     ) {
         const session = this.requireSession(entry);
@@ -1189,7 +1188,7 @@ export class BrowserDocumentStore {
                 expectedByteRevision: this.localByteRevision(entry, options.expectedByteRevision),
             }),
         );
-        return this.settleOutcome(entry, token, outcome, reason, announce);
+        return this.settleOutcome(entry, token, outcome, reason);
     }
 
     private commitEntry(entry: IBrowserDocumentEntry, size: number, prev?: TDocumentRevisionToken, reason?: TDocumentRevisionChangeReason) {
@@ -1206,14 +1205,13 @@ export class BrowserDocumentStore {
         token: TExpectedToken,
         outcome: TOpenMutationResult,
         reason: TDocumentRevisionChangeReason,
-        announce = true,
     ) {
         const checked = this.unwrapRevisionCheck(entry, token, outcome);
         if (checked.status === 'conflict') {
             throw new BrowserDocumentSourceChangedError(entry.ref);
         }
         const prev = requireDocumentRevisionToken(checked.previousToken);
-        this.commitEntry(entry, checked.revision.length, prev, announce ? reason : undefined);
+        this.commitEntry(entry, checked.revision.length, prev, reason);
         return this.revisionInfo(entry);
     }
 
