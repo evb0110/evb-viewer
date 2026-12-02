@@ -4611,6 +4611,9 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         }
         let catalog_id = doc.add_object(catalog);
         doc.trailer.set("Root", catalog_id);
+        // Classic xref tables keep pre-1.5 headers intact under lopdf 0.47, which
+        // otherwise promotes CrossReferenceStream outputs to %PDF-1.5 on save.
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
         bytes
