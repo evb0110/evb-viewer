@@ -300,27 +300,16 @@ export function withPhysicalPageRasterSource(
     if (userUnitByPage.size === 0 && !options.live) {
         return source;
     }
-    const hasOverride = options.documentDpiOverride !== undefined;
-    const wrapped: IScanCleanupPageRasterSource = {
-        get detected() {
-            return source.detected;
-        },
-        get documentDpi() {
-            return hasOverride ? options.documentDpiOverride : source.documentDpi;
-        },
-        get compactLayeredPageCount() {
-            return source.compactLayeredPageCount;
-        },
-        get compactLayeredPageCountComplete() {
-            return source.compactLayeredPageCountComplete;
-        },
-        async getPageRaster(pageNumber) {
-            return scaleDetectedPageRasterForUserUnit(await source.getPageRaster(pageNumber), userUnitByPage.get(pageNumber));
-        },
-    };
-    if (source.recordPageRaster !== undefined) {
-        wrapped.recordPageRaster = (pageNumber, raster) => source.recordPageRaster?.(pageNumber, raster);
+    const wrapped = Object.create(source) as IScanCleanupPageRasterSource;
+    if (options.documentDpiOverride !== undefined) {
+        Object.defineProperty(wrapped, 'documentDpi', {
+            configurable: true,
+            enumerable: true,
+            value: options.documentDpiOverride,
+        });
     }
+    wrapped.getPageRaster = async (pageNumber) =>
+        scaleDetectedPageRasterForUserUnit(await source.getPageRaster(pageNumber), userUnitByPage.get(pageNumber));
     return wrapped;
 }
 
