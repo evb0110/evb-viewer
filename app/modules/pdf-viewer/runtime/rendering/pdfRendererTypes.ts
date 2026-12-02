@@ -10,7 +10,6 @@ import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {IPdfRenderSupervisor} from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import type {TPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import type {ILinkAnnotation} from '@app/types/annotations';
 import type {IPdfAnnotationRenderInput} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 export type {
     IPdfAnnotationRenderInput,
@@ -44,8 +43,6 @@ export interface IUsePdfPageRendererOptions {
     renderSupervisor?: IPdfRenderSupervisor | undefined;
     /** RenderingSession owns the page resources; layer work changes them only as their owner. */
     pageResources: TPdfPageResources;
-    /** Shared with the annotation session so link overlays follow renderer page lifetime. */
-    linkAnnotations?: Map<number, readonly ILinkAnnotation[]> | undefined;
     getCommittedRender: (pageNumber: TPageNumber) => IPdfLayerRenderResult | null;
     requestSearchPageRaster: (pageNumber: TPageNumber, replace?: boolean) => Promise<void>;
 }

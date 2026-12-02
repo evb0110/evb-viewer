@@ -17,7 +17,6 @@ import type {
     IAnnotationModifiedPayload,
     IAnnotationSettings,
     TAnnotationTool,
-    ILinkAnnotation,
     TAnnotationSettingChange,
 } from '@app/types/annotations';
 import type {TPdfSource} from '@app/types/pdfUi';
@@ -117,8 +116,6 @@ export interface ICreatePdfAnnotationSessionOptions {
     emitAnnotationCommentClick: (comment: IAnnotationCommentSummary) => void;
     reportAnnotationFailure?: (failure: IAnnotationCreationFailureReport) => void;
     emitShapeContextMenu: (payload: {shapeId: string; clientX: number; clientY: number}) => void;
-    /** Renderer-owned PDF link state consumed by the portal overlay. */
-    linkAnnotations?: Map<number, readonly ILinkAnnotation[]> | undefined;
 }
 
 export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionOptions) => {
@@ -215,8 +212,6 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             documentAnnotations.replaceLoadedDocument(documentSession.captureFence().documentRevision, options.isAnySaving.value);
         }
     });
-    const linkAnnotations = options.linkAnnotations ?? shallowReactive(new Map<number, readonly ILinkAnnotation[]>());
-    const linksByPage: ReadonlyMap<number, readonly ILinkAnnotation[]> = linkAnnotations;
     const selectionMarkupStyle = (subtype: Parameters<typeof textMarkupStyle>[1]) =>
         textMarkupStyle(options.annotationSettings.value, subtype);
     function emitAnnotationOpenNoteWithReconciliation(comment: IAnnotationCommentSummary) {
@@ -764,7 +759,6 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         },
     };
     const annotations = {
-        linksByPage,
         highlight,
         crud,
     };
@@ -931,7 +925,6 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         annotationSettings: options.annotationSettings,
         highlightComposable: highlight,
         commentCrud: crud,
-        linksByPage: annotations.linksByPage,
         annotationEditorSurface,
         paintsPage,
         registerShapeHistoryCommand: appAnnotationHistory.registerCommand,

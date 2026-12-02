@@ -99,7 +99,9 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         pdfDocument,
         hiddenAnnotationIds,
         annotationProjectionReady,
-        linkAnnotations: options.linkAnnotations,
+        navigateToDestination: (dest) => {
+            viewport.handleLinkDestination(dest);
+        },
         scrollToPage: (pageNumber) => {
             viewport.singlePageScroll.scrollToPage(requirePageNumber(pageNumber));
         },
@@ -194,7 +196,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             }
             annotationLayer.replaceChildren();
         }
-        annotationLayerRenderer.releasePageLinks(pageNumber);
         if (container) {
             delete container.dataset.pageLayerReadiness;
             textLayerRenderer.clearOcrDebug(container);
@@ -205,7 +206,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         for (const pageNumber of [...resources.resources.keys()]) {
             releasePageLayers(pageNumber);
         }
-        annotationLayerRenderer.clearAllLayers();
         searchController.invalidatePendingRequests();
         return pending;
     }
@@ -468,6 +468,10 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             }
             if (!annotation || !shouldContinue()) {
                 return;
+            }
+            const installedAnnotationLayer = container.querySelector<HTMLElement>('.annotation-layer');
+            if (incomingText && installedAnnotationLayer) {
+                textLayerRenderer.syncStructTreeAnnotationLinks?.(incomingText, installedAnnotationLayer);
             }
             textLayerRenderer.scheduleOcrDebugForPage?.(pageNumber, context);
             if (!shouldContinue() || !resources.settleHydration(pageNumber, hydration, 'ready')) {

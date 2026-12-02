@@ -1,9 +1,8 @@
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref, shallowReactive, shallowRef} from 'vue';
+import {computed, effectScope, ref, shallowRef} from 'vue';
 import {usePdfRenderViewModel} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
 import type {IContentInsets, TPdfSource} from '@app/types/pdfUi';
-import type {ILinkAnnotation} from '@app/types/annotations';
 import {cast} from '@tests/helpers/cast';
 import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 
@@ -15,7 +14,6 @@ function createHarness(options?: {
     isPageRenderFailed?: (page: number) => boolean;
     shouldShowSkeletonImmediately?: (page: number) => boolean;
     shouldShowSkeleton?: (page: number) => boolean;
-    linksByPage?: Record<number, ILinkAnnotation[]>;
 }) {
     const scope = effectScope();
     const src = shallowRef<TPdfSource | null>(null);
@@ -46,11 +44,6 @@ function createHarness(options?: {
             fitMode: computed(() => 'height' as const),
             continuousScroll: computed(() => false),
             numPages: ref(1_000),
-            linksByPage: shallowReactive(
-                new Map<number, readonly ILinkAnnotation[]>(
-                    Object.entries(options?.linksByPage ?? {}).map(([page, links]) => [Number(page), links]),
-                ),
-            ),
         }),
     );
 
@@ -65,24 +58,10 @@ function createHarness(options?: {
 }
 
 describe('usePdfRenderViewModel', () => {
-    it('keeps links on a rendered scrolled page and loading feedback on its unrendered neighbour', () => {
-        const links: ILinkAnnotation[] = [
-            {
-                id: 'page-2-link',
-                pageNumber: 2,
-                url: 'https://example.test/reading',
-                rect: {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.3,
-                    height: 0.1,
-                },
-            },
-        ];
+    it('clears the loading overlay on a rendered scrolled page and keeps loading feedback on its unrendered neighbour', () => {
         const harness = createHarness({
             isPageRenderedForClass: (page) => page === 1 || page === 2,
             shouldShowSkeleton: () => true,
-            linksByPage: {2: links},
         });
         try {
             harness.src.value = new Blob([new Uint8Array([1])], {type: 'application/pdf'});
@@ -122,9 +101,10 @@ describe('usePdfRenderViewModel', () => {
 
             harness.openSurface.observeViewportPage(2);
 
-            expect(harness.viewModel.visibleLinksByPage.value).toEqual({2: links});
+            expect(harness.viewModel.isViewerLoadingOverlayVisible.value).toBe(false);
             expect(harness.viewModel.shouldShowPageSkeleton(3)).toBe(true);
             harness.isVisualReloadTransitionActive.value = true;
+            expect(harness.viewModel.isViewerLoadingOverlayVisible.value).toBe(true);
             expect(harness.viewModel.shouldShowPageSkeleton(3)).toBe(true);
             expect(harness.viewModel.shouldShowPageSkeleton(2)).toBe(false);
             harness.skeletonContentInsets.value = {

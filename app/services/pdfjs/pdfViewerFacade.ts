@@ -38,6 +38,12 @@ export interface IPdfTextLayer {
 export interface IPdfStructTreeLayer {
     render(): Promise<unknown>;
     updateTextLayer(): void;
+    getAriaAttributes?(
+        annotationId: string,
+        options?: {
+            enableLinkOwnership?: boolean;
+        },
+    ): Promise<Map<string, string> | null | undefined>;
 }
 
 type TAnnotationLayerCtorParams = ConstructorParameters<typeof AnnotationLayer>[0];

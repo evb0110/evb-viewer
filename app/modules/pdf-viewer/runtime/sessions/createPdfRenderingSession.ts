@@ -54,7 +54,6 @@ import {PDF_PAGE_RENDER_TIMEOUT_MS, PDF_PAGE_TEXT_LAYER_TIMEOUT_MS} from '@app/c
 import {resolvePdfRasterJobPages} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
 import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import type {ILinkAnnotation} from '@app/types/annotations';
 interface IPreparedViewportRaster {
     job: IPdfRasterJob;
     container: HTMLElement;
@@ -108,8 +107,6 @@ export interface ICreatePdfRenderingSessionOptions {
     workingCopyPath: Vue.ComputedRef<TDocumentRef | null>;
     documentRevisionToken: Vue.ComputedRef<TDocumentRevisionToken | null>;
     maxBufferCanvasPixels: number;
-    /** Shared with the annotation session so renderer-owned PDF links reach the portal layer. */
-    linkAnnotations?: Map<number, readonly ILinkAnnotation[]> | undefined;
     emitInitialVisualReady: (payload: {pageNumber: TPageNumber}) => void;
     emitLoadError: (error: unknown) => void;
 }
@@ -917,7 +914,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         currentSearchMatchNavigationId: options.currentSearchMatchNavigationId,
         workingCopyPath: options.workingCopyPath,
         documentRevisionToken: options.documentRevisionToken,
-        linkAnnotations: options.linkAnnotations,
         onRenderedPageStateChanged: (pageNumber) => {
             markPageStateChanged(pageNumber);
             // Reconcile search marks when a target text layer commits. The

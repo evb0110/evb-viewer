@@ -378,7 +378,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            const link = container.locator('.pdf-link-overlay[role="link"]').first();
+            const link = container.getByRole('link').first();
             await link.waitFor({
                 state: 'visible',
                 timeout: 15_000,

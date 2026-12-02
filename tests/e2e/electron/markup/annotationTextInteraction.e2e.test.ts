@@ -881,7 +881,9 @@ describe('Electron E2E - text interaction contract', () => {
         const linkFixture = await createLinkedTextFixturePdf(`markup-link-${Date.now()}.pdf`);
         onTestFinished(() => rmSync(linkFixture, {force: true}));
         const {page} = await openFixture(true, 2.58, linkFixture);
-        await page.waitForSelector('.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-link-overlay');
+        await page.waitForSelector(
+            '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .annotation-layer .linkAnnotation a',
+        );
         await waitForViewerInteractive(page);
         const line = await page.evaluate(() => {
             const span = [
@@ -906,7 +908,10 @@ describe('Electron E2E - text interaction contract', () => {
         });
         // Outside markup the link owns the pointer, so a click still follows it.
         expect(
-            await page.evaluate((point) => Boolean(document.elementFromPoint(point.x, point.y)?.closest('.pdf-link-overlay')), line.start),
+            await page.evaluate(
+                (point) => Boolean(document.elementFromPoint(point.x, point.y)?.closest('.annotation-layer .linkAnnotation a')),
+                line.start,
+            ),
         ).toBe(true);
         await clickVisibleAnnotationControl(
             page,
@@ -935,7 +940,7 @@ describe('Electron E2E - text interaction contract', () => {
         await expect
             .poll(() =>
                 page.$eval(
-                    '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-link-overlay',
+                    '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .annotation-layer .linkAnnotation a',
                     (element) => getComputedStyle(element).pointerEvents,
                 ),
             )

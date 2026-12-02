@@ -38,13 +38,16 @@ import {
     type IPdfStructTreeLayer,
     type IPdfTextLayer,
 } from '@app/services/pdfjs/pdfViewerFacade';
+import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
+const PDFJS_ANNOTATION_ELEMENT_ID_PREFIX = 'pdfjs_internal_id_';
 /** What a text-layer element holds; `textLayer` is set once its spans are complete. */
 interface IRenderedTextLayer {
     textLayer: IPdfTextLayer | null;
     structTreeDom: HTMLElement | null;
+    structTreeLayer: IPdfStructTreeLayer | null;
     structTreeAbortController: AbortController | null;
     pdfPage: IPdfPage;
     viewport: IPdfViewport;
@@ -774,6 +777,59 @@ export const usePdfTextLayerRenderer = (deps: {
         });
     }
 
+    function syncStructTreeAnnotationLinks(textLayerDiv: HTMLElement | null, annotationLayerOverride?: HTMLElement | null) {
+        if (!textLayerDiv) {
+            return;
+        }
+        const record = renderedTextLayers.get(textLayerDiv);
+        const structTreeLayer = record?.structTreeLayer;
+        if (!record || !structTreeLayer || typeof structTreeLayer.getAriaAttributes !== 'function') {
+            return;
+        }
+        const pageContainer = textLayerDiv.closest<HTMLElement>('.page_container');
+        const annotationLayerDiv = annotationLayerOverride ?? pageContainer?.querySelector<HTMLElement>('.annotation-layer') ?? null;
+        if (!annotationLayerDiv) {
+            return;
+        }
+        const anchors = Array.from(
+            annotationLayerDiv.querySelectorAll<HTMLAnchorElement>('.linkAnnotation a[id], .linkAnnotation a[data-element-id]'),
+        );
+        if (anchors.length === 0) {
+            return;
+        }
+        const requireConnected = isElementConnected(textLayerDiv);
+        for (const anchor of anchors) {
+            const annotationId =
+                anchor.id || (anchor.dataset.elementId ? `${PDFJS_ANNOTATION_ELEMENT_ID_PREFIX}${anchor.dataset.elementId}` : '');
+            if (!annotationId) {
+                continue;
+            }
+            const enableLinkOwnership = isEligibleForStructTreeLinkOwnership(anchor);
+            void Promise.resolve(structTreeLayer.getAriaAttributes(annotationId, {enableLinkOwnership}))
+                .then((ariaAttributes) => {
+                    if (
+                        !ariaAttributes ||
+                        !isTextLayerRecordCurrent(record, textLayerDiv, requireConnected) ||
+                        record.structTreeLayer !== structTreeLayer ||
+                        !annotationLayerDiv.contains(anchor)
+                    ) {
+                        return;
+                    }
+                    for (const [key, value] of ariaAttributes) {
+                        if ((key === 'aria-label' || key === 'aria-labelledby') && value.trim().length === 0) {
+                            continue;
+                        }
+                        anchor.setAttribute(key, value);
+                    }
+                })
+                .catch((error) => {
+                    if (!isCancellationError(error)) {
+                        BrowserLogger.warn('pdf-text-layer', 'Failed to apply PDF structure tree link ARIA attributes', error);
+                    }
+                });
+        }
+    }
+
     function attachStructTreeDom(
         record: IRenderedTextLayer,
         textLayerDiv: HTMLElement,
@@ -787,6 +843,8 @@ export const usePdfTextLayerRenderer = (deps: {
         const structureHost = pageContainer?.querySelector<HTMLElement>('.page_canvas__render-layer, .page_canvas');
         structureHost?.append(structTreeDom);
         record.structTreeDom = structTreeDom;
+        record.structTreeLayer = structTreeLayer;
+        syncStructTreeAnnotationLinks(textLayerDiv);
     }
 
     async function loadStructTreeDom(
@@ -905,6 +963,7 @@ export const usePdfTextLayerRenderer = (deps: {
         const record: IRenderedTextLayer = {
             textLayer: null,
             structTreeDom: null,
+            structTreeLayer: null,
             structTreeAbortController: null,
             pdfPage,
             viewport,
@@ -1116,6 +1175,9 @@ export const usePdfTextLayerRenderer = (deps: {
             rendered.structTreeAbortController = null;
         }
         rendered?.structTreeDom?.remove();
+        if (rendered) {
+            rendered.structTreeLayer = null;
+        }
         renderedTextLayers.delete(textLayerDiv);
         clearHighlights(textLayerDiv);
         textLayerDiv.innerHTML = '';
@@ -1186,6 +1248,7 @@ export const usePdfTextLayerRenderer = (deps: {
     return {
         canReuseTextLayer,
         renderTextLayer,
+        syncStructTreeAnnotationLinks,
         wakeDeferredTextLayer,
         applyPageSearchHighlights,
         applyAllSearchHighlights,

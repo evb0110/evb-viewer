@@ -150,14 +150,6 @@ export interface IAnnotationModifiedPayload {
 
 export type IAnnotationMarkerRect = IMarkerRect;
 
-export interface ILinkAnnotation {
-    id: string;
-    pageNumber: number;
-    url?: string;
-    dest?: string | unknown[];
-    rect: IAnnotationMarkerRect;
-}
-
 interface IAnnotationCommentSummaryFields {
     appAnnotationId?: string;
     annotationKind?: AnnotationEntity['kind'];

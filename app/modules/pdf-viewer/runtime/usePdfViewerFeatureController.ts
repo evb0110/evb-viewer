@@ -25,7 +25,6 @@ import {usePdfRegionSnip} from '@app/modules/pdf-viewer/runtime/composables/pdf/
 import {usePdfViewerSelectionToolState} from '@app/modules/pdf-viewer/tools/public';
 import {usePdfViewerPropModel} from '@app/modules/pdf-viewer/runtime/contracts/usePdfViewerPropModel';
 import type {IPdfViewerProps, IPdfViewerEmit} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
-import type {ILinkAnnotation} from '@app/types/annotations';
 
 export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdfViewerEmit, chassisAuthority: IDocumentViewerRuntime) => {
     const openSurfaceRenderOwner = chassisAuthority.openSurface.claimRenderOwner();
@@ -71,7 +70,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     const viewportSessionRef = shallowRef<TPdfViewportSession | null>(null);
     const renderingSessionRef = shallowRef<TPdfRenderingSession | null>(null);
     const annotationSessionRef = shallowRef<TPdfAnnotationSession | null>(null);
-    const linkAnnotations = shallowReactive(new Map<number, readonly ILinkAnnotation[]>());
     const viewerCurrentPage = computed(() => viewportSessionRef.value?.currentPage.value ?? 1);
     const viewerEffectiveScale = computed(() => viewportSessionRef.value?.scale.effectiveScale.value ?? 1);
 
@@ -206,7 +204,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         maxBufferCanvasPixels: performanceProfile.maxBufferCanvasPixels,
         emitInitialVisualReady: (payload) => emit('initial-visual-ready', payload),
         emitLoadError: (error) => emit('load-error', error),
-        linkAnnotations,
     });
     renderingSessionRef.value = renderingSession;
 
@@ -255,7 +252,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         emitAnnotationCommentClick: (comment) => emit('annotation-comment-click', comment),
         reportAnnotationFailure: (failure) => emit('annotation-failure', failure),
         emitShapeContextMenu: (payload) => emit('shape-context-menu', payload),
-        linkAnnotations,
     });
     annotationSessionRef.value = annotationSession;
     const regionSnip = usePdfRegionSnip({
@@ -290,7 +286,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         fitMode,
         continuousScroll,
         numPages: documentSession.numPages,
-        linksByPage: annotationSession.linksByPage,
     });
 
     const SKELETON_BUFFER = 3;
@@ -471,9 +466,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         clearPendingImagePlacement,
         regionSnip,
         cropSelection,
-        visibleLinksByPage: renderViewModel.visibleLinksByPage,
         isViewerLoadingOverlayVisible: renderViewModel.isViewerLoadingOverlayVisible,
-        handleLinkDestination: viewportSession.handleLinkDestination,
         handleViewerContainerRef: viewportSession.handleViewerContainerRef,
         pdfViewerPublicApi: Object.assign(pdfViewerPublicApi, regionSnip.captureApi, {
             isDocumentLoading: () => documentSession.isViewLoading.value,

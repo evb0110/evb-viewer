@@ -24,4 +24,38 @@ describe('pdf page selection policy', () => {
         expect(shouldClearPdfPageSelection(annotation)).toBe(false);
         expect(shouldClearPdfPageSelection(null)).toBe(true);
     });
+
+    it('clears selection when clicking a navigable native PDF link inside an annotation section', () => {
+        const annotationLayer = document.createElement('div');
+        annotationLayer.className = 'annotation-layer annotationLayer';
+
+        const internalSection = document.createElement('section');
+        internalSection.className = 'linkAnnotation';
+        internalSection.dataset.annotationId = '42R';
+        const internalLink = document.createElement('a');
+        internalLink.href = '#';
+        internalLink.dataset.elementId = '42R';
+        internalSection.append(internalLink);
+
+        const externalSection = document.createElement('section');
+        externalSection.className = 'linkAnnotation';
+        externalSection.dataset.annotationId = '43R';
+        const externalLink = document.createElement('a');
+        externalLink.setAttribute('role', 'link');
+        externalLink.setAttribute('tabindex', '0');
+        externalLink.dataset.href = 'https://example.com';
+        externalSection.append(externalLink);
+
+        const nonNavigableSection = document.createElement('section');
+        nonNavigableSection.className = 'linkAnnotation';
+        nonNavigableSection.dataset.annotationId = '44R';
+        const nonNavigableChild = document.createElement('span');
+        nonNavigableSection.append(nonNavigableChild);
+
+        annotationLayer.append(internalSection, externalSection, nonNavigableSection);
+
+        expect(shouldClearPdfPageSelection(internalLink)).toBe(true);
+        expect(shouldClearPdfPageSelection(externalLink)).toBe(true);
+        expect(shouldClearPdfPageSelection(nonNavigableChild)).toBe(false);
+    });
 });

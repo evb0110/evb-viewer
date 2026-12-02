@@ -3,7 +3,10 @@
         ref="viewerHost"
         class="relative min-h-full w-full"
         data-pdf-viewer-host
-        :class="{'is-capture-clean': regionSnip.isCleanPaint.value}"
+        :class="{
+            'is-capture-clean': regionSnip.isCleanPaint.value,
+            'is-loading-overlay-visible': isViewerLoadingOverlayVisible,
+        }"
     >
         <template v-if="props.mountPresentation !== false">
             <PdfViewerViewport
@@ -74,11 +77,6 @@
                     @cancel="cropSelection.cancelSelection"
                 />
             </Teleport>
-            <PdfViewerPortalLayers
-                :viewer-container="viewerContainer"
-                :links-by-page="visibleLinksByPage"
-                @link-destination="handleLinkDestination"
-            />
         </template>
     </div>
 </template>
@@ -87,7 +85,6 @@
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import PdfViewerPortalLayers from '@app/modules/pdf-viewer/components/PdfViewerPortalLayers.vue';
 import PdfViewerViewport from '@app/modules/pdf-viewer/components/PdfViewerViewport.vue';
 import PdfRegionSnipOverlay from '@app/modules/pdf-viewer/components/PdfRegionSnipOverlay.vue';
 import PdfCropOverlay from '@app/modules/pdf-viewer/components/PdfCropOverlay.vue';
@@ -180,9 +177,7 @@ const {
     clearPendingImagePlacement,
     regionSnip,
     cropSelection,
-    visibleLinksByPage,
     isViewerLoadingOverlayVisible,
-    handleLinkDestination,
     handleViewerContainerRef,
     pdfViewerPublicApi,
 } = controller;

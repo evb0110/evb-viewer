@@ -4,7 +4,6 @@ import type {ComputedRef, Ref} from 'vue';
 import type {TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {useResizeObserver} from '@vueuse/core';
 import type {IPageRange} from '@app/types/pdfUi';
-import type {ILinkAnnotation} from '@app/types/annotations';
 import {
     consumeDocumentViewportPaneRelocationScrollFence,
     DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
@@ -21,6 +20,7 @@ import {
     createLayoutPhysicalScrollSession,
     type IPdfSemanticAnchor,
     type IDocumentNavigationTicket,
+    type TDocumentNavigationTarget,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
 import {BrowserLogger} from '@app/utils/browserLogger';
@@ -1174,7 +1174,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         cancelSupersededRaster();
         singlePageScroll.cancelProgrammaticNavigation('user-viewport-interaction', undefined, {observeWritePort: false});
     }
-    function handleLinkDestination(dest: NonNullable<ILinkAnnotation['dest']>) {
+    function handleLinkDestination(dest: Extract<TDocumentNavigationTarget, {kind: 'named-dest'}>['destination']) {
         const request = createPageNavigationRequest(currentPage.value, 'bookmark');
         request.target = {
             kind: 'named-dest',

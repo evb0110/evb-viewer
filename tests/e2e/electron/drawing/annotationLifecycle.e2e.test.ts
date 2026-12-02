@@ -3356,7 +3356,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         // The link a keyboard reaches says where it goes.
         await page.waitForFunction(
             () =>
-                Array.from(document.querySelectorAll('.editor-pane.is-active .pdf-link-overlay')).some(
+                Array.from(document.querySelectorAll('.editor-pane.is-active .annotation-layer .linkAnnotation a')).some(
                     (link) =>
                         link.getAttribute('aria-label') === 'Link to https://example.com/evb-viewer-link-fixture' &&
                         link.getAttribute('tabindex') === '0',
