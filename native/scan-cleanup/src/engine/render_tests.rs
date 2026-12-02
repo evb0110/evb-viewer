@@ -9193,4 +9193,149 @@ mod tests {
             "cropped Mixed output must preserve every dark-core pixel of the printed table rule"
         );
     }
+
+    #[test]
+    fn cropped_page_preserves_narrow_vertical_digits_near_crop_edge() {
+        let height = 600;
+        let split = fold_test_split(450, height);
+        // The physical right page edge lies 50 px outside the 400 px cropped raster (~11%),
+        // far larger than a deskew/rounding overshoot.
+        let region = Rect::new(0.0, 0.0, 450.0, height as f64);
+        let plan = fold_test_plan(region);
+        let mut binary = BinaryImage::new(400, height);
+        // Six vertically stacked narrow digit `1` stems right beside the cropped right edge.
+        for row_idx in 0..6 {
+            let y0 = 100 + row_idx * 55;
+            for y in y0..y0 + 22 {
+                for x in 396..399 {
+                    binary.set(x, y, true);
+                }
+            }
+        }
+        let initial_black = binary.count_black();
+        let kept = filter_fold_edge_fragments(
+            &binary,
+            None,
+            None,
+            None,
+            PageHalf::Full,
+            &split,
+            region,
+            &plan,
+            None,
+            false,
+            300.0,
+        );
+        assert_eq!(
+            kept.count_black(),
+            initial_black,
+            "narrow vertical digit stems near a cropped margin must not be stripped as a physical edge rail"
+        );
+    }
+
+    #[test]
+    fn shallow_cropped_page_preserves_narrow_vertical_digits_near_crop_edge() {
+        let height = 600;
+        let split = fold_test_split(406, height);
+        // Even a shallow 6 px crop (1.5% of 400 px) must not snap the physical page
+        // edge onto the raster boundary and erase margin digit stems.
+        let region = Rect::new(0.0, 0.0, 406.0, height as f64);
+        let plan = fold_test_plan(region);
+        let mut binary = BinaryImage::new(400, height);
+        for row_idx in 0..6 {
+            let y0 = 100 + row_idx * 55;
+            for y in y0..y0 + 22 {
+                for x in 397..399 {
+                    binary.set(x, y, true);
+                }
+            }
+        }
+        let initial_black = binary.count_black();
+        let kept = filter_fold_edge_fragments(
+            &binary,
+            None,
+            None,
+            None,
+            PageHalf::Full,
+            &split,
+            region,
+            &plan,
+            None,
+            false,
+            300.0,
+        );
+        assert_eq!(
+            kept.count_black(),
+            initial_black,
+            "shallow crop must not snap to raster edge and strip narrow vertical digits"
+        );
+    }
+
+    #[test]
+    fn deskewed_split_leaf_affine_sampling_never_bleeds_across_leaf_boundary() {
+        let (w, h) = (1200usize, 800usize);
+        let mut spread = GrayImage::new(w, h, 245);
+        // Left leaf content well inside x=80..520.
+        for y in (90..710).step_by(28) {
+            for x in (80..520).step_by(12) {
+                for dy in 0..9 {
+                    for dx in 0..6 {
+                        spread.set(x + dx, y + dy, 25);
+                    }
+                }
+            }
+        }
+        // Right leaf content well inside x=680..1120.
+        for y in (90..710).step_by(28) {
+            for x in (680..1120).step_by(12) {
+                for dy in 0..9 {
+                    for dx in 0..6 {
+                        spread.set(x + dx, y + dy, 25);
+                    }
+                }
+            }
+        }
+        // Solid black spine strip on the right side of the cut (x=602..624).
+        for y in 0..h {
+            for x in 602..624 {
+                spread.set(x, y, 12);
+            }
+        }
+
+        let result = clean_page_with_color(
+            &spread,
+            None,
+            &CleanupOptions {
+                dpi: 150.0,
+                output_mode: OutputMode::Grayscale,
+                layout: crate::LayoutMode::TwoPage,
+                manual_split_x: Some(crate::NormalizedSplit {
+                    x: 0.5,
+                    rotation: crate::OrthogonalRotation::default(),
+                }),
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(1.2),
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(result.outputs.len(), 2, "spread should emit two leaves");
+        let left_leaf = &result.outputs[0].image;
+        // Check the rightmost 8 columns near the bottom-right corner where unclamped
+        // affine rotation would reach into the black spine at x >= 602.
+        let mut dark_bleed = 0usize;
+        for y in left_leaf.height().saturating_sub(150)..left_leaf.height() {
+            for x in left_leaf.width().saturating_sub(8)..left_leaf.width() {
+                if left_leaf.get(x, y) < 180 {
+                    dark_bleed += 1;
+                }
+            }
+        }
+        assert_eq!(
+            dark_bleed, 0,
+            "deskewed left leaf must not sample black spine pixels from outside its assigned region"
+        );
+    }
 }

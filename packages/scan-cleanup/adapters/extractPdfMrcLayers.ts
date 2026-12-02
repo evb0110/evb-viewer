@@ -444,6 +444,7 @@ export async function extractPdfMrcLayersBatch(input: {
                         ...commandOptions,
                         commandLabel: `pdfimages(MRC-batch-list,pages=${String(firstPage)}-${String(lastPage)})`,
                         timeoutMs: MRC_LISTING_TIMEOUT_MS,
+                        maxStdoutBytes: 32 * 1024 * 1024,
                     },
                 );
                 const rows = parsePdfImagesRows(listing.stdout);

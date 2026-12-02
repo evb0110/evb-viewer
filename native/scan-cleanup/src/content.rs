@@ -1298,22 +1298,29 @@ fn expand_bounds_for_structured_edge_text(
     height: usize,
     trim_authority: AcceptedTrimAuthority,
 ) {
-    let Some(mut bounds_value) = *bounds else {
+    if edge_sides == 0 {
+        return;
+    }
+    let Some(retained) = *bounds else {
         return;
     };
+    let mut expanded = retained;
     if edge_sides & CROP_ARTIFACT_LEFT != 0 {
-        bounds_value.left = 0;
+        expanded.left = 0;
     }
     if edge_sides & CROP_ARTIFACT_TOP != 0 {
-        bounds_value.top = 0;
+        expanded.top = 0;
     }
     if edge_sides & CROP_ARTIFACT_RIGHT != 0 {
-        bounds_value.right = width.saturating_sub(1);
+        expanded.right = width.saturating_sub(1);
     }
     if edge_sides & CROP_ARTIFACT_BOTTOM != 0 {
-        bounds_value.bottom = height.saturating_sub(1);
+        expanded.bottom = height.saturating_sub(1);
     }
-    *bounds = trim_authority.clamp(Some(bounds_value));
+    *bounds = Some(match trim_authority.clamp(Some(expanded)) {
+        Some(clamped) => retained.union(clamped),
+        None => retained,
+    });
 }
 
 fn retained_content_blocks(
@@ -1886,9 +1893,12 @@ fn union_picture_bounds(
     picture_bounds: PixelBounds,
     trim_authority: AcceptedTrimAuthority,
 ) -> Option<PixelBounds> {
-    trim_authority.clamp(Some(
-        bounds.map_or(picture_bounds, |bounds| bounds.union(picture_bounds)),
-    ))
+    let clamped_picture = trim_authority.clamp(Some(picture_bounds));
+    match (bounds, clamped_picture) {
+        (Some(retained), Some(picture)) => Some(retained.union(picture)),
+        (Some(retained), None) => Some(retained),
+        (None, clamped) => clamped,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3936,6 +3946,55 @@ mod tests {
         assert_eq!(
             diagnostics.shipped_bounds.unwrap().x_px as f64,
             baseline_bounds.x
+        );
+    }
+
+    #[test]
+    fn fold_side_rail_never_shrinks_already_retained_authored_bounds() {
+        let mut image = GrayImage::new(700, 1000, 245);
+        // Full-height vertical table border inside the left edge rail search zone (x=14..16).
+        for y in 120..880 {
+            for x in 14..17 {
+                image.set(x, y, 20);
+            }
+        }
+        // Authored heading + left column text sitting right beside the border (x=20..640).
+        for row in (130..860).step_by(34) {
+            for x in (20..640).step_by(12) {
+                for dy in 0..10 {
+                    for dx in 0..6 {
+                        image.set(x + dx, row + dy, 25);
+                    }
+                }
+            }
+        }
+        let mut picture_mask = BinaryImage::new(700, 1000);
+        for y in 400..520 {
+            for x in 200..450 {
+                picture_mask.set(x, y, true);
+            }
+        }
+        let calibration = PageCalibration::estimate(&image, 150.0, CalibrationConfig::default());
+
+        let result = detect_content_and_margins_calibrated(
+            &image,
+            Some(&picture_mask),
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        );
+        let bounds = result.content.expect("fixture has retained content");
+        let diagnostics = result.diagnostics.expect("content diagnostics");
+        assert!(
+            diagnostics.accepted_trims.is_empty(),
+            "fixture must have no accepted trim on the left edge: {:?}",
+            diagnostics.accepted_trims
+        );
+        assert!(
+            bounds.x <= 20.0,
+            "rail candidate with no accepted trim must never clip retained authored text (bounds.x = {})",
+            bounds.x
         );
     }
 }

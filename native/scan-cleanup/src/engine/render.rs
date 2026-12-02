@@ -4547,89 +4547,9 @@ fn deskew_transform(width: usize, height: usize, deskew: DeskewResult) -> Affine
         .then(Affine::translation(cx, cy))
 }
 
-fn render_affine_gray(
-    source: &GrayImage,
-    width: usize,
-    height: usize,
-    inverse: Affine,
-) -> GrayImage {
-    let mut output = GrayImage::new(width, height, 255);
-    if let Some((translate_x, translate_y)) = integer_translation(inverse) {
-        output
-            .data_mut()
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each(|(y, row)| {
-                let source_y = y as isize + translate_y;
-                if source_y < 0 || source_y >= source.height() as isize {
-                    return;
-                }
-                for (x, target) in row.iter_mut().enumerate() {
-                    let source_x = x as isize + translate_x;
-                    if source_x >= 0 && source_x < source.width() as isize {
-                        *target = source.get(source_x as usize, source_y as usize);
-                    }
-                }
-            });
-        return output;
-    }
-    let sample_offsets = adaptive_sample_offsets(inverse);
-    let taps = sample_offsets.len();
-    let matrix = inverse.matrix;
-    let (step_x, step_y) = (matrix[0][0], matrix[1][0]);
-    let source_data = source.data();
-    let source_stride = source.stride();
-    output
-        .data_mut()
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let mut mapped = [(0.0, 0.0); MAX_SAMPLE_OFFSETS];
-            for (slot, &(offset_x, offset_y)) in mapped.iter_mut().zip(sample_offsets) {
-                let source_y = y as f64 + offset_y;
-                *slot = (
-                    matrix[0][0] * offset_x + matrix[0][1] * source_y + matrix[0][2],
-                    matrix[1][0] * offset_x + matrix[1][1] * source_y + matrix[1][2],
-                );
-            }
-            let (interior_start, interior_end) = interior_column_span(
-                &mapped[..taps],
-                step_x,
-                step_y,
-                width,
-                source.width(),
-                source.height(),
-            );
-            for (x, target) in row.iter_mut().enumerate() {
-                let interior = x >= interior_start && x < interior_end;
-                let mut sum = 0u32;
-                for (sample_x, sample_y) in mapped.iter_mut().take(taps) {
-                    sum += if interior {
-                        let position_x = *sample_x - 0.5;
-                        let position_y = *sample_y - 0.5;
-                        let column = position_x as usize;
-                        let line = position_y as usize;
-                        let fraction_x = (position_x - column as f64) as f32;
-                        let fraction_y = (position_y - line as f64) as f32;
-                        let base = line * source_stride + column;
-                        let top = &source_data[base..base + 2];
-                        let bottom = &source_data[base + source_stride..base + source_stride + 2];
-                        let top_value = f32::from(top[0])
-                            + (f32::from(top[1]) - f32::from(top[0])) * fraction_x;
-                        let bottom_value = f32::from(bottom[0])
-                            + (f32::from(bottom[1]) - f32::from(bottom[0])) * fraction_x;
-                        (top_value + (bottom_value - top_value) * fraction_y + 0.5) as u32
-                    } else {
-                        u32::from(sample_bilinear_white(source, *sample_x, *sample_y))
-                    };
-                    *sample_x += step_x;
-                    *sample_y += step_y;
-                }
-                *target = (sum / taps as u32) as u8;
-            }
-        });
-    output
-}
+use region_rendering::source_gray::{
+    interior_column_span, render_affine_gray, sample_bilinear_white,
+};
 
 /// Catmull-Rom (`a = -0.5`) weights for the four taps around a sample whose
 /// fractional offset past its second tap is `t`.
@@ -4848,55 +4768,6 @@ fn integer_translation(transform: Affine) -> Option<(isize, isize)> {
 
 const MAX_SAMPLE_OFFSETS: usize = 4;
 
-fn interior_column_span(
-    starts: &[(f64, f64)],
-    step_x: f64,
-    step_y: f64,
-    width: usize,
-    source_width: usize,
-    source_height: usize,
-) -> (usize, usize) {
-    let axis_span = |start: f64, step: f64, high: f64| -> Option<(f64, f64)> {
-        if high < 0.5 {
-            return None;
-        }
-        if step == 0.0 {
-            return (start >= 0.5 && start <= high).then_some((f64::NEG_INFINITY, f64::INFINITY));
-        }
-        let first = (0.5 - start) / step;
-        let second = (high - start) / step;
-        Some(if step > 0.0 {
-            (first, second)
-        } else {
-            (second, first)
-        })
-    };
-    let mut low = 0.0_f64;
-    let mut high = width as f64;
-    for &(start_x, start_y) in starts {
-        match (
-            axis_span(start_x, step_x, source_width as f64 - 1.5),
-            axis_span(start_y, step_y, source_height as f64 - 1.5),
-        ) {
-            (Some(x_span), Some(y_span)) => {
-                low = low.max(x_span.0).max(y_span.0);
-                high = high.min(x_span.1).min(y_span.1);
-            }
-            _ => return (0, 0),
-        }
-    }
-    // One column of slack on each side absorbs the rounding of the span itself.
-    let first = (low.ceil().max(0.0) as usize).saturating_add(1);
-    let last = (high.floor().max(0.0) as usize)
-        .min(width)
-        .saturating_sub(1);
-    if first < last {
-        (first, last)
-    } else {
-        (0, 0)
-    }
-}
-
 fn adaptive_sample_offsets(inverse: Affine) -> &'static [(f64, f64)] {
     const CENTER: &[(f64, f64)] = &[(0.5, 0.5)];
     const TWO_BY_TWO: &[(f64, f64)] = &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
@@ -4938,25 +4809,6 @@ fn sample_bilinear_rgb_white(source: &RgbImage, x: f64, y: f64) -> [u8; 3] {
         *target = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
     }
     output
-}
-
-fn sample_bilinear_white(source: &GrayImage, x: f64, y: f64) -> u8 {
-    let x = x - 0.5;
-    let y = y - 0.5;
-    let x0 = x.floor() as isize;
-    let y0 = y.floor() as isize;
-    let fx = x - x0 as f64;
-    let fy = y - y0 as f64;
-    let sample = |sx: isize, sy: isize| -> f64 {
-        if sx < 0 || sy < 0 || sx as usize >= source.width() || sy as usize >= source.height() {
-            255.0
-        } else {
-            f64::from(source.get(sx as usize, sy as usize))
-        }
-    };
-    let top = sample(x0, y0) * (1.0 - fx) + sample(x0 + 1, y0) * fx;
-    let bottom = sample(x0, y0 + 1) * (1.0 - fx) + sample(x0 + 1, y0 + 1) * fx;
-    (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8
 }
 
 fn sampled_dewarp_grid(plan: &ComposedRenderPlan, region: Rect) -> DewarpMappingGrid {

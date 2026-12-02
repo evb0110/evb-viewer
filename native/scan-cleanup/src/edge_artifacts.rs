@@ -810,6 +810,72 @@ pub(crate) fn detect_acquisition_edge_bars(
                     }
                 }
             }
+
+            // Follow a faint continuation of an already-accepted inset physical
+            // sheet rail along its established outer-surround trajectory (e.g.
+            // a fore-edge whose lower tail fades above `core_cut` yet still
+            // binarizes as a dark stub). Require the flat outer surround, clear
+            // inner margin, and tight depth tracking so authored marks beside
+            // the edge are never absorbed.
+            if inset_sheet_rail {
+                let tail_gap_limit = (3.0 * px_per_mm).round().max(8.0) as usize;
+                let tail_cut = support_cut.max(paper.saturating_sub(14));
+                let trace_tail = |mask: &mut BinaryImage,
+                                  start_u: usize,
+                                  dir: isize,
+                                  mut track_a: usize,
+                                  mut track_b: usize| {
+                    let mut u_cur = start_u as isize + dir;
+                    let mut gap = 0usize;
+                    while u_cur >= 0 && (u_cur as usize) < span && gap <= tail_gap_limit {
+                        let uu = u_cur as usize;
+                        let lo = track_a.saturating_sub(3);
+                        let hi = (track_b + 3).min(depth_max.min(probe_d).saturating_sub(1));
+                        let found =
+                            (lo..=hi).find(|&d| sample_strip_pixel(raw, side, uu, d) <= tail_cut);
+                        if let Some(first_d) = found {
+                            let mut a = first_d;
+                            while a > lo && sample_strip_pixel(raw, side, uu, a - 1) <= tail_cut {
+                                a -= 1;
+                            }
+                            let mut b = first_d;
+                            while b < hi && sample_strip_pixel(raw, side, uu, b + 1) <= tail_cut {
+                                b += 1;
+                            }
+                            let outer_clear = a >= 2
+                                && (0..a.saturating_sub(1)).all(|d| {
+                                    sample_strip_pixel(raw, side, uu, d) >= surround_floor
+                                });
+                            let inner_clear_end = (b + 1 + min_clear_gap).min(probe_d);
+                            let inner_clear = (b + 1..inner_clear_end)
+                                .all(|d| sample_strip_pixel(raw, side, uu, d) > core_cut);
+                            let detached_dark = gap > 2
+                                && (a..=b)
+                                    .any(|d| sample_strip_pixel(raw, side, uu, d) <= core_cut);
+                            if outer_clear && inner_clear && !detached_dark && b - a < max_bar_thick
+                            {
+                                for d in a..=b {
+                                    set_strip_pixel(mask, side, uu, d);
+                                }
+                                track_a = a;
+                                track_b = b;
+                                gap = 0;
+                            } else {
+                                gap += 1;
+                            }
+                        } else {
+                            gap += 1;
+                        }
+                        u_cur += dir;
+                    }
+                };
+                let start_a = d0_arr[u_start].unwrap_or(0);
+                let start_b = d1_arr[u_start];
+                let end_a = d0_arr[u_end].unwrap_or(0);
+                let end_b = d1_arr[u_end];
+                trace_tail(&mut mask, u_start, -1, start_a, start_b);
+                trace_tail(&mut mask, u_end, 1, end_a, end_b);
+            }
         }
     }
 
@@ -1365,6 +1431,80 @@ mod tests {
         assert!(
             retained.get(80, 60),
             "light plate with zero below-Otsu dark pixels touching the halo must be retained"
+        );
+    }
+
+    #[test]
+    fn inset_sheet_rail_follows_faint_lower_tail_while_sparing_nearby_authored_mark() {
+        let mut page = continuous_tone_leaf(800, 1100, [14, 14, 14, 14], 242);
+        // Strong upper fore-edge rail at x=14..18 running y=14..700.
+        for y in 14..700 {
+            for x in 14..18 {
+                page.set(x, y, 22);
+            }
+            page.set(18, y, 175);
+        }
+        // Faint lower continuation along the same fore-edge trajectory (above core_cut
+        // so it misses the primary run, yet darker than paper by ~28 gray levels).
+        for y in 706..960 {
+            for x in 15..18 {
+                page.set(x, y, 212);
+            }
+        }
+        // Separate authored mark deeper inside the page margin at x=65..74.
+        for y in 740..790 {
+            for x in 65..74 {
+                page.set(x, y, 30);
+            }
+        }
+
+        let verdict = detect_acquisition_edge_bars(&page, 150.0, [true; 4], None);
+        assert!(
+            verdict.mask.get(16, 300),
+            "primary inset fore-edge rail must be detected"
+        );
+        assert!(
+            verdict.mask.get(16, 840),
+            "faint lower continuation along the accepted fore-edge trajectory must be detected"
+        );
+        assert!(
+            !verdict.mask.get(69, 760),
+            "unrelated inward authored mark must not be absorbed by tail continuation"
+        );
+    }
+
+    #[test]
+    fn inset_sheet_rail_tail_continuation_spares_detached_dark_mark_along_same_column() {
+        let mut page = continuous_tone_leaf(800, 1100, [14, 14, 14, 14], 242);
+        // Strong upper fore-edge rail at x=14..18 running y=14..700.
+        for y in 14..700 {
+            for x in 14..18 {
+                page.set(x, y, 22);
+            }
+            page.set(18, y, 175);
+        }
+        // Faint lower continuation running y=706..960.
+        for y in 706..960 {
+            for x in 15..18 {
+                page.set(x, y, 212);
+            }
+        }
+        // Detached dark margin digit/mark 10 rows below the faint tail along the
+        // exact same column (x=16..18, y=970..1000).
+        for y in 970..1000 {
+            for x in 16..18 {
+                page.set(x, y, 20);
+            }
+        }
+
+        let verdict = detect_acquisition_edge_bars(&page, 150.0, [true; 4], None);
+        assert!(
+            verdict.mask.get(16, 840),
+            "faint lower continuation must still be detected"
+        );
+        assert!(
+            !verdict.mask.get(17, 985),
+            "detached dark mark below a gap must not be erased by faint-tail tracking"
         );
     }
 }

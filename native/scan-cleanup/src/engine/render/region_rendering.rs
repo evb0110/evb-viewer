@@ -4216,4 +4216,4 @@ mod tests;
 mod bilevel_enlargement_tests;
 
 #[path = "source_gray.rs"]
-mod source_gray;
+pub(super) mod source_gray;

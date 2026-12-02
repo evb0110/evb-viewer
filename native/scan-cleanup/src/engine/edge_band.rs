@@ -78,12 +78,32 @@ pub(crate) fn whiten_unkept(
     }
 }
 
-/// Clamps a mapped page rectangle to the raster on every side. A deskewed
-/// page can map a few pixels past any raster edge.
-fn clamp_to_raster(page: Rect, width: usize, height: usize) -> Rect {
-    let (left, top) = (page.x.max(0.0), page.y.max(0.0));
-    let right = page.right().min(width as f64);
-    let bottom = page.bottom().min(height as f64);
+/// Snaps a tiny deskew/rounding overshoot of a physical page edge onto the
+/// raster edge, while keeping a cropped-away physical edge outside the raster
+/// so an artificial crop boundary never acquires side-edge rail ownership.
+fn snap_deskew_overshoot(page: Rect, width: usize, height: usize) -> Rect {
+    let tol_x = (page.width * 0.008).clamp(3.0, 6.0);
+    let tol_y = (page.height * 0.008).clamp(3.0, 6.0);
+    let left = if page.x < 0.0 && -page.x <= tol_x {
+        0.0
+    } else {
+        page.x
+    };
+    let top = if page.y < 0.0 && -page.y <= tol_y {
+        0.0
+    } else {
+        page.y
+    };
+    let right = if page.right() > width as f64 && page.right() - width as f64 <= tol_x {
+        width as f64
+    } else {
+        page.right()
+    };
+    let bottom = if page.bottom() > height as f64 && page.bottom() - height as f64 <= tol_y {
+        height as f64
+    } else {
+        page.bottom()
+    };
     Rect::new(left, top, right - left, bottom - top)
 }
 
@@ -98,7 +118,9 @@ pub(crate) fn rail_removal(
     masks: [Option<&BinaryImage>; 3],
 ) -> BinaryImage {
     let (width, height) = (binary.width(), binary.height());
-    let page = page.map(|page| clamp_to_raster(page, width, height));
+    let page = page
+        .filter(|page| page.width > 0.0 && page.height > 0.0)
+        .map(|page| snap_deskew_overshoot(page, width, height));
     let rails = ComponentMap::from_binary(&side_edge_rails(binary, page).0);
     let owned = masks
         .into_iter()

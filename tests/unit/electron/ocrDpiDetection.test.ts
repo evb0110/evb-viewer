@@ -370,4 +370,26 @@ describe('ocr dpi detection', () => {
         expect(failure).toMatchObject({message: expect.stringContaining('exited with code 1')});
         expect(failure).toMatchObject({message: expect.stringContaining('timed out')});
     });
+
+    it('raises maxStdoutBytes above 256 KiB so multi-hundred-page tiled listings do not truncate', async () => {
+        mocks.runOcrCommand.mockResolvedValueOnce({
+            stdout: [
+                'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio',
+                '--------------------------------------------------------------------------------------------',
+                '   1     0 image    1200  1800  gray    1   8  jpeg   no         3  0   300   300  120K  10%',
+            ].join('\n'),
+            stderr: '',
+        });
+
+        await detectSourceDpiDetails('/tmp/tiled-286p.pdf', '/bin/pdfimages', vi.fn(), undefined, undefined, [1, 2, 3]);
+
+        expect(mocks.runOcrCommand).toHaveBeenCalledWith(
+            '/bin/pdfimages',
+            ['-f', '1', '-l', '3', '-list', '/tmp/tiled-286p.pdf'],
+            expect.objectContaining({
+                commandLabel: 'pdfimages(-list)',
+                maxStdoutBytes: 32 * 1024 * 1024,
+            }),
+        );
+    });
 });
