@@ -868,31 +868,27 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
             candidatesBySpan.push([...span.scores.entries()]);
         }
     }
-    const isWeakPass = (pass: number) => !strongPasses.has(pass);
-    const boundaryPenalty = (pass: number) => (strongPasses.size > 0 && isWeakPass(pass) ? LINE_SCRIPT_SWITCH_PENALTY : 0);
+    const boundaryPenalty = (pass: number) => (strongPasses.size > 0 && !strongPasses.has(pass) ? LINE_SCRIPT_SWITCH_PENALTY : 0);
     const transitionPenalty = (fromPass: number, toPass: number) =>
-        fromPass !== toPass && (isWeakPass(fromPass) || isWeakPass(toPass)) ? LINE_SCRIPT_SWITCH_PENALTY : 0;
+        fromPass !== toPass && (!strongPasses.has(fromPass) || !strongPasses.has(toPass)) ? LINE_SCRIPT_SWITCH_PENALTY : 0;
 
-    const dp: Map<number, {value: number; prev: number}>[] = [];
-    const firstStates = new Map<number, {value: number; prev: number}>();
-    for (const [pass, score] of candidatesBySpan[0]!) {
-        firstStates.set(pass, {value: score - boundaryPenalty(pass), prev: -1});
-    }
-    dp.push(firstStates);
+    const dp: Map<number, {value: number; prev: number}>[] = [
+        new Map(candidatesBySpan[0]!.map(([pass, score]) => [pass, {value: score - boundaryPenalty(pass), prev: -1}])),
+    ];
 
     for (let index = 1; index < decided.length; index += 1) {
-        const prevStates = dp[index - 1]!;
         const nextStates = new Map<number, {value: number; prev: number}>();
         for (const [pass, score] of candidatesBySpan[index]!) {
             let bestValue = Number.NEGATIVE_INFINITY;
             let bestPrev = -1;
-            for (const [prevPass, prevState] of prevStates) {
+            for (const [prevPass, prevState] of dp[index - 1]!) {
                 const candidate = prevState.value + score - transitionPenalty(prevPass, pass);
-                const better =
+                const samePrev = prevPass === pass;
+                const sameBest = bestPrev === pass;
+                if (
                     candidate > bestValue ||
-                    (candidate === bestValue &&
-                        ((prevPass === pass && bestPrev !== pass) || ((prevPass === pass) === (bestPrev === pass) && prevPass < bestPrev)));
-                if (better) {
+                    (candidate === bestValue && ((samePrev && !sameBest) || (samePrev === sameBest && prevPass < bestPrev)))
+                ) {
                     bestValue = candidate;
                     bestPrev = prevPass;
                 }
@@ -902,20 +898,17 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
         dp.push(nextStates);
     }
 
-    const lastIndex = decided.length - 1;
-    const lastStates = dp[lastIndex]!;
-    let bestEndPass = -1;
+    let current = -1;
     let bestEndValue = Number.NEGATIVE_INFINITY;
-    for (const [pass, state] of lastStates) {
+    for (const [pass, state] of dp.at(-1)!) {
         const total = state.value - boundaryPenalty(pass);
-        if (total > bestEndValue || (total === bestEndValue && pass < bestEndPass)) {
+        if (total > bestEndValue || (total === bestEndValue && pass < current)) {
             bestEndValue = total;
-            bestEndPass = pass;
+            current = pass;
         }
     }
 
-    let current = bestEndPass;
-    for (let index = lastIndex; index >= 0; index -= 1) {
+    for (let index = decided.length - 1; index >= 0; index -= 1) {
         decided[index]!.winner = current;
         current = dp[index]!.get(current)!.prev;
     }
@@ -984,25 +977,24 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
         const nextRun = following[index];
         const run = nearerRun(span, before, nextRun, work.anchor);
         const present = new Set<number>();
+        const letterPasses = new Set<number>();
         let earliest = Infinity;
+        let earliestLetterPass = Infinity;
         for (const {piece} of span.entries) {
             present.add(piece.pass);
             earliest = Math.min(earliest, piece.pass);
-        }
-        const hasUnselectedLetter = span.entries.some((entry) => LETTER.test(entry.piece.word.text));
-        if (run) {
-            if (present.has(run.winner)) {
-                span.run = run;
-                span.winner = run.winner;
-            } else {
-                const other = run === before ? nextRun : before;
-                if (other && present.has(other.winner)) {
-                    span.run = other;
-                    span.winner = other.winner;
-                } else {
-                    span.winner = hasUnselectedLetter ? (present.has(work.anchor) ? work.anchor : earliest) : -1;
-                }
+            if (LETTER.test(piece.word.text)) {
+                letterPasses.add(piece.pass);
+                earliestLetterPass = Math.min(earliestLetterPass, piece.pass);
             }
+        }
+        const other = run === before ? nextRun : before;
+        const chosen = run && present.has(run.winner) ? run : other && present.has(other.winner) ? other : undefined;
+        if (chosen) {
+            span.run = chosen;
+            span.winner = chosen.winner;
+        } else if (run) {
+            span.winner = letterPasses.size > 0 ? (letterPasses.has(work.anchor) ? work.anchor : earliestLetterPass) : -1;
         } else {
             span.winner = present.has(work.anchor) ? work.anchor : earliest;
         }

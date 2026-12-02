@@ -55,24 +55,23 @@ export const BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE = 256 * MIB;
 export const BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY = 384 * MIB;
 export const BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_DEFAULT = 512 * MIB;
 
+const readNavigatorDeviceMemory = () =>
+    typeof navigator === 'undefined' ? undefined : (navigator as Navigator & {deviceMemory?: number}).deviceMemory;
+
 export function resolveBrowserOcrWasmHeapRecycleBytes(environment?: {
     mobile?: boolean;
     lowMemory?: boolean;
     deviceMemory?: number | undefined;
 }): number {
     const profile = environment ? undefined : resolvePerformanceProfile();
-    const mobile = environment?.mobile ?? profile?.mobile ?? false;
-    if (mobile) {
+    if (environment?.mobile ?? profile?.mobile ?? false) {
         return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE;
     }
-    const deviceMemory =
-        environment && 'deviceMemory' in environment
-            ? environment.deviceMemory
-            : typeof navigator === 'undefined'
-              ? undefined
-              : (navigator as Navigator & {deviceMemory?: number}).deviceMemory;
-    const lowMemory = environment?.lowMemory ?? profile?.lowMemory ?? false;
-    if (lowMemory || (typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory <= 4)) {
+    const deviceMemory = environment && 'deviceMemory' in environment ? environment.deviceMemory : readNavigatorDeviceMemory();
+    if (
+        (environment?.lowMemory ?? profile?.lowMemory ?? false) ||
+        (typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory <= 4)
+    ) {
         return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY;
     }
     return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_DEFAULT;
@@ -123,25 +122,18 @@ const PAGE_OWNED_RASTER_BYTES_PER_PIXEL = 4;
  */
 export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?: TOcrScanCleanupMode): IBrowserOcrLanes {
     const cores = typeof navigator === 'undefined' ? 2 : navigator.hardwareConcurrency || 2;
-    const memoryGb = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & {deviceMemory?: number}).deviceMemory;
-    const effectiveMemoryGb = memoryGb ?? resolveBrowserEstimatedMemoryGiB();
-    const totalBudget = (effectiveMemoryGb * 1024 ** 3) / 2;
-    const perLane = 192 * 1024 * 1024 + pagePixels * (12 + PAGE_OWNED_RASTER_BYTES_PER_PIXEL) + modelBytes * 3;
+    const memoryGb = readNavigatorDeviceMemory();
+    const totalBudget = ((memoryGb ?? resolveBrowserEstimatedMemoryGiB()) * 1024 * MIB) / 2;
+    const perLane = 192 * MIB + pagePixels * (12 + PAGE_OWNED_RASTER_BYTES_PER_PIXEL) + modelBytes * 3;
     const perPreprocess = cleanup ? PREPROCESS_BASE_WASM_BYTES + pagePixels * CLEANUP_BYTES_PER_PIXEL[cleanup] : 0;
-    const single: IBrowserOcrLanes = {
-        lanes: 1,
-        preprocessLanes: cleanup ? 1 : 0,
-    };
+    const single: IBrowserOcrLanes = {lanes: 1, preprocessLanes: cleanup ? 1 : 0};
     if (memoryGb !== undefined && memoryGb <= 4) {
         return single;
     }
     if (!cleanup) {
         for (let lanes = Math.max(1, cores - 1); lanes >= 1; lanes -= 1) {
             if (lanes * perLane <= totalBudget) {
-                return {
-                    lanes,
-                    preprocessLanes: 0,
-                };
+                return {lanes, preprocessLanes: 0};
             }
         }
         return single;
@@ -156,10 +148,7 @@ export function resolveBrowserOcrLanes(pagePixels = 0, modelBytes = 0, cleanup?:
             continue;
         }
         bestFedLanes = fedLanes;
-        best = {
-            lanes,
-            preprocessLanes: Math.min(affordable, Math.ceil(lanes * share)),
-        };
+        best = {lanes, preprocessLanes: Math.min(affordable, Math.ceil(lanes * share))};
     }
     return best;
 }
@@ -198,7 +187,8 @@ function createWorkerClient(
             }
             const responseId = getBrowserPageOpsWorkerRequestId(response);
             const hadPending = responseId !== null && pendingRequests.has(responseId);
-            const reportedWasmBytes = hadPending && engine?.wasmHeapRecycleCap ? readBrowserOcrWasmMemoryBytes(response) : null;
+            const recycleCap = engine?.wasmHeapRecycleCap;
+            const reportedWasmBytes = hadPending && recycleCap ? readBrowserOcrWasmMemoryBytes(response) : null;
             settleBrowserWorkerResult(pendingRequests, response, onSettled);
             if (!hadPending || pendingRequests.has(responseId!)) {
                 return;
@@ -206,9 +196,7 @@ function createWorkerClient(
             if (reportedWasmBytes !== null) {
                 retainedWasmBytes = Math.max(retainedWasmBytes, reportedWasmBytes);
             }
-            // Recycle cleanly between pages once the worker's retained WASM linear
-            // memory exceeds the tier cap so foldouts never permanently pin huge heaps.
-            if (engine?.wasmHeapRecycleCap && pendingRequests.size === 0 && retainedWasmBytes > engine.wasmHeapRecycleCap()) {
+            if (recycleCap && pendingRequests.size === 0 && retainedWasmBytes > recycleCap()) {
                 retainedWasmBytes = 0;
                 client.resetWorker();
             }
@@ -281,21 +269,18 @@ function runWorkerRequest<TResult>(
     request: Omit<TBrowserOcrEngineRequest, 'id'>,
     signal: AbortSignal,
     readResult: (data: unknown) => TResult | null,
-    timeout: {
-        ms: number;
-        message: string;
-    },
+    timeout: {ms: number; message: string},
     admission: IBrowserWorkerAdmission = {},
     category: TBrowserHeavyWorkerCategory = 'ocr',
     categoryLimit?: TBrowserWorkerCategoryLimit,
 ): Promise<TResult> {
     const {payload} = request;
+    const finalAffinityKey = 'passes' in payload ? (payload.passes.at(-1)?.initKey ?? null) : undefined;
     const closeTiles = () => {
         if (!(payload.image instanceof Uint8Array)) {
             payload.image.tiles.forEach((tile) => tile.close());
         }
     };
-    // A page that waited for a worker may arrive after its job was canceled.
     if (signal.aborted) {
         closeTiles();
     }
@@ -319,16 +304,25 @@ function runWorkerRequest<TResult>(
                     (client, _isAdmitted, workerKey) =>
                         new Promise<TResult>((resolve, reject) => {
                             const worker = client.getWorker(workerKey);
+                            const updateAffinity = (nextKey: string | null) => {
+                                if (finalAffinityKey !== undefined) {
+                                    client.affinityKey = nextKey;
+                                }
+                            };
                             client.registerPendingRequest(
                                 requestId,
                                 {
                                     requestType: request.type,
-                                    reject,
+                                    reject: (error) => {
+                                        updateAffinity(null);
+                                        reject(error);
+                                    },
                                     resolveData: (data) => {
                                         const result = readResult(data);
                                         if (result === null) {
                                             return false;
                                         }
+                                        updateAffinity(finalAffinityKey ?? null);
                                         resolve(result);
                                         return true;
                                     },
@@ -337,22 +331,15 @@ function runWorkerRequest<TResult>(
                                 timeout.ms,
                             );
                             worker.postMessage(
-                                {
-                                    ...request,
-                                    id: requestId,
-                                },
+                                {...request, id: requestId},
                                 payload.image instanceof Uint8Array ? [payload.image.buffer] : payload.image.tiles,
                             );
                         }),
                     admission,
                 )
-                .finally(() => {
-                    signal.removeEventListener('abort', onAbort);
-                });
+                .finally(() => signal.removeEventListener('abort', onAbort));
         },
-    ).finally(() => {
-        closeTiles();
-    });
+    ).finally(closeTiles);
 }
 
 /** Runs one page's Tesseract passes on the dedicated Tesseract worker pool. */
@@ -360,23 +347,17 @@ export function runBrowserOcrEngine(
     payload: TBrowserOcrRecognizeRequest['payload'],
     signal: AbortSignal,
 ): Promise<IBrowserOcrEngineResult> {
-    const affinityKey = payload.passes.length === 1 ? payload.passes[0]!.initKey : undefined;
+    const firstInitKey = payload.passes[0]?.initKey;
     return runWorkerRequest(
         getRecognizeOwner(),
-        {
-            type: 'recognize',
-            payload,
-        },
+        {type: 'recognize', payload},
         signal,
         (data) => {
             const parsed = v.safeParse(BROWSER_OCR_ENGINE_RESULT_SCHEMA, data, {abortEarly: true});
             return parsed.success && parsed.output.passes.length === payload.passes.length ? parsed.output : null;
         },
-        {
-            ms: PASS_TIMEOUT_MS * payload.passes.length,
-            message: 'Tesseract did not finish within its time limit',
-        },
-        affinityKey === undefined ? {} : {affinityKey},
+        {ms: PASS_TIMEOUT_MS * payload.passes.length, message: 'Tesseract did not finish within its time limit'},
+        firstInitKey === undefined ? {} : {affinityKey: firstInitKey},
     );
 }
 

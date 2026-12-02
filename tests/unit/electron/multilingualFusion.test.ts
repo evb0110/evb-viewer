@@ -1623,6 +1623,7 @@ describe('fuseMultilingualHocrPages', () => {
 
     it('preserves unselected-script letters read only by a non-flanking pass between flanking words', () => {
         const heb = {direction: 'rtl', lang: 'heb'} as const;
+        const ara = {direction: 'rtl', lang: 'ara'} as const;
         const fused = fuseMultilingualHocrPages([
             hocrPass(
                 'eng',
@@ -1643,6 +1644,45 @@ describe('fuseMultilingualHocrPages', () => {
         ]);
 
         expect(lineTexts(fused)).toEqual(['See Ω here']);
+
+        // When competing non-flanking passes read punctuation (eng) vs an unselected-script letter (heb)
+        // between Arabic words, the fallback must choose the pass that read the letter.
+        const competing = fuseMultilingualHocrPages([
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['x', 20, 80, 10],
+                                ['.', 110, 140, 80],
+                                ['y', 180, 250, 10],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'ara',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['كتاب', 180, 250, 95],
+                                ['جديد', 20, 80, 95],
+                            ],
+                            ara,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass('heb', hocrPage([hocrParagraph([hocrLine(100, [['Ω', 110, 140, 92]], heb)])])),
+        ]);
+
+        expect(lineTexts(competing)).toEqual(['كتاب Ω جديد']);
     });
 });
 
