@@ -840,50 +840,59 @@ pub(crate) fn canvas_fit_for(
     fit_margin_axis(margin_left, margin_right, canvas.width_px);
     fit_margin_axis(margin_top, margin_bottom, canvas.height_px);
     let margins_reduced = requested_margins != requested_before_fit;
-    let [margin_left, margin_top, margin_right, margin_bottom] = requested_margins;
-    let inner_width = canvas
-        .width_px
-        .saturating_sub(margin_left)
-        .saturating_sub(margin_right)
-        .max(1);
-    let inner_height = canvas
-        .height_px
-        .saturating_sub(margin_top)
-        .saturating_sub(margin_bottom)
-        .max(1);
-    let paper_width_points = paper_width.max(1.0) / options.placement_dpi() * 72.0;
-    let paper_height_points = paper_height.max(1.0) / options.placement_dpi() * 72.0;
-    let (paper_scale, undersized_paper) = if options.crop_content && content_detected {
-        // Cropped matched canvases match the largest cropped page plus margins
-        // rather than the uncropped source sheet. Keep cropped content at its
-        // native physical scale and let `overflow_fit` handle any oversize crop.
+    let cropped = options.crop_content && content_detected;
+    let (paper_scale, undersized_paper) = if cropped {
         (1.0, false)
     } else {
-        let scale = (canvas.width_points / paper_width_points)
-            .min(canvas.height_points / paper_height_points);
-        // Paper rounded onto the canvas grid, against the grid itself: a page
-        // measured to the pixel of the canvas is the page the canvas was measured
-        // from, and only paper that needs more grid than there is — a sheet cut
-        // into fewer pages than the rectangle expected — is a real difference.
+        let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
+        let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
+        let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
         let undersized = !options.crop_content
-            && (paper_width_points / canvas.width_points * canvas.width_px as f64
+            && (paper_w / canvas.width_points * canvas.width_px as f64
                 > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
-                || paper_height_points / canvas.height_points * canvas.height_px as f64
+                || paper_h / canvas.height_points * canvas.height_px as f64
                     > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX);
         (scale, undersized)
     };
-    let expected_canvas_width_px = canvas.width_points / 72.0 * options.placement_dpi();
-    let dpi_scale = if options.crop_content
-        && content_detected
-        && (canvas.width_px as f64 - expected_canvas_width_px).abs() <= CANVAS_GRID_TOLERANCE_PX
-    {
-        1.0
-    } else {
-        canvas.dpi() / options.placement_dpi()
-    };
+    let expected_w = canvas.width_points / 72.0 * options.placement_dpi();
+    let dpi_scale =
+        if cropped && (canvas.width_px as f64 - expected_w).abs() <= CANVAS_GRID_TOLERANCE_PX {
+            1.0
+        } else {
+            canvas.dpi() / options.placement_dpi()
+        };
     let pixel_scale = paper_scale * dpi_scale;
     let scaled_width = width as f64 * pixel_scale;
     let scaled_height = height as f64 * pixel_scale;
+    if cropped && !margins_reduced {
+        let absorb = (2.5 / 72.0 * options.placement_dpi()).max(CANVAS_GRID_TOLERANCE_PX);
+        let absorb_axis = |leading: &mut usize, trailing: &mut usize, total: usize, scaled: f64| {
+            let sum = *leading + *trailing;
+            let inner = total.saturating_sub(sum).max(1);
+            let needed = scaled.round() as usize;
+            let limit = absorb.min((sum as f64 * 0.25).max(CANVAS_GRID_TOLERANCE_PX));
+            if needed <= inner || needed > total || scaled > inner as f64 + limit {
+                return;
+            }
+            let trim = needed - inner;
+            let a = (trim / 2).min(*leading);
+            let b = (trim - a).min(*trailing);
+            *leading -= a + (trim - a - b).min(*leading - a);
+            *trailing -= b;
+        };
+        let [ref mut ml, ref mut mt, ref mut mr, ref mut mb] = requested_margins;
+        absorb_axis(ml, mr, canvas.width_px, scaled_width);
+        absorb_axis(mt, mb, canvas.height_px, scaled_height);
+    }
+    let [margin_left, margin_top, margin_right, margin_bottom] = requested_margins;
+    let inner_width = canvas
+        .width_px
+        .saturating_sub(margin_left + margin_right)
+        .max(1);
+    let inner_height = canvas
+        .height_px
+        .saturating_sub(margin_top + margin_bottom)
+        .max(1);
     let overflow = scaled_width > inner_width as f64 + CANVAS_GRID_TOLERANCE_PX
         || scaled_height > inner_height as f64 + CANVAS_GRID_TOLERANCE_PX;
     let overflow_fit = if overflow {
@@ -1288,25 +1297,15 @@ pub(crate) fn plan_canvas_placement(
     // Keep the complete intrinsic width at the paper scale. Only the proven
     // fold-side window is omitted by the materializer; retaining the full
     // scaled extent here keeps preview, OCR, and source text geometry honest.
-    let max_content_width = if options.crop_content && content_detected && !overflow {
-        canvas.width_px
-    } else {
-        inner_width
-    };
-    let max_content_height = if options.crop_content && content_detected && !overflow {
-        canvas.height_px
-    } else {
-        inner_height
-    };
     let content_width = if fold_trim.total() > 0 {
         (scaled_width.round() as usize).max(1)
     } else {
         // The zero-trim path remains byte-for-byte compatible with the shared
         // overflow fit: its raster is already wholly represented by the
         // fitted inner box, including the one-pixel grid tolerance.
-        (scaled_width.round() as usize).clamp(1, max_content_width)
+        (scaled_width.round() as usize).clamp(1, inner_width)
     };
-    let content_height = (scaled_height.round() as usize).clamp(1, max_content_height);
+    let content_height = (scaled_height.round() as usize).clamp(1, inner_height);
     let scaled_boundary = |source_x: usize| {
         ((source_x.min(width) as f64 * pixel_scale * fit).round() as usize).min(content_width)
     };
@@ -1343,9 +1342,7 @@ pub(crate) fn plan_canvas_placement(
     // retained white raster tail just outside the canvas; clamping that
     // origin to zero would leave the optical box visibly off-center and make
     // the clipped source pixels impossible to account for in metadata.
-    let retained_left = (margin_left + aligned_x)
-        .min(canvas.width_px.saturating_sub(effective_content_width))
-        as isize;
+    let retained_left = margin_left as isize + aligned_x as isize;
     let mut effective_left = retained_left - fold_clip_left as isize;
     let mut optical_content_centered = false;
     let mut optical_content_fit_failed = false;
@@ -1403,7 +1400,7 @@ pub(crate) fn plan_canvas_placement(
     {
         effective_left -= retained_right_from_source - canvas.width_px as isize;
     }
-    let top = (margin_top + aligned_y).min(canvas.height_px.saturating_sub(content_height));
+    let top = margin_top + aligned_y;
     let intrinsic_overflow_left = if effective_left < 0 {
         (-effective_left) as usize
     } else {

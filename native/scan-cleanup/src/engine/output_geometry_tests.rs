@@ -238,7 +238,7 @@ fn cropped_matched_canvas_absorbs_one_pixel_grid_rounding_without_resampling() {
     };
     let placement = plan_canvas_placement_for(
         1_165,
-        1_502,
+        1_505,
         1_700.0,
         2_400.0,
         true,
@@ -249,10 +249,26 @@ fn cropped_matched_canvas_absorbs_one_pixel_grid_rounding_without_resampling() {
     assert!(!placement.overflow);
     assert_eq!(
         (placement.content_width, placement.content_height),
-        (1_165, 1_502)
+        (1_165, 1_505)
     );
+    assert_eq!(placement.top, 57);
     assert!(placement.left + placement.content_width <= canvas.width_px);
     assert!(placement.top + placement.content_height <= canvas.height_px);
+    assert!(canvas_placement_warning_events(placement, &canvas, true).is_empty());
+
+    // Larger oversize crops still trigger overflow fitting instead of eroding margins.
+    let oversized = plan_canvas_placement_for(
+        1_165,
+        1_560,
+        1_700.0,
+        2_400.0,
+        true,
+        &options,
+        crate::engine::render::PageHalf::Full,
+        &canvas,
+    );
+    assert!(oversized.overflow);
+    assert!(oversized.content_height < 1_560);
 }
 
 #[test]
