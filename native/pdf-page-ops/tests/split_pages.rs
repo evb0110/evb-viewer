@@ -2815,27 +2815,24 @@ fn split_pages_labels_and_navigation_follow_the_output_page_mapping() {
             let prefixes = nums
                 .chunks_exact(2)
                 .map(|pair| {
-                    split
-                        .dereference(&pair[1])
-                        .unwrap()
-                        .1
-                        .as_dict()
-                        .unwrap()
-                        .get(b"P")
-                        .unwrap()
-                        .as_str()
-                        .unwrap()
-                        .to_vec()
+                    lopdf::decode_text_string(
+                        split
+                            .dereference(&pair[1])
+                            .unwrap()
+                            .1
+                            .as_dict()
+                            .unwrap()
+                            .get(b"P")
+                            .unwrap(),
+                    )
+                    .unwrap()
                 })
                 .collect::<Vec<_>>();
             assert_eq!(
                 prefixes,
                 order
                     .iter()
-                    .map(
-                        |index| [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()][*index]
-                            .clone()
-                    )
+                    .map(|index| ["one", "two", "three"][*index].to_string())
                     .collect::<Vec<_>>()
             );
             let names = split

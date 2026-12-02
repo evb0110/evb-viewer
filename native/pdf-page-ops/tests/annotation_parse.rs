@@ -921,9 +921,26 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         .unwrap()
         .set("S", "invalid");
     save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
+    let skipped_labels = metadata_command("read-document-catalog", &input, None);
+    assert_eq!(skipped_labels["pageLabels"], serde_json::json!([]));
+    assert_eq!(
+        skipped_labels["bookmarks"][0]["title"],
+        "External reference"
+    );
+    let mut deep_labels = labels;
+    for _ in 0..260 {
+        deep_labels =
+            document.add_object(dictionary! { "Kids" => vec![Object::Reference(deep_labels)] });
+    }
+    document
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("PageLabels", Object::Reference(deep_labels));
+    save_metadata_fixture(&mut document, &input, 512 * 1024 * 1024 + 1);
     let broken_labels = metadata_command("read-document-catalog", &input, None);
     assert!(broken_labels["pageLabelsError"].is_string());
     assert_eq!(broken_labels["bookmarks"][0]["title"], "External reference");
+    document.get_dictionary_mut(label).unwrap().set("S", "D");
     document
         .get_dictionary_mut(root)
         .unwrap()

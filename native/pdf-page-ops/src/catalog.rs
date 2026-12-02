@@ -1481,7 +1481,10 @@ pub(crate) fn read_pdf_document_catalog(document: &impl PdfObjectSource) -> serd
 
 fn read_pdf_page_labels(document: &impl PdfObjectSource) -> Result<Vec<PdfCombinePageLabelRange>> {
     match document.dictionary(document.root_id()?)?.get(b"PageLabels") {
-        Ok(page_labels_object) => read_page_label_ranges(document, page_labels_object),
+        Ok(page_labels_object) => {
+            let page_count = PageTreeResolver::new(document)?.page_count();
+            read_page_label_ranges(document, page_labels_object, page_count)
+        }
         Err(_) => Ok(Vec::new()),
     }
 }
@@ -1497,53 +1500,184 @@ pub(super) fn resolve_catalog_dictionary<'a>(
         .map_err(|error| format!("PDF catalog /{label} must be a dictionary: {error}").into())
 }
 
-pub(crate) fn read_page_label_ranges(
-    document: &impl PdfObjectSource,
-    page_labels_object: &Object,
-) -> Result<Vec<PdfCombinePageLabelRange>> {
-    let mut entries = Vec::new();
-    let mut state = CatalogWalkState::new();
-    read_number_tree(document, page_labels_object, 0, &mut state, &mut entries)?;
-    let entries = entries.into_iter().collect::<BTreeMap<_, _>>();
-    let mut output = Vec::with_capacity(entries.len());
-    for (page_index, value) in entries {
-        let page_index = u32::try_from(page_index)
-            .map_err(|_| "PageLabels range index is outside the supported bounds")?;
-        let dictionary = resolve_catalog_dictionary(document, &value, "PageLabel")?;
-        if dictionary.has(b"Type")
-            && document.resolved(dictionary.get(b"Type")?)?.as_name()? != b"PageLabel"
-        {
-            return Err("Invalid type in PageLabel dictionary".into());
+const PAGE_LABEL_REFERENCE_LIMIT: usize = 128;
+
+fn resolve_page_label_object<'a>(
+    document: &'a impl PdfObjectSource,
+    mut object: &'a Object,
+) -> Option<&'a Object> {
+    let mut seen = HashSet::new();
+    for _ in 0..PAGE_LABEL_REFERENCE_LIMIT {
+        let Ok(object_id) = object.as_reference() else {
+            return Some(object);
+        };
+        if !seen.insert(object_id) {
+            return None;
         }
-        let style = match dictionary.get(b"S") {
-            Ok(value) => {
-                let name = document.resolved(value)?.as_name()?;
+        object = document.stored_object(object_id)?;
+    }
+    None
+}
+
+fn parse_file_origin_page_label_pair(
+    document: &impl PdfObjectSource,
+    key_object: &Object,
+    value_object: &Object,
+    source_page_count: u32,
+) -> Option<(u32, PdfCombinePageLabelRange)> {
+    let raw_key = resolve_page_label_object(document, key_object)?
+        .as_i64()
+        .ok()?;
+    if raw_key < 0 {
+        return None;
+    }
+    let page_index = u32::try_from(raw_key).ok()?;
+    if page_index >= source_page_count {
+        return None;
+    }
+    let dictionary = resolve_page_label_object(document, value_object)?
+        .as_dict()
+        .ok()?;
+    if let Ok(kind) = dictionary.get(b"Type") {
+        let resolved_kind = resolve_page_label_object(document, kind)?;
+        if !resolved_kind.is_null() && resolved_kind.as_name().ok() != Some(b"PageLabel") {
+            return None;
+        }
+    }
+    let style = match dictionary.get(b"S") {
+        Ok(value) => {
+            let resolved = resolve_page_label_object(document, value)?;
+            if resolved.is_null() {
+                None
+            } else {
+                let name = resolved.as_name().ok()?;
                 if !matches!(name, b"D" | b"R" | b"r" | b"A" | b"a") {
-                    return Err("Invalid style in PageLabel dictionary".into());
+                    return None;
                 }
                 Some(String::from_utf8_lossy(name).into_owned())
             }
-            Err(_) => None,
-        };
-        let prefix = match dictionary.get(b"P") {
-            Ok(value) => Some(lopdf::decode_text_string(document.resolved(value)?)?),
-            Err(_) => None,
-        };
-        let start = match dictionary.get(b"St") {
-            Ok(value) => Some(u32::try_from(document.resolved(value)?.as_i64()?)?),
-            Err(_) => None,
-        };
-        if start == Some(0) {
-            return Err("PageLabels start number must be positive".into());
         }
-        output.push(PdfCombinePageLabelRange {
+        Err(_) => None,
+    };
+    let prefix = match dictionary.get(b"P") {
+        Ok(value) => {
+            let resolved = resolve_page_label_object(document, value)?;
+            if resolved.is_null() {
+                None
+            } else {
+                Some(lopdf::decode_text_string(resolved).ok()?)
+            }
+        }
+        Err(_) => None,
+    };
+    let start = match dictionary.get(b"St") {
+        Ok(value) => {
+            let resolved = resolve_page_label_object(document, value)?;
+            if resolved.is_null() {
+                None
+            } else {
+                let raw_start = resolved.as_i64().ok()?;
+                if raw_start < 1 {
+                    return None;
+                }
+                Some(u32::try_from(raw_start).ok()?)
+            }
+        }
+        Err(_) => None,
+    };
+    Some((
+        page_index,
+        PdfCombinePageLabelRange {
             page_index,
             style,
             prefix,
             start,
-        });
+        },
+    ))
+}
+
+/// Reads file-origin `/PageLabels` ranges tolerantly: malformed branch containers
+/// and invalid leaf pairs (negative/past-end/oversized keys, invalid `/St`, `/S`,
+/// `/P`, or `/Type`) are skipped so valid siblings survive. Repeated node IDs are
+/// skipped independently of depth and node/pair traversal budgets, which still fail.
+pub(crate) fn read_page_label_ranges(
+    document: &impl PdfObjectSource,
+    page_labels_object: &Object,
+    source_page_count: u32,
+) -> Result<Vec<PdfCombinePageLabelRange>> {
+    let mut visited = HashSet::new();
+    let mut visited_nodes = 0usize;
+    let mut attempted_pairs = 0usize;
+    let mut entries: BTreeMap<u32, PdfCombinePageLabelRange> = BTreeMap::new();
+
+    // PDF.js visits siblings before descendants and reads /Nums only on leaves.
+    let mut queue = std::collections::VecDeque::from([(page_labels_object, 0usize)]);
+    while let Some((node_object, depth)) = queue.pop_front() {
+        if depth >= CATALOG_WALK_DEPTH_LIMIT {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                "PageLabels number tree exceeds the traversal depth limit",
+            ));
+        }
+        if visited_nodes >= CATALOG_WALK_NODE_LIMIT {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                "PageLabels number tree exceeds the node limit",
+            ));
+        }
+        visited_nodes += 1;
+        if let Ok(object_id) = node_object.as_reference() {
+            if !visited.insert(object_id) {
+                continue;
+            }
+        }
+        let Some(node) = resolve_page_label_object(document, node_object)
+            .and_then(|object| object.as_dict().ok())
+        else {
+            continue;
+        };
+        if let Ok(kids_object) = node.get(b"Kids") {
+            let Some(kids) = resolve_page_label_object(document, kids_object)
+                .and_then(|object| object.as_array().ok())
+            else {
+                continue;
+            };
+            let remaining_nodes =
+                CATALOG_WALK_NODE_LIMIT.saturating_sub(visited_nodes + queue.len());
+            if kids.len() > remaining_nodes {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    "PageLabels number tree exceeds the node limit",
+                ));
+            }
+            queue.extend(kids.iter().map(|kid| (kid, depth + 1)));
+        } else if let Ok(nums_object) = node.get(b"Nums") {
+            let Some(nums) = resolve_page_label_object(document, nums_object)
+                .and_then(|object| object.as_array().ok())
+            else {
+                continue;
+            };
+            let pair_count = nums.len() / 2;
+            attempted_pairs = attempted_pairs.saturating_add(pair_count);
+            if attempted_pairs > CATALOG_WALK_NODE_LIMIT {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    "PageLabels number tree exceeds the node limit",
+                ));
+            }
+            for pair in nums.chunks_exact(2) {
+                if let Some((page_index, range)) = parse_file_origin_page_label_pair(
+                    document,
+                    &pair[0],
+                    &pair[1],
+                    source_page_count,
+                ) {
+                    entries.insert(page_index, range);
+                }
+            }
+        }
     }
-    Ok(output)
+    Ok(entries.into_values().collect())
 }
 
 /// Starts the labels at the first page with decimal numbers, as a reader
@@ -1563,56 +1697,6 @@ pub(crate) fn add_implicit_default_page_label_range(
             },
         );
     }
-}
-
-pub(crate) fn read_number_tree(
-    document: &impl PdfObjectSource,
-    node_object: &Object,
-    depth: usize,
-    state: &mut CatalogWalkState,
-    output: &mut Vec<(i64, Object)>,
-) -> Result<()> {
-    // PDF.js visits siblings before descendants and reads /Nums only on leaves.
-    let mut queue = std::collections::VecDeque::from([(node_object, depth)]);
-    while let Some((node_object, depth)) = queue.pop_front() {
-        if depth >= CATALOG_WALK_DEPTH_LIMIT || !state.enter(node_object) {
-            return Err(
-                "PageLabels number tree contains a cycle or exceeds the traversal limits".into(),
-            );
-        }
-        let node = node_object
-            .as_reference()
-            .ok()
-            .and_then(|id| document.stored_object(id))
-            .unwrap_or(node_object);
-        let Ok(node) = node.as_dict() else {
-            continue;
-        };
-        if let Ok(kids_object) = node.get(b"Kids") {
-            let kids = document.resolved(kids_object)?.as_array()?;
-            let remaining_nodes = CATALOG_WALK_NODE_LIMIT.saturating_sub(state.nodes + queue.len());
-            if kids.len() > remaining_nodes {
-                return Err("PageLabels number tree exceeds the node limit".into());
-            }
-            queue.extend(kids.iter().map(|kid| (kid, depth + 1)));
-        } else if let Ok(nums_object) = node.get(b"Nums") {
-            let nums = document.resolved(nums_object)?.as_array()?;
-            if nums.len() % 2 != 0 {
-                return Err("PageLabels Nums must contain key/value pairs".into());
-            }
-            if output.len().saturating_add(nums.len() / 2) > CATALOG_WALK_NODE_LIMIT {
-                return Err("PageLabels number tree exceeds the node limit".into());
-            }
-            for pair in nums.chunks_exact(2) {
-                let start_page = document.resolved(&pair[0])?.as_i64()?;
-                if start_page < 0 {
-                    return Err("PageLabels range index must not be negative".into());
-                }
-                output.push((start_page, pair[1].clone()));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn assert_mutation_page_count(
@@ -1642,7 +1726,7 @@ pub(super) fn assert_mutation_page_count_with_resolver(
     Ok(())
 }
 
-fn page_label_dictionary(range: &PageLabelRange) -> Object {
+pub(crate) fn page_label_dictionary(range: &PageLabelRange) -> Object {
     let mut label_dict = Dictionary::new();
     label_dict.set("Type", Object::Name(b"PageLabel".to_vec()));
     if let Some(style) = range.style.as_deref() {
@@ -1692,6 +1776,25 @@ pub(crate) fn set_page_labels(
 ) -> Result<()> {
     assert_mutation_page_count(document, page_labels.total_pages, "Page-label mutation")?;
     let total_pages = page_labels.total_pages;
+    for range in &page_labels.ranges {
+        if range.start_page == 0 || range.start_page > total_pages || range.start_number == 0 {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                format!(
+                    "Page-label range startPage {} / startNumber {} is outside valid bounds for {total_pages} pages",
+                    range.start_page, range.start_number
+                ),
+            ));
+        }
+        if let Some(style) = range.style.as_deref() {
+            if !matches!(style, "D" | "R" | "r" | "A" | "a") {
+                return Err(domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    format!("Invalid page-label style {style}"),
+                ));
+            }
+        }
+    }
     let catalog_id = document.root_id()?;
     let mut entries = if continuation {
         collect_existing_page_label_entries(document, document.dictionary(catalog_id)?)?
@@ -1704,7 +1807,7 @@ pub(crate) fn set_page_labels(
         page_labels
             .ranges
             .iter()
-            .map(|range| normalize_page_label_range(range, total_pages))
+            .filter_map(|range| normalize_page_label_range(range, total_pages))
             .collect()
     };
     for range in ranges {

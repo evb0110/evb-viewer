@@ -5469,7 +5469,7 @@ fn overlay_text_refused_retained_destination_leaves_existing_output_bytes() {
     let link = document.add_object(dictionary! {
         "Type" => "Annot", "Subtype" => "Link", "P" => first_page,
         "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
-        "Dest" => vec![first_page.into(), "UnsupportedDestination".into()],
+        "Dest" => vec![first_page.into(), "Fit".into()],
     });
     document
         .get_dictionary_mut(first_page)
@@ -5499,6 +5499,24 @@ fn overlay_text_refused_retained_destination_leaves_existing_output_bytes() {
         "{}",
         String::from_utf8_lossy(&interleave.stderr)
     );
+    // Corrupt the retained destination page slot on the assembled PDF so
+    // rebind_retained_destinations fails before publishing the revision.
+    let mut assembled_doc = Document::load(&assembled).unwrap();
+    let assembled_p1 = assembled_doc.get_pages()[&1];
+    let annot_id = assembled_doc
+        .get_dictionary(assembled_p1)
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_reference()
+        .unwrap();
+    assembled_doc
+        .get_dictionary_mut(annot_id)
+        .unwrap()
+        .set("EVBDestinationPage", -1);
+    assembled_doc.save(&assembled).unwrap();
     write(
         &instructions,
         r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0],"linkOnly":true},{"sourcePageIndex":0,"outputPageIndex":1,"matrix":[1,0,0,1,-100,0],"linkOnly":true},{"sourcePageIndex":1,"outputPageIndex":2,"matrix":[1,0,0,1,0,0]}]}"#,
@@ -5512,7 +5530,7 @@ fn overlay_text_refused_retained_destination_leaves_existing_output_bytes() {
         assert!(!refused.status.success());
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
-            stderr.contains("cannot resolve an internal destination"),
+            stderr.contains("retained destination page is invalid"),
             "unexpected failure: {stderr}"
         );
         assert!(atomic_output_siblings(&output).is_empty());

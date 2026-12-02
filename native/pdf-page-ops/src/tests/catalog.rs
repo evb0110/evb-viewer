@@ -471,9 +471,11 @@ fn continues_page_labels_after_a_first_page_with_its_own_start_number() {
         }
 
         let loaded = Document::load(&input_path).unwrap();
+        let page_count = u32::try_from(loaded.get_pages().len()).unwrap();
         let labels = read_page_label_ranges(
             &loaded,
             loaded.catalog().unwrap().get(b"PageLabels").unwrap(),
+            page_count,
         )
         .unwrap();
         assert_eq!(
@@ -1895,8 +1897,12 @@ fn read_outline_bounds_and_refuses_unrepresentable_actions() {
 fn document_catalog_reads_each_part_whatever_happens_to_the_other() {
     let (mut document, _page_id) = create_source_intent_outline();
     let root_id = document.root_id().unwrap();
+    let mut deep_node = document.add_object(dictionary! {"Nums" => vec![0.into(), dictionary! {"S" => "r"}.into()]});
+    for _ in 0..260 {
+        deep_node = document.add_object(dictionary! {"Kids" => vec![Object::Reference(deep_node)]});
+    }
     let catalog = document.get_dictionary_mut(root_id).unwrap();
-    catalog.set("PageLabels", dictionary! {"Nums" => vec![0.into(), Object::Integer(5)]});
+    catalog.set("PageLabels", Object::Reference(deep_node));
     let parts = serde_json::to_value(read_pdf_document_catalog(&document)).unwrap();
     assert_eq!(parts["bookmarks"].as_array().unwrap().len(), 6);
     assert!(parts["pageLabelsError"].is_string() && parts.get("pageLabels").is_none());
@@ -2139,4 +2145,183 @@ fn cloned_graph_moves_a_referenced_annotation_once_its_geometry_is_copied() {
         numbers(b"QuadPoints"),
         [15.0, 47.0, 35.0, 47.0, 15.0, 27.0, 35.0, 27.0]
     );
+}
+
+#[test]
+fn set_page_labels_still_rejects_authored_out_of_bounds_and_invalid_ranges() {
+    let (mut document, _) = create_test_document();
+    for bad in [
+        PageLabelRange {
+            start_page: 0,
+            style: Some("D".to_string()),
+            prefix: String::new(),
+            start_number: 1,
+        },
+        PageLabelRange {
+            start_page: 2,
+            style: Some("D".to_string()),
+            prefix: String::new(),
+            start_number: 1,
+        },
+        PageLabelRange {
+            start_page: 1,
+            style: Some("D".to_string()),
+            prefix: String::new(),
+            start_number: 0,
+        },
+        PageLabelRange {
+            start_page: 1,
+            style: Some("X".to_string()),
+            prefix: String::new(),
+            start_number: 1,
+        },
+    ] {
+        let err = set_page_labels(
+            &mut document,
+            &PageLabelsMutation {
+                total_pages: 1,
+                ranges: vec![bad],
+            },
+            false,
+        )
+        .unwrap_err();
+        let native = err.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+    }
+}
+
+#[test]
+fn page_labels_postconditions_reject_injected_out_of_range_keys_in_full_and_continuation_modes() {
+    let mut document = create_overlay_source_document();
+    let valid_mutation = PageLabelsMutation {
+        total_pages: 2,
+        ranges: vec![PageLabelRange {
+            start_page: 1,
+            style: Some("R".to_string()),
+            prefix: "P-".to_string(),
+            start_number: 1,
+        }],
+    };
+    set_page_labels(&mut document, &valid_mutation, false).unwrap();
+    validate_page_labels_document_postconditions(&document, &valid_mutation).unwrap();
+
+    // Inject an out-of-range raw key (5 >= total_pages 2) directly into /PageLabels /Nums.
+    let root_id = document.root_id().unwrap();
+    document.get_dictionary_mut(root_id).unwrap().set(
+        "PageLabels",
+        dictionary! {
+            "Nums" => vec![
+                Object::Integer(0),
+                dictionary! {
+                    "Type" => "PageLabel",
+                    "S" => "R",
+                    "P" => Object::String(encode_pdf_text_string("P-"), StringFormat::Hexadecimal),
+                }
+                .into(),
+                Object::Integer(5),
+                dictionary! {
+                    "Type" => "PageLabel",
+                    "P" => Object::String(encode_pdf_text_string("Late "), StringFormat::Hexadecimal),
+                }
+                .into(),
+            ],
+        },
+    );
+
+    let full_err =
+        validate_page_labels_document_postconditions(&document, &valid_mutation).unwrap_err();
+    assert!(
+        full_err.to_string().contains("exceeds valid page range"),
+        "{full_err}"
+    );
+
+    // Continuation postcondition must also reject out-of-range keys even when
+    // they lie outside the continuation's requested fragment.
+    let frag_err =
+        validate_page_labels_fragment_postconditions(&document, &valid_mutation).unwrap_err();
+    assert!(
+        frag_err.to_string().contains("exceeds valid page range"),
+        "{frag_err}"
+    );
+}
+
+#[test]
+fn bookmark_dto_prunes_only_page_referencing_next_sub_actions_keeping_uri_and_named_roots() {
+    let (mut document, page_id) = create_test_document();
+    let outlines_id = document.new_object_id();
+    let uri_item = document.add_object(dictionary! {
+        "Title" => Object::string_literal("URI with Next"),
+        "Parent" => outlines_id,
+        "A" => dictionary! {
+            "S" => "URI",
+            "URI" => Object::string_literal("https://example.invalid/"),
+            "Next" => vec![
+                dictionary! {
+                    "S" => "GoTo",
+                    "D" => vec![Object::Reference(page_id), "Fit".into()],
+                }.into(),
+                dictionary! {
+                    "S" => "Named",
+                    "N" => "FirstPage",
+                }.into(),
+            ],
+        },
+    });
+    let named_item = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Named plus go-to"),
+        "Parent" => outlines_id,
+        "Prev" => uri_item,
+        "A" => dictionary! {
+            "S" => "Named",
+            "N" => "FirstPage",
+            "Next" => dictionary! {
+                "S" => "GoTo",
+                "D" => vec![Object::Reference(page_id), "Fit".into()],
+            },
+        },
+    });
+    document
+        .get_dictionary_mut(uri_item)
+        .unwrap()
+        .set("Next", named_item);
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => uri_item,
+            "Last" => named_item,
+            "Count" => 2,
+        },
+    );
+    let root_id = document.root_id().unwrap();
+    document
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .set("Outlines", outlines_id);
+
+    let outline = read_pdf_outline(&document, true).unwrap();
+    assert_eq!(outline.len(), 2);
+
+    // URI root survives with only the valid Named /Next sibling retained.
+    let uri_action = bookmark_action_object(outline[0].original_action.as_ref().unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    assert_eq!(uri_action.get(b"S").unwrap().as_name().unwrap(), b"URI");
+    let kept_next = uri_action.get(b"Next").unwrap().as_dict().unwrap();
+    assert_eq!(kept_next.get(b"S").unwrap().as_name().unwrap(), b"Named");
+    assert_eq!(
+        kept_next.get(b"N").unwrap().as_name().unwrap(),
+        b"FirstPage"
+    );
+
+    // Named root survives with its page-referencing GoTo /Next pruned.
+    let named_action = bookmark_action_object(outline[1].original_action.as_ref().unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    assert_eq!(named_action.get(b"S").unwrap().as_name().unwrap(), b"Named");
+    assert!(named_action.get(b"Next").is_err());
 }

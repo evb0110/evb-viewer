@@ -798,10 +798,120 @@ pub(crate) fn resolve_dictionary_object<'a>(
     }
 }
 
+fn validate_raw_page_labels_nums(
+    document: &impl PdfObjectSource,
+    nums: &[Object],
+    total_pages: u32,
+) -> Result<Vec<PageLabelRange>> {
+    if total_pages == 0 {
+        return Err("PageLabels postcondition requires a positive page count".into());
+    }
+    if nums.len() % 2 != 0 {
+        return Err("PageLabels Nums must contain key/value pairs".into());
+    }
+    let max_key = i64::from(total_pages - 1);
+    let mut prev_key: Option<i64> = None;
+    let mut parsed = Vec::with_capacity(nums.len() / 2);
+    for pair in nums.chunks_exact(2) {
+        let raw_key = pair[0]
+            .as_i64()
+            .map_err(|_| "PageLabels Nums key must be an integer")?;
+        if raw_key < 0 || raw_key > max_key {
+            return Err(format!(
+                "PageLabels emitted key {raw_key} exceeds valid page range 0..={max_key}"
+            )
+            .into());
+        }
+        if prev_key.is_some_and(|prev| raw_key <= prev) {
+            return Err("PageLabels Nums keys must be strictly ascending".into());
+        }
+        prev_key = Some(raw_key);
+        let range = resolve_dictionary_object(document, &pair[1], "PageLabel")?;
+        if let Ok(kind) = range.get(b"Type") {
+            if kind.as_name()? != b"PageLabel" {
+                return Err("PageLabels dictionary has invalid /Type".into());
+            }
+        }
+        let style = match range.get(b"S") {
+            Ok(value) => {
+                let name = value.as_name()?;
+                if !matches!(name, b"D" | b"R" | b"r" | b"A" | b"a") {
+                    return Err("PageLabels dictionary has invalid /S style".into());
+                }
+                Some(String::from_utf8_lossy(name).into_owned())
+            }
+            Err(_) => None,
+        };
+        let prefix = match range.get(b"P") {
+            Ok(value) => lopdf::decode_text_string(value)?,
+            Err(_) => String::new(),
+        };
+        let start_number = match range.get(b"St") {
+            Ok(value) => {
+                let raw = value
+                    .as_i64()
+                    .map_err(|_| "PageLabels /St must be an integer")?;
+                if raw < 1 {
+                    return Err("PageLabels /St must be positive".into());
+                }
+                u32::try_from(raw).map_err(|_| "PageLabels /St is out of bounds")?
+            }
+            Err(_) => 1,
+        };
+        parsed.push(PageLabelRange {
+            start_page: raw_key as u32 + 1,
+            style,
+            prefix,
+            start_number,
+        });
+    }
+    Ok(parsed)
+}
+
+fn effective_label_tuple(
+    ranges: &[PageLabelRange],
+    page_1based: u32,
+) -> (Option<String>, String, u32) {
+    let matched = ranges
+        .iter()
+        .filter(|range| range.start_page <= page_1based)
+        .max_by_key(|range| range.start_page);
+    match matched {
+        Some(range) => {
+            let number = if range.style.is_some() {
+                range
+                    .start_number
+                    .saturating_add(page_1based - range.start_page)
+            } else {
+                1
+            };
+            (range.style.clone(), range.prefix.clone(), number)
+        }
+        None => (Some("D".to_string()), String::new(), page_1based),
+    }
+}
+
+fn validate_requested_page_label_bounds(page_labels: &PageLabelsMutation) -> Result<()> {
+    if page_labels.total_pages == 0 {
+        return Err("PageLabels postcondition requires a positive page count".into());
+    }
+    for range in &page_labels.ranges {
+        if range.start_page == 0 || range.start_page > page_labels.total_pages {
+            return Err(format!(
+                "PageLabels requested startPage {} is outside 1..={}",
+                range.start_page, page_labels.total_pages
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_page_labels_document_postconditions(
     document: &impl PdfObjectSource,
     page_labels: &PageLabelsMutation,
 ) -> Result<()> {
+    validate_requested_page_label_bounds(page_labels)?;
     let catalog = document.dictionary(document.root_id()?)?;
     if is_implicit_default_page_labels(&page_labels.ranges, page_labels.total_pages) {
         if catalog.get(b"PageLabels").is_ok() {
@@ -812,12 +922,32 @@ pub(crate) fn validate_page_labels_document_postconditions(
 
     let dict = resolve_dictionary_object(document, catalog.get(b"PageLabels")?, "PageLabels")?;
     let nums = dict.get(b"Nums")?.as_array()?;
+    let emitted = validate_raw_page_labels_nums(document, nums, page_labels.total_pages)?;
     let expected_ranges = normalize_page_label_ranges(&page_labels.ranges, page_labels.total_pages);
     if nums.len() != expected_ranges.len() * 2 {
         return Err("PageLabels Nums length did not match requested ranges".into());
     }
-    for (objects, expected) in nums.chunks_exact(2).zip(expected_ranges) {
-        validate_page_label_entry(objects, &expected)?;
+    for (objects, expected) in nums.chunks_exact(2).zip(&expected_ranges) {
+        validate_page_label_entry(objects, expected)?;
+    }
+    // Independently compare effective labels on boundary and tail pages against
+    // the raw requested ranges (using last-wins dedup without clamping).
+    let mut requested_by_page = BTreeMap::new();
+    for range in &page_labels.ranges {
+        requested_by_page.insert(range.start_page, range.clone());
+    }
+    let requested_sorted: Vec<PageLabelRange> = requested_by_page.into_values().collect();
+    let mut check_pages = std::collections::BTreeSet::from([1u32, page_labels.total_pages]);
+    for range in emitted.iter().chain(&requested_sorted) {
+        check_pages.insert(range.start_page);
+        if range.start_page > 1 {
+            check_pages.insert(range.start_page - 1);
+        }
+    }
+    for page in check_pages {
+        if effective_label_tuple(&emitted, page) != effective_label_tuple(&requested_sorted, page) {
+            return Err(format!("PageLabels effective label mismatch on page {page}").into());
+        }
     }
     Ok(())
 }
@@ -850,16 +980,15 @@ fn validate_page_label_entry(objects: &[Object], expected: &PageLabelRange) -> R
     Ok(())
 }
 
-fn validate_page_labels_fragment_postconditions(
+pub(crate) fn validate_page_labels_fragment_postconditions(
     document: &impl PdfObjectSource,
     page_labels: &PageLabelsMutation,
 ) -> Result<()> {
+    validate_requested_page_label_bounds(page_labels)?;
     let catalog = document.dictionary(document.root_id()?)?;
     let dict = resolve_dictionary_object(document, catalog.get(b"PageLabels")?, "PageLabels")?;
     let nums = dict.get(b"Nums")?.as_array()?;
-    if nums.len() % 2 != 0 {
-        return Err("PageLabels Nums must contain key/value pairs".into());
-    }
+    let _emitted = validate_raw_page_labels_nums(document, nums, page_labels.total_pages)?;
     let expected_ranges = normalize_page_label_ranges(&page_labels.ranges, page_labels.total_pages);
     // A continuation writes no default page 1 range.
     let skip = usize::from(page_labels.ranges.iter().all(|range| range.start_page > 1));

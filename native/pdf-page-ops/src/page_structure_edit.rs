@@ -1,4 +1,8 @@
 use super::*;
+use crate::internal_destinations::{
+    collect_remapped_name_tree_dests, collect_remapped_outline, deref_local,
+    emit_remapped_outlines, remap_action_root, remap_open_action, NamedDestinations,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct PageCloneSource {
@@ -11,6 +15,8 @@ pub(crate) struct PageCloneContext<'a> {
     pub(crate) target: Document,
     pub(crate) pages_id: ObjectId,
     pub(crate) object_map: HashMap<(usize, ObjectId), ObjectId>,
+    retained_pages: Vec<HashMap<ObjectId, ObjectId>>,
+    named_destinations: Vec<NamedDestinations<'a>>,
     completed_pages: HashSet<(usize, ObjectId)>,
     pending_objects: Vec<(usize, ObjectId, ObjectId)>,
 }
@@ -71,6 +77,7 @@ pub(crate) enum PageStructureEdit<'a> {
 pub(crate) struct PageSubset {
     pub(crate) document: Document,
     origins: HashMap<ObjectId, (usize, ObjectId)>,
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
     pub(crate) page_count: u32,
 }
 
@@ -198,17 +205,31 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 .filter(|(index, _)| !removed.contains(&(*index as u32 + 1)))
                 .map(|(_, page_id)| primary(page_id))
                 .collect::<Vec<_>>();
-            page_subset(raw_sources, docs, page_lists, &kept, false)
+            page_subset(raw_sources, docs, page_lists, &kept, false, false)
         }
         PageStructureEdit::Extract(pages) => {
             let (raw_sources, docs, page_lists) = single("extractPages")?;
             validate_browser_page_numbers(pages, "extractPages", page_count, true, false)?;
-            page_subset(raw_sources, docs, page_lists, &selected(pages)?, false)
+            page_subset(
+                raw_sources,
+                docs,
+                page_lists,
+                &selected(pages)?,
+                false,
+                false,
+            )
         }
         PageStructureEdit::Reorder(pages) => {
             let (raw_sources, docs, page_lists) = single("reorderPages")?;
             validate_browser_page_numbers(pages, "reorderPages", page_count, true, true)?;
-            page_subset(raw_sources, docs, page_lists, &selected(pages)?, false)
+            page_subset(
+                raw_sources,
+                docs,
+                page_lists,
+                &selected(pages)?,
+                false,
+                false,
+            )
         }
         PageStructureEdit::Insert { after_page } => {
             let [insertion_pages] = other_page_lists else {
@@ -228,7 +249,14 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 }))
                 .chain(after.iter().map(primary))
                 .collect::<Vec<_>>();
-            page_subset(sources, &documents, &source_page_lists, &sequence, true)
+            page_subset(
+                sources,
+                &documents,
+                &source_page_lists,
+                &sequence,
+                true,
+                false,
+            )
         }
         PageStructureEdit::Merge => merge_pages(sources, &documents, &source_page_lists),
     }
@@ -271,14 +299,17 @@ pub(crate) fn extract_validated_pages_for_overlay(
         target,
         pages_id,
         object_map: HashMap::new(),
+        retained_pages: vec![HashMap::new()],
+        named_destinations: vec![NamedDestinations::with_pages(source, source_pages.to_vec())],
         completed_pages: HashSet::new(),
         pending_objects: Vec::new(),
     };
     for page in &page_sequence {
-        clone_context
+        let out_id = *clone_context
             .object_map
             .entry((page.document_index, page.page_id))
             .or_insert_with(|| clone_context.target.new_object_id());
+        clone_context.retained_pages[page.document_index].insert(page.page_id, out_id);
     }
     let page_ids = page_sequence
         .iter()
@@ -338,8 +369,8 @@ pub(crate) fn open_page_structure_sources<S: ByteSource>(
         .collect()
 }
 
-/// Every page of every input in order, each input's outline offset to its
-/// pages. The main outline is rebuilt only when another input adds to it.
+/// Every page of every input in order, each input's outline remapped directly
+/// through the shared PDF outline graph builder and appended in source order.
 fn merge_pages<S: ByteSource>(
     raw_sources: &[SourcePdf<S>],
     documents: &[&Document],
@@ -352,56 +383,14 @@ fn merge_pages<S: ByteSource>(
             page_id,
         }));
     }
-    let mut merged = page_subset(raw_sources, documents, source_page_lists, &sequence, false)?;
-    let appended = documents[1..]
-        .iter()
-        .map(|document| read_pdf_outline(*document, false))
-        .collect::<Result<Vec<_>>>()?;
-    // Without bookmarks to append, the main outline stays as it was copied.
-    if appended.iter().all(Vec::is_empty) {
-        return Ok(merged);
-    }
-    let mut page_offset = source_page_lists[0].len() as u32;
-    let mut bookmarks = read_pdf_outline(documents[0], false)?;
-    for (pages, outline) in source_page_lists[1..].iter().zip(appended) {
-        bookmarks.extend(
-            outline
-                .into_iter()
-                .map(|bookmark| offset_bookmark(bookmark, page_offset)),
-        );
-        page_offset = page_offset.saturating_add(pages.len() as u32);
-    }
-    set_bookmarks(
-        &mut merged.document,
-        &BookmarksMutation {
-            total_pages: merged.page_count,
-            untitled_label: "Untitled".to_string(),
-            items: bookmarks,
-        },
-        None,
-    )?;
-    merged.document.prune_objects();
-    Ok(merged)
-}
-
-fn offset_bookmark(mut bookmark: BookmarkEntry, page_offset: u32) -> BookmarkEntry {
-    use evb_native_support::pdf_catalog::BookmarkSourceTarget::PageIndex;
-    if let Some(index) = &mut bookmark.page_index {
-        *index = index.saturating_add(page_offset);
-    }
-    if let Some(PageIndex(index)) = bookmark
-        .original_destination
-        .as_mut()
-        .map(|destination| &mut destination.source_target)
-    {
-        *index = index.saturating_add(page_offset);
-    }
-    bookmark.items = bookmark
-        .items
-        .into_iter()
-        .map(|item| offset_bookmark(item, page_offset))
-        .collect();
-    bookmark
+    page_subset(
+        raw_sources,
+        documents,
+        source_page_lists,
+        &sequence,
+        false,
+        true,
+    )
 }
 
 /// Edits PDFs on disk into a new file published at `output` only once whole.
@@ -477,13 +466,15 @@ impl crate::split_catalog::StructureTarget for PageCloneContext<'_> {
 }
 
 /// With `insertion`, a source after the first that defines no page labels
-/// joins the label range its pages land in.
+/// joins the label range its pages land in. With `merge_outlines`, all
+/// contributing sources' remapped outlines are concatenated in source order.
 fn page_subset<S: ByteSource>(
     raw_sources: &[SourcePdf<S>],
     sources: &[&Document],
     source_page_lists: &[&[ObjectId]],
     page_sequence: &[PageCloneSource],
     insertion: bool,
+    merge_outlines: bool,
 ) -> Result<PageSubset> {
     if page_sequence.is_empty() {
         return Err("A page subset must contain at least one page".into());
@@ -497,19 +488,27 @@ fn page_subset<S: ByteSource>(
             .unwrap_or("1.4"),
     );
     let pages_id = target.new_object_id();
+    let named_destinations = sources
+        .iter()
+        .zip(source_page_lists)
+        .map(|(&doc, &pages)| NamedDestinations::with_pages(doc, pages.to_vec()))
+        .collect();
     let mut clone_context = PageCloneContext {
         sources: sources.to_vec(),
         target,
         pages_id,
         object_map: HashMap::new(),
+        retained_pages: vec![HashMap::new(); sources.len()],
+        named_destinations,
         completed_pages: HashSet::new(),
         pending_objects: Vec::new(),
     };
     for source in page_sequence {
-        clone_context
+        let out_id = *clone_context
             .object_map
             .entry((source.document_index, source.page_id))
             .or_insert_with(|| clone_context.target.new_object_id());
+        clone_context.retained_pages[source.document_index].insert(source.page_id, out_id);
     }
     let page_ids = page_sequence
         .iter()
@@ -535,6 +534,69 @@ fn page_subset<S: ByteSource>(
         "Pages" => pages_id,
     };
     preserve_single_source_document_metadata(&mut clone_context, 0, &mut catalog)?;
+
+    // Build contributing sources in deterministic source order.
+    let mut contributing_indices = Vec::new();
+    for source_index in 0..sources.len() {
+        if page_sequence
+            .iter()
+            .any(|page| page.document_index == source_index)
+        {
+            contributing_indices.push(source_index);
+        }
+    }
+
+    // Rebuild outlines directly from the PDF outline graph (primary only for
+    // single/insert edits; all contributing sources concatenated in order for merge).
+    let outline_sources: &[usize] = if merge_outlines {
+        &contributing_indices
+    } else {
+        &[0]
+    };
+    let mut outline_trees = Vec::new();
+    for &source_index in outline_sources {
+        let source_doc = clone_context.sources[source_index];
+        let Ok(outlines_obj) = source_doc.catalog()?.get(b"Outlines").cloned() else {
+            continue;
+        };
+        let expand_names = source_index > 0;
+        let tree = {
+            let named = &clone_context.named_destinations[source_index];
+            let retained = &clone_context.retained_pages[source_index];
+            let mut remap_dest = |dest: &Object| -> Result<Option<Object>> {
+                Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), expand_names))
+            };
+            let mut staged_values: Vec<(usize, Object)> = Vec::new();
+            let _ = &mut staged_values;
+            // Clone non-GoTo / outline value objects into clone_context after collection
+            // or inline via a two-step closure below.
+            collect_remapped_outline(source_doc, &outlines_obj, &mut remap_dest, &mut |val| {
+                Ok(val.clone())
+            })?
+        };
+        if let Some(mut tree) = tree {
+            // Clone any indirect references carried inside kept outline values
+            // (e.g., Title, C, F, or non-GoTo action payloads like GoToR /F, /D).
+            for node in &mut tree.nodes {
+                for (key, value) in node.dict.iter_mut() {
+                    if key.as_slice() == b"Dest" {
+                        continue;
+                    }
+                    if key.as_slice() == b"A" {
+                        *value = clone_context.clone_action_payload(source_index, value.clone())?;
+                    } else {
+                        *value =
+                            clone_context.clone_object_references(source_index, value.clone())?;
+                    }
+                }
+            }
+            outline_trees.push(tree);
+        }
+    }
+    if let Some(root_id) = emit_remapped_outlines(&mut clone_context.target, outline_trees, false) {
+        catalog.set("Outlines", Object::Reference(root_id));
+    }
+
     if sources.len() == 1 {
         let source = sources[0];
         let mut annotations = crate::split_output::SplitAnnotationMap::new();
@@ -585,17 +647,6 @@ fn page_subset<S: ByteSource>(
         }
     } else {
         add_imported_fields(&mut clone_context, &mut catalog, page_sequence)?;
-    }
-
-    // Build contributing sources in deterministic source order.
-    let mut contributing_indices = Vec::new();
-    for source_index in 0..sources.len() {
-        if page_sequence
-            .iter()
-            .any(|page| page.document_index == source_index)
-        {
-            contributing_indices.push(source_index);
-        }
     }
 
     // Merge optional-content properties across contributing sources before final prune.
@@ -706,7 +757,16 @@ pub(crate) fn preserve_single_source_document_metadata(
     for (key, value) in source_catalog.iter() {
         if matches!(
             key.as_slice(),
-            b"Type" | b"Pages" | b"PageLabels" | b"StructTreeRoot" | b"MarkInfo" | b"OCProperties"
+            b"Type"
+                | b"Pages"
+                | b"PageLabels"
+                | b"StructTreeRoot"
+                | b"MarkInfo"
+                | b"OCProperties"
+                | b"Outlines"
+                | b"OpenAction"
+                | b"Dests"
+                | b"Names"
         ) {
             continue;
         }
@@ -714,6 +774,97 @@ pub(crate) fn preserve_single_source_document_metadata(
             key.clone(),
             clone_context.clone_object_references(source_index, value.clone())?,
         );
+    }
+
+    // Pre-map legacy /Dests dictionary so excluded page targets are dropped
+    // instead of turning into [null /Mode ...].
+    if let Some(dests) = source_catalog
+        .get(b"Dests")
+        .ok()
+        .and_then(|value| deref_local(clone_context.sources[source_index], value))
+        .and_then(|value| value.as_dict().ok())
+    {
+        let named = &clone_context.named_destinations[source_index];
+        let retained = &clone_context.retained_pages[source_index];
+        let mut mapped = Dictionary::new();
+        for (key, destination) in dests.iter() {
+            if let Some(remapped) =
+                named.remap_local_subset(destination, &|id| retained.get(&id).copied(), true)
+            {
+                mapped.set(key.clone(), remapped);
+            }
+        }
+        if !mapped.is_empty() {
+            catalog.set("Dests", mapped);
+        }
+    }
+
+    // Pre-map /Names /Dests while preserving all unrelated name trees
+    // (JavaScript, EmbeddedFiles, AP, etc.).
+    if let Some(source_names) = source_catalog
+        .get(b"Names")
+        .ok()
+        .and_then(|value| deref_local(clone_context.sources[source_index], value))
+        .and_then(|value| value.as_dict().ok())
+        .cloned()
+    {
+        let mut mapped_names = Dictionary::new();
+        for (key, value) in source_names.iter() {
+            if key.as_slice() == b"Dests" {
+                let source_doc = clone_context.sources[source_index];
+                let named = &clone_context.named_destinations[source_index];
+                let retained = &clone_context.retained_pages[source_index];
+                let pairs = collect_remapped_name_tree_dests(source_doc, value, &mut |dest| {
+                    Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), true))
+                })?;
+                if !pairs.is_empty() {
+                    mapped_names.set("Dests", dictionary! { "Names" => pairs });
+                }
+            } else {
+                mapped_names.set(
+                    key.clone(),
+                    clone_context.clone_object_references(source_index, value.clone())?,
+                );
+            }
+        }
+        if !mapped_names.is_empty() {
+            catalog.set("Names", mapped_names);
+        }
+    }
+
+    // Pre-map /OpenAction through the shared action/destination policy.
+    // A GoTo targeting an excluded page removes /OpenAction completely
+    // (never leaving [null ...] and never promoting a dormant /Next).
+    if let Ok(open_action) = source_catalog.get(b"OpenAction") {
+        let direct_retained_page = open_action
+            .as_reference()
+            .ok()
+            .and_then(|id| clone_context.retained_pages[source_index].get(&id).copied());
+        if let Some(out_page_id) = direct_retained_page {
+            catalog.set("OpenAction", Object::Reference(out_page_id));
+        } else {
+            let remapped = {
+                let source_doc = clone_context.sources[source_index];
+                let named = &clone_context.named_destinations[source_index];
+                let retained = &clone_context.retained_pages[source_index];
+                remap_open_action(
+                    source_doc,
+                    open_action,
+                    &mut |dest| {
+                        Ok(named.remap_local_subset(dest, &|id| retained.get(&id).copied(), false))
+                    },
+                    &mut |value| Ok(value.clone()),
+                )?
+            };
+            if let Some(remapped) = remapped {
+                let final_action = if matches!(remapped, Object::Dictionary(_)) {
+                    clone_context.clone_action_payload(source_index, remapped)?
+                } else {
+                    remapped
+                };
+                catalog.set("OpenAction", final_action);
+            }
+        }
     }
 
     let source_info = clone_context
@@ -738,66 +889,246 @@ pub(crate) fn preserve_single_source_document_metadata(
 }
 
 /// Adds the fields of widgets on pages from the other inputs to the output's
-/// form; an input's own form, attachments and scripts stay behind. A field
-/// whose top-level name the form already holds is renamed `name+N`, as qpdf
-/// renames it. A widget without a field type, or with a /Parent loop, keeps
-/// its appearance but joins no field. A field the main input's form names
-/// that is not a dictionary is dropped, as qpdf ignores it.
+/// form; an input's own scripts and attachments stay behind, while imported
+/// `/DR` resources (with colliding font names deterministically renamed and
+/// rewritten in affected `/DA` strings), inherited `/DA`, and conditional
+/// `/NeedAppearances` are merged cleanly. A field whose top-level name the form
+/// already holds is renamed `name+N`, as qpdf renames it. A widget without a
+/// field type, or with a /Parent loop, keeps its appearance but joins no field.
 fn add_imported_fields(
     clone_context: &mut PageCloneContext,
     catalog: &mut Dictionary,
     page_sequence: &[PageCloneSource],
 ) -> Result<()> {
-    let (mut roots, mut seen) = (Vec::new(), HashSet::new());
+    let mut roots: Vec<(usize, ObjectId)> = Vec::new();
+    let mut seen_roots: HashSet<ObjectId> = HashSet::new();
+    let mut root_nodes: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    let mut seen_root_nodes: HashSet<(ObjectId, ObjectId)> = HashSet::new();
+    let mut retained_widgets: Vec<ObjectId> = Vec::new();
+    let mut seen_widgets: HashSet<ObjectId> = HashSet::new();
+    let mut contributing_form_sources: std::collections::BTreeSet<usize> =
+        std::collections::BTreeSet::new();
+
     for page in page_sequence.iter().filter(|page| page.document_index > 0) {
-        let source = clone_context.source(page.document_index)?;
+        let source_index = page.document_index;
+        let source = clone_context.source(source_index)?;
         for entry in crate::split_navigation::source_annotation_entries(source, page.page_id) {
-            let root = entry
-                .as_reference()
-                .ok()
-                .and_then(|id| field_root(source, id));
-            if let Some(&copy) =
-                root.and_then(|root| clone_context.object_map.get(&(page.document_index, root)))
-            {
-                if seen.insert(copy) {
-                    roots.push((page.document_index, copy));
+            let Ok(src_widget_id) = entry.as_reference() else {
+                continue;
+            };
+            let Some((src_root_id, chain)) = field_root_chain(source, src_widget_id) else {
+                continue;
+            };
+            let Some(&cloned_root_id) = clone_context.object_map.get(&(source_index, src_root_id))
+            else {
+                continue;
+            };
+            let Some(&cloned_widget_id) =
+                clone_context.object_map.get(&(source_index, src_widget_id))
+            else {
+                continue;
+            };
+            contributing_form_sources.insert(source_index);
+            if seen_roots.insert(cloned_root_id) {
+                roots.push((source_index, cloned_root_id));
+            }
+            if seen_widgets.insert(cloned_widget_id) {
+                retained_widgets.push(cloned_widget_id);
+            }
+            let nodes = root_nodes.entry(cloned_root_id).or_default();
+            for src_node_id in chain {
+                if let Some(&cloned_node_id) =
+                    clone_context.object_map.get(&(source_index, src_node_id))
+                {
+                    if seen_root_nodes.insert((cloned_root_id, cloned_node_id)) {
+                        nodes.push(cloned_node_id);
+                    }
                 }
             }
         }
     }
-    let target = &clone_context.target;
+
     let resolved = |document: &Document, object: Option<&Object>| {
         object
-            .and_then(|object| document.resolved(object).ok())
+            .and_then(|object| deref_local(document, object))
             .cloned()
     };
-    let mut form = resolved(target, catalog.get(b"AcroForm").ok())
+    let mut form = resolved(&clone_context.target, catalog.get(b"AcroForm").ok())
         .and_then(|form| form.as_dict().ok().cloned())
         .unwrap_or_default();
-    let mut fields = resolved(target, form.get(b"Fields").ok())
+    let mut fields = resolved(&clone_context.target, form.get(b"Fields").ok())
         .and_then(|fields| fields.as_array().ok().cloned())
         .unwrap_or_default();
     let carried = fields.len();
-    fields.retain(|field| crate::split_catalog::split_forms::is_form_field(target, field));
+    fields.retain(|field| {
+        crate::split_catalog::split_forms::is_form_field(&clone_context.target, field)
+    });
     if roots.is_empty() && fields.len() == carried {
         return Ok(());
     }
+
+    // Merge imported AcroForm/DR once per contributing source, preserving primary
+    // resource names, reusing identical mapped values, and deterministically
+    // renaming collisions (recording Font renames for /DA rewriting).
+    let mut merged_dr = resolved(&clone_context.target, form.get(b"DR").ok())
+        .and_then(|dr| dr.as_dict().ok().cloned())
+        .unwrap_or_default();
+    let mut font_renames_by_source: HashMap<usize, HashMap<Vec<u8>, Vec<u8>>> = HashMap::new();
+    let mut imported_doc_da_by_source: HashMap<usize, Object> = HashMap::new();
+    let mut first_imported_doc_da: Option<Object> = None;
+
+    for source_index in contributing_form_sources {
+        let src_form = {
+            let source = clone_context.source(source_index)?;
+            resolved(source, source.catalog()?.get(b"AcroForm").ok())
+                .and_then(|obj| obj.as_dict().ok().cloned())
+        };
+        let Some(src_form) = src_form else {
+            continue;
+        };
+
+        let mut font_renames: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        let src_dr = {
+            let source = clone_context.source(source_index)?;
+            resolved(source, src_form.get(b"DR").ok()).and_then(|obj| obj.as_dict().ok().cloned())
+        };
+        if let Some(src_dr) = src_dr {
+            for (category_key, src_cat_obj) in src_dr.iter() {
+                let resolved_src_cat = {
+                    let source = clone_context.source(source_index)?;
+                    deref_local(source, src_cat_obj).cloned()
+                };
+                match resolved_src_cat {
+                    Some(Object::Array(src_items)) if category_key.as_slice() == b"ProcSet" => {
+                        let mut target_items =
+                            resolved(&clone_context.target, merged_dr.get(b"ProcSet").ok())
+                                .and_then(|obj| obj.as_array().ok().cloned())
+                                .unwrap_or_default();
+                        for item in src_items {
+                            let cloned =
+                                clone_context.clone_object_references(source_index, item)?;
+                            if !target_items.contains(&cloned) {
+                                target_items.push(cloned);
+                            }
+                        }
+                        merged_dr.set("ProcSet", Object::Array(target_items));
+                    }
+                    Some(Object::Dictionary(src_cat_dict)) => {
+                        let mut target_cat_dict =
+                            resolved(&clone_context.target, merged_dr.get(category_key).ok())
+                                .and_then(|obj| obj.as_dict().ok().cloned())
+                                .unwrap_or_default();
+                        let mut reserved: HashSet<Vec<u8>> = target_cat_dict
+                            .iter()
+                            .map(|(k, _)| k.clone())
+                            .chain(src_cat_dict.iter().map(|(k, _)| k.clone()))
+                            .collect();
+                        for (res_name, src_res_val) in src_cat_dict.iter() {
+                            let cloned_val = clone_context
+                                .clone_object_references(source_index, src_res_val.clone())?;
+                            match target_cat_dict.get(res_name) {
+                                Err(_) => {
+                                    target_cat_dict.set(res_name.clone(), cloned_val);
+                                }
+                                Ok(existing) if *existing == cloned_val => {
+                                    // Identical mapped resource: reuse the primary name.
+                                }
+                                Ok(_) => {
+                                    let mut suffix = 1u32;
+                                    let candidate = loop {
+                                        let mut name = res_name.clone();
+                                        name.push(b'_');
+                                        name.extend_from_slice(suffix.to_string().as_bytes());
+                                        if reserved.insert(name.clone()) {
+                                            break name;
+                                        }
+                                        suffix = suffix.saturating_add(1);
+                                    };
+                                    target_cat_dict.set(candidate.clone(), cloned_val);
+                                    if category_key.as_slice() == b"Font" {
+                                        font_renames.insert(res_name.clone(), candidate);
+                                    }
+                                }
+                            }
+                        }
+                        merged_dr.set(category_key.clone(), Object::Dictionary(target_cat_dict));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if let Some(src_da_obj) = {
+            let source = clone_context.source(source_index)?;
+            src_form
+                .get(b"DA")
+                .ok()
+                .and_then(|da| resolve_and_rewrite_da(source, da, &font_renames))
+        } {
+            if first_imported_doc_da.is_none() {
+                first_imported_doc_da = Some(src_da_obj.clone());
+            }
+            imported_doc_da_by_source.insert(source_index, src_da_obj);
+        }
+
+        font_renames_by_source.insert(source_index, font_renames);
+    }
+
+    if !merged_dr.is_empty() {
+        form.set("DR", Object::Dictionary(merged_dr));
+    }
+
+    let primary_has_da = resolved(&clone_context.target, form.get(b"DA").ok())
+        .is_some_and(|obj| matches!(obj, Object::String(_, _)));
+    if !primary_has_da {
+        if let Some(doc_da) = first_imported_doc_da {
+            form.set("DA", doc_da);
+        }
+    }
+
     let field_name = |document: &Document, id: ObjectId| {
         let field = document.get_dictionary(id).ok()?;
         lopdf::decode_text_string(field.get(b"T").ok()?).ok()
     };
     let mut names = fields
         .iter()
-        .filter_map(|field| field_name(target, field.as_reference().ok()?))
+        .filter_map(|field| field_name(&clone_context.target, field.as_reference().ok()?))
         .collect::<HashSet<_>>();
+
     for (source_index, copy) in roots {
-        let source = clone_context.source(source_index)?;
-        let appearance = resolved(source, source.catalog()?.get(b"AcroForm").ok())
-            .and_then(|form| form.as_dict().ok()?.get(b"DA").ok().cloned());
+        let font_renames = font_renames_by_source.get(&source_index);
+        if let Some(renames) = font_renames.filter(|map| !map.is_empty()) {
+            if let Some(nodes) = root_nodes.get(&copy) {
+                for &node_id in nodes {
+                    let rewritten = clone_context
+                        .target
+                        .get_dictionary(node_id)
+                        .ok()
+                        .and_then(|dict| dict.get(b"DA").ok())
+                        .and_then(|da| rewrite_da_if_changed(&clone_context.target, da, renames));
+                    if let Some(new_da) = rewritten {
+                        clone_context
+                            .target
+                            .get_dictionary_mut(node_id)?
+                            .set("DA", new_da);
+                    }
+                }
+            }
+        }
+
         let name = field_name(&clone_context.target, copy);
+        let root_has_da = clone_context
+            .target
+            .get_dictionary(copy)
+            .ok()
+            .and_then(|dict| dict.get(b"DA").ok())
+            .and_then(|da| deref_local(&clone_context.target, da))
+            .is_some_and(|obj| matches!(obj, Object::String(_, _)));
         let field = clone_context.target.get_dictionary_mut(copy)?;
-        if let (false, Some(appearance)) = (field.has(b"DA"), appearance) {
-            field.set("DA", appearance);
+        if !root_has_da {
+            if let Some(doc_da) = imported_doc_da_by_source.get(&source_index) {
+                field.set("DA", doc_da.clone());
+            }
         }
         if let Some(name) = name {
             let unique = std::iter::once(name.clone())
@@ -811,28 +1142,377 @@ fn add_imported_fields(
         }
         fields.push(Object::Reference(copy));
     }
+
+    // Preserve primary /NeedAppearances; only set true from the import path
+    // when an admitted imported terminal widget lacks an applicable stored /AP.
+    if retained_widgets
+        .iter()
+        .any(|&widget_id| !widget_has_stored_appearance(&clone_context.target, widget_id))
+    {
+        form.set("NeedAppearances", Object::Boolean(true));
+    }
+
     form.set("Fields", fields);
     catalog.set("AcroForm", form);
     Ok(())
 }
 
+/// Returns true when a retained terminal widget has an applicable normal
+/// appearance stream under `/AP /N`.
+fn widget_has_stored_appearance(document: &Document, widget_id: ObjectId) -> bool {
+    let Ok(widget) = document.get_dictionary(widget_id) else {
+        return false;
+    };
+    let Some(ap_dict) = widget
+        .get(b"AP")
+        .ok()
+        .and_then(|value| deref_local(document, value))
+        .and_then(|value| value.as_dict().ok())
+    else {
+        return false;
+    };
+    let Some(normal) = ap_dict
+        .get(b"N")
+        .ok()
+        .and_then(|value| deref_local(document, value))
+    else {
+        return false;
+    };
+    match normal {
+        Object::Stream(_) => true,
+        Object::Dictionary(states) => {
+            let active_state = widget
+                .get(b"AS")
+                .ok()
+                .and_then(|value| deref_local(document, value))
+                .and_then(|value| value.as_name().ok());
+            if let Some(state) = active_state.filter(|s| *s != b"Off") {
+                states
+                    .get(state)
+                    .ok()
+                    .and_then(|value| deref_local(document, value))
+                    .is_some_and(|obj| matches!(obj, Object::Stream(_)))
+            } else {
+                states.iter().any(|(_, value)| {
+                    deref_local(document, value).is_some_and(|obj| matches!(obj, Object::Stream(_)))
+                })
+            }
+        }
+        _ => false,
+    }
+}
+
+fn resolve_and_rewrite_da(
+    document: &Document,
+    object: &Object,
+    font_renames: &HashMap<Vec<u8>, Vec<u8>>,
+) -> Option<Object> {
+    let Object::String(bytes, fmt) = deref_local(document, object)? else {
+        return None;
+    };
+    if font_renames.is_empty() {
+        return Some(Object::String(bytes.clone(), *fmt));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let decoded = lopdf::decode_text_string(&Object::String(bytes.clone(), *fmt)).ok()?;
+        return Some(
+            match rewrite_da_font_names(decoded.as_bytes(), font_renames) {
+                Some(rewritten) => Object::String(rewritten, StringFormat::Literal),
+                None => Object::String(bytes.clone(), *fmt),
+            },
+        );
+    }
+    Some(match rewrite_da_font_names(bytes, font_renames) {
+        Some(rewritten) => Object::String(rewritten, *fmt),
+        None => Object::String(bytes.clone(), *fmt),
+    })
+}
+
+fn rewrite_da_if_changed(
+    document: &Document,
+    object: &Object,
+    font_renames: &HashMap<Vec<u8>, Vec<u8>>,
+) -> Option<Object> {
+    if font_renames.is_empty() {
+        return None;
+    }
+    let Object::String(bytes, fmt) = deref_local(document, object)? else {
+        return None;
+    };
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let decoded = lopdf::decode_text_string(&Object::String(bytes.clone(), *fmt)).ok()?;
+        let rewritten = rewrite_da_font_names(decoded.as_bytes(), font_renames)?;
+        return Some(Object::String(rewritten, StringFormat::Literal));
+    }
+    let rewritten = rewrite_da_font_names(bytes, font_renames)?;
+    Some(Object::String(rewritten, *fmt))
+}
+
+enum DaToken {
+    Name {
+        start: usize,
+        end: usize,
+        decoded: Vec<u8>,
+    },
+    Number,
+    Other,
+}
+
+fn is_pdf_da_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\0' | b'\x0C')
+}
+
+fn is_pdf_da_regular(byte: u8) -> bool {
+    !b" \t\n\r\0\x0C()<>[]{}/%".contains(&byte)
+}
+
+fn is_pdf_da_number(token: &[u8]) -> bool {
+    let bytes = match token.first() {
+        Some(b'+' | b'-') => &token[1..],
+        _ => token,
+    };
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    for &byte in bytes {
+        if byte.is_ascii_digit() {
+            saw_digit = true;
+        } else if byte == b'.' && !saw_dot {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+    saw_digit
+}
+
+fn encode_pdf_name_token(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len() + 1);
+    out.push(b'/');
+    for &byte in name {
+        if (0x21..=0x7E).contains(&byte) && !b"()<>[]{}/%#".contains(&byte) {
+            out.push(byte);
+        } else {
+            out.extend_from_slice(format!("#{byte:02X}").as_bytes());
+        }
+    }
+    out
+}
+
+fn skip_da_literal_string(bytes: &[u8], mut pos: usize) -> usize {
+    let mut depth = 0usize;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'\\' => pos = (pos + 2).min(bytes.len()),
+            b'(' => {
+                depth += 1;
+                pos += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                pos += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    pos
+}
+
+fn skip_da_hex_string(bytes: &[u8], mut pos: usize) -> usize {
+    pos += 1;
+    while pos < bytes.len() {
+        if bytes[pos] == b'>' {
+            return pos + 1;
+        }
+        pos += 1;
+    }
+    pos
+}
+
+fn skip_da_compound(bytes: &[u8], mut pos: usize, open: u8) -> usize {
+    let mut array_depth = usize::from(open == b'[');
+    let mut dict_depth = usize::from(open == b'<');
+    pos += if open == b'<' { 2 } else { 1 };
+    while pos < bytes.len() && (array_depth > 0 || dict_depth > 0) {
+        match bytes[pos] {
+            b'%' => {
+                while pos < bytes.len() && !matches!(bytes[pos], b'\r' | b'\n') {
+                    pos += 1;
+                }
+            }
+            b'(' => pos = skip_da_literal_string(bytes, pos),
+            b'<' if bytes.get(pos + 1) == Some(&b'<') => {
+                dict_depth += 1;
+                pos += 2;
+            }
+            b'>' if bytes.get(pos + 1) == Some(&b'>') && dict_depth > 0 => {
+                dict_depth -= 1;
+                pos += 2;
+            }
+            b'<' => pos = skip_da_hex_string(bytes, pos),
+            b'[' => {
+                array_depth += 1;
+                pos += 1;
+            }
+            b']' if array_depth > 0 => {
+                array_depth -= 1;
+                pos += 1;
+            }
+            _ => pos += 1,
+        }
+    }
+    pos
+}
+
+/// Parses default-appearance (`/DA`) PDF content-stream syntax and rewrites
+/// only the font name operand of `Tf` operators whose decoded name appears in
+/// `font_renames`. Escaped `#XX` PDF names are decoded before lookup; all other
+/// operands, string contents, comments, and whitespace are preserved verbatim.
+pub(crate) fn rewrite_da_font_names(
+    bytes: &[u8],
+    font_renames: &HashMap<Vec<u8>, Vec<u8>>,
+) -> Option<Vec<u8>> {
+    if font_renames.is_empty() {
+        return None;
+    }
+    let mut operands: Vec<DaToken> = Vec::new();
+    let mut replacements: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let byte = bytes[pos];
+        if is_pdf_da_whitespace(byte) {
+            pos += 1;
+            continue;
+        }
+        if byte == b'%' {
+            while pos < bytes.len() && !matches!(bytes[pos], b'\r' | b'\n') {
+                pos += 1;
+            }
+            continue;
+        }
+        if byte == b'(' {
+            pos = skip_da_literal_string(bytes, pos);
+            operands.push(DaToken::Other);
+            continue;
+        }
+        if byte == b'<' && bytes.get(pos + 1) == Some(&b'<') {
+            pos = skip_da_compound(bytes, pos, b'<');
+            operands.push(DaToken::Other);
+            continue;
+        }
+        if byte == b'<' {
+            pos = skip_da_hex_string(bytes, pos);
+            operands.push(DaToken::Other);
+            continue;
+        }
+        if byte == b'[' {
+            pos = skip_da_compound(bytes, pos, b'[');
+            operands.push(DaToken::Other);
+            continue;
+        }
+        if byte == b'/' {
+            let start = pos;
+            pos += 1;
+            let mut decoded = Vec::new();
+            while pos < bytes.len() && is_pdf_da_regular(bytes[pos]) {
+                if bytes[pos] == b'#' {
+                    if let Some(hex) = bytes.get(pos + 1..pos + 3) {
+                        if let Some(val) = std::str::from_utf8(hex)
+                            .ok()
+                            .filter(|s| s.bytes().all(|d| d.is_ascii_hexdigit()))
+                            .and_then(|s| u8::from_str_radix(s, 16).ok())
+                        {
+                            decoded.push(val);
+                            pos += 3;
+                            continue;
+                        }
+                    }
+                    decoded.push(b'#');
+                    pos += 1;
+                } else {
+                    decoded.push(bytes[pos]);
+                    pos += 1;
+                }
+            }
+            operands.push(DaToken::Name {
+                start,
+                end: pos,
+                decoded,
+            });
+            continue;
+        }
+        if !is_pdf_da_regular(byte) {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        while pos < bytes.len() && is_pdf_da_regular(bytes[pos]) {
+            pos += 1;
+        }
+        let token = &bytes[start..pos];
+        if is_pdf_da_number(token) {
+            operands.push(DaToken::Number);
+        } else if matches!(token, b"true" | b"false" | b"null") {
+            operands.push(DaToken::Other);
+        } else {
+            if token == b"Tf" && operands.len() >= 2 {
+                if let (
+                    Some(DaToken::Name {
+                        start: name_start,
+                        end: name_end,
+                        decoded,
+                    }),
+                    Some(DaToken::Number),
+                ) = (operands.get(operands.len() - 2), operands.last())
+                {
+                    if let Some(new_name) = font_renames.get(decoded) {
+                        replacements.push((
+                            *name_start,
+                            *name_end,
+                            encode_pdf_name_token(new_name),
+                        ));
+                    }
+                }
+            }
+            operands.clear();
+        }
+    }
+
+    if replacements.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut cursor = 0usize;
+    for (start, end, replacement) in replacements {
+        out.extend_from_slice(&bytes[cursor..start]);
+        out.extend_from_slice(&replacement);
+        cursor = end;
+    }
+    out.extend_from_slice(&bytes[cursor..]);
+    Some(out)
+}
+
 /// The top of a widget's /Parent chain when that chain is a field: it ends,
-/// and it sets a field type.
-fn field_root(source: &Document, widget: ObjectId) -> Option<ObjectId> {
+/// and it sets a field type. Returns `(root_id, chain_from_widget_to_root)`.
+fn field_root_chain(source: &Document, widget: ObjectId) -> Option<(ObjectId, Vec<ObjectId>)> {
     let annotation = source.get_dictionary(widget).ok()?;
     if annotation.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Widget") {
         return None;
     }
-    let (mut id, mut chain, mut typed) = (widget, HashSet::new(), false);
+    let (mut id, mut seen, mut chain, mut typed) = (widget, HashSet::new(), Vec::new(), false);
     loop {
-        let field = source
-            .get_dictionary(id)
-            .ok()
-            .filter(|_| chain.insert(id))?;
+        let field = source.get_dictionary(id).ok().filter(|_| seen.insert(id))?;
+        chain.push(id);
         typed |= field.has(b"FT");
         match field.get(b"Parent") {
             Ok(parent) => id = parent.as_reference().ok()?,
-            Err(_) => return typed.then_some(id),
+            Err(_) => return typed.then_some((id, chain)),
         }
     }
 }
@@ -840,9 +1520,9 @@ fn field_root(source: &Document, widget: ObjectId) -> Option<ObjectId> {
 /// Labels each output page as its source labels it, in the fewest ranges: a
 /// page continues the range before it when it shows that range's style and
 /// prefix and, with a style, the next number. Pages of a source without a
-/// label tree, or a later source whose tree cannot be read, keep their numbers
-/// there, except that inserted pages join the range they land in, which keeps
-/// counting past them. With no tree in any source the output has none.
+/// label tree, or a later source whose tree has no valid ranges, keep their
+/// numbers there, except that inserted pages join the range they land in, which
+/// keeps counting past them. With no tree in any source the output has none.
 fn set_subset_page_labels(
     target: &mut Document,
     sources: &[&Document],
@@ -853,18 +1533,16 @@ fn set_subset_page_labels(
     let mut labelled = false;
     let mut labels = Vec::with_capacity(sources.len());
     for (index, (document, pages)) in sources.iter().zip(source_page_lists).enumerate() {
+        let source_count = u32::try_from(pages.len())?;
         let mut ranges = match document.catalog()?.get(b"PageLabels") {
             Ok(tree) => {
                 labelled = true;
-                match read_page_label_ranges(*document, tree) {
-                    Err(_) if index > 0 => Vec::new(),
-                    ranges => ranges?,
-                }
+                read_page_label_ranges(*document, tree, source_count)?
             }
             Err(_) => Vec::new(),
         };
         let continues_previous = insertion && index > 0 && ranges.is_empty();
-        add_implicit_default_page_label_range(&mut ranges, pages.len() as u32);
+        add_implicit_default_page_label_range(&mut ranges, source_count);
         let indices = pages
             .iter()
             .enumerate()
@@ -881,7 +1559,9 @@ fn set_subset_page_labels(
     for (output_index, page) in page_sequence.iter().enumerate() {
         let (source_ranges, indices, continues_previous) = &labels[page.document_index];
         if *continues_previous && !ranges.is_empty() {
-            previous_number = previous_number.saturating_add(1);
+            previous_number = previous_number
+                .checked_add(1)
+                .ok_or("Page label number overflow")?;
             continue;
         }
         let index = *indices
@@ -891,15 +1571,20 @@ fn set_subset_page_labels(
             &source_ranges[source_ranges.partition_point(|range| range.page_index <= index) - 1];
         // The page after the previous one of its source range keeps counting
         // past the pages that joined that range between them.
-        let number = if previous_source
+        let number = if range.style.is_none() {
+            1
+        } else if previous_source
             == Some((page.document_index, range.page_index, index.wrapping_sub(1)))
         {
-            previous_number.saturating_add(1)
+            previous_number
+                .checked_add(1)
+                .ok_or("Page label number overflow")?
         } else {
             range
                 .start
                 .unwrap_or(1)
-                .saturating_add(index - range.page_index)
+                .checked_add(index - range.page_index)
+                .ok_or("Page label number overflow")?
         };
         previous_source = Some((page.document_index, range.page_index, index));
         let prefix = range.prefix.clone().unwrap_or_default();
@@ -1114,9 +1799,160 @@ impl PageCloneContext<'_> {
         Ok(())
     }
 
+    fn clone_action_payload(&mut self, source_index: usize, object: Object) -> Result<Object> {
+        let cloned = self.clone_action_payload_direct(source_index, object)?;
+        self.drain_pending_objects()?;
+        Ok(cloned)
+    }
+
+    fn clone_action_payload_direct(
+        &mut self,
+        source_index: usize,
+        object: Object,
+    ) -> Result<Object> {
+        match object {
+            Object::Dictionary(mut dict) => {
+                let is_goto = dict
+                    .get(b"S")
+                    .ok()
+                    .and_then(|s| deref_local(self.sources[source_index], s))
+                    .and_then(|s| s.as_name().ok())
+                    == Some(b"GoTo");
+                for (key, value) in dict.iter_mut() {
+                    if is_goto && key.as_slice() == b"D" {
+                        // Already remapped to output page IDs (or retained primary name).
+                        continue;
+                    }
+                    if key.as_slice() == b"Next" {
+                        *value = self.clone_action_payload_direct(source_index, value.clone())?;
+                    } else {
+                        *value = self.clone_direct_references(source_index, value.clone())?;
+                    }
+                }
+                Ok(Object::Dictionary(dict))
+            }
+            Object::Array(items) => Ok(Object::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.clone_action_payload_direct(source_index, item))
+                    .collect::<Result<_>>()?,
+            )),
+            other => self.clone_direct_references(source_index, other),
+        }
+    }
+
+    fn remap_subset_action(
+        &mut self,
+        source_index: usize,
+        action: &Object,
+    ) -> Result<Option<Object>> {
+        let expand_names = source_index > 0;
+        let remapped = {
+            let source_doc = self.sources[source_index];
+            let named = &self.named_destinations[source_index];
+            let retained = &self.retained_pages[source_index];
+            remap_action_root(
+                source_doc,
+                action,
+                &mut |dest| {
+                    Ok(named.remap_local_subset(
+                        dest,
+                        &|id| retained.get(&id).copied(),
+                        expand_names,
+                    ))
+                },
+                &mut |val| Ok(val.clone()),
+            )?
+        };
+        match remapped {
+            Some(remapped) => Ok(Some(
+                self.clone_action_payload_direct(source_index, remapped)?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    fn remap_subset_aa(
+        &mut self,
+        source_index: usize,
+        aa_obj: &Object,
+    ) -> Result<Option<Dictionary>> {
+        let Some(aa_dict) = deref_local(self.sources[source_index], aa_obj)
+            .and_then(|obj| obj.as_dict().ok())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let mut mapped = Dictionary::new();
+        for (event_key, action_obj) in aa_dict.iter() {
+            if let Some(remapped) = self.remap_subset_action(source_index, action_obj)? {
+                mapped.set(event_key.clone(), remapped);
+            }
+        }
+        Ok((!mapped.is_empty()).then_some(mapped))
+    }
+
     fn clone_direct_references(&mut self, source_index: usize, object: Object) -> Result<Object> {
-        let imported = (source_index > 0).then_some(self.sources[source_index]);
-        map_page_object_references(object, imported, &mut |object_id| {
+        if let Object::Dictionary(dict) = object {
+            let source_doc = self.sources[source_index];
+            let subtype = dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|v| deref_local(source_doc, v))
+                .and_then(|v| v.as_name().ok());
+            let obj_type = dict
+                .get(b"Type")
+                .ok()
+                .and_then(|v| deref_local(source_doc, v))
+                .and_then(|v| v.as_name().ok());
+            let is_link = subtype == Some(b"Link");
+            let is_widget_or_page = subtype == Some(b"Widget") || obj_type == Some(b"Page");
+            if is_link || is_widget_or_page {
+                let mut rebuilt = Dictionary::new();
+                for (key, value) in dict.iter() {
+                    if is_link && key.as_slice() == b"Dest" {
+                        let expand_names = source_index > 0;
+                        let named = &self.named_destinations[source_index];
+                        let retained = &self.retained_pages[source_index];
+                        if let Some(remapped) = named.remap_local_subset(
+                            value,
+                            &|id| retained.get(&id).copied(),
+                            expand_names,
+                        ) {
+                            rebuilt.set(key.clone(), remapped);
+                        }
+                        continue;
+                    }
+                    if (is_link || subtype == Some(b"Widget")) && key.as_slice() == b"A" {
+                        if let Some(remapped) = self.remap_subset_action(source_index, value)? {
+                            rebuilt.set(key.clone(), remapped);
+                        }
+                        continue;
+                    }
+                    if key.as_slice() == b"AA" {
+                        if let Some(remapped) = self.remap_subset_aa(source_index, value)? {
+                            rebuilt.set(key.clone(), Object::Dictionary(remapped));
+                        }
+                        continue;
+                    }
+                    rebuilt.set(
+                        key.clone(),
+                        self.clone_direct_references(source_index, value.clone())?,
+                    );
+                }
+                return Ok(Object::Dictionary(rebuilt));
+            }
+            return map_page_object_references(Object::Dictionary(dict), None, &mut |object_id| {
+                if self.is_unretained_page_tree_object(source_index, object_id)? {
+                    Ok(Object::Null)
+                } else {
+                    Ok(Object::Reference(
+                        self.map_indirect_object(source_index, object_id),
+                    ))
+                }
+            });
+        }
+        map_page_object_references(object, None, &mut |object_id| {
             if self.is_unretained_page_tree_object(source_index, object_id)? {
                 Ok(Object::Null)
             } else {

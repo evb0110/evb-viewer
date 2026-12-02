@@ -804,14 +804,21 @@ fn read_document_catalog_reads_the_outline_and_page_labels_independently() {
             outlines_id,
             dictionary! {"Type" => "Outlines", "First" => item, "Last" => item, "Count" => 1},
         );
+        let page_labels_obj: Object = if broken == "page labels" {
+            let mut deep = document.add_object(
+                dictionary! {"Nums" => vec![0.into(), dictionary! {"S" => "r"}.into()]},
+            );
+            for _ in 0..260 {
+                deep = document.add_object(dictionary! {"Kids" => vec![Object::Reference(deep)]});
+            }
+            Object::Reference(deep)
+        } else {
+            dictionary! {"Nums" => vec![0.into(), dictionary! {"S" => "r"}.into()]}.into()
+        };
         let catalog_id = document.add_object(dictionary! {
             "Type" => "Catalog", "Pages" => pages_id,
             "Outlines" => if broken == "outline" { Object::Integer(5) } else { outlines_id.into() },
-            "PageLabels" => if broken == "page labels" {
-                dictionary! {"Nums" => vec![0.into(), Object::Integer(5)]}
-            } else {
-                dictionary! {"Nums" => vec![0.into(), dictionary! {"S" => "r"}.into()]}
-            },
+            "PageLabels" => page_labels_obj,
         });
         document.trailer.set("Root", catalog_id);
         document.save(&input).unwrap();
@@ -941,6 +948,8 @@ fn read_catalog_refuses_invalid_visible_labels_and_unbounded_trees() {
         deep = document.add_object(dictionary! {"Kids" => vec![Object::Reference(deep)]});
     }
     let broad = dictionary! {"Kids" => vec![Object::Null; 100_000]};
+    // L-30: invalid file-origin leaf entries, odd Nums, negative keys, and repeated
+    // cycle nodes are skipped cleanly rather than aborting the read.
     for labels in [
         Object::Integer(5),
         Object::Reference((999_999, 0)),
@@ -955,9 +964,25 @@ fn read_catalog_refuses_invalid_visible_labels_and_unbounded_trees() {
         dictionary! {"Nums" => vec![Object::Integer(0)]}.into(),
         dictionary! {"Nums" => vec![(-1).into(), dictionary! {"S" => "D"}.into()]}.into(),
         Object::Reference(cycle),
-        Object::Reference(deep),
-        broad.into(),
     ]) {
+        document
+            .get_dictionary_mut(root)
+            .unwrap()
+            .set("PageLabels", labels);
+        document.save(&input).unwrap();
+        let read = run_catalog_read("read-document-catalog", &input);
+        assert!(
+            read.status.success(),
+            "{}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        let catalog: Value = serde_json::from_slice(&read.stdout).unwrap();
+        assert_eq!(catalog["pageLabels"], serde_json::json!([]), "{catalog}");
+        assert!(catalog.get("pageLabelsError").is_none(), "{catalog}");
+    }
+
+    // Traversal depth and node budgets remain enforced and fail with pageLabelsError.
+    for labels in [Object::Reference(deep), broad.into()] {
         document
             .get_dictionary_mut(root)
             .unwrap()

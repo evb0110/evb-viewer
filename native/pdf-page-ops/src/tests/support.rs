@@ -274,7 +274,7 @@ fn print_annotation_appearance(document: &Document) -> Option<Vec<u8>> {
         };
         let pages = document.get_pages().len() as u32;
         let mut ranges = match document.catalog().unwrap().get(b"PageLabels") {
-            Ok(tree) => read_page_label_ranges(document, tree).unwrap(),
+            Ok(tree) => read_page_label_ranges(document, tree, pages).unwrap(),
             Err(_) => Vec::new(),
         };
         add_implicit_default_page_label_range(&mut ranges, pages);
@@ -297,8 +297,9 @@ fn print_annotation_appearance(document: &Document) -> Option<Vec<u8>> {
 
     /// The `/Nums` keys of a document's label tree: where its ranges start.
     fn page_label_starts(document: &Document) -> Vec<u32> {
+        let pages = document.get_pages().len() as u32;
         let tree = document.catalog().unwrap().get(b"PageLabels").unwrap();
-        read_page_label_ranges(document, tree)
+        read_page_label_ranges(document, tree, pages)
             .unwrap()
             .iter()
             .map(|range| range.page_index)
