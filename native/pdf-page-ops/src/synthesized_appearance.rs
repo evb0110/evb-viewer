@@ -10,6 +10,7 @@ mod border;
 pub(crate) use border::{annotation_inner_rect, border_dash, ellipse_path, rectangle_appearance};
 #[path = "synthesized_line_endings.rs"]
 mod line_endings;
+pub(crate) use line_endings::callout_bounds;
 use line_endings::{annotation_points, line_body_path, line_ending_appearance, line_print_rect};
 use lopdf::dictionary;
 

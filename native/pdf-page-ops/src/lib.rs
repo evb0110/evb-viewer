@@ -71,6 +71,7 @@ mod postconditions;
 mod print_layout;
 mod recompress_images;
 mod replace_page_images;
+mod rich_text;
 mod shape_index;
 mod shapes;
 mod split_catalog;

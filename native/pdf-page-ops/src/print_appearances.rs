@@ -11,7 +11,9 @@ use crate::synthesized_appearance::{
 #[path = "print_free_text.rs"]
 mod free_text;
 pub(crate) use free_text::PrintFonts;
-use free_text::{append_laid_out_text_body, missing_free_text_appearance, PrintTextBody};
+use free_text::{
+    append_laid_out_text_body, missing_free_text_appearance, FreeTextAppearance, PrintTextBody,
+};
 
 const FIELD_FLAG_MULTILINE: i64 = 1 << 12;
 const FIELD_FLAG_PASSWORD: i64 = 1 << 13;
@@ -1006,8 +1008,14 @@ pub(crate) fn materialize_print_appearances_for_layout(
                     }
                 }
             } else if subtype_slice == Some(b"FreeText") {
-                match missing_free_text_appearance(document, &annotation, page_id, fonts) {
-                    Ok(appearance) => {
+                match missing_free_text_appearance(document, &annotation, page_id, fonts, true) {
+                    Ok(FreeTextAppearance::Synthesized {
+                        appearance,
+                        print_rect,
+                    }) => {
+                        if let Some(print_rect) = print_rect {
+                            annotation.set("Rect", rect_object(print_rect));
+                        }
                         wrap_synthesized_graphics_state(document, &annotation, appearance)?;
                         annotation.remove(b"CA");
                         annotation.remove(b"BM");
@@ -1016,6 +1024,9 @@ pub(crate) fn materialize_print_appearances_for_layout(
                             Dictionary::from_iter([("N", Object::Reference(appearance))]),
                         );
                         modified = true;
+                    }
+                    Ok(FreeTextAppearance::NoDraw) => {
+                        omitted_in_pass1.insert((page_number, annotation_index));
                     }
                     Err(_) => {
                         let reason = if read_annotation_rect(document, &annotation).is_none() {
@@ -1119,12 +1130,23 @@ pub(crate) fn materialize_print_appearances(
             set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
         }
         if needs_appearance {
-            let free_text = subtype.as_deref() == Some(b"FreeText");
-            if let Some(appearance) = free_text
-                .then(|| missing_free_text_appearance(document, &annotation, page_id, fonts).ok())
-                .flatten()
-                .or_else(|| synthesized_appearance(document, &mut annotation))
-            {
+            let synthesized = if subtype.as_deref() == Some(b"FreeText") {
+                match missing_free_text_appearance(document, &annotation, page_id, fonts, false) {
+                    Ok(FreeTextAppearance::Synthesized {
+                        appearance,
+                        print_rect,
+                    }) => {
+                        if let Some(print_rect) = print_rect {
+                            annotation.set("Rect", rect_object(print_rect));
+                        }
+                        Some(appearance)
+                    }
+                    Ok(FreeTextAppearance::NoDraw) | Err(_) => None,
+                }
+            } else {
+                synthesized_appearance(document, &mut annotation)
+            };
+            if let Some(appearance) = synthesized {
                 wrap_synthesized_graphics_state(document, &annotation, appearance)?;
                 annotation.remove(b"CA");
                 annotation.remove(b"BM");

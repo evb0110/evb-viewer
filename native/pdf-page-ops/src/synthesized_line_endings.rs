@@ -186,3 +186,117 @@ pub(super) fn line_body_path(
     }
     pdf_polyline_path(&body)
 }
+
+/// Painted page-space bounds of a callout polyline (tip first) with an optional
+/// start line ending, including stroke width and ending geometry/miters.
+pub(crate) fn callout_bounds(
+    points: &[(f64, f64)],
+    width: f64,
+    start_ending: Option<&[u8]>,
+) -> Option<PdfRect> {
+    let first = *points.first()?;
+    if !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let stroke_pad = (width * 0.5).max(0.5);
+    let mut x1 = f64::INFINITY;
+    let mut y1 = f64::INFINITY;
+    let mut x2 = f64::NEG_INFINITY;
+    let mut y2 = f64::NEG_INFINITY;
+    let mut include = |x: f64, y: f64, pad: f64| {
+        if x.is_finite() && y.is_finite() {
+            x1 = x1.min(x - pad);
+            y1 = y1.min(y - pad);
+            x2 = x2.max(x + pad);
+            y2 = y2.max(y + pad);
+        }
+    };
+    for &(x, y) in points {
+        include(x, y, stroke_pad);
+    }
+
+    if let Some(kind) = start_ending.filter(|kind| *kind != b"None") {
+        let other = points.iter().copied().find(|p| *p != first);
+        let frame = if let Some(other) = other {
+            let (dx, dy) = (first.0 - other.0, first.1 - other.1);
+            let length = dx.hypot(dy);
+            (length.is_finite() && length > 0.0).then(|| {
+                (
+                    dx / length,
+                    dy / length,
+                    (6.0 * width).max(6.0).min(length * 0.4),
+                    0.0,
+                )
+            })
+        } else if matches!(kind, b"Square" | b"Circle" | b"Diamond") {
+            let size = (6.0 * width).max(6.0);
+            Some((1.0, 0.0, size, size / 2.0))
+        } else {
+            None
+        };
+        if let Some((ux, uy, size, shift_x)) = frame {
+            let radius = size / 2.0;
+            let half = size / 3.0_f64.sqrt();
+            // Miter joins on 60° arrows extend 1.0 * width beyond the apex;
+            // 1.5 * width safely covers mitered tips and antialiased strokes.
+            let ending_pad = (1.5 * width).max(1.0);
+            let origin_x = first.0 + shift_x;
+            let origin_y = first.1;
+            let mut include_local = |lx: f64, ly: f64| {
+                let px = ux * lx - uy * ly + origin_x;
+                let py = uy * lx + ux * ly + origin_y;
+                include(px, py, ending_pad);
+            };
+            match kind {
+                b"Square" | b"Circle" => {
+                    for (lx, ly) in [
+                        (-size, -radius),
+                        (-size, radius),
+                        (0.0, -radius),
+                        (0.0, radius),
+                    ] {
+                        include_local(lx, ly);
+                    }
+                }
+                b"Diamond" => {
+                    for (lx, ly) in [
+                        (0.0, 0.0),
+                        (-radius, radius),
+                        (-size, 0.0),
+                        (-radius, -radius),
+                    ] {
+                        include_local(lx, ly);
+                    }
+                }
+                b"OpenArrow" | b"ClosedArrow" => {
+                    for (lx, ly) in [(0.0, 0.0), (-size, half), (-size, -half)] {
+                        include_local(lx, ly);
+                    }
+                }
+                b"ROpenArrow" | b"RClosedArrow" => {
+                    for (lx, ly) in [(0.0, 0.0), (size, half), (size, -half)] {
+                        include_local(lx, ly);
+                    }
+                }
+                b"Butt" => {
+                    for (lx, ly) in [(0.0, -radius), (0.0, radius)] {
+                        include_local(lx, ly);
+                    }
+                }
+                b"Slash" => {
+                    for (lx, ly) in [(-radius / 2.0, -radius), (radius / 2.0, radius)] {
+                        include_local(lx, ly);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    (x1.is_finite() && y1.is_finite() && x2.is_finite() && y2.is_finite()).then_some(PdfRect {
+        x1,
+        y1,
+        x2,
+        y2,
+    })
+}

@@ -147,63 +147,93 @@ pub(super) fn append_laid_out_text_body(
     }
 }
 
-/// Synthesize foreign FreeText in PDF space; an empty text area retains its colors.
+pub(super) enum FreeTextAppearance {
+    Synthesized {
+        appearance: ObjectId,
+        print_rect: Option<PdfRect>,
+    },
+    NoDraw,
+}
+
+/// Synthesize foreign FreeText in PDF space.
+///
+/// When `allow_empty_text_frame` is false (Auto mode), requires nonblank text
+/// before allocating any font or appearance objects; otherwise returns `NoDraw`.
+/// When `allow_empty_text_frame` is true (Composed print), a visible frame or
+/// callout is still synthesized even when text is empty.
 pub(super) fn missing_free_text_appearance(
     document: &mut Document,
     annotation: &Dictionary,
     page_id: ObjectId,
     job: &mut PrintFonts,
-) -> Result<ObjectId> {
+    allow_empty_text_frame: bool,
+) -> Result<FreeTextAppearance> {
     let rect =
-        read_box(document, annotation, b"Rect")?.ok_or("Invalid FreeText print rectangle")?;
-    let da = default_appearance(document, annotation).unwrap_or_default();
-    let size_policy = if da.is_autosize() {
-        TextSizePolicy::Auto
-    } else {
-        TextSizePolicy::Fixed(da.font_size().unwrap_or(12.0))
-    };
-    let alignment = TextAlignment::from_pdf_quadding(
-        entry(document, annotation, b"Q").and_then(|v| v.as_i64().ok()),
-    );
-    let font_name = da.font.unwrap_or_else(|| b"Helv".to_vec());
-    let color = da.fill.unwrap_or_else(|| vec![0.0]);
-    let frame = free_text_frame(document, annotation, rect);
-    let page_rotation = resolve_page_rotation(document, page_id)?;
-    let geometry = print_text_geometry(document, annotation, rect, page_rotation);
-    let geometry = geometry.map(|geometry| FreeTextFrame::fit(Some(&frame), geometry));
-    let mut content = frame.content;
-    let text = annotation
-        .get(b"Contents")
-        .ok()
-        .and_then(|v| pdf_string_to_text(document.dereference(v).ok()?.1))
-        .unwrap_or_default();
-    let font_resources = free_text_fonts(document, annotation, page_id)?;
+        read_annotation_rect(document, annotation).ok_or("Invalid FreeText print rectangle")?;
+    let text =
+        crate::rich_text::resolve_free_text_print_text(document, annotation).unwrap_or_default();
+    let has_text = !text.trim().is_empty();
+    let mut frame = free_text_frame(document, annotation, rect);
+    let has_visible_frame = !frame.content.is_empty() || !frame.callout_content.is_empty();
+    if !has_text && (!allow_empty_text_frame || !has_visible_frame) {
+        return Ok(FreeTextAppearance::NoDraw);
+    }
+    let bbox = frame.print_bounds(rect);
+    let mut content = std::mem::take(&mut frame.content);
+    content.push_str(&std::mem::take(&mut frame.callout_content));
     let mut resources = Dictionary::new();
-    if let Ok(geometry) = geometry {
-        append_laid_out_text_body(
-            document,
-            &PrintTextBody {
-                text: &text,
-                font_name: &font_name,
-                color: &color,
-                size_policy,
-                alignment,
-                geometry: &geometry,
-                font_resources: &font_resources,
-                single_line: false,
-            },
-            job,
-            &mut resources,
-            &mut content,
+    if has_text {
+        let da = default_appearance(document, annotation).unwrap_or_default();
+        let size_policy = if da.is_autosize() {
+            TextSizePolicy::Auto
+        } else {
+            TextSizePolicy::Fixed(da.font_size().unwrap_or(12.0))
+        };
+        let alignment = TextAlignment::from_pdf_quadding(
+            entry(document, annotation, b"Q").and_then(|v| v.as_i64().ok()),
         );
+        let font_name = da.font.unwrap_or_else(|| b"Helv".to_vec());
+        let color = da.fill.unwrap_or_else(|| vec![0.0]);
+        let page_rotation = resolve_page_rotation(document, page_id)?;
+        let geometry = print_text_geometry(document, annotation, rect, page_rotation)
+            .map(|geometry| FreeTextFrame::fit(Some(&frame), geometry));
+        match geometry {
+            Ok(geometry) => {
+                let font_resources = free_text_fonts(document, annotation, page_id)?;
+                append_laid_out_text_body(
+                    document,
+                    &PrintTextBody {
+                        text: &text,
+                        font_name: &font_name,
+                        color: &color,
+                        size_policy,
+                        alignment,
+                        geometry: &geometry,
+                        font_resources: &font_resources,
+                        single_line: false,
+                    },
+                    job,
+                    &mut resources,
+                    &mut content,
+                );
+            }
+            Err(error) if !has_visible_frame => return Err(error),
+            Err(_) => {}
+        }
     }
     let form = lopdf::dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
-        "BBox" => rect_object(rect),
+        "BBox" => rect_object(bbox),
         "Resources" => resources
     };
-    Ok(document.add_object(Stream::new(form, content.into_bytes())))
+    let print_rect =
+        (bbox.x1 != rect.x1 || bbox.y1 != rect.y1 || bbox.x2 != rect.x2 || bbox.y2 != rect.y2)
+            .then_some(bbox);
+    Ok(FreeTextAppearance::Synthesized {
+        appearance: document.add_object(Stream::new(form, content.into_bytes())),
+        print_rect,
+    })
 }
 
 /// A document's TrueType program, when print can lay text out with it.
