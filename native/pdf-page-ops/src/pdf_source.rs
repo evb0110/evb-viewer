@@ -293,15 +293,6 @@ impl SourcePdf<File> {
         Ok((source, base))
     }
 
-    pub(crate) fn open_page_geometry_append_base_path(
-        path: &Path,
-    ) -> Result<(IncrementalDocument, PageTreeResolver)> {
-        let (file, len) = open_source_file(path)?;
-        let (_, base, resolver) =
-            Self::classify_structure(Self::open_page_geometry_append_base(file, len))?;
-        Ok((base, resolver))
-    }
-
     pub(crate) fn open_page_content_append_base_path(
         path: &Path,
         page_numbers: &[u32],
@@ -325,7 +316,6 @@ impl<S: ByteSource> SourcePdf<S> {
     }
 
     /// Plaintext-only read; encryption is refused from the index.
-    #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
     pub(crate) fn open_plaintext(bytes: S, len: u64) -> Result<Self> {
         Self::open_indexed(bytes, len, OpenMode::Plaintext, &[])
     }
@@ -372,40 +362,38 @@ impl<S: ByteSource> SourcePdf<S> {
         Self::open_indexed(bytes, len, OpenMode::AppendBase, named)
     }
 
-    /// A validated page-geometry append base for crop and crop-removal edits:
-    /// reads only the catalog, page tree, and inherited geometry attributes
-    /// without parsing content streams, resources, annotations, or outlines.
-    /// Untouched page content and resource objects are intentionally not read
-    /// during targeted appends; full-document structural verification remains
-    /// the responsibility of `open_strict_verify` and whole-document rewrites.
+    fn open_targeted_append_base<T>(
+        bytes: S,
+        len: u64,
+        load: impl FnOnce(&mut TargetedLoader<'_, '_, S>) -> Result<T>,
+    ) -> Result<(Self, IncrementalDocument, T)> {
+        let (parts, extra) = {
+            let (reader, index) = open_append_base_index(&bytes, len)?;
+            let mut target = TargetedLoader::new(&reader, &index);
+            let extra = load(&mut target)?;
+            (target.into_parts(), extra)
+        };
+        let mut pdf = Self::from_targeted_parts(parts, bytes, len);
+        let base = pdf.take_append_base()?;
+        Ok((pdf, base, extra))
+    }
+
     pub(crate) fn open_page_geometry_append_base(
         bytes: S,
         len: u64,
     ) -> Result<(Self, IncrementalDocument, PageTreeResolver)> {
-        let (source, resolver) = {
-            let (reader, index) = open_append_base_index(&bytes, len)?;
-            let mut target = TargetedLoader::new(&reader, &index);
+        Self::open_targeted_append_base(bytes, len, |target| {
             target.load_page_tree_all(true)?;
-            let resolver = target.validate_full_page_tree()?;
-            (target.into_parts(), resolver)
-        };
-        let mut pdf = Self::from_targeted_parts(source, bytes, len);
-        let base = pdf.take_append_base()?;
-        Ok((pdf, base, resolver))
+            target.validate_full_page_tree()
+        })
     }
 
-    /// A targeted append base for page-content edits (`replace-page-images`):
-    /// reads the page tree, inherited geometry attributes, and only the
-    /// `/Contents` and `/Resources` subgraphs (including inherited `/Resources`)
-    /// of the requested 1-based `page_numbers`.
     pub(crate) fn open_page_content_append_base(
         bytes: S,
         len: u64,
         page_numbers: &[u32],
     ) -> Result<(Self, IncrementalDocument)> {
-        let parts = {
-            let (reader, index) = open_append_base_index(&bytes, len)?;
-            let mut target = TargetedLoader::new(&reader, &index);
+        let (pdf, base, ()) = Self::open_targeted_append_base(bytes, len, |target| {
             target.load_page_tree_all(true)?;
             let (resolver, _) = target.validate_page_tree_ends()?;
             let mut seen_pages = HashSet::new();
@@ -417,39 +405,20 @@ impl<S: ByteSource> SourcePdf<S> {
                     target.load_page_contents_and_resources(page_id)?;
                 }
             }
-            target.into_parts()
-        };
-        let mut pdf = Self::from_targeted_parts(parts, bytes, len);
-        let base = pdf.take_append_base()?;
+            Ok(())
+        })?;
         Ok((pdf, base))
     }
 
-    /// A targeted append base for `save-mutations`: reads the catalog, page
-    /// tree, and inherited geometry attributes without parsing page `/Contents`,
-    /// `/Resources`, `/StructTreeRoot`, or untouched appearance graphs.
-    /// Catalog-only saves, geometry-only saves on unannotated pages, and
-    /// clean-page additive annotation saves also skip `/Annots` on untouched
-    /// pages (recording `located_pages`); saves touching existing annotations
-    /// load the shallow annotation ownership graph plus full subgraphs of
-    /// touched/addressed annotations and named recovery images, escalating to
-    /// the full graph only when an existing placed-image stamp requires global
-    /// exclusivity verification. Untouched page `/Contents` and `/Resources`
-    /// objects are intentionally not read on page-local appends; full-document
-    /// object-graph verification remains the role of `open_strict_verify` and
-    /// whole-document operations.
     pub(crate) fn open_mutation_append_base(
         bytes: S,
         len: u64,
         mutations: &NativeMutationsFile,
     ) -> Result<(Self, IncrementalDocument)> {
-        let (parts, located_pages) = {
-            let (reader, index) = open_append_base_index(&bytes, len)?;
-            let mut target = TargetedLoader::new(&reader, &index);
-            let located_pages = target.load_for_mutations(mutations)?;
-            (target.into_parts(), located_pages)
-        };
-        let mut pdf = Self::from_targeted_parts(parts, bytes, len);
-        let mut base = pdf.take_append_base()?;
+        let (pdf, mut base, located_pages) =
+            Self::open_targeted_append_base(bytes, len, |target| {
+                target.load_for_mutations(mutations)
+            })?;
         base.located_pages = located_pages;
         Ok((pdf, base))
     }
@@ -642,6 +611,14 @@ impl<S: ByteSource> SourcePdf<S> {
             .map(|(offset, len)| (&self.bytes, *offset, *len))
     }
 
+    pub(crate) fn reals(&self) -> &HashMap<ObjectId, RealSpellings> {
+        &self.reals
+    }
+
+    pub(crate) fn stream_ids(&self) -> HashSet<ObjectId> {
+        self.streams.keys().copied().collect()
+    }
+
     /// Reads into `document`, which holds this source's objects, the bytes
     /// of each stream the source left unread that `root` reaches, without
     /// entering a page or page-tree node or an object `mapped` names, at most
@@ -720,8 +697,7 @@ impl<S: ByteSource> SourcePdf<S> {
     /// How object `id` spelled the real at `path`, when `value` is still the
     /// number read there.
     pub(crate) fn spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
-        let (bits, text) = self.reals.get(&id)?.get(path)?;
-        (*bits == value.to_bits()).then_some(&**text)
+        lookup_real_spelling(&self.reals, id, path, value)
     }
 
     /// Like `spelling`, prepending `prefix` to `path` for values promoted from
@@ -758,6 +734,7 @@ impl<S: ByteSource> SourcePdf<S> {
             (self.len > 0).then_some(last[0]),
             self.xref_start,
             self.streams.keys().copied(),
+            self.reals.clone(),
         )
     }
 
@@ -771,9 +748,50 @@ impl<S: ByteSource> SourcePdf<S> {
     }
 }
 
-/// Checks that an indexed document has at least one page and stays within
-/// `MAX_PATH_INPUT_PDF_PAGES`, preserving the distinction between a damaged
-/// page tree and an unreachable catalog/tree root.
+impl<S> PdfObjectSource for SourcePdf<S> {
+    fn header_version(&self) -> Option<&str> {
+        self.document.header_version()
+    }
+
+    fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
+        lookup_real_spelling(&self.reals, id, path, value)
+    }
+
+    fn has_real_spellings(&self) -> bool {
+        true
+    }
+
+    fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+        self.document.stored_object(object_id)
+    }
+
+    fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+        self.document.page_ids()
+    }
+
+    fn root_id(&self) -> Result<ObjectId> {
+        self.document.root_id()
+    }
+}
+
+fn check_page_count_ceiling(pages: usize) -> Result<()> {
+    if pages > MAX_PATH_INPUT_PDF_PAGES {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
+        ));
+    }
+    Ok(())
+}
+
+fn no_pages_error(has_indexed_pages: bool) -> Box<dyn Error> {
+    if has_indexed_pages {
+        page_tree_damaged("it lists no pages".into())
+    } else {
+        corrupt("PDF has no pages")
+    }
+}
+
 pub(crate) fn check_indexed_page_count(document: &Document) -> Result<()> {
     let pages = document.get_pages().len();
     if pages == 0 {
@@ -782,18 +800,9 @@ pub(crate) fn check_indexed_page_count(document: &Document) -> Result<()> {
             .and_then(|catalog| catalog.get(b"Pages"))
             .and_then(Object::as_reference)
             .and_then(|pages| document.get_dictionary(pages));
-        return Err(match tree {
-            Ok(_) => page_tree_damaged("it lists no pages".into()),
-            Err(_) => corrupt("PDF has no pages"),
-        });
+        return Err(no_pages_error(tree.is_ok()));
     }
-    if pages > MAX_PATH_INPUT_PDF_PAGES {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
-        ));
-    }
-    Ok(())
+    check_page_count_ceiling(pages)
 }
 
 impl<S: ByteSource> RawStreamSource for SourcePdf<S> {
@@ -1234,49 +1243,35 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
     }
 
     fn validate_full_page_tree(&self) -> Result<PageTreeResolver> {
-        let has_indexed_pages = has_indexed_pages_entry(&self.document, self.index);
-        if !has_indexed_pages {
+        if !has_indexed_pages_entry(&self.document, self.index) {
             return Err(corrupt("PDF has no pages"));
         }
         let resolver = PageTreeResolver::validated(&self.document)
             .map_err(|error| classify_page_tree_error(true, error))?;
         if resolver.page_count() == 0 {
-            return Err(page_tree_damaged("it lists no pages".into()));
+            return Err(no_pages_error(true));
         }
-        if resolver.page_count() as usize > MAX_PATH_INPUT_PDF_PAGES {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
-            ));
-        }
+        check_page_count_ceiling(resolver.page_count() as usize)?;
         Ok(resolver)
     }
 
-    fn validate_page_tree_ends(&self) -> Result<(PageTreeResolver, BTreeMap<u32, ObjectId>)> {
+    fn validate_page_tree_ends_only(&self) -> Result<(PageTreeResolver, bool)> {
         let has_indexed_pages = has_indexed_pages_entry(&self.document, self.index);
         let resolver = PageTreeResolver::with_both_ends(&self.document)
             .map_err(|error| classify_page_tree_error(has_indexed_pages, error))?;
+        check_page_count_ceiling(resolver.page_count() as usize)?;
+        Ok((resolver, has_indexed_pages))
+    }
+
+    fn validate_page_tree_ends(&self) -> Result<(PageTreeResolver, BTreeMap<u32, ObjectId>)> {
+        let (resolver, has_indexed_pages) = self.validate_page_tree_ends_only()?;
         if resolver.page_count() == 0 {
-            return Err(if has_indexed_pages {
-                page_tree_damaged("it lists no pages".into())
-            } else {
-                corrupt("PDF has no pages")
-            });
-        }
-        if resolver.page_count() as usize > MAX_PATH_INPUT_PDF_PAGES {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
-            ));
+            return Err(no_pages_error(has_indexed_pages));
         }
         let actual_pages =
             collect_document_pages_bounded(&self.document, Some(MAX_PATH_INPUT_PDF_PAGES))?;
         if actual_pages.is_empty() {
-            return Err(if has_indexed_pages {
-                page_tree_damaged("it lists no pages".into())
-            } else {
-                corrupt("PDF has no pages")
-            });
+            return Err(no_pages_error(has_indexed_pages));
         }
         Ok((resolver, actual_pages))
     }
@@ -2045,34 +2040,22 @@ pub(crate) fn collect_document_pages(document: &Document) -> BTreeMap<u32, Objec
         .unwrap_or_else(|_| document.get_pages())
 }
 
-/// Loads only the catalog, page-tree nodes, leaf page dictionaries, and the
-/// indirect values their geometry attributes reference, never touching content
-/// streams, fonts, XObjects, annotations, or outlines. Refuses encrypted PDFs
-/// from the cross-reference index and checks both ends of the page tree.
-pub(crate) fn load_page_geometry_source<S: ByteSource>(bytes: S, len: u64) -> Result<Document> {
-    let reader = Reader::new(&bytes, len)?;
-    let index = reader.index()?;
-    if index.trailer.has(b"Encrypt") {
-        return Err(domain_error(
-            NativeErrorCode::Encrypted,
-            "Encrypted PDFs are not supported by native page ops",
-        ));
-    }
-    let mut target = TargetedLoader::new(&reader, &index);
-    target.load_page_tree_all(true)?;
-    // A page tree that lists no page, has an indexed wrong-type /Pages target,
-    // or has broken ends is page-tree damage (`invalid-request`); a catalog or
-    // /Pages root the cross-reference index cannot find is index damage (`corrupt-xref`).
-    let has_indexed_pages = has_indexed_pages_entry(&target.document, &index);
-    let resolver = PageTreeResolver::with_both_ends(&target.document)
-        .map_err(|error| classify_page_tree_error(has_indexed_pages, error))?;
-    if resolver.page_count() as usize > MAX_PATH_INPUT_PDF_PAGES {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            format!("PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"),
-        ));
-    }
-    Ok(target.document)
+pub(crate) fn load_page_geometry_source<S: ByteSource>(bytes: S, len: u64) -> Result<SourcePdf<S>> {
+    let parts = {
+        let reader = Reader::new(&bytes, len)?;
+        let index = reader.index()?;
+        if index.trailer.has(b"Encrypt") {
+            return Err(domain_error(
+                NativeErrorCode::Encrypted,
+                "Encrypted PDFs are not supported by native page ops",
+            ));
+        }
+        let mut target = TargetedLoader::new(&reader, &index);
+        target.load_page_tree_all(true)?;
+        target.validate_page_tree_ends_only()?;
+        target.into_parts()
+    };
+    Ok(SourcePdf::from_targeted_parts(parts, bytes, len))
 }
 
 pub(crate) fn collect_object_references(object: &Object, pending: &mut Vec<ObjectId>) {
@@ -3433,7 +3416,7 @@ pub(crate) fn path_first_key(path: &[u8]) -> Option<&[u8]> {
 
 /// A real token as (negative, whole digits, fraction digits) without
 /// leading or trailing zeros, so two spellings of one number compare equal.
-fn decimal(text: &str) -> (bool, &str, &str) {
+pub(crate) fn decimal(text: &str) -> (bool, &str, &str) {
     let (negative, digits) = match text.strip_prefix('-') {
         Some(digits) => (true, digits),
         None => (false, text.strip_prefix('+').unwrap_or(text)),

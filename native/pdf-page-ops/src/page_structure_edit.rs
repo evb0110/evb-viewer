@@ -12,6 +12,7 @@ pub(crate) struct PageCloneSource {
 
 pub(crate) struct PageCloneContext<'a> {
     pub(crate) sources: Vec<&'a Document>,
+    source_reals: Vec<Option<&'a HashMap<ObjectId, RealSpellings>>>,
     pub(crate) target: Document,
     pub(crate) pages_id: ObjectId,
     pub(crate) object_map: HashMap<(usize, ObjectId), ObjectId>,
@@ -128,11 +129,7 @@ impl PageSubset {
         let source = sources.get(index)?;
         source.spelling(id, path, value).or_else(|| {
             let key = path_first_key(path).filter(|key| INHERITABLE_PAGE_KEYS.contains(key))?;
-            source.spelling(
-                inherited_owner(&source.document, id, key, None).ok()??,
-                path,
-                value,
-            )
+            source.spelling(inherited_owner(source, id, key, None).ok()??, path, value)
         })
     }
 }
@@ -296,6 +293,7 @@ pub(crate) fn extract_validated_pages_for_overlay(
     let pages_id = target.new_object_id();
     let mut clone_context = PageCloneContext {
         sources: vec![source],
+        source_reals: vec![None],
         target,
         pages_id,
         object_map: HashMap::new(),
@@ -495,6 +493,10 @@ fn page_subset<S: ByteSource>(
         .collect();
     let mut clone_context = PageCloneContext {
         sources: sources.to_vec(),
+        source_reals: raw_sources
+            .iter()
+            .map(|source| Some(source.reals()))
+            .collect(),
         target,
         pages_id,
         object_map: HashMap::new(),
@@ -1635,20 +1637,9 @@ impl PageCloneContext<'_> {
             .entry((source.document_index, source.page_id))
             .or_insert_with(|| self.target.new_object_id());
 
-        let source_document = self.source(source.document_index)?;
-        let mut page = source_document.get_dictionary(source.page_id)?.clone();
-        for key in INHERITABLE_PAGE_KEYS {
-            materialize_page_inherited_object(
-                source_document,
-                source.page_id,
-                &mut page,
-                key,
-                key == b"MediaBox",
-            )?;
-        }
-        if !page.has(b"Resources") {
-            page.set("Resources", Dictionary::new());
-        }
+        let source_view = self.source_view(source.document_index)?;
+        let mut page = source_view.dictionary(source.page_id)?.clone();
+        materialize_inherited_page_properties(&source_view, source.page_id, &mut page, None)?;
         page.remove(b"Parent");
         page.set("Type", "Page");
 
@@ -1722,21 +1713,9 @@ impl PageCloneContext<'_> {
             .entry((source.document_index, source.page_id))
             .or_insert_with(|| self.target.new_object_id());
 
-        let source_document = self.source(source.document_index)?;
-        let mut page = source_document.get_dictionary(source.page_id)?.clone();
-        for key in INHERITABLE_PAGE_KEYS {
-            materialize_page_inherited_object(
-                source_document,
-                source.page_id,
-                &mut page,
-                key,
-                key == b"MediaBox",
-            )?;
-        }
-        // Resources are required; readers treat a page without any as empty.
-        if !page.has(b"Resources") {
-            page.set("Resources", Dictionary::new());
-        }
+        let source_view = self.source_view(source.document_index)?;
+        let mut page = source_view.dictionary(source.page_id)?.clone();
+        materialize_inherited_page_properties(&source_view, source.page_id, &mut page, None)?;
         page.remove(b"Parent");
         page.set("Type", "Page");
 
@@ -1992,16 +1971,13 @@ impl PageCloneContext<'_> {
             .copied()
             .ok_or_else(|| format!("Invalid PDF source index {source_index}").into())
     }
-}
 
-pub(crate) fn materialize_page_inherited_object(
-    document: &Document,
-    page_id: ObjectId,
-    page: &mut Dictionary,
-    key: &[u8],
-    _required: bool,
-) -> Result<()> {
-    materialize_inherited_page_property(document, page_id, page, key, None)
+    fn source_view(&self, source_index: usize) -> Result<DocumentWithSpellings<'_>> {
+        Ok(DocumentWithSpellings::new(
+            self.source(source_index)?,
+            self.source_reals.get(source_index).copied().flatten(),
+        ))
+    }
 }
 
 /// Walk direct containers for overlay extraction, resolving named destinations

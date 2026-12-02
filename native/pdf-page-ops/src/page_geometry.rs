@@ -158,13 +158,20 @@ pub(crate) fn remove_crop_from_pages_to_source<S: ByteSource>(
     Ok(page_count)
 }
 
+fn open_page_geometry_append_base_path(input_path: &Path) -> Result<IncrementalDocument> {
+    let (file, len) = open_source_file(input_path)?;
+    let (_, base, _) = SourcePdf::open_page_geometry_append_base(file, len)
+        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    Ok(base)
+}
+
 pub(crate) fn write_crop_pages_path(
     input_path: &Path,
     output_path: &Path,
     pages: &[u32],
     margins: CropMargins,
 ) -> Result<()> {
-    let (mut incremental, _) = SourcePdf::open_page_geometry_append_base_path(input_path)?;
+    let mut incremental = open_page_geometry_append_base_path(input_path)?;
 
     crop_pages_incremental(&mut incremental, pages, margins)?;
     append_incremental_page_revision(
@@ -181,7 +188,7 @@ pub(crate) fn write_remove_crop_pages_path(
     output_path: &Path,
     pages: &[u32],
 ) -> Result<()> {
-    let (mut incremental, _) = SourcePdf::open_page_geometry_append_base_path(input_path)?;
+    let mut incremental = open_page_geometry_append_base_path(input_path)?;
 
     remove_crop_from_pages_incremental(&mut incremental, pages)?;
     append_incremental_page_revision(
@@ -234,16 +241,18 @@ pub(crate) fn validate_page_crop_box_postcondition(
         }
     };
     let actual_crop_box = resolve_inherited_box(document, page_id, b"CropBox")?;
-    // Compare in the PDF number representation used by the writer. Real
-    // coordinates are stored as f32, while the margin arithmetic uses f64.
-    // Exact comparison against the unencoded result rejects ordinary crops.
     for (actual, expected) in [
         (actual_crop_box.x1, expected_crop_box.x1),
         (actual_crop_box.y1, expected_crop_box.y1),
         (actual_crop_box.x2, expected_crop_box.x2),
         (actual_crop_box.y2, expected_crop_box.y2),
     ] {
-        if actual != object_to_f64(&number_object(expected))? {
+        let expected_value = if document.has_real_spellings() {
+            expected
+        } else {
+            object_to_f64(&exact_box_number(expected)?.0)?
+        };
+        if actual != expected_value {
             return Err(format!("Crop postcondition failed for page {page_number}").into());
         }
     }
@@ -273,8 +282,7 @@ pub(crate) fn normalize_page_rotation(value: i64) -> i64 {
     }
 }
 
-fn normalize_page_rotation_real(value: f32) -> i64 {
-    let value = f64::from(value);
+fn normalize_page_rotation_f64(value: f64) -> i64 {
     if !value.is_finite() || value.fract() != 0.0 {
         return 0;
     }
@@ -287,12 +295,19 @@ pub(crate) fn resolve_page_rotation(
     document: &impl PdfObjectSource,
     page_id: ObjectId,
 ) -> Result<i64> {
-    let Some(rotate) = resolve_inherited_object(document, page_id, b"Rotate")? else {
+    let Some(owner) = inherited_owner(document, page_id, b"Rotate", None)? else {
         return Ok(0);
     };
-    Ok(match document.resolved(rotate)? {
+    let rotate = document.dictionary(owner)?.get(b"Rotate")?;
+    let mut path = Vec::new();
+    path_key(&mut path, b"Rotate");
+    let (resolved_owner, resolved) =
+        resolve_with_location(document, Some(owner), &mut path, rotate)?;
+    Ok(match resolved {
         Object::Integer(value) => normalize_page_rotation(*value),
-        Object::Real(value) => normalize_page_rotation_real(*value),
+        Object::Real(value) => real_to_f64(document, resolved_owner, &path, *value)
+            .map(normalize_page_rotation_f64)
+            .unwrap_or(0),
         _ => 0,
     })
 }
@@ -372,6 +387,9 @@ pub(crate) fn rotate_pages(
             media_box_uses_letter_fallback(document, page_id, None),
             Ok(true)
         );
+        if needs_letter {
+            clear_box_spellings(document, page_id, b"MediaBox");
+        }
         let page = document.dictionary_mut(page_id)?;
         if needs_letter {
             page.set("MediaBox", us_letter_media_box_object());
@@ -410,11 +428,7 @@ pub(crate) fn apply_page_crops(
         preflighted.push((page_id, crop_box, needs_letter));
     }
     for (page_id, crop_box, needs_letter) in preflighted {
-        let page = document.dictionary_mut(page_id)?;
-        if needs_letter {
-            page.set("MediaBox", us_letter_media_box_object());
-        }
-        set_page_crop_box_on_dictionary(page, crop_box);
+        set_page_crop_box_on_store(document, page_id, crop_box, needs_letter)?;
     }
     Ok(())
 }
@@ -435,16 +449,11 @@ pub(crate) fn apply_page_crop_removals(
             .checked_add(1)
             .ok_or("Page crop removal index is outside the supported range")?;
         let page_id = pages.page_id(document, page_number)?;
-        let needs_letter = media_box_uses_letter_fallback(document, page_id, None)?;
-        let media_box = resolve_inherited_box(document, page_id, b"MediaBox")?;
-        preflighted.push((page_id, media_box, needs_letter));
+        let (restored, needs_letter) = prepare_restored_crop_box(document, page_id)?;
+        preflighted.push((page_id, restored, needs_letter));
     }
-    for (page_id, media_box, needs_letter) in preflighted {
-        let page = document.dictionary_mut(page_id)?;
-        if needs_letter {
-            page.set("MediaBox", us_letter_media_box_object());
-        }
-        set_page_crop_box_on_dictionary(page, media_box);
+    for (page_id, restored, needs_letter) in preflighted {
+        apply_restored_crop_box_on_store(document, page_id, restored, needs_letter)?;
     }
     Ok(())
 }
@@ -463,13 +472,20 @@ pub(crate) fn resolve_page_user_unit(
     let Some(object) = dict.get(b"UserUnit").ok() else {
         return Ok(1.0);
     };
+    let mut path = Vec::new();
+    path_key(&mut path, b"UserUnit");
     // A reference that does not resolve is malformed too.
-    let Ok(resolved) = document.resolved(object) else {
+    let Ok((resolved_owner, resolved)) =
+        resolve_with_location(document, Some(page_id), &mut path, object)
+    else {
         return Ok(1.0);
     };
     let value = match resolved {
         Object::Integer(value) => *value as f64,
-        Object::Real(value) => f64::from(*value),
+        Object::Real(value) => match real_to_f64(document, resolved_owner, &path, *value) {
+            Ok(value) => value,
+            Err(_) => return Ok(1.0),
+        },
         _ => return Ok(1.0),
     };
     if value.is_finite() && value > 0.0 {
@@ -694,31 +710,25 @@ pub(crate) fn crop_pages_incremental(
     margins: CropMargins,
 ) -> Result<()> {
     validate_crop_margins(margins)?;
-    let selected_pages = resolve_selected_page_ids(incremental.get_prev_documents(), pages)?;
+    let selected_pages = resolve_selected_page_ids(&*incremental, pages)?;
     let mut preflighted_pages = Vec::new();
     preflighted_pages
         .try_reserve_exact(selected_pages.len())
         .map_err(|_| "Too many pages selected for crop")?;
     for (page_number, page_id) in selected_pages {
-        let prev = incremental.get_prev_documents();
-        let needs_letter = media_box_uses_letter_fallback(prev, page_id, None)
+        let needs_letter = media_box_uses_letter_fallback(&*incremental, page_id, None)
             .map_err(|error| format!("{error} {page_number}"))?;
         preflighted_pages.push((
             page_id,
             margins
-                .crop_box(prev, page_id)
+                .crop_box(&*incremental, page_id)
                 .map_err(|error| format!("{error} {page_number}"))?,
             needs_letter,
         ));
     }
 
     for (page_id, crop_box, needs_letter) in preflighted_pages {
-        incremental.opt_clone_object_to_new_document(page_id)?;
-        let page = incremental.new_document.get_dictionary_mut(page_id)?;
-        if needs_letter {
-            page.set("MediaBox", us_letter_media_box_object());
-        }
-        set_page_crop_box_on_dictionary(page, crop_box);
+        set_page_crop_box_on_store(incremental, page_id, crop_box, needs_letter)?;
     }
     Ok(())
 }
@@ -741,25 +751,18 @@ pub(crate) fn remove_crop_from_pages_incremental(
     incremental: &mut IncrementalDocument,
     pages: &[u32],
 ) -> Result<()> {
-    let selected_pages = resolve_selected_page_ids(incremental.get_prev_documents(), pages)?;
+    let selected_pages = resolve_selected_page_ids(&*incremental, pages)?;
     let mut preflighted_pages = Vec::new();
     preflighted_pages
         .try_reserve_exact(selected_pages.len())
         .map_err(|_| "Too many pages selected for crop removal")?;
-    for (page_number, page_id) in selected_pages {
-        let prev = incremental.get_prev_documents();
-        let needs_letter = media_box_uses_letter_fallback(prev, page_id, None)?;
-        let media_box = resolve_inherited_box(prev, page_id, b"MediaBox")?;
-        preflighted_pages.push((page_number, page_id, media_box, needs_letter));
+    for (_page_number, page_id) in selected_pages {
+        let (restored, needs_letter) = prepare_restored_crop_box(&*incremental, page_id)?;
+        preflighted_pages.push((page_id, restored, needs_letter));
     }
 
-    for (_page_number, page_id, media_box, needs_letter) in preflighted_pages {
-        incremental.opt_clone_object_to_new_document(page_id)?;
-        let page = incremental.new_document.get_dictionary_mut(page_id)?;
-        if needs_letter {
-            page.set("MediaBox", us_letter_media_box_object());
-        }
-        set_page_crop_box_on_dictionary(page, media_box);
+    for (page_id, restored, needs_letter) in preflighted_pages {
+        apply_restored_crop_box_on_store(incremental, page_id, restored, needs_letter)?;
     }
     Ok(())
 }
@@ -1098,35 +1101,153 @@ pub(crate) fn inherited_owner(
     Ok(None)
 }
 
+const I64_MIN_F64: f64 = i64::MIN as f64;
+const I64_UPPER_EXCL_F64: f64 = 9_223_372_036_854_775_808.0;
+
+fn resolve_with_location<'a>(
+    document: &'a impl PdfObjectSource,
+    mut owner: Option<ObjectId>,
+    path: &mut Vec<u8>,
+    mut object: &'a Object,
+) -> Result<(Option<ObjectId>, &'a Object)> {
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        let Ok(next_id) = object.as_reference() else {
+            return Ok((owner, object));
+        };
+        object = document
+            .stored_object(next_id)
+            .ok_or_else(|| format!("Object {}R{} was not found", next_id.0, next_id.1))?;
+        owner = Some(next_id);
+        path.clear();
+    }
+    Err("PDF reference chain exceeded the dereference limit".into())
+}
+
+fn real_to_f64(
+    document: &impl PdfObjectSource,
+    owner: Option<ObjectId>,
+    path: &[u8],
+    value: f32,
+) -> Result<f64> {
+    let parsed = if let Some(text) = owner.and_then(|id| document.real_spelling(id, path, value)) {
+        text.parse::<f64>()
+            .map_err(|_| "PDF real spelling is not a valid number")?
+    } else if document.has_real_spellings() && value.is_finite() {
+        value
+            .to_string()
+            .parse::<f64>()
+            .unwrap_or_else(|_| f64::from(value))
+    } else {
+        f64::from(value)
+    };
+    if !parsed.is_finite() {
+        return Err("PDF rectangle contains a non-finite value".into());
+    }
+    Ok(parsed)
+}
+
+fn resolved_object_to_f64(
+    document: &impl PdfObjectSource,
+    owner: Option<ObjectId>,
+    path: &[u8],
+    object: &Object,
+) -> Result<f64> {
+    match object {
+        Object::Integer(value) => Ok(*value as f64),
+        Object::Real(value) => real_to_f64(document, owner, path, *value),
+        _ => object_to_f64(object),
+    }
+}
+
+pub(crate) fn read_normalized_rect(
+    document: &impl PdfObjectSource,
+    object: &Object,
+) -> Result<Option<PdfRect>> {
+    read_normalized_rect_at(document, None, &[], object)
+}
+
+fn read_normalized_rect_at(
+    document: &impl PdfObjectSource,
+    owner: Option<ObjectId>,
+    path: &[u8],
+    object: &Object,
+) -> Result<Option<PdfRect>> {
+    let mut array_path = path.to_vec();
+    let (array_owner, resolved_array) =
+        resolve_with_location(document, owner, &mut array_path, object)?;
+    let values = resolved_array.as_array()?;
+    if values.len() != 4 {
+        return Ok(None);
+    }
+    let mut numbers = [0.0; 4];
+    for (index, (slot, value)) in numbers.iter_mut().zip(values).enumerate() {
+        let mut elem_path = array_path.clone();
+        path_index(&mut elem_path, index);
+        let (elem_owner, elem_obj) =
+            resolve_with_location(document, array_owner, &mut elem_path, value)?;
+        *slot = resolved_object_to_f64(document, elem_owner, &elem_path, elem_obj)?;
+    }
+    let rect = PdfRect {
+        x1: numbers[0].min(numbers[2]),
+        y1: numbers[1].min(numbers[3]),
+        x2: numbers[0].max(numbers[2]),
+        y2: numbers[1].max(numbers[3]),
+    };
+    Ok((rect.width() > 0.0 && rect.height() > 0.0).then_some(rect))
+}
+
 /// Checks whether a normalized 4-number box collapsed to zero width or height
-/// only because of `f32` (or `f64` for large `i64`) precision loss (L-24).
-fn box_collapsed_by_precision(document: &impl PdfObjectSource, values: &[Object]) -> Result<bool> {
-    let resolved = [
-        document.resolved(&values[0])?,
-        document.resolved(&values[1])?,
-        document.resolved(&values[2])?,
-        document.resolved(&values[3])?,
-    ];
-    let numbers = [
-        object_to_f64(resolved[0])?,
-        object_to_f64(resolved[1])?,
-        object_to_f64(resolved[2])?,
-        object_to_f64(resolved[3])?,
-    ];
-    let axis_collapsed_by_precision = |a: &Object, b: &Object, av: f64, bv: f64| -> bool {
-        if av != bv {
+/// only because of `f32` (or `f64` for extreme coordinates) precision loss (L-24).
+fn box_collapsed_by_precision_at(
+    document: &impl PdfObjectSource,
+    owner: Option<ObjectId>,
+    path: &[u8],
+    object: &Object,
+) -> Result<bool> {
+    let mut array_path = path.to_vec();
+    let (array_owner, resolved_array) =
+        resolve_with_location(document, owner, &mut array_path, object)?;
+    let values = resolved_array.as_array()?;
+    if values.len() != 4 {
+        return Ok(false);
+    }
+    let mut resolved = Vec::with_capacity(4);
+    let mut numbers = [0.0; 4];
+    let mut spellings: [Option<String>; 4] = [None, None, None, None];
+    for (index, value) in values.iter().enumerate() {
+        let mut elem_path = array_path.clone();
+        path_index(&mut elem_path, index);
+        let (elem_owner, elem_obj) =
+            resolve_with_location(document, array_owner, &mut elem_path, value)?;
+        numbers[index] = resolved_object_to_f64(document, elem_owner, &elem_path, elem_obj)?;
+        spellings[index] = match elem_obj {
+            Object::Integer(i) => Some(i.to_string()),
+            Object::Real(r) => elem_owner
+                .and_then(|id| document.real_spelling(id, &elem_path, *r))
+                .map(str::to_owned)
+                .or_else(|| document.has_real_spellings().then(|| r.to_string())),
+            _ => None,
+        };
+        resolved.push(elem_obj);
+    }
+    let axis_collapsed = |i: usize, j: usize| -> bool {
+        if numbers[i] != numbers[j] {
             return false;
         }
-        match (a, b) {
+        if let (Some(sa), Some(sb)) = (&spellings[i], &spellings[j]) {
+            if crate::pdf_source::decimal(sa) != crate::pdf_source::decimal(sb) {
+                return true;
+            }
+        }
+        match (resolved[i], resolved[j]) {
             (Object::Integer(x), Object::Integer(y)) => x != y,
-            (Object::Real(r), _) | (_, Object::Real(r)) => r.abs() > ISO_32000_ANNEX_C_COORD_LIMIT,
+            (Object::Real(r), _) | (_, Object::Real(r)) if !document.has_real_spellings() => {
+                r.abs() > ISO_32000_ANNEX_C_COORD_LIMIT
+            }
             _ => false,
         }
     };
-    Ok(
-        axis_collapsed_by_precision(resolved[0], resolved[2], numbers[0], numbers[2])
-            || axis_collapsed_by_precision(resolved[1], resolved[3], numbers[1], numbers[3]),
-    )
+    Ok(axis_collapsed(0, 2) || axis_collapsed(1, 3))
 }
 
 /// Whether a page's effective `/MediaBox` is absent or non-positive and needs
@@ -1137,16 +1258,17 @@ pub(crate) fn media_box_uses_letter_fallback(
     page_id: ObjectId,
     ancestors: Option<&[ObjectId]>,
 ) -> Result<bool> {
-    let Some(object) =
-        resolve_inherited_object_with_ancestors(document, page_id, b"MediaBox", ancestors)?
-    else {
+    let Some(owner) = inherited_owner(document, page_id, b"MediaBox", ancestors)? else {
         return Ok(true);
     };
-    if read_normalized_rect(document, object)?.is_some() {
+    let object = document.dictionary(owner)?.get(b"MediaBox")?;
+    let mut path = Vec::new();
+    path_key(&mut path, b"MediaBox");
+    if read_normalized_rect_at(document, Some(owner), &path, object)?.is_some() {
         return Ok(false);
     }
     let values = document.resolved(object)?.as_array()?;
-    if values.len() == 4 && !box_collapsed_by_precision(document, values)? {
+    if values.len() == 4 && !box_collapsed_by_precision_at(document, Some(owner), &path, object)? {
         return Ok(true);
     }
     Err("Invalid PDF rectangle dimensions".into())
@@ -1198,18 +1320,23 @@ pub(crate) fn resolve_inherited_box(
     page_id: ObjectId,
     key: &[u8],
 ) -> Result<PdfRect> {
-    let Some(object) = resolve_inherited_object(document, page_id, key)? else {
+    let Some(owner) = inherited_owner(document, page_id, key, None)? else {
         if key == b"MediaBox" {
             return Ok(US_LETTER_MEDIA_BOX);
         }
         return Err(format!("Missing inherited {}", String::from_utf8_lossy(key)).into());
     };
-    if let Some(rect) = read_normalized_rect(document, object)? {
+    let object = document.dictionary(owner)?.get(key)?;
+    let mut path = Vec::new();
+    path_key(&mut path, key);
+    if let Some(rect) = read_normalized_rect_at(document, Some(owner), &path, object)? {
         return Ok(rect);
     }
     if key == b"MediaBox" {
         let values = document.resolved(object)?.as_array()?;
-        if values.len() == 4 && !box_collapsed_by_precision(document, values)? {
+        if values.len() == 4
+            && !box_collapsed_by_precision_at(document, Some(owner), &path, object)?
+        {
             return Ok(US_LETTER_MEDIA_BOX);
         }
     }
@@ -1246,16 +1373,136 @@ pub(crate) fn object_to_f64(object: &Object) -> Result<f64> {
     Ok(value)
 }
 
-pub(crate) fn set_page_crop_box_on_dictionary(page: &mut Dictionary, rect: PdfRect) {
-    page.set(
-        "CropBox",
-        Object::Array(vec![
-            number_object(rect.x1),
-            number_object(rect.y1),
-            number_object(rect.x2),
-            number_object(rect.y2),
-        ]),
-    );
+pub(crate) fn exact_box_number(value: f64) -> Result<(Object, Option<Box<str>>)> {
+    if !value.is_finite() {
+        return Err("PDF rectangle contains a non-finite value".into());
+    }
+    if value.fract() == 0.0 && (I64_MIN_F64..I64_UPPER_EXCL_F64).contains(&value) {
+        return Ok((Object::Integer(value as i64), None));
+    }
+    let mut text = value.to_string();
+    if !text.contains('.') {
+        text.push_str(".0");
+    }
+    let placeholder = (value as f32).clamp(f32::MIN, f32::MAX);
+    Ok((Object::Real(placeholder), Some(text.into_boxed_str())))
+}
+
+pub(crate) fn exact_box_object_and_spellings(
+    key: &[u8],
+    rect: PdfRect,
+) -> Result<(Object, Vec<RealSpellingEntry>)> {
+    let mut items = Vec::with_capacity(4);
+    let mut spellings = Vec::new();
+    let mut base_path = Vec::new();
+    path_key(&mut base_path, key);
+    for (index, value) in [rect.x1, rect.y1, rect.x2, rect.y2].into_iter().enumerate() {
+        let (object, spelling) = exact_box_number(value)?;
+        if let (Object::Real(placeholder), Some(text)) = (&object, spelling) {
+            let mut entry_path = base_path.clone();
+            path_index(&mut entry_path, index);
+            spellings.push((entry_path.into_boxed_slice(), placeholder.to_bits(), text));
+        }
+        items.push(object);
+    }
+    Ok((Object::Array(items), spellings))
+}
+
+fn clear_box_spellings(document: &mut impl PdfObjectStore, page_id: ObjectId, key: &[u8]) {
+    let mut prefix = Vec::new();
+    path_key(&mut prefix, key);
+    document.set_real_spellings(page_id, &prefix, Vec::new());
+}
+
+pub(crate) fn set_page_crop_box_on_store(
+    document: &mut impl PdfObjectStore,
+    page_id: ObjectId,
+    rect: PdfRect,
+    needs_letter: bool,
+) -> Result<()> {
+    let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", rect)?;
+    let mut crop_prefix = Vec::new();
+    path_key(&mut crop_prefix, b"CropBox");
+    if needs_letter {
+        clear_box_spellings(document, page_id, b"MediaBox");
+    }
+    document.set_real_spellings(page_id, &crop_prefix, crop_spellings);
+    let page = document.dictionary_mut(page_id)?;
+    if needs_letter {
+        page.set("MediaBox", us_letter_media_box_object());
+    }
+    page.set("CropBox", crop_obj);
+    Ok(())
+}
+
+struct RestoredCropBox {
+    object: Object,
+    spellings: Vec<RealSpellingEntry>,
+}
+
+fn prepare_restored_crop_box(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+) -> Result<(RestoredCropBox, bool)> {
+    let needs_letter = media_box_uses_letter_fallback(document, page_id, None)?;
+    if needs_letter {
+        return Ok((
+            RestoredCropBox {
+                object: us_letter_media_box_object(),
+                spellings: Vec::new(),
+            },
+            true,
+        ));
+    }
+    let _ = resolve_inherited_box(document, page_id, b"MediaBox")?;
+    let owner = inherited_owner(document, page_id, b"MediaBox", None)?
+        .ok_or("Missing inherited MediaBox")?;
+    let media_object = document.dictionary(owner)?.get(b"MediaBox")?.clone();
+    let mut spellings = Vec::new();
+    if let Object::Array(items) = &media_object {
+        let mut src_prefix = Vec::new();
+        path_key(&mut src_prefix, b"MediaBox");
+        let mut dst_prefix = Vec::new();
+        path_key(&mut dst_prefix, b"CropBox");
+        for (index, item) in items.iter().enumerate() {
+            if let Object::Real(value) = item {
+                let mut src_path = src_prefix.clone();
+                path_index(&mut src_path, index);
+                if let Some(text) = document.real_spelling(owner, &src_path, *value) {
+                    let mut dst_path = dst_prefix.clone();
+                    path_index(&mut dst_path, index);
+                    spellings.push((dst_path.into_boxed_slice(), value.to_bits(), text.into()));
+                }
+            }
+        }
+    }
+    Ok((
+        RestoredCropBox {
+            object: media_object,
+            spellings,
+        },
+        false,
+    ))
+}
+
+fn apply_restored_crop_box_on_store(
+    document: &mut impl PdfObjectStore,
+    page_id: ObjectId,
+    restored: RestoredCropBox,
+    needs_letter: bool,
+) -> Result<()> {
+    let mut crop_prefix = Vec::new();
+    path_key(&mut crop_prefix, b"CropBox");
+    if needs_letter {
+        clear_box_spellings(document, page_id, b"MediaBox");
+    }
+    document.set_real_spellings(page_id, &crop_prefix, restored.spellings);
+    let page = document.dictionary_mut(page_id)?;
+    if needs_letter {
+        page.set("MediaBox", us_letter_media_box_object());
+    }
+    page.set("CropBox", restored.object);
+    Ok(())
 }
 
 pub(crate) fn number_object(value: f64) -> Object {

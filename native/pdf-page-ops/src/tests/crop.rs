@@ -538,18 +538,18 @@ fn crop_postcondition_failure_does_not_publish_staged_output() {
         },
     )
     .unwrap();
-    set_page_crop_box_on_dictionary(
-        incremental
-            .new_document
-            .get_dictionary_mut(page_id)
-            .unwrap(),
+    set_page_crop_box_on_store(
+        &mut incremental,
+        page_id,
         PdfRect {
             x1: 0.0,
             y1: 0.0,
             x2: 1.0,
             y2: 1.0,
         },
-    );
+        false,
+    )
+    .unwrap();
 
     let error = append_incremental_page_revision(
         &input,
@@ -2017,5 +2017,166 @@ fn wrong_parent_resolves_via_traversed_kids_across_geometry_sizes_crop_and_split
     assert_eq!(
         inherited_owner(&no_catalog, leaf_only, b"MediaBox", None).unwrap(),
         Some(parent_only)
+    );
+}
+
+#[test]
+fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_lifecycle() {
+    let mut raw = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let objects: &[(u32, &str)] = &[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [12345678.01 12345678.01 12345678.26 12345678.26] /Resources << >> >>",
+        ),
+    ];
+    let mut offsets = [0usize; 4];
+    for &(id, body) in objects {
+        offsets[id as usize] = raw.len();
+        raw.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref = raw.len();
+    raw.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+    for &off in offsets.iter().skip(1) {
+        raw.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    raw.extend_from_slice(
+        format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+
+    // Browser geometry + table + sidecar (metadata & full).
+    let geom = get_browser_page_geometry_from_bytes(&raw, 1).unwrap();
+    assert_eq!(geom.media_box.x1, 12345678.01_f64);
+    assert_eq!(geom.media_box.x2, 12345678.26_f64);
+    assert_eq!(geom.media_box.width(), 12345678.26_f64 - 12345678.01_f64);
+
+    let table: serde_json::Value =
+        serde_json::from_slice(&read_page_geometry_table(raw.as_slice(), raw.len() as u64).unwrap())
+            .unwrap();
+    assert_eq!(table["pages"][0]["xPoints"], 12345678.01_f64);
+    assert_eq!(
+        table["pages"][0]["widthPoints"],
+        12345678.26_f64 - 12345678.01_f64
+    );
+
+    for metadata_only in [true, false] {
+        let mut chunks = Vec::new();
+        crate::page_sizes::write_page_sizes_sidecar_to_sink(raw.as_slice(), raw.len() as u64, metadata_only, |chunk| {
+            chunks.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let text = String::from_utf8(chunks).unwrap();
+        let chunk: serde_json::Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(chunk["pages"][0]["xPoints"], 12345678.01_f64);
+        assert_eq!(
+            chunk["pages"][0]["widthPoints"],
+            12345678.26_f64 - 12345678.01_f64
+        );
+    }
+
+    // Browser crop_pages_to_source + remove_crop_from_pages_to_source.
+    let mut cropped = raw.clone();
+    crop_pages_to_source(
+        raw.as_slice(),
+        raw.len() as u64,
+        &[1],
+        CropMargins {
+            top: 0.05,
+            bottom: 0.04,
+            left: 0.02,
+            right: 0.03,
+            physical: false,
+        },
+        |rev| {
+            cropped.extend_from_slice(rev);
+            Ok(rev.to_vec())
+        },
+    )
+    .unwrap();
+    let cropped_geom = get_browser_page_geometry_from_bytes(&cropped, 1).unwrap();
+    let crop_box = cropped_geom.crop_box.expect("cropBox should be present");
+    assert_eq!(crop_box.x1, 12345678.01_f64 + 0.02_f64);
+    assert_eq!(crop_box.y1, 12345678.01_f64 + 0.04_f64);
+    assert_eq!(crop_box.x2, 12345678.26_f64 - 0.03_f64);
+    assert_eq!(crop_box.y2, 12345678.26_f64 - 0.05_f64);
+
+    let mut uncropped = cropped.clone();
+    remove_crop_from_pages_to_source(cropped.as_slice(), cropped.len() as u64, &[1], |rev| {
+        uncropped.extend_from_slice(rev);
+        Ok(rev.to_vec())
+    })
+    .unwrap();
+    let uncropped_geom = get_browser_page_geometry_from_bytes(&uncropped, 1).unwrap();
+    assert!(uncropped_geom.crop_box.is_none());
+    assert_eq!(uncropped_geom.media_box.x1, 12345678.01_f64);
+
+    // Browser split_pages_bytes + incremental split_pages_incremental.
+    let split_json = br#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":12345678.03,"y":12345678.05,"width":0.2,"height":0.16}}]}]}"#;
+    let split = split_pages_bytes(&raw, split_json).unwrap();
+    let split_geom = get_browser_page_geometry_from_bytes(&split.data, 1).unwrap();
+    assert_eq!(split_geom.media_box.x1, 12345678.03_f64);
+    assert_eq!(split_geom.media_box.x2, 12345678.03_f64 + 0.2_f64);
+
+    let (pdf, mut inc) = {
+        let mut s = SourcePdf::open_append_base(raw.as_slice(), raw.len() as u64).unwrap();
+        let b = s.take_append_base().unwrap();
+        (s, b)
+    };
+    let split_instructions: SplitPagesFile = serde_json::from_slice(split_json).unwrap();
+    split_pages_incremental(&mut inc, Some(&pdf as StructuralSource), &split_instructions).unwrap();
+    inc.new_document.version = inc.get_prev_documents().version.clone();
+    let inc_rev = build_incremental_revision(&mut inc).unwrap();
+    let mut inc_split = raw.clone();
+    inc_split.extend_from_slice(&inc_rev);
+    let inc_split_geom = get_browser_page_geometry_from_bytes(&inc_split, 1).unwrap();
+    assert_eq!(inc_split_geom.media_box.x1, 12345678.03_f64);
+    assert_eq!(inc_split_geom.media_box.x2, 12345678.03_f64 + 0.2_f64);
+
+    // IncrementalDocument spelling lifecycle: advance_verified_revision_bytes + reset_pending_revision
+    // when overwriting a real with another real sharing the exact same f32 bits.
+    let mut src = SourcePdf::open_append_base(raw.as_slice(), raw.len() as u64).unwrap();
+    let mut base = src.take_append_base().unwrap();
+    crop_pages_incremental(
+        &mut base,
+        &[1],
+        CropMargins {
+            top: 0.05,
+            bottom: 0.05,
+            left: 0.05,
+            right: 0.05,
+            physical: false,
+        },
+    )
+    .unwrap();
+    let rev1 = build_incremental_revision(&mut base).unwrap();
+    base.advance_verified_revision_bytes(&rev1).unwrap();
+    assert_eq!(
+        resolve_inherited_box(&base, (3, 0), b"CropBox").unwrap().x1,
+        12345678.01_f64 + 0.05_f64
+    );
+
+    // Second pending crop with different decimal sharing same f32 bits, then reset.
+    crop_pages_incremental(
+        &mut base,
+        &[1],
+        CropMargins {
+            top: 0.08,
+            bottom: 0.08,
+            left: 0.08,
+            right: 0.08,
+            physical: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_inherited_box(&base, (3, 0), b"CropBox").unwrap().x1,
+        12345678.01_f64 + 0.08_f64
+    );
+    base.reset_pending_revision().unwrap();
+    assert_eq!(
+        resolve_inherited_box(&base, (3, 0), b"CropBox").unwrap().x1,
+        12345678.01_f64 + 0.05_f64
     );
 }

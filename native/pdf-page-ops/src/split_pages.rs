@@ -74,10 +74,10 @@ pub(crate) fn validate_crop_rect(rect: SplitCropRect) -> Result<PdfRect> {
 }
 
 pub(crate) fn materialized_page_dictionary(
-    document: &Document,
+    document: &impl PdfObjectSource,
     page_id: ObjectId,
 ) -> Result<Dictionary> {
-    let mut page = document.get_dictionary(page_id)?.clone();
+    let mut page = document.dictionary(page_id)?.clone();
     materialize_inherited_page_properties(document, page_id, &mut page, None)?;
     page.remove(b"Parent");
     page.set("Type", "Page");
@@ -257,32 +257,6 @@ pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> O
     resolved.as_array().ok().cloned()
 }
 
-/// The full rewrite both the path wrapper below the byte budget and the
-/// browser write: the new page tree, with what it no longer reaches pruned.
-fn split_pages_document(mut source: Document, instructions: &SplitPagesFile) -> Result<Document> {
-    let mut document = Document::with_version(source.version.clone());
-    document.max_id = source.max_id;
-    document.trailer = source.trailer.clone();
-    crate::split_output::build_split_output(&source, &mut document, instructions, None, None)?;
-    for (id, object) in std::mem::take(&mut source.objects) {
-        document.objects.entry(id).or_insert(object);
-    }
-    document.prune_objects();
-    Ok(document)
-}
-
-pub(crate) fn split_pages(
-    source: Document,
-    instructions: &SplitPagesFile,
-    output_path: &Path,
-) -> Result<()> {
-    let mut document = split_pages_document(source, instructions)?;
-    let mut output = AtomicOutput::create(output_path)?;
-    document.save_to(output.file_mut()?)?;
-    output.publish_if_unchanged()?;
-    Ok(())
-}
-
 /// The browser's `splitPages`: the rewrite `write_split_pages_path` writes for
 /// a document below the byte budget. The CLI announces dropped structure tags
 /// on stdout; the browser reads the same fact from the report.
@@ -292,23 +266,22 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
         instructions,
         "split-pages instructions",
     )?)?;
-    let source = load_pdf_bytes(data)
+    if data.len() > MAX_ENCODED_PDF_BYTES {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "PDF input exceeds the admission ceiling",
+        ));
+    }
+    let source = SourcePdf::open_plaintext(data, u64::try_from(data.len())?)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    assert_plaintext_base(
-        &source,
-        "Encrypted PDFs are not supported by native page ops",
-    )?;
-    let has_tags = |document: &Document| {
-        document
-            .catalog()
-            .is_ok_and(|catalog| catalog.has(b"StructTreeRoot"))
-    };
-    let source_tagged = matches!(instructions.catalog, SplitCatalog::Source) && has_tags(&source);
-    let mut document = split_pages_document(source, &instructions)?;
-    let accessibility_tags_removed = source_tagged && !has_tags(&document);
+    let ((page_count, accessibility_tags_removed), data) = write_bounded_pdf_bytes(|writer| {
+        let (pages, tags_removed, writer) =
+            crate::split_output::write_split_pages_full(source, &instructions, writer)?;
+        Ok(((pages, tags_removed), writer))
+    })?;
     Ok(ReportedBytes {
-        page_count: page_count(&document),
-        data: save_document_to_bytes(&mut document)?,
+        page_count,
+        data,
         report: scan_cleanup_page_ops_report(accessibility_tags_removed, &[])?,
     })
 }
@@ -329,34 +302,11 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         "split-pages instructions",
     )?)?;
     if len <= MAX_ENCODED_PDF_BYTES as u64 {
-        let len_usize = usize::try_from(len)?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(len_usize).map_err(|_| {
-            domain_error(
-                NativeErrorCode::TooLarge,
-                "PDF input exceeds available memory",
-            )
-        })?;
-        data.resize(len_usize, 0);
-        source.read_at(0, &mut data).map_err(io_domain_error)?;
-        let doc = load_pdf_bytes(&data)
+        let pdf = SourcePdf::open_plaintext(source, len)
             .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        drop(data);
-        assert_plaintext_base(&doc, "Encrypted PDFs are not supported by native page ops")?;
-        let has_tags = |document: &Document| {
-            document
-                .catalog()
-                .is_ok_and(|catalog| catalog.has(b"StructTreeRoot"))
-        };
-        let source_tagged = matches!(instructions.catalog, SplitCatalog::Source) && has_tags(&doc);
-        let mut document = split_pages_document(doc, &instructions)?;
-        let accessibility_tags_removed = source_tagged && !has_tags(&document);
-        let pages = page_count(&document);
-        document
-            .save_to(sink)
-            .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
-        sink.flush()
-            .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?;
+        let (pages, accessibility_tags_removed, sink) =
+            crate::split_output::write_split_pages_full(pdf, &instructions, sink)?;
+        sink.flush().map_err(io_domain_error)?;
         return Ok((
             pages,
             scan_cleanup_page_ops_report(accessibility_tags_removed, &[])?,
@@ -432,19 +382,22 @@ pub(crate) fn write_split_pages_path(
     // append-only path below. An incremental PDF cannot delete objects from an
     // earlier revision, but it can change the active page tree without reading
     // the large stream bodies into memory.
-    let encoded_len = fs::metadata(input_path)
-        .map_err(|error| domain_error(NativeErrorCode::Io, error.to_string()))?
-        .len();
+    let (file, encoded_len) = open_source_file(input_path)?;
     if encoded_len <= MAX_ENCODED_PDF_BYTES as u64 {
-        let document = load_pdf_path(input_path)
+        let source = SourcePdf::open_plaintext(file, encoded_len)
             .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        assert_plaintext_base(
-            &document,
-            "Encrypted PDFs are not supported by native page ops",
+        let mut output = AtomicOutput::create(output_path)?;
+        let (_, _, mut writer) = crate::split_output::write_split_pages_full(
+            source,
+            instructions,
+            std::io::BufWriter::with_capacity(1 << 20, output.file_mut()?),
         )?;
-        split_pages(document, instructions, output_path)?;
+        writer.flush().map_err(io_domain_error)?;
+        drop(writer);
+        output.publish_if_unchanged()?;
         return Ok(());
     }
+    drop(file);
 
     let (pdf, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
     split_pages_incremental(
@@ -472,11 +425,14 @@ pub(crate) fn split_pages_incremental(
 ) -> Result<()> {
     crate::split_output::build_split_output(
         &incremental.previous_document,
+        Some(&incremental.base_reals),
         &mut incremental.new_document,
+        &mut incremental.pending_reals,
         instructions,
         structural,
         Some(&incremental.unavailable_base_streams),
-    )
+    )?;
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

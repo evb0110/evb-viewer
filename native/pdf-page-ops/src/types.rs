@@ -336,27 +336,6 @@ impl PdfRect {
     }
 }
 
-pub(crate) fn read_normalized_rect(
-    document: &impl PdfObjectSource,
-    object: &Object,
-) -> Result<Option<PdfRect>> {
-    let values = document.resolved(object)?.as_array()?;
-    if values.len() != 4 {
-        return Ok(None);
-    }
-    let mut numbers = [0.0; 4];
-    for (slot, value) in numbers.iter_mut().zip(values) {
-        *slot = object_to_f64(document.resolved(value)?)?;
-    }
-    let rect = PdfRect {
-        x1: numbers[0].min(numbers[2]),
-        y1: numbers[1].min(numbers[3]),
-        x2: numbers[0].max(numbers[2]),
-        y2: numbers[1].max(numbers[3]),
-    };
-    Ok((rect.width() > 0.0 && rect.height() > 0.0).then_some(rect))
-}
-
 pub(crate) const PDF_REFERENCE_LIMIT: usize = 128;
 pub(crate) const PAGE_TREE_DEPTH_LIMIT: usize = 256;
 
@@ -777,6 +756,14 @@ pub(crate) trait PdfObjectSource {
         None
     }
 
+    fn real_spelling(&self, _id: ObjectId, _path: &[u8], _value: f32) -> Option<&str> {
+        None
+    }
+
+    fn has_real_spellings(&self) -> bool {
+        false
+    }
+
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object>;
 
     fn page_ids(&self) -> BTreeMap<u32, ObjectId>;
@@ -870,6 +857,14 @@ pub(crate) trait PdfObjectStore: PdfObjectSource {
 
     fn dictionary_mut(&mut self, object_id: ObjectId) -> Result<&mut Dictionary> {
         Ok(self.object_mut(object_id)?.as_dict_mut()?)
+    }
+
+    fn set_real_spellings(
+        &mut self,
+        _id: ObjectId,
+        _prefix: &[u8],
+        _entries: Vec<RealSpellingEntry>,
+    ) {
     }
 }
 

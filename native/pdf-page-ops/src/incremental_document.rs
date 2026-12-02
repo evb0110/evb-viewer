@@ -9,6 +9,61 @@ pub(crate) trait RawStreamSource {
     fn raw_stream(&self, object_id: ObjectId, max_bytes: usize) -> Result<Vec<u8>>;
 }
 
+pub(crate) type RealSpellingEntry = (Box<[u8]>, u32, Box<str>);
+
+pub(crate) fn lookup_real_spelling<'a>(
+    reals: &'a HashMap<ObjectId, RealSpellings>,
+    id: ObjectId,
+    path: &[u8],
+    value: f32,
+) -> Option<&'a str> {
+    let (bits, text) = reals.get(&id)?.get(path)?;
+    (*bits == value.to_bits()).then_some(&**text)
+}
+
+/// Pairs an in-memory `Document` with optional retained decimal spellings from
+/// its indexed `SourcePdf` so geometry reads can resolve exact `f64` values.
+pub(crate) struct DocumentWithSpellings<'a> {
+    document: &'a Document,
+    reals: Option<&'a HashMap<ObjectId, RealSpellings>>,
+}
+
+impl<'a> DocumentWithSpellings<'a> {
+    pub(crate) fn new(
+        document: &'a Document,
+        reals: Option<&'a HashMap<ObjectId, RealSpellings>>,
+    ) -> Self {
+        Self { document, reals }
+    }
+}
+
+impl PdfObjectSource for DocumentWithSpellings<'_> {
+    fn header_version(&self) -> Option<&str> {
+        self.document.header_version()
+    }
+
+    fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
+        self.document.stored_object(object_id)
+    }
+
+    fn page_ids(&self) -> BTreeMap<u32, ObjectId> {
+        self.document.page_ids()
+    }
+
+    fn root_id(&self) -> Result<ObjectId> {
+        self.document.root_id()
+    }
+
+    fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
+        self.reals
+            .and_then(|reals| lookup_real_spelling(reals, id, path, value))
+    }
+
+    fn has_real_spellings(&self) -> bool {
+        self.reals.is_some()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct IncrementalDocument {
     previous_len: u64,
@@ -17,6 +72,10 @@ pub(crate) struct IncrementalDocument {
     previous_xref_start: u64,
     pub(crate) previous_document: Document,
     pub(crate) unavailable_base_streams: HashSet<ObjectId>,
+    pub(crate) base_reals: HashMap<ObjectId, RealSpellings>,
+    pub(crate) pending_reals: HashMap<ObjectId, RealSpellings>,
+    cleared_real_prefixes: HashMap<ObjectId, Vec<Box<[u8]>>>,
+    has_base_reals: bool,
     /// Present only for a page-local load, which retains just the touched
     /// page dictionaries and their inherited-attribute ancestors, so it has no
     /// page tree to walk: the pages it located by number.
@@ -37,6 +96,10 @@ impl IncrementalDocument {
             previous_xref_start: document.xref_start as u64,
             previous_document: document,
             unavailable_base_streams: HashSet::new(),
+            base_reals: HashMap::new(),
+            pending_reals: HashMap::new(),
+            cleared_real_prefixes: HashMap::new(),
+            has_base_reals: false,
             located_pages: None,
             new_document,
         }
@@ -65,6 +128,7 @@ impl IncrementalDocument {
         previous_last_byte: Option<u8>,
         previous_xref_start: u64,
         unread: impl IntoIterator<Item = ObjectId>,
+        reals: HashMap<ObjectId, RealSpellings>,
     ) -> Result<Self> {
         let mut unavailable_base_streams = HashSet::new();
         for id in unread {
@@ -81,7 +145,53 @@ impl IncrementalDocument {
             .trailer
             .set("Prev", i64::try_from(previous_xref_start)?);
         incremental.unavailable_base_streams = unavailable_base_streams;
+        incremental.base_reals = reals;
+        incremental.has_base_reals = true;
         Ok(incremental)
+    }
+
+    pub(crate) fn offset_after(&self, bytes_len: usize) -> Result<u64> {
+        self.previous_len
+            .checked_add(u64::try_from(bytes_len)?)
+            .ok_or_else(|| "Incremental PDF offset overflow".into())
+    }
+
+    pub(crate) fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
+        if let Some(text) = lookup_real_spelling(&self.pending_reals, id, path, value) {
+            return Some(text);
+        }
+        if self
+            .cleared_real_prefixes
+            .get(&id)
+            .is_some_and(|prefixes| prefixes.iter().any(|prefix| path.starts_with(prefix)))
+        {
+            return None;
+        }
+        lookup_real_spelling(&self.base_reals, id, path, value)
+    }
+
+    pub(crate) fn record_real_spellings(
+        &mut self,
+        id: ObjectId,
+        prefix: &[u8],
+        entries: Vec<RealSpellingEntry>,
+    ) {
+        if let Some(existing) = self.pending_reals.get_mut(&id) {
+            existing.retain(|path, _| !path.starts_with(prefix));
+            if existing.is_empty() {
+                self.pending_reals.remove(&id);
+            }
+        }
+        let cleared = self.cleared_real_prefixes.entry(id).or_default();
+        if !cleared.iter().any(|existing| existing.as_ref() == prefix) {
+            cleared.push(prefix.into());
+        }
+        if !entries.is_empty() {
+            let map = self.pending_reals.entry(id).or_default();
+            for (path, bits, text) in entries {
+                map.insert(path, (bits, text));
+            }
+        }
     }
 
     /// Advances this append base in place after `revision_bytes` has been
@@ -112,9 +222,25 @@ impl IncrementalDocument {
                 lopdf::xref::XrefType::CrossReferenceTable
             },
         );
+        let mut pending_reals = std::mem::take(&mut self.pending_reals);
+        let mut cleared_prefixes = std::mem::take(&mut self.cleared_real_prefixes);
         for (object_id, mut object) in pending.objects {
             if !should_write_incremental_object(&object) {
                 continue;
+            }
+            if let Some(prefixes) = cleared_prefixes.remove(&object_id) {
+                if let Some(base) = self.base_reals.get_mut(&object_id) {
+                    base.retain(|path, _| !prefixes.iter().any(|prefix| path.starts_with(prefix)));
+                    if base.is_empty() {
+                        self.base_reals.remove(&object_id);
+                    }
+                }
+            }
+            if let Some(entries) = pending_reals.remove(&object_id) {
+                self.base_reals
+                    .entry(object_id)
+                    .or_default()
+                    .extend(entries);
             }
             if let Object::Stream(ref mut stream) = object {
                 stream.content.clear();
@@ -154,6 +280,8 @@ impl IncrementalDocument {
     /// anchored at `previous_xref_start`.
     pub(crate) fn reset_pending_revision(&mut self) -> Result<()> {
         let previous_xref_start = self.previous_xref_start;
+        self.pending_reals.clear();
+        self.cleared_real_prefixes.clear();
         self.new_document = Document::new_from_prev(&self.previous_document);
         self.new_document
             .trailer
@@ -382,11 +510,18 @@ pub(crate) fn is_unread_base_stream(document: &impl PdfObjectSource, stream: &St
 pub(crate) struct AppendedRevision<'a> {
     base: &'a Document,
     appended: &'a Document,
+    base_reals: Option<&'a HashMap<ObjectId, RealSpellings>>,
+    appended_reals: Option<&'a HashMap<ObjectId, RealSpellings>>,
 }
 
 impl<'a> AppendedRevision<'a> {
     pub(crate) fn from_documents(base: &'a Document, appended: &'a Document) -> Self {
-        Self { base, appended }
+        Self {
+            base,
+            appended,
+            base_reals: None,
+            appended_reals: None,
+        }
     }
 }
 
@@ -422,6 +557,23 @@ impl PdfObjectSource for AppendedRevision<'_> {
         Some(self.base.version.as_str())
     }
 
+    fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
+        if self.appended.objects.contains_key(&id) {
+            if let Some(text) = self
+                .appended_reals
+                .and_then(|reals| lookup_real_spelling(reals, id, path, value))
+            {
+                return Some(text);
+            }
+        }
+        self.base_reals
+            .and_then(|reals| lookup_real_spelling(reals, id, path, value))
+    }
+
+    fn has_real_spellings(&self) -> bool {
+        self.base_reals.is_some() || self.appended_reals.is_some()
+    }
+
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
         overlay_object(self.base, self.appended, object_id)
     }
@@ -444,6 +596,14 @@ impl PdfObjectSource for IncrementalDocument {
         Some(self.previous_document.version.as_str())
     }
 
+    fn real_spelling(&self, id: ObjectId, path: &[u8], value: f32) -> Option<&str> {
+        IncrementalDocument::real_spelling(self, id, path, value)
+    }
+
+    fn has_real_spellings(&self) -> bool {
+        self.has_base_reals || !self.pending_reals.is_empty()
+    }
+
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
         overlay_object(&self.previous_document, &self.new_document, object_id)
     }
@@ -464,6 +624,7 @@ impl PdfObjectStore for IncrementalDocument {
     }
 
     fn delete_object(&mut self, object_id: ObjectId) {
+        self.record_real_spellings(object_id, &[], Vec::new());
         self.new_document.set_object(object_id, Object::Null);
     }
 
@@ -487,7 +648,12 @@ impl PdfObjectStore for IncrementalDocument {
     }
 
     fn put_object(&mut self, object_id: ObjectId, object: Object) {
+        self.record_real_spellings(object_id, &[], Vec::new());
         self.new_document.put_object(object_id, object);
+    }
+
+    fn set_real_spellings(&mut self, id: ObjectId, prefix: &[u8], entries: Vec<RealSpellingEntry>) {
+        self.record_real_spellings(id, prefix, entries);
     }
 }
 

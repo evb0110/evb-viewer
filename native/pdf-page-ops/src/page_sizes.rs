@@ -469,16 +469,16 @@ fn write_page_sizes_sidecar_source<S: ByteSource>(
     output_path: &Path,
 ) -> Result<()> {
     let document = &source.document;
-    let page_resolver = PageTreeResolver::new(document)?;
+    let page_resolver = PageTreeResolver::new(source)?;
     write_page_sizes_from_resolver(
-        document,
+        source,
         &page_resolver,
         output_path,
         PAGE_SIZES_SIDECAR_CHUNK_BYTES,
         DominantImageAnalysis::Performed,
         |page_number, page_id| {
-            let page_view = resolve_page_view(document, page_id)?;
-            let rotation = resolve_page_rotation(document, page_id)?;
+            let page_view = resolve_page_view(source, page_id)?;
+            let rotation = resolve_page_rotation(source, page_id)?;
             let dominant_image = dominant_full_page_image_with_limit(
                 document,
                 page_id,
@@ -487,7 +487,7 @@ fn write_page_sizes_sidecar_source<S: ByteSource>(
                 |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
             )?;
             page_size_entry(
-                document,
+                source,
                 page_number,
                 page_id,
                 rotation,
@@ -569,9 +569,9 @@ pub(crate) fn write_page_sizes_path(
     // Encryption is refused from the index, before any decryption.
     if metadata_only {
         let (file, len) = crate::open_source_file(input_path)?;
-        let document = crate::load_page_geometry_source(file, len)
+        let source = crate::load_page_geometry_source(file, len)
             .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        return write_page_sizes_sidecar(&document, output_path);
+        return write_page_sizes_sidecar(&source, output_path);
     }
     let source = SourcePdf::open_plaintext_path(input_path)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
@@ -669,20 +669,16 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
     metadata_only: bool,
     mut write_chunk: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<u32> {
-    let (metadata_document, full_source) = if metadata_only {
-        let document = crate::load_page_geometry_source(bytes, len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        (Some(document), None)
+    let source = if metadata_only {
+        crate::load_page_geometry_source(bytes, len)
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?
     } else {
         let source = SourcePdf::open_plaintext(bytes, len)
             .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        PageTreeResolver::with_both_ends(&source.document).map_err(crate::page_tree_damaged)?;
-        (None, Some(source))
+        PageTreeResolver::with_both_ends(&source).map_err(crate::page_tree_damaged)?;
+        source
     };
-    let document = metadata_document
-        .as_ref()
-        .unwrap_or_else(|| &full_source.as_ref().unwrap().document);
-    let page_resolver = PageTreeResolver::new(document)?;
+    let page_resolver = PageTreeResolver::new(&source)?;
     let declared_page_count = u64::from(page_resolver.page_count());
     if declared_page_count == 0 {
         return Err(domain_error(
@@ -709,7 +705,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
     let mut next_chunk_index = 0_u64;
     let mut page_number = 0_u32;
     let reachable_page_count = page_resolver
-        .for_each_page_id_with_count(document, |page_id| {
+        .for_each_page_id_with_count(&source, |page_id| {
             page_number = page_number
                 .checked_add(1)
                 .ok_or("Page-size page number overflow")?;
@@ -721,20 +717,21 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
                     ),
                 ));
             }
-            let page_view = resolve_page_view(document, page_id)?;
-            let rotation = resolve_page_rotation(document, page_id)?;
-            let dominant_image = match full_source.as_ref() {
-                None => None,
-                Some(source) => dominant_full_page_image_with_limit(
-                    document,
+            let page_view = resolve_page_view(&source, page_id)?;
+            let rotation = resolve_page_rotation(&source, page_id)?;
+            let dominant_image = if metadata_only {
+                None
+            } else {
+                dominant_full_page_image_with_limit(
+                    &source.document,
                     page_id,
                     page_view,
                     MAX_DECOMPRESSED_PDF_STREAM_BYTES,
                     |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
-                )?,
+                )?
             };
             let entry = page_size_entry(
-                document,
+                &source,
                 page_number,
                 page_id,
                 rotation,

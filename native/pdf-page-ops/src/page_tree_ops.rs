@@ -5,14 +5,14 @@ pub(crate) struct PageMutationBytes {
     pub(crate) page_count: u32,
 }
 
-struct BoundedPdfWriter {
-    bytes: Vec<u8>,
+pub(crate) struct BoundedPdfWriter {
+    pub(crate) bytes: Vec<u8>,
     max_bytes: usize,
-    limit_exceeded: bool,
+    pub(crate) limit_exceeded: bool,
 }
 
 impl BoundedPdfWriter {
-    fn new(max_bytes: usize) -> Self {
+    pub(crate) fn new(max_bytes: usize) -> Self {
         Self {
             bytes: Vec::new(),
             max_bytes,
@@ -144,10 +144,34 @@ pub(crate) fn save_document_to_bytes_with_limit(
     Ok(output.bytes)
 }
 
+pub(crate) fn write_bounded_pdf_bytes<T>(
+    write: impl FnOnce(BoundedPdfWriter) -> Result<(T, BoundedPdfWriter)>,
+) -> Result<(T, Vec<u8>)> {
+    let max_bytes = PAGE_OP_WASM_MAX_BUFFER_BYTES - PAGE_OP_WASM_MUTATION_HEADER_BYTES;
+    let writer = BoundedPdfWriter::new(max_bytes);
+    match write(writer) {
+        Ok((meta, output)) => Ok((meta, output.bytes)),
+        Err(error) => {
+            if error
+                .to_string()
+                .contains("Page-op WASM output limit exceeded")
+            {
+                Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    "Page-op WASM output exceeds the admission ceiling",
+                ))
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 pub(crate) fn page_count(document: &Document) -> u32 {
     document.get_pages().len() as u32
 }
 
+#[cfg(test)]
 pub(crate) fn get_browser_page_geometry(
     document: &Document,
     page_number: u32,
@@ -159,6 +183,11 @@ pub(crate) fn get_browser_page_geometry_from_bytes(
     data: &[u8],
     page_number: u32,
 ) -> Result<PageGeometry> {
-    let document = load_browser_pdf(data)?;
-    get_browser_page_geometry(&document, page_number)
+    if data.len() > PAGE_OP_WASM_MAX_BUFFER_BYTES {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "Page-op WASM input exceeds the input admission ceiling",
+        ));
+    }
+    get_page_geometry_from_source(data, u64::try_from(data.len())?, page_number)
 }

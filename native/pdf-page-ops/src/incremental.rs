@@ -762,10 +762,7 @@ pub(crate) fn build_incremental_revision_with_spelling<'a>(
         lopdf::xref::XrefType::CrossReferenceStream
     );
     let mut serialized = serialize_incremental_objects(incremental, &spelling)?;
-    let xref_start = incremental
-        .previous_len()
-        .checked_add(u64::try_from(serialized.bytes.len())?)
-        .ok_or("Incremental PDF offset overflow")?;
+    let xref_start = incremental.offset_after(serialized.bytes.len())?;
 
     if use_xref_stream || xref_start > MAX_CLASSIC_XREF_OFFSET {
         if !use_xref_stream && ensure_pdf_15_catalog_version(incremental)? {
@@ -793,9 +790,9 @@ fn ensure_pdf_15_catalog_version(incremental: &mut IncrementalDocument) -> Resul
     Ok(true)
 }
 
-fn serialize_incremental_objects<'a>(
-    incremental: &IncrementalDocument,
-    spelling: &impl Fn(ObjectId, &[u8], f32) -> Option<&'a str>,
+fn serialize_incremental_objects<'i, 's: 'i>(
+    incremental: &'i IncrementalDocument,
+    spelling: &impl Fn(ObjectId, &[u8], f32) -> Option<&'s str>,
 ) -> Result<SerializedIncrementalObjects> {
     let objects = &incremental.new_document.objects;
     let estimated_bytes = objects
@@ -821,16 +818,17 @@ fn serialize_incremental_objects<'a>(
         if !should_write_incremental_object(object) {
             continue;
         }
-        let offset = incremental
-            .previous_len()
-            .checked_add(u64::try_from(revision.len())?)
-            .ok_or("Incremental PDF offset overflow")?;
+        let offset = incremental.offset_after(revision.len())?;
         entries.push((object_id, offset));
         crate::pdf_writer::write_indirect_object_with_spelling(
             &mut revision,
             object_id,
             object,
-            |path, value| spelling(object_id, path, value),
+            |path, value| {
+                incremental
+                    .real_spelling(object_id, path, value)
+                    .or_else(|| spelling(object_id, path, value))
+            },
         )?;
     }
     Ok(SerializedIncrementalObjects {
@@ -844,10 +842,7 @@ fn write_classic_xref_revision(
     serialized: SerializedIncrementalObjects,
 ) -> Result<Vec<u8>> {
     let SerializedIncrementalObjects { mut bytes, entries } = serialized;
-    let xref_start = incremental
-        .previous_len()
-        .checked_add(u64::try_from(bytes.len())?)
-        .ok_or("Incremental PDF offset overflow")?;
+    let xref_start = incremental.offset_after(bytes.len())?;
     if xref_start > MAX_CLASSIC_XREF_OFFSET
         || entries
             .iter()
@@ -895,10 +890,7 @@ fn write_xref_stream_revision(
         .max(incremental.get_prev_documents().max_id)
         .checked_add(1)
         .ok_or("PDF object number overflow")?;
-    let xref_offset = incremental
-        .previous_len()
-        .checked_add(u64::try_from(bytes.len())?)
-        .ok_or("Incremental PDF offset overflow")?;
+    let xref_offset = incremental.offset_after(bytes.len())?;
     entries.push(((xref_object_id, 0), xref_offset));
     entries.sort_unstable_by_key(|(object_id, _)| *object_id);
 
