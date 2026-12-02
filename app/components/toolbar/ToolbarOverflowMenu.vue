@@ -344,7 +344,7 @@ const {isBrowserRuntime} = useRuntimeEnvironment();
 const hasDocumentItems = computed(
     () =>
         !isBrowserRuntime.value &&
-        (shouldShowMenuCommand('open-file', 5) ||
+        (shouldShowMenuCommand('open-file', 8) ||
             hasRelocatedFileItems.value ||
             (showDocumentSection === true && (canCombineFiles === true || canPrintCurrentPage === true || canConvertToPdf === true))),
 );
@@ -354,7 +354,7 @@ const hasToolItems = computed(
     () =>
         shouldShowMenuCommand('capture-region', 3) ||
         shouldShowMenuCommand('crop', 3) ||
-        shouldShowMenuCommand('quick-note', 3) ||
+        shouldShowMenuCommand('quick-note', 4) ||
         shouldShowMenuCommand('scan-cleanup', 1) ||
         shouldShowMenuCommand('ocr', 1) ||
         shouldShowMenuCommand('export-docx', 1),
@@ -364,17 +364,17 @@ const hasViewItems = computed(
     () =>
         shouldShowNavigationHistoryCommand('navigate-back') ||
         shouldShowNavigationHistoryCommand('navigate-forward') ||
-        shouldShowMenuCommand('toggle-sidebar', 5) ||
+        shouldShowMenuCommand('toggle-sidebar', 8) ||
         shouldShowMenuCommand('view-mode', 2) ||
         shouldShowMenuCommand('fit-width', 2) ||
         shouldShowMenuCommand('fit-height', 2) ||
         shouldShowMenuCommand('continuous-scroll', 2) ||
-        shouldShowMenuCommand('drag-mode', 3) ||
-        shouldShowMenuCommand('text-select', 3) ||
-        shouldShowMenuCommand('fullscreen', 5),
+        shouldShowMenuCommand('drag-mode', 4) ||
+        shouldShowMenuCommand('text-select', 4) ||
+        shouldShowMenuCommand('fullscreen', 8),
 );
 
-const hasShellItems = computed(() => (canUseAssistant && collapseTier >= 5) || shouldShowMenuCommand('settings', 5));
+const hasShellItems = computed(() => (canUseAssistant && collapseTier >= 8) || shouldShowMenuCommand('settings', 8));
 
 // The dropdown keys its groups and entries by position, so each section is a
 // group of its own: one section's entries coming or going with the toolbar's
@@ -423,7 +423,7 @@ function buildDocumentItems() {
     const saveDisabled = !hasInteractiveDocument.value || !canSave || isAnySaving || isHistoryBusy || isDjvuMode;
     const saveAsDisabled = !hasInteractiveDocument.value || !canSaveAs || isAnySaving || isHistoryBusy || isDjvuMode;
 
-    if (shouldShowMenuCommand('open-file', 5)) {
+    if (shouldShowMenuCommand('open-file', 8)) {
         items.push(createReaderCommandItem('open-file', 'open-file', t('toolbar.openPdf')));
     }
 
@@ -504,7 +504,7 @@ function buildToolItems() {
         );
     }
 
-    if (shouldShowMenuCommand('quick-note', 3)) {
+    if (shouldShowMenuCommand('quick-note', 4)) {
         items.push(
             createReaderCommandItem('quick-note', 'quick-note', t('annotations.createNotes'), {
                 checked: isPlacingPageNote,
@@ -564,7 +564,7 @@ function buildViewItems() {
         );
     }
 
-    if (shouldShowMenuCommand('toggle-sidebar', 5)) {
+    if (shouldShowMenuCommand('toggle-sidebar', 8)) {
         items.push(
             createReaderCommandItem('toggle-sidebar', 'toggle-sidebar', t('toolbar.toggleSidebar'), {
                 checked: showSidebar,
@@ -610,7 +610,7 @@ function buildViewItems() {
         );
     }
 
-    if (shouldShowMenuCommand('drag-mode', 3)) {
+    if (shouldShowMenuCommand('drag-mode', 4)) {
         items.push(
             createReaderCommandItem('drag-mode', 'enable-drag', t('zoom.handTool'), {
                 checked: dragMode && !isPlacingPageNote,
@@ -619,7 +619,7 @@ function buildViewItems() {
         );
     }
 
-    if (shouldShowMenuCommand('text-select', 3)) {
+    if (shouldShowMenuCommand('text-select', 4)) {
         items.push(
             createReaderCommandItem('text-select', 'disable-drag', t('zoom.textSelect'), {
                 checked: !dragMode && !isPlacingPageNote,
@@ -628,7 +628,7 @@ function buildViewItems() {
         );
     }
 
-    if (shouldShowMenuCommand('fullscreen', 5)) {
+    if (shouldShowMenuCommand('fullscreen', 8)) {
         items.push(
             createCommandItem(
                 'toggle-fullscreen',
@@ -648,7 +648,7 @@ function buildShellItems() {
     }
 
     const items: IToolbarOverflowMenuCommandItem[] = [];
-    if (canUseAssistant && collapseTier >= 5) {
+    if (canUseAssistant && collapseTier >= 8) {
         items.push(
             createCommandItem('toggle-assistant', assistantLabel || t('assistant.toggle'), 'i-ph-sparkle', {
                 checked: assistantOpen,
@@ -656,7 +656,7 @@ function buildShellItems() {
             }),
         );
     }
-    if (shouldShowMenuCommand('settings', 5)) {
+    if (shouldShowMenuCommand('settings', 8)) {
         items.push(createReaderCommandItem('settings', 'open-settings', t('toolbar.settings')));
     }
     return items;
@@ -786,8 +786,9 @@ function shouldShowNavigationHistoryCommand(command: 'navigate-back' | 'navigate
     return navigationHistoryCollapsed || collapseTier >= 1;
 }
 
+// The toolbar hides Undo and Redo at tier 5 and Save and Print at tier 6.
 function shouldShowRelocatedCommand(command: TReaderCommandId) {
-    return isReaderCommandInMenu(surface, command) && (!isReaderCommandInline(surface, command) || collapseTier >= 4);
+    return shouldShowMenuCommand(command, command === 'undo' || command === 'redo' ? 5 : 6);
 }
 </script>
 

@@ -2686,7 +2686,7 @@ describe('Scan cleanup components', () => {
         await nextTick();
         expect(harness.host.querySelector('[data-ocr-popup]')).not.toBeNull();
 
-        collapseTier.value = 5;
+        collapseTier.value = 8;
         scanCleanupDisabled.value = false;
         await nextTick();
         const assistantItem = menuItems().find((item) => item.textContent?.includes('Assistant'));
