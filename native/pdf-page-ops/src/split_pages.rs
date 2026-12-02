@@ -104,13 +104,6 @@ pub(crate) fn validate_content_transform(
     Ok(transform)
 }
 
-/// A legal `/Contents` is a stream or an array of streams, and either of those
-/// — and every entry of the array — may be reached through an indirect
-/// reference. Four levels is past every shape PDF defines and stops a document
-/// whose arrays point at each other from recursing without end; lopdf's own
-/// dereference limit stops a chain of references before that.
-const MAX_CONTENTS_NESTING: usize = 4;
-
 /// The annotation entries that are page coordinates: every one of them is a
 /// flat list of (x, y) pairs in the same user space as the content.
 ///
@@ -273,55 +266,15 @@ pub(crate) fn content_stream_ids_from_base(
     target: &mut Document,
     page: &Dictionary,
 ) -> Result<Vec<ObjectId>> {
-    let contents = match page.get(b"Contents") {
-        Ok(value) => value.clone(),
-        Err(_) => return Ok(Vec::new()),
-    };
-    let mut ids = Vec::new();
-    collect_content_streams_from_base(base, target, contents, &mut ids, 0)?;
-    Ok(ids)
-}
-
-fn collect_content_streams_from_base(
-    base: &Document,
-    target: &mut Document,
-    object: Object,
-    ids: &mut Vec<ObjectId>,
-    depth: usize,
-) -> Result<()> {
-    if depth > MAX_CONTENTS_NESTING {
-        return Err("split-pages found a Contents entry nested past any legal shape".into());
-    }
-    let object_id = match object {
-        Object::Null => return Ok(()),
-        Object::Stream(stream) => {
-            ids.push(target.add_object(Object::Stream(stream)));
-            return Ok(());
-        }
-        Object::Array(items) => {
-            for item in items {
-                collect_content_streams_from_base(base, target, item, ids, depth + 1)?;
+    collect_page_contents(base, page)?
+        .into_iter()
+        .map(|item| match item {
+            PageContentItem::Indirect(id) | PageContentItem::Unresolved(id) => Ok(id),
+            PageContentItem::Inline(stream) => {
+                Ok(target.add_object(Object::Stream(stream.clone())))
             }
-            return Ok(());
-        }
-        Object::Reference(object_id) => object_id,
-        _ => return Err("split-pages found an unsupported Contents entry".into()),
-    };
-    match base.dereference(&Object::Reference(object_id)) {
-        Ok((_, Object::Null)) => {}
-        Ok((resolved_id, Object::Stream(_))) => {
-            ids.push(resolved_id.unwrap_or(object_id));
-        }
-        Ok((_, Object::Array(items))) => {
-            for item in items.clone() {
-                collect_content_streams_from_base(base, target, item, ids, depth + 1)?;
-            }
-        }
-        // Preserve an unresolved stream reference just as the eager path does.
-        Err(_) => ids.push(object_id),
-        Ok(_) => return Err("split-pages found an unsupported Contents entry".into()),
-    }
-    Ok(())
+        })
+        .collect()
 }
 
 /// The full rewrite both the path wrapper below the byte budget and the

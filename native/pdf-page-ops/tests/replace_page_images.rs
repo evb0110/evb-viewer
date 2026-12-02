@@ -877,3 +877,554 @@ fn replacement_preserves_inherited_resources_on_replacement_pages() {
         );
     }
 }
+
+#[test]
+fn extgstate_font_hidden_text_is_preserved_as_explicit_tf_without_copying_gs() {
+    for (label, inherited_resources) in [("direct-resources", false), ("inherited-resources", true)]
+    {
+        let scratch = Scratch::new(&format!("extgstate-font-{label}"));
+        let source_path = scratch.path("source.pdf");
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let font = document.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        });
+        let image = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 220,
+                "Height" => 220,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![200u8; 220 * 220],
+        ));
+        // Include opacity and blend entries alongside `/Font` to prove `gs` is
+        // not copied into the retained hidden-text stream.
+        let ext_g_state = document.add_object(dictionary! {
+            "Type" => "ExtGState",
+            "CA" => 0.5,
+            "ca" => 0.5,
+            "BM" => "Multiply",
+            "Font" => vec![Object::Reference(font), 15.into()],
+        });
+        let content_bytes =
+            b"q 200 0 0 200 0 0 cm /Scan Do Q\nq /S gs BT 3 Tr 20 100 Td (STATE-FONT) Tj ET Q\n"
+                .to_vec();
+        let contents = document.add_object(Stream::new(dictionary! {}, content_bytes));
+        let resources = dictionary! {
+            "XObject" => dictionary! { "Scan" => image },
+            "ExtGState" => dictionary! { "S" => ext_g_state },
+        };
+        let mut page_dict = dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Contents" => contents,
+        };
+        if inherited_resources {
+            page_dict.set("Resources", Object::Null);
+        } else {
+            page_dict.set("Resources", resources.clone());
+        }
+        let page = document.add_object(page_dict);
+        let mut pages_dict = dictionary! {
+            "Type" => "Pages",
+            "Count" => 1,
+            "Kids" => vec![Object::Reference(page)],
+        };
+        if inherited_resources {
+            pages_dict.set("Resources", resources);
+        }
+        document.set_object(pages, pages_dict);
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        document.save(&source_path).unwrap();
+        save_replacement(&scratch.path("replacement.pdf"), false, false);
+
+        report(&run(&scratch, instructions(&scratch)), "replaced");
+        let output_path = scratch.path("output.pdf");
+
+        let pdftotext = Command::new(external_tool::tool_path(
+            "PDFTOTEXT_PATH",
+            "poppler",
+            "pdftotext",
+        ))
+        .arg(&output_path)
+        .arg("-")
+        .output()
+        .unwrap();
+        assert!(
+            pdftotext.status.success(),
+            "pdftotext failed for {label}: {}",
+            String::from_utf8_lossy(&pdftotext.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&pdftotext.stderr);
+        assert!(
+            !stderr.contains("Syntax Error") && !stderr.contains("No font in show"),
+            "unexpected pdftotext stderr for {label}: {stderr}"
+        );
+        assert!(
+            String::from_utf8_lossy(&pdftotext.stdout).contains("STATE-FONT"),
+            "expected STATE-FONT for {label}, got: {}",
+            String::from_utf8_lossy(&pdftotext.stdout)
+        );
+
+        let output = Document::load(&output_path).unwrap();
+        let output_page = output.get_dictionary(page).unwrap();
+        let output_resources = output_page.get(b"Resources").unwrap().as_dict().unwrap();
+        assert!(
+            output_resources.get(b"ExtGState").is_err(),
+            "{label}: output page must not copy /ExtGState"
+        );
+        let output_fonts = output_resources.get(b"Font").unwrap().as_dict().unwrap();
+        assert_eq!(output_fonts.len(), 1, "{label}: expected one scoped /Font");
+        let (scoped_name, scoped_ref) = output_fonts.iter().next().unwrap();
+        assert_eq!(scoped_ref.as_reference().unwrap(), font);
+
+        let decoded = Content::decode(&output.get_page_content(page)).unwrap();
+        assert!(
+            decoded.operations.iter().all(|op| op.operator != "gs"),
+            "{label}: output stream must not copy gs operators"
+        );
+        let tf_op = decoded
+            .operations
+            .iter()
+            .find(|op| op.operator == "Tf")
+            .expect("expected explicit Tf operator in output");
+        assert_eq!(tf_op.operands[0].as_name().unwrap(), scoped_name.as_slice());
+        assert_eq!(tf_op.operands[1].as_i64().unwrap(), 15);
+    }
+}
+
+#[test]
+fn unpreservable_extgstate_or_missing_font_declines_page_without_broken_text() {
+    for kind in [
+        "dangling-font",
+        "malformed-font-array",
+        "non-dict-font",
+        "no-font-at-all",
+    ] {
+        let scratch = Scratch::new(&format!("bad-gs-font-{kind}"));
+        let source_path = scratch.path("source.pdf");
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let font = document.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let image = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 220,
+                "Height" => 220,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![200u8; 220 * 220],
+        ));
+        let mut resources = dictionary! {
+            "XObject" => dictionary! { "Scan" => image },
+        };
+        let content_bytes = match kind {
+            "dangling-font" => {
+                let gs = document.add_object(dictionary! {
+                    "Type" => "ExtGState",
+                    "Font" => vec![Object::Reference((999, 0)), 15.into()],
+                });
+                resources.set("ExtGState", dictionary! { "S" => gs });
+                b"q 200 0 0 200 0 0 cm /Scan Do Q\n/S gs BT 3 Tr 20 100 Td (BROKEN) Tj ET\n"
+                    .to_vec()
+            }
+            "malformed-font-array" => {
+                let gs = document.add_object(dictionary! {
+                    "Type" => "ExtGState",
+                    "Font" => vec![Object::Reference(font)],
+                });
+                resources.set("ExtGState", dictionary! { "S" => gs });
+                b"q 200 0 0 200 0 0 cm /Scan Do Q\n/S gs BT 3 Tr 20 100 Td (BROKEN) Tj ET\n"
+                    .to_vec()
+            }
+            "non-dict-font" => {
+                let gs = document.add_object(dictionary! {
+                    "Type" => "ExtGState",
+                    "Font" => vec![42.into(), 15.into()],
+                });
+                resources.set("ExtGState", dictionary! { "S" => gs });
+                b"q 200 0 0 200 0 0 cm /Scan Do Q\n/S gs BT 3 Tr 20 100 Td (BROKEN) Tj ET\n"
+                    .to_vec()
+            }
+            "no-font-at-all" => {
+                b"q 200 0 0 200 0 0 cm /Scan Do Q\nBT 3 Tr 20 100 Td (ORPHAN) Tj ET\n".to_vec()
+            }
+            _ => unreachable!(),
+        };
+        let contents = document.add_object(Stream::new(dictionary! {}, content_bytes));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => resources,
+            "Contents" => contents,
+        });
+        document.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![Object::Reference(page)],
+            },
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        document.save(&source_path).unwrap();
+        save_replacement(&scratch.path("replacement.pdf"), false, false);
+
+        report(&run(&scratch, instructions(&scratch)), "unsupported-text");
+        assert!(
+            !scratch.path("output.pdf").exists(),
+            "{kind}: must not write output when replacement is declined"
+        );
+    }
+}
+
+#[test]
+fn nested_contents_arrays_are_traversed_in_order_for_replacement_and_classification() {
+    // Part 1: nested `/Contents` holding both hidden text and a full-page scan
+    // replaces cleanly and preserves the hidden text from the nested stream.
+    let scratch = Scratch::new("nested-contents-replace");
+    let source_path = scratch.path("source.pdf");
+    let mut document = Document::with_version("1.7");
+    let pages = document.new_object_id();
+    let font = document.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let image = document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 220,
+            "Height" => 220,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+        },
+        vec![200u8; 220 * 220],
+    ));
+    let hidden_stream = document.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf 3 Tr 20 100 Td (NESTED-HIDDEN) Tj ET\n".to_vec(),
+    ));
+    let scan_stream = document.add_object(Stream::new(
+        dictionary! {},
+        b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+    ));
+    let inner_text = document.add_object(Object::Array(vec![Object::Reference(hidden_stream)]));
+    let inner_scan = document.add_object(Object::Array(vec![Object::Reference(scan_stream)]));
+    let outer = document.add_object(Object::Array(vec![
+        Object::Reference(inner_text),
+        Object::Reference(inner_scan),
+    ]));
+    let page = document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Scan" => image },
+        },
+        "Contents" => outer,
+    });
+    document.set_object(
+        pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Count" => 1,
+            "Kids" => vec![Object::Reference(page)],
+        },
+    );
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    document.trailer.set("Root", catalog);
+    document.save(&source_path).unwrap();
+    save_replacement(&scratch.path("replacement.pdf"), false, false);
+
+    let page_report = report(&run(&scratch, instructions(&scratch)), "replaced");
+    assert!(page_report["sourceBytes"].as_u64().unwrap() >= (220 * 220) as u64);
+    let output_path = scratch.path("output.pdf");
+    let pdftotext = Command::new(external_tool::tool_path(
+        "PDFTOTEXT_PATH",
+        "poppler",
+        "pdftotext",
+    ))
+    .arg(&output_path)
+    .arg("-")
+    .output()
+    .unwrap();
+    assert!(pdftotext.status.success());
+    assert!(
+        String::from_utf8_lossy(&pdftotext.stdout).contains("NESTED-HIDDEN"),
+        "expected NESTED-HIDDEN in pdftotext output, got: {}",
+        String::from_utf8_lossy(&pdftotext.stdout)
+    );
+    let rendered = Command::new(external_tool::tool_path(
+        "PDFTOPPM_PATH",
+        "poppler",
+        "pdftoppm",
+    ))
+    .args(["-r", "72", "-singlefile", "-f", "1", "-l", "1"])
+    .arg(&output_path)
+    .output()
+    .unwrap();
+    assert!(rendered.status.success());
+    let stderr = String::from_utf8_lossy(&rendered.stderr);
+    assert!(
+        !stderr.contains("Syntax Error") && !stderr.contains("Weird"),
+        "unexpected pdftoppm stderr: {stderr}"
+    );
+
+    // Part 2: visible text inside a nested `/Contents` stream must be detected,
+    // never silently omitted.
+    let visible_stream = document.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf 0 Tr 20 100 Td (NESTED-VISIBLE) Tj ET\n".to_vec(),
+    ));
+    let inner_visible = document.add_object(Object::Array(vec![Object::Reference(visible_stream)]));
+    let outer_visible = document.add_object(Object::Array(vec![
+        Object::Reference(inner_scan),
+        Object::Reference(inner_visible),
+    ]));
+    document
+        .get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", outer_visible);
+    document.save(&source_path).unwrap();
+    let _ = fs::remove_file(&output_path);
+    report(&run(&scratch, instructions(&scratch)), "visible-text");
+    assert!(!output_path.exists());
+}
+
+#[test]
+fn multi_page_unreadable_contents_tree_skips_only_that_page_and_replaces_others() {
+    for (kind, expected_page2_outcome) in [
+        ("cyclic-array", "unsupported-text"),
+        ("excessive-nesting", "unsupported-text"),
+        ("non-stream-element", "unsupported-text"),
+        ("indirect-dict", "unsupported-text"),
+        ("dangling-stream-ref", "no-images"),
+        ("unknown-filter", "unsupported-text"),
+        ("corrupt-brotli", "unsupported-text"),
+        ("malformed-filter", "unsupported-text"),
+    ] {
+        let scratch = Scratch::new(&format!("multipage-bad-contents-{kind}"));
+        let source_path = scratch.path("source.pdf");
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let font = document.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        });
+        let image = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 220,
+                "Height" => 220,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![200u8; 220 * 220],
+        ));
+        let make_ok_page = |document: &mut Document, label: &str| {
+            let content = format!(
+                "BT /F1 12 Tf 3 Tr 20 100 Td ({label}) Tj ET\nq 200 0 0 200 0 0 cm /Scan Do Q\n"
+            );
+            let stream = document.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "F1" => font },
+                    "XObject" => dictionary! { "Scan" => image },
+                },
+                "Contents" => stream,
+            })
+        };
+        let page1 = make_ok_page(&mut document, "PAGE-ONE-OK");
+        let bad_contents = match kind {
+            "cyclic-array" => {
+                let a = document.new_object_id();
+                let b = document.new_object_id();
+                document.set_object(a, Object::Array(vec![Object::Reference(b)]));
+                document.set_object(b, Object::Array(vec![Object::Reference(a)]));
+                Object::Reference(a)
+            }
+            "excessive-nesting" => {
+                let leaf = document.add_object(Stream::new(
+                    dictionary! {},
+                    b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+                ));
+                let mut current = Object::Reference(leaf);
+                for _ in 0..6 {
+                    let next = document.add_object(Object::Array(vec![current]));
+                    current = Object::Reference(next);
+                }
+                current
+            }
+            "non-stream-element" => Object::Array(vec![42.into()]),
+            "indirect-dict" => {
+                let dict = document.add_object(dictionary! { "NotAStream" => true });
+                Object::Array(vec![Object::Reference(dict)])
+            }
+            "dangling-stream-ref" => Object::Array(vec![Object::Reference((9999, 0))]),
+            "unknown-filter" => {
+                let scan_stream = document.add_object(Stream::new(
+                    dictionary! {},
+                    b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+                ));
+                let bad_stream = document.add_object(Stream::new(
+                    dictionary! { "Filter" => "UnknownFilter" },
+                    b"ignored".to_vec(),
+                ));
+                Object::Array(vec![
+                    Object::Reference(scan_stream),
+                    Object::Reference(bad_stream),
+                ])
+            }
+            "corrupt-brotli" => {
+                let scan_stream = document.add_object(Stream::new(
+                    dictionary! {},
+                    b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+                ));
+                let bad_stream = document.add_object(Stream::new(
+                    dictionary! { "Filter" => "BrotliDecode" },
+                    b"not-valid-brotli-stream".to_vec(),
+                ));
+                Object::Array(vec![
+                    Object::Reference(scan_stream),
+                    Object::Reference(bad_stream),
+                ])
+            }
+            "malformed-filter" => {
+                let scan_stream = document.add_object(Stream::new(
+                    dictionary! {},
+                    b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+                ));
+                let bad_stream = document.add_object(Stream::new(
+                    dictionary! { "Filter" => 123 },
+                    b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+                ));
+                Object::Array(vec![
+                    Object::Reference(scan_stream),
+                    Object::Reference(bad_stream),
+                ])
+            }
+            _ => unreachable!(),
+        };
+        let page2 = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font },
+                "XObject" => dictionary! { "Scan" => image },
+            },
+            "Contents" => bad_contents.clone(),
+        });
+        let page3 = make_ok_page(&mut document, "PAGE-THREE-OK");
+        document.set_object(
+            pages,
+            dictionary! {
+                "Type" => "Pages",
+                "Count" => 3,
+                "Kids" => vec![
+                    Object::Reference(page1),
+                    Object::Reference(page2),
+                    Object::Reference(page3),
+                ],
+            },
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        document.save(&source_path).unwrap();
+        save_replacement(&scratch.path("replacement.pdf"), false, false);
+
+        let replacement_path = scratch.path("replacement.pdf");
+        let output = run(
+            &scratch,
+            json!({
+                "maxByteRatio": 0.9,
+                "pages": [
+                    { "pageNumber": 1, "replacement": replacement_path, "replacementPageNumber": 1 },
+                    { "pageNumber": 2, "replacement": replacement_path, "replacementPageNumber": 1 },
+                    { "pageNumber": 3, "replacement": replacement_path, "replacementPageNumber": 1 },
+                ],
+            }),
+        );
+        assert!(
+            output.status.success(),
+            "{kind}: command failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let outcomes: Vec<&str> = value["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["outcome"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            outcomes,
+            vec!["replaced", expected_page2_outcome, "replaced"],
+            "{kind}: unexpected outcomes: {value}"
+        );
+
+        let output_path = scratch.path("output.pdf");
+        assert!(output_path.exists(), "{kind}: output PDF must be written");
+        let saved = Document::load(&output_path).unwrap();
+        assert_eq!(saved.get_pages().len(), 3);
+        assert_eq!(
+            saved
+                .get_dictionary(page2)
+                .unwrap()
+                .get(b"Contents")
+                .unwrap(),
+            &bad_contents,
+            "{kind}: skipped page 2 /Contents must remain untouched"
+        );
+        for (page_id, expected_text) in [(page1, "PAGE-ONE-OK"), (page3, "PAGE-THREE-OK")] {
+            let xobjects = saved
+                .get_dictionary(page_id)
+                .unwrap()
+                .get(b"Resources")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"XObject")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert!(
+                xobjects.has(b"EvbOptimizedPage"),
+                "{kind}: page {page_id:?} was not replaced"
+            );
+            let extracted = saved
+                .extract_text(&[if page_id == page1 { 1 } else { 3 }])
+                .unwrap();
+            assert!(
+                extracted.contains(expected_text),
+                "{kind}: missing hidden text {expected_text}, got {extracted:?}"
+            );
+        }
+    }
+}

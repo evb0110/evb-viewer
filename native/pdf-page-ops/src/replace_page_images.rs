@@ -357,18 +357,32 @@ fn reachable_stream_bytes(document: &Document, roots: &[&Object]) -> Result<u64>
 }
 
 /// Reads the page's content streams that a structural load left unread, and
-/// whether all fit the content ceiling. One that does not leaves its page
-/// unsupported, as the eager reader's decoding ceiling did, without stopping
-/// the other pages.
+/// whether the `/Contents` tree is valid and fits the content ceiling. A page
+/// whose tree is unreadable or exceeds the ceiling is left unsupported without
+/// stopping the other pages.
 fn materialize_page_contents(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     page_id: ObjectId,
 ) -> Result<bool> {
+    let Ok(page) = incremental.previous_document.get_dictionary(page_id) else {
+        return Ok(false);
+    };
+    let Ok(items) = collect_page_contents(&incremental.previous_document, page) else {
+        return Ok(false);
+    };
+    let mut content_ids = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            PageContentItem::Indirect(id) => content_ids.push(id),
+            PageContentItem::Inline(_) => {}
+            PageContentItem::Unresolved(_) => return Ok(false),
+        }
+    }
     let Some(source) = structural else {
         return Ok(true);
     };
-    for content_id in incremental.previous_document.get_page_contents(page_id) {
+    for content_id in content_ids {
         match incremental.materialize_base_stream(source, content_id, MAX_REPLACEMENT_CONTENT_BYTES)
         {
             Ok(()) => {}
@@ -415,6 +429,7 @@ fn is_opaque_cover(image: &Dictionary, placement: PdfMatrix, view: PdfRect) -> b
 fn classify_page(
     document: &Document,
     page_id: ObjectId,
+    content_items: &[PageContentItem<'_>],
     operations: &[ContentOperation],
     drawn: &mut Vec<Object>,
 ) -> Result<Option<ReplacePageOutcome>> {
@@ -422,8 +437,14 @@ fn classify_page(
     if page.has(b"StructParents") || page.has(b"StructParent") {
         return Ok(Some(ReplacePageOutcome::TaggedContent));
     }
-    for id in document.get_page_contents(page_id) {
-        let stream = document.get_object(id)?.as_stream()?;
+    for item in content_items {
+        let stream = match item {
+            PageContentItem::Indirect(id) => document.get_object(*id)?.as_stream()?,
+            PageContentItem::Inline(stream) => stream,
+            PageContentItem::Unresolved(_) => {
+                return Ok(Some(ReplacePageOutcome::UnsupportedText));
+            }
+        };
         if stream.dict.has(b"StructParents") || stream.dict.has(b"StructParent") {
             return Ok(Some(ReplacePageOutcome::TaggedContent));
         }
@@ -543,38 +564,70 @@ fn replace_page_images(
         return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
     }
     let document = &incremental.previous_document;
-    let content = match page_content_with_limit(document, page_id, MAX_REPLACEMENT_CONTENT_BYTES) {
-        Ok(bytes) => parse_content(&bytes)?.ok(),
-        Err(_) => None,
+    let page = document.get_dictionary(page_id)?;
+    let Ok(content_items) = collect_page_contents(document, page) else {
+        return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
     };
-    let Some(content) = content else {
+    let Some(content_bytes) =
+        decode_page_contents_strict(document, &content_items, MAX_REPLACEMENT_CONTENT_BYTES)
+    else {
+        return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
+    };
+    let Some(content) = parse_content(&content_bytes)?.ok() else {
         return Ok((ReplacePageOutcome::UnsupportedText, 0, 0));
     };
     let mut drawn = Vec::new();
-    let outcome = classify_page(document, page_id, &content.operations, &mut drawn)?;
-    let contents = document.get_dictionary(page_id)?.get(b"Contents").cloned();
+    let outcome = classify_page(
+        document,
+        page_id,
+        &content_items,
+        &content.operations,
+        &mut drawn,
+    )?;
+    let content_roots: Vec<Object> = content_items
+        .iter()
+        .filter_map(|item| match item {
+            PageContentItem::Indirect(id) => Some(Object::Reference(*id)),
+            PageContentItem::Inline(stream) => Some(Object::Stream((*stream).clone())),
+            PageContentItem::Unresolved(_) => None,
+        })
+        .collect();
     let source_bytes = reachable_stream_bytes(
         document,
-        &[&contents.unwrap_or(Object::Null), &Object::Array(drawn)],
+        &[&Object::Array(content_roots), &Object::Array(drawn)],
     )?;
     if let Some(outcome) = outcome {
         return Ok((outcome, source_bytes, 0));
     }
 
     // The page's hidden text, kept in its own coordinates. Its fonts are the
-    // page's own objects, so the new resources only name them again.
-    let (text_operations, used_fonts) = text_operations(document, page_id, None)?;
-    let has_text = text_operations
+    // page's own objects (including fonts selected via ExtGState /Font), so
+    // the new resources only name them again with explicit `Tf` operators.
+    let Ok(extracted) = text_operations_from_content(document, page_id, content, None) else {
+        return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+    };
+    let has_text = extracted
+        .operations
         .iter()
         .any(|operation| operation.operator == "BT");
     let mut fonts = Dictionary::new();
     if has_text {
-        let page_fonts = page_fonts(document, page_id)?;
-        for name in used_fonts {
-            let Some(font) = page_fonts.get(&name) else {
+        if extracted.unpreservable_font
+            || extracted.show_without_font
+            || !extracted.missing_fonts.is_empty()
+        {
+            return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+        }
+        for (name, font) in extracted.fonts {
+            if document
+                .resolved(&font)
+                .ok()
+                .and_then(|object| object.as_dict().ok())
+                .is_none()
+            {
                 return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
-            };
-            fonts.set(name, font.clone());
+            }
+            fonts.set(name, font);
         }
     }
 
@@ -591,7 +644,7 @@ fn replace_page_images(
     ];
     if has_text {
         operations.push(ContentOperation::new("q", vec![]));
-        operations.extend(text_operations);
+        operations.extend(extracted.operations);
         operations.push(ContentOperation::new("Q", vec![]));
     }
     let mut page_stream = Stream::new(Dictionary::new(), Content { operations }.encode()?);
@@ -605,14 +658,19 @@ fn replace_page_images(
             }
             None => Object::Dictionary(Dictionary::new()),
         };
-    let mut form = Stream::new(
-        Dictionary::new(),
-        page_content_with_limit(
-            &replacement.document,
-            replacement_page_id,
-            MAX_REPLACEMENT_CONTENT_BYTES,
-        )?,
-    );
+    let replacement_page = replacement.document.get_dictionary(replacement_page_id)?;
+    let Ok(replacement_items) = collect_page_contents(&replacement.document, replacement_page)
+    else {
+        return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+    };
+    let Some(replacement_content) = decode_page_contents_strict(
+        &replacement.document,
+        &replacement_items,
+        MAX_REPLACEMENT_CONTENT_BYTES,
+    ) else {
+        return Ok((ReplacePageOutcome::UnsupportedText, source_bytes, 0));
+    };
+    let mut form = Stream::new(Dictionary::new(), replacement_content);
     form.compress()?;
     let replacement_bytes =
         reachable_stream_bytes(&replacement.document, &[&replacement_resources])?
