@@ -130,7 +130,7 @@ impl PageSubset {
     }
 }
 
-pub(crate) fn edit_page_structure<S>(
+pub(crate) fn edit_page_structure<S: ByteSource>(
     edit: PageStructureEdit,
     sources: &[SourcePdf<S>],
 ) -> Result<PageSubset> {
@@ -154,7 +154,7 @@ pub(crate) fn edit_page_structure<S>(
         .ok_or("A page-structure edit needs an input PDF")?;
     let single = |label: &str| {
         if other_page_lists.is_empty() {
-            Ok((&documents[..1], &source_page_lists[..1]))
+            Ok((&sources[..1], &documents[..1], &source_page_lists[..1]))
         } else {
             Err(format!("{label}: takes one input PDF"))
         }
@@ -186,7 +186,7 @@ pub(crate) fn edit_page_structure<S>(
     };
     match edit {
         PageStructureEdit::Delete(pages) => {
-            let (sources, page_lists) = single("deletePages")?;
+            let (raw_sources, docs, page_lists) = single("deletePages")?;
             let removed =
                 validate_browser_page_numbers(pages, "deletePages", page_count, true, false)?;
             if removed.len() == source_pages.len() {
@@ -198,17 +198,17 @@ pub(crate) fn edit_page_structure<S>(
                 .filter(|(index, _)| !removed.contains(&(*index as u32 + 1)))
                 .map(|(_, page_id)| primary(page_id))
                 .collect::<Vec<_>>();
-            page_subset(sources, page_lists, &kept, false)
+            page_subset(raw_sources, docs, page_lists, &kept, false)
         }
         PageStructureEdit::Extract(pages) => {
-            let (sources, page_lists) = single("extractPages")?;
+            let (raw_sources, docs, page_lists) = single("extractPages")?;
             validate_browser_page_numbers(pages, "extractPages", page_count, true, false)?;
-            page_subset(sources, page_lists, &selected(pages)?, false)
+            page_subset(raw_sources, docs, page_lists, &selected(pages)?, false)
         }
         PageStructureEdit::Reorder(pages) => {
-            let (sources, page_lists) = single("reorderPages")?;
+            let (raw_sources, docs, page_lists) = single("reorderPages")?;
             validate_browser_page_numbers(pages, "reorderPages", page_count, true, true)?;
-            page_subset(sources, page_lists, &selected(pages)?, false)
+            page_subset(raw_sources, docs, page_lists, &selected(pages)?, false)
         }
         PageStructureEdit::Insert { after_page } => {
             let [insertion_pages] = other_page_lists else {
@@ -228,9 +228,9 @@ pub(crate) fn edit_page_structure<S>(
                 }))
                 .chain(after.iter().map(primary))
                 .collect::<Vec<_>>();
-            page_subset(&documents, &source_page_lists, &sequence, true)
+            page_subset(sources, &documents, &source_page_lists, &sequence, true)
         }
-        PageStructureEdit::Merge => merge_pages(&documents, &source_page_lists),
+        PageStructureEdit::Merge => merge_pages(sources, &documents, &source_page_lists),
     }
 }
 
@@ -340,7 +340,11 @@ pub(crate) fn open_page_structure_sources<S: ByteSource>(
 
 /// Every page of every input in order, each input's outline offset to its
 /// pages. The main outline is rebuilt only when another input adds to it.
-fn merge_pages(documents: &[&Document], source_page_lists: &[&[ObjectId]]) -> Result<PageSubset> {
+fn merge_pages<S: ByteSource>(
+    raw_sources: &[SourcePdf<S>],
+    documents: &[&Document],
+    source_page_lists: &[&[ObjectId]],
+) -> Result<PageSubset> {
     let mut sequence = Vec::new();
     for (document_index, pages) in source_page_lists.iter().enumerate() {
         sequence.extend(pages.iter().map(|&page_id| PageCloneSource {
@@ -348,7 +352,7 @@ fn merge_pages(documents: &[&Document], source_page_lists: &[&[ObjectId]]) -> Re
             page_id,
         }));
     }
-    let mut merged = page_subset(documents, source_page_lists, &sequence, false)?;
+    let mut merged = page_subset(raw_sources, documents, source_page_lists, &sequence, false)?;
     let appended = documents[1..]
         .iter()
         .map(|document| read_pdf_outline(*document, false))
@@ -426,9 +430,56 @@ pub(crate) fn write_page_structure_path(
     staged.publish().map_err(io_domain_error)
 }
 
+impl crate::split_catalog::StructureTarget for PageCloneContext<'_> {
+    fn new_object_id(&mut self) -> ObjectId {
+        self.target.new_object_id()
+    }
+
+    fn set_object(&mut self, id: ObjectId, object: Object) {
+        self.target.set_object(id, object);
+    }
+
+    fn set_owner_struct_parents(&mut self, id: ObjectId, key: Option<i64>) {
+        if let Some(obj) = self.target.objects.get_mut(&id) {
+            let dict = match obj {
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &mut s.dict,
+                _ => return,
+            };
+            match key {
+                Some(k) => dict.set("StructParents", k),
+                None => {
+                    dict.remove(b"StructParents");
+                }
+            }
+        }
+    }
+
+    fn set_owner_struct_parent(&mut self, id: ObjectId, key: Option<i64>) {
+        if let Some(obj) = self.target.objects.get_mut(&id) {
+            let dict = match obj {
+                Object::Dictionary(d) => d,
+                Object::Stream(s) => &mut s.dict,
+                _ => return,
+            };
+            match key {
+                Some(k) => dict.set("StructParent", k),
+                None => {
+                    dict.remove(b"StructParent");
+                }
+            }
+        }
+    }
+
+    fn clone_metadata(&mut self, source_index: usize, object: Object) -> Result<Object> {
+        self.clone_object_references(source_index, object)
+    }
+}
+
 /// With `insertion`, a source after the first that defines no page labels
 /// joins the label range its pages land in.
-fn page_subset(
+fn page_subset<S: ByteSource>(
+    raw_sources: &[SourcePdf<S>],
     sources: &[&Document],
     source_page_lists: &[&[ObjectId]],
     page_sequence: &[PageCloneSource],
@@ -535,6 +586,86 @@ fn page_subset(
     } else {
         add_imported_fields(&mut clone_context, &mut catalog, page_sequence)?;
     }
+
+    // Build contributing sources in deterministic source order.
+    let mut contributing_indices = Vec::new();
+    for source_index in 0..sources.len() {
+        if page_sequence
+            .iter()
+            .any(|page| page.document_index == source_index)
+        {
+            contributing_indices.push(source_index);
+        }
+    }
+
+    // Merge optional-content properties across contributing sources before final prune.
+    let mut oc_sources = Vec::with_capacity(contributing_indices.len());
+    for &source_index in &contributing_indices {
+        let catalog_id = sources[source_index].trailer.get(b"Root")?.as_reference()?;
+        oc_sources.push(crate::catalog::OptionalContentSource {
+            index: source_index,
+            document: sources[source_index],
+            catalog_id,
+        });
+    }
+    if let Some(oc_properties) = crate::catalog::merge_optional_content(
+        &oc_sources,
+        crate::catalog::OptionalContentMode::Preserve,
+        |source_index, object_id| clone_context.clone_indirect_object(source_index, object_id),
+    )? {
+        catalog.set("OCProperties", Object::Dictionary(oc_properties));
+    }
+
+    // Build output StructTreeRoot / ParentTree / MarkInfo from contributing sources.
+    let mut structure_sources = Vec::with_capacity(contributing_indices.len());
+    for &source_index in &contributing_indices {
+        let retained_pages: HashMap<ObjectId, ObjectId> = page_sequence
+            .iter()
+            .filter(|page| page.document_index == source_index)
+            .filter_map(|page| {
+                clone_context
+                    .object_map
+                    .get(&(source_index, page.page_id))
+                    .copied()
+                    .map(|target_id| (page.page_id, target_id))
+            })
+            .collect();
+        let retained_objects: HashMap<ObjectId, ObjectId> = clone_context
+            .object_map
+            .iter()
+            .filter_map(|(&(idx, src_id), &target_id)| {
+                (idx == source_index).then_some((src_id, target_id))
+            })
+            .collect();
+        structure_sources.push(crate::split_catalog::StructureSource {
+            source_index,
+            document: sources[source_index],
+            all_source_pages: source_page_lists[source_index],
+            retained_pages,
+            retained_objects,
+        });
+    }
+    let mut decode_stream =
+        |source_index: usize, stream_id: ObjectId, max_bytes: usize| -> Result<Vec<u8>> {
+            let source = &raw_sources[source_index];
+            let stream = source.document.get_object(stream_id)?.as_stream()?;
+            let cow = source.with_bytes(stream_id, stream, max_bytes)?;
+            Ok(crate::load_policy::decompressed_stream_with_limit(
+                &cow, max_bytes,
+            )?)
+        };
+    let rebuilt_structure = crate::split_catalog::rebuild_structure_tree(
+        &structure_sources,
+        &mut clone_context,
+        &mut decode_stream,
+    )?;
+    if let Some(root_id) = rebuilt_structure.struct_tree_root {
+        catalog.set("StructTreeRoot", root_id);
+        if let Some(mark_info) = rebuilt_structure.mark_info {
+            catalog.set("MarkInfo", mark_info);
+        }
+    }
+
     let catalog_id = clone_context.target.add_object(catalog);
     clone_context.target.trailer.set("Root", catalog_id);
     set_subset_page_labels(
@@ -544,9 +675,6 @@ fn page_subset(
         page_sequence,
         insertion,
     )?;
-    for (id, object) in crate::split_catalog::page_structure_updates(&clone_context.target)? {
-        clone_context.target.set_object(id, object);
-    }
     clone_context.target.prune_objects();
     let mut origins = clone_context
         .object_map
@@ -576,7 +704,10 @@ pub(crate) fn preserve_single_source_document_metadata(
     let source_document = clone_context.source(source_index)?;
     let source_catalog = source_document.catalog()?.clone();
     for (key, value) in source_catalog.iter() {
-        if matches!(key.as_slice(), b"Type" | b"Pages" | b"PageLabels") {
+        if matches!(
+            key.as_slice(),
+            b"Type" | b"Pages" | b"PageLabels" | b"StructTreeRoot" | b"MarkInfo" | b"OCProperties"
+        ) {
             continue;
         }
         catalog.set(

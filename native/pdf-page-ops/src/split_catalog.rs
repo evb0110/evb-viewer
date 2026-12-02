@@ -2,14 +2,14 @@
 use super::*;
 pub(crate) mod split_forms;
 mod split_tags;
-use crate::catalog::has_valid_oc_properties;
+use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalContentSource};
 use crate::split_navigation::{
     remap_split_catalog, remap_split_navigation, split_destination_mapper,
 };
 use crate::split_output::{split_annotation_matrix, SplitAnnotationMap, SplitOutputPage};
 use lopdf::dictionary;
 mod page_structure;
-pub(crate) use page_structure::page_structure_updates;
+pub(crate) use page_structure::{rebuild_structure_tree, StructureSource, StructureTarget};
 
 /// Source publishes the split; assembly carries navigation, labels and page
 /// dependencies into qpdf. Final raster replacements use the same catalog map.
@@ -23,8 +23,9 @@ pub(crate) enum SplitCatalog {
 
 /// The catalog a split page tree writes, with its page tree set to `pages_id`.
 /// The source catalog keeps outlines, names, viewer preferences, metadata and
-/// optional content. Optional content whose graph is incomplete or lacks valid
-/// groups is dropped; a graph beyond the traversal ceilings fails the split.
+/// optional content. Dangling optional-content entries are pruned while valid
+/// groups and default visibility survive; an unreadable /D or a graph beyond
+/// the traversal ceilings fails the split.
 pub(crate) fn split_catalog(
     source: &Document,
     target: &mut Document,
@@ -40,10 +41,15 @@ pub(crate) fn split_catalog(
         SplitCatalog::Assembly => dictionary! {"Type" => "Catalog"},
     };
     catalog.remove(b"OCProperties");
-    if has_valid_oc_properties(source, catalog_id)? {
-        if let Ok(properties) = source_catalog.get(b"OCProperties") {
-            catalog.set("OCProperties", properties.clone());
-        }
+    let oc_sources = [OptionalContentSource {
+        index: 0,
+        document: source,
+        catalog_id,
+    }];
+    if let Some(properties) =
+        merge_optional_content(&oc_sources, OptionalContentMode::Preserve, |_, id| Ok(id))?
+    {
+        catalog.set("OCProperties", Object::Dictionary(properties));
     }
     let geometry = pages
         .iter()
