@@ -1,3 +1,6 @@
+#[path = "../../test-support/external_tool.rs"]
+mod external_tool;
+
 use jpeg_encoder::{ColorType, Encoder};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
@@ -899,5 +902,903 @@ fn jpeg_fallback_preserves_figure_parent_tree_and_default_off_layer_bindings() {
             .unwrap()
             .get(b"Resources")
             .unwrap()
+    );
+}
+
+fn run_with(
+    scratch: &Scratch,
+    input_name: &str,
+    output_name: &str,
+    target_dpi: f64,
+    quality: u8,
+    max_byte_ratio: f64,
+    skip_pages: &[u32],
+) -> Value {
+    fs::write(
+        scratch.path("instructions.json"),
+        serde_json::to_vec(&json!({
+            "targetDpi": target_dpi,
+            "quality": quality,
+            "maxByteRatio": max_byte_ratio,
+            "skipPages": skip_pages,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+        .arg("recompress-images")
+        .arg("--input")
+        .arg(scratch.path(input_name))
+        .arg("--output")
+        .arg(scratch.path(output_name))
+        .arg("--instructions-file")
+        .arg(scratch.path("instructions.json"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["format"], "evb-pdf-recompress-images");
+    report
+}
+
+fn pdftoppm_page_pixels(pdf: &Path, page: u32) -> Vec<u8> {
+    let page_str = page.to_string();
+    let rendered = Command::new(external_tool::tool_path(
+        "PDFTOPPM_PATH",
+        "poppler",
+        "pdftoppm",
+    ))
+    .args(["-r", "72", "-f", &page_str, "-l", &page_str, "-singlefile"])
+    .arg(pdf)
+    .output()
+    .unwrap();
+    assert!(
+        rendered.status.success(),
+        "pdftoppm failed: {}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let mut header = rendered.stdout.splitn(4, |byte| *byte == b'\n');
+    assert_eq!(header.next().unwrap(), b"P6");
+    header.next().unwrap();
+    assert_eq!(header.next().unwrap(), b"255");
+    header.next().unwrap().to_vec()
+}
+
+#[derive(Debug)]
+struct PdfImageRow {
+    page: u32,
+    width: u32,
+    height: u32,
+    color: String,
+    components: u32,
+    object_number: u32,
+}
+
+fn pdfimages_list(pdf: &Path) -> Vec<PdfImageRow> {
+    let output = Command::new(external_tool::tool_path(
+        "PDFIMAGES_PATH",
+        "poppler",
+        "pdfimages",
+    ))
+    .arg("-list")
+    .arg(pdf)
+    .output()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "pdfimages failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .skip(2)
+        .filter_map(|line| {
+            let cols: Vec<_> = line.split_whitespace().collect();
+            if cols.len() < 12 {
+                return None;
+            }
+            Some(PdfImageRow {
+                page: cols[0].parse().ok()?,
+                width: cols[3].parse().ok()?,
+                height: cols[4].parse().ok()?,
+                color: cols[5].to_string(),
+                components: cols[6].parse().ok()?,
+                object_number: cols[10].parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+fn cal_rgb_gamma4() -> Object {
+    Object::Array(vec![
+        Object::Name(b"CalRGB".to_vec()),
+        Object::Dictionary(dictionary! {
+            "WhitePoint" => vec![0.9505.into(), 1.into(), 1.089.into()],
+            "Gamma" => vec![4.into(), 4.into(), 4.into()],
+            "Matrix" => vec![
+                0.4124.into(), 0.2126.into(), 0.0193.into(),
+                0.3576.into(), 0.7152.into(), 0.1192.into(),
+                0.1805.into(), 0.0722.into(), 0.9505.into(),
+            ],
+        }),
+    ])
+}
+
+fn cal_gray_gamma4() -> Object {
+    Object::Array(vec![
+        Object::Name(b"CalGray".to_vec()),
+        Object::Dictionary(dictionary! {
+            "WhitePoint" => vec![0.9505.into(), 1.into(), 1.089.into()],
+            "Gamma" => 4,
+        }),
+    ])
+}
+
+fn add_page_with_box(
+    pdf: &mut Pdf,
+    size: i64,
+    resources: lopdf::Dictionary,
+    draw: &str,
+) -> ObjectId {
+    let contents = pdf
+        .document
+        .add_object(Stream::new(dictionary! {}, draw.as_bytes().to_vec()));
+    let page = pdf.document.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pdf.pages,
+        "MediaBox" => vec![0.into(), 0.into(), size.into(), size.into()],
+        "Resources" => resources,
+        "Contents" => contents,
+    });
+    pdf.page_ids.push(page);
+    page
+}
+
+fn count_unique_rgb_colors(pixels: &[u8]) -> usize {
+    let mut colors = std::collections::HashSet::new();
+    for px in pixels.chunks_exact(3) {
+        colors.insert([px[0], px[1], px[2]]);
+    }
+    colors.len()
+}
+
+#[test]
+fn shared_image_keeps_skipped_page_resolution_when_other_page_is_smaller() {
+    // Mirrors shared-jpeg.pdf (L-12): page 1 draws the shared 512x512 JPEG at
+    // 72x72 pt while skipped page 2 draws the same object at 720x720 pt.
+    let scratch = Scratch::new("l12-shared-skip");
+    let mut pdf = Pdf::new();
+    let shared = pdf.image(512, 512, 95, false, false);
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => shared } },
+        "q 72 0 0 72 0 0 cm /Scan Do Q\n",
+    );
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => shared } },
+        "q 720 0 0 720 0 0 cm /Scan Do Q\n",
+    );
+    pdf.save(&scratch.path("source.pdf"));
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[2]);
+
+    image_report(&report, shared, "recompressed");
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    // Skipped page 2's 720 pt placement requires all 512x512 pixels; must not
+    // be crushed down to 72x72 for page 1.
+    assert_dimensions(&after, shared, 512, 512);
+
+    let rows = pdfimages_list(&scratch.path("output.pdf"));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].page, 1);
+    assert_eq!(rows[1].page, 2);
+    for row in &rows {
+        assert_eq!(row.object_number, shared.0);
+        assert_eq!((row.width, row.height), (512, 512));
+    }
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(before_p2.len(), after_p2.len());
+    // Verify high-resolution detail is preserved rather than collapsed to a 72px blur.
+    let before_colors = count_unique_rgb_colors(&before_p2);
+    let after_colors = count_unique_rgb_colors(&after_p2);
+    assert!(
+        after_colors * 2 >= before_colors,
+        "expected preserved color detail on page 2 (before={before_colors}, after={after_colors})"
+    );
+}
+
+#[test]
+fn shared_image_pinned_by_retained_annotation_appearance_on_skipped_page() {
+    // Mirrors shared-jpeg-retained-ap.pdf (L-12): page 2 is replaced by
+    // replace-page-images (so recompress-images runs with skipPages: [2]),
+    // while page 2's retained Stamp annotation appearance still draws the
+    // shared 512x512 JPEG at 720x720 pt.
+    let scratch = Scratch::new("l12-retained-ap");
+
+    let mut replacement_pdf = Pdf::new();
+    let white = replacement_pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 1,
+            "Height" => 1,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+        },
+        vec![0xFF],
+    ));
+    add_page_with_box(
+        &mut replacement_pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => white } },
+        "q 800 0 0 800 0 0 cm /Scan Do Q\n",
+    );
+    replacement_pdf.save(&scratch.path("replacement.pdf"));
+
+    let mut pdf = Pdf::new();
+    let shared = pdf.image(512, 512, 95, false, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+    let paper = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 220,
+            "Height" => 220,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+        },
+        vec![0xFF; 220 * 220],
+    ));
+    let appearance = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 720.into(), 720.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Scan" => shared } },
+        },
+        b"q 720 0 0 720 0 0 cm /Scan Do Q\n".to_vec(),
+    ));
+    let stamp = pdf.document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![0.into(), 0.into(), 720.into(), 720.into()],
+        "AP" => dictionary! { "N" => appearance },
+    });
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => shared, "Eligible" => eligible } },
+        "q 72 0 0 72 0 0 cm /Scan Do Q\nq 144 0 0 108 100 0 cm /Eligible Do Q\n",
+    );
+    let page2 = add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Paper" => paper } },
+        "q 800 0 0 800 0 0 cm /Paper Do Q\n",
+    );
+    pdf.document
+        .get_dictionary_mut(page2)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(stamp)]);
+    pdf.save(&scratch.path("source.pdf"));
+
+    // Step 1: replace page 2 with replacement.pdf.
+    fs::write(
+        scratch.path("replace.json"),
+        serde_json::to_vec(&json!({
+            "maxByteRatio": 1.0,
+            "pages": [{
+                "pageNumber": 2,
+                "replacement": scratch.path("replacement.pdf"),
+                "replacementPageNumber": 1,
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let replace_out = Command::new(env!("CARGO_BIN_EXE_evb-pdf-page-ops"))
+        .arg("replace-page-images")
+        .arg("--input")
+        .arg(scratch.path("source.pdf"))
+        .arg("--output")
+        .arg(scratch.path("replaced.pdf"))
+        .arg("--instructions-file")
+        .arg(scratch.path("replace.json"))
+        .output()
+        .unwrap();
+    assert!(
+        replace_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replace_out.stderr)
+    );
+    let before_recompress = Document::load(scratch.path("replaced.pdf")).unwrap();
+
+    // Step 2: recompress with skipPages: [2].
+    let report = run_with(&scratch, "replaced.pdf", "output.pdf", 72.0, 75, 0.9, &[2]);
+
+    image_report(&report, eligible, "recompressed");
+    assert!(
+        report["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["objectNumber"] != shared.0),
+        "shared image used by skipped page annotation appearance must be pinned: {report}"
+    );
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before_recompress, &after, shared);
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("replaced.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(
+        before_p2, after_p2,
+        "retained stamp on page 2 must be pixel-identical"
+    );
+}
+
+#[test]
+fn skip_only_image_control_is_byte_identical_and_pixel_identical() {
+    let scratch = Scratch::new("l12-skip-only-control");
+    let mut pdf = Pdf::new();
+    let skip_only = pdf.image(512, 512, 95, false, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "SkipOnly" => skip_only } },
+        "q 72 0 0 72 0 0 cm /SkipOnly Do Q\n",
+    );
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Eligible" => eligible } },
+        "q 144 0 0 108 40 40 cm /Eligible Do Q\n",
+    );
+    pdf.save(&scratch.path("source.pdf"));
+    let before = Document::load(scratch.path("source.pdf")).unwrap();
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 200.0, 82, 0.98, &[1]);
+
+    assert_eq!(report["images"].as_array().unwrap().len(), 1);
+    image_report(&report, eligible, "recompressed");
+    assert_eq!(report["pages"], json!([2]));
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before, &after, skip_only);
+
+    let rows = pdfimages_list(&scratch.path("output.pdf"));
+    let skip_row = rows
+        .iter()
+        .find(|row| row.object_number == skip_only.0)
+        .expect("skip-only image present");
+    assert_eq!((skip_row.width, skip_row.height), (512, 512));
+
+    let before_p1 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 1);
+    let after_p1 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 1);
+    assert_eq!(before_p1, after_p1, "skipped page must be pixel-identical");
+}
+
+#[test]
+fn refused_replacement_control_keeps_original_shared_image_bytes_and_pixels() {
+    // Low-quality (q40) shared JPEG: page 1 draws it small (72x72), skipped
+    // page 2 draws it large (720x720). Because page 2's usage constraint keeps
+    // target size at 512x512, recompressing q40 -> q82 is larger (`not-smaller`)
+    // and replacement is refused, preserving the exact original stream and pixels.
+    let scratch = Scratch::new("l12-refusal-control");
+    let mut pdf = Pdf::new();
+    let shared_low_q = pdf.image(512, 512, 40, false, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => shared_low_q, "Eligible" => eligible } },
+        "q 72 0 0 72 0 0 cm /Scan Do Q\nq 144 0 0 108 100 0 cm /Eligible Do Q\n",
+    );
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => shared_low_q } },
+        "q 720 0 0 720 0 0 cm /Scan Do Q\n",
+    );
+    pdf.save(&scratch.path("source.pdf"));
+    let before = Document::load(scratch.path("source.pdf")).unwrap();
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 82, 0.98, &[2]);
+
+    image_report(&report, shared_low_q, "not-smaller");
+    image_report(&report, eligible, "recompressed");
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before, &after, shared_low_q);
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(
+        before_p2, after_p2,
+        "refused replacement must keep page 2 pixel-identical"
+    );
+}
+
+#[test]
+fn photo_inside_tiling_pattern_of_annotation_appearance_is_pinned() {
+    // Mirrors pattern-in-appearance.pdf (L-13): page 2's stamp appearance fills
+    // a tiling pattern whose cell draws the shared 512x512 JPEG at 720x720 pt.
+    let scratch = Scratch::new("l13-pattern-in-ap");
+    let mut pdf = Pdf::new();
+    let shared = pdf.image(512, 512, 95, false, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+    let pattern = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "Pattern",
+            "PatternType" => 1,
+            "PaintType" => 1,
+            "TilingType" => 1,
+            "BBox" => vec![0.into(), 0.into(), 720.into(), 720.into()],
+            "XStep" => 720,
+            "YStep" => 720,
+            "Resources" => dictionary! { "XObject" => dictionary! { "Scan" => shared } },
+        },
+        b"q 720 0 0 720 0 0 cm /Scan Do Q\n".to_vec(),
+    ));
+    let form = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 720.into(), 720.into()],
+            "Resources" => dictionary! { "Pattern" => dictionary! { "P" => pattern } },
+        },
+        b"/Pattern cs /P scn 0 0 720 720 re f\n".to_vec(),
+    ));
+    let stamp = pdf.document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![0.into(), 0.into(), 720.into(), 720.into()],
+        "AP" => dictionary! { "N" => form },
+    });
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "XObject" => dictionary! { "Scan" => shared, "Eligible" => eligible } },
+        "q 72 0 0 72 0 0 cm /Scan Do Q\nq 144 0 0 108 100 0 cm /Eligible Do Q\n",
+    );
+    let page2 = add_page_with_box(&mut pdf, 800, dictionary! {}, "");
+    pdf.document
+        .get_dictionary_mut(page2)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(stamp)]);
+    pdf.save(&scratch.path("source.pdf"));
+    let before = Document::load(scratch.path("source.pdf")).unwrap();
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[]);
+
+    image_report(&report, eligible, "recompressed");
+    assert!(
+        report["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["objectNumber"] != shared.0),
+        "tiling-pattern image inside appearance must be pinned: {report}"
+    );
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before, &after, shared);
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(
+        before_p2, after_p2,
+        "pattern-in-appearance page 2 must be pixel-identical"
+    );
+}
+
+#[test]
+fn photo_inside_type3_font_charprocs_is_pinned() {
+    // L-13 Type 3 font CharProcs control: covers both a Type 3 font inside an
+    // annotation appearance (with own /Resources) and a Type 3 font on a page
+    // without own /Resources (inheriting page /Resources /XObject).
+    let scratch = Scratch::new("l13-type3-charprocs");
+    let mut pdf = Pdf::new();
+    let img_in_ap = pdf.image(512, 512, 95, false, false);
+    let img_inherited = pdf.image(512, 512, 95, false, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+
+    let char_proc_ap = pdf.document.add_object(Stream::new(
+        dictionary! {},
+        b"1000 0 d0 q 1000 0 0 1000 0 0 cm /Glyph Do Q\n".to_vec(),
+    ));
+    let t3_ap = pdf.document.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type3",
+        "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+        "FontMatrix" => vec![0.001.into(), 0.into(), 0.into(), 0.001.into(), 0.into(), 0.into()],
+        "CharProcs" => dictionary! { "A" => char_proc_ap },
+        "Encoding" => dictionary! {
+            "Type" => "Encoding",
+            "Differences" => vec![65.into(), Object::Name(b"A".to_vec())],
+        },
+        "FirstChar" => 65,
+        "LastChar" => 65,
+        "Widths" => vec![1000.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "Glyph" => img_in_ap } },
+    });
+    let ap_form = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "T3" => t3_ap } },
+        },
+        b"BT /T3 300 Tf 0 0 Td (A) Tj ET\n".to_vec(),
+    ));
+    let stamp = pdf.document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+        "AP" => dictionary! { "N" => ap_form },
+    });
+
+    // Type 3 font on page 2 with NO own /Resources: CharProc draws /Inherited
+    // from page 2's /Resources /XObject (ISO 32000-1 §9.6.5).
+    let char_proc_inherited = pdf.document.add_object(Stream::new(
+        dictionary! {},
+        b"1000 0 d0 q 1000 0 0 1000 0 0 cm /Inherited Do Q\n".to_vec(),
+    ));
+    let t3_inherited = pdf.document.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type3",
+        "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+        "FontMatrix" => vec![0.001.into(), 0.into(), 0.into(), 0.001.into(), 0.into(), 0.into()],
+        "CharProcs" => dictionary! { "A" => char_proc_inherited },
+        "Encoding" => dictionary! {
+            "Type" => "Encoding",
+            "Differences" => vec![65.into(), Object::Name(b"A".to_vec())],
+        },
+        "FirstChar" => 65,
+        "LastChar" => 65,
+        "Widths" => vec![1000.into()],
+    });
+
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! {
+            "XObject" => dictionary! {
+                "ApImg" => img_in_ap,
+                "InhImg" => img_inherited,
+                "Eligible" => eligible,
+            },
+        },
+        "q 72 0 0 72 0 0 cm /ApImg Do Q\nq 72 0 0 72 80 0 cm /InhImg Do Q\nq 144 0 0 108 160 0 cm /Eligible Do Q\n",
+    );
+    let page2 = add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! {
+            "Font" => dictionary! { "T3Inh" => t3_inherited },
+            "XObject" => dictionary! { "Inherited" => img_inherited },
+        },
+        "BT /T3Inh 300 Tf 350 0 Td (A) Tj ET\n",
+    );
+    pdf.document
+        .get_dictionary_mut(page2)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(stamp)]);
+    pdf.save(&scratch.path("source.pdf"));
+    let before = Document::load(scratch.path("source.pdf")).unwrap();
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[]);
+
+    image_report(&report, eligible, "recompressed");
+    for pinned_id in [img_in_ap, img_inherited] {
+        assert!(
+            report["images"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["objectNumber"] != pinned_id.0),
+            "Type 3 CharProcs image {pinned_id:?} must be pinned: {report}"
+        );
+    }
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before, &after, img_in_ap);
+    assert_stream_kept(&before, &after, img_inherited);
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(
+        before_p2, after_p2,
+        "Type 3 CharProcs page 2 must be pixel-identical"
+    );
+}
+
+#[test]
+fn photo_inside_extgstate_soft_mask_form_is_pinned() {
+    // L-13 ExtGState /SMask /G control: covers both an ExtGState soft-mask Form
+    // inside an annotation appearance and one referenced from page resources
+    // via an indirect /SMask dictionary.
+    let scratch = Scratch::new("l13-extgstate-smask");
+    let mut pdf = Pdf::new();
+    let img_ap_mask = pdf.image(512, 512, 95, false, false);
+    let img_page_mask = pdf.image(512, 512, 95, false, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+
+    let make_group_form = |pdf: &mut Pdf, image: ObjectId| {
+        pdf.document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+                "Group" => dictionary! { "Type" => "Group", "S" => "Transparency", "CS" => "DeviceRGB" },
+                "Resources" => dictionary! { "XObject" => dictionary! { "MaskImg" => image } },
+            },
+            b"q 300 0 0 300 0 0 cm /MaskImg Do Q\n".to_vec(),
+        ))
+    };
+
+    let ap_group = make_group_form(&mut pdf, img_ap_mask);
+    let ap_gs = pdf.document.add_object(dictionary! {
+        "Type" => "ExtGState",
+        "SMask" => dictionary! { "Type" => "Mask", "S" => "Luminosity", "G" => ap_group },
+    });
+    let ap_form = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+            "Resources" => dictionary! { "ExtGState" => dictionary! { "GS" => ap_gs } },
+        },
+        b"q /GS gs 0.2 0.4 0.8 rg 0 0 300 300 re f Q\n".to_vec(),
+    ));
+    let stamp = pdf.document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+        "AP" => dictionary! { "N" => ap_form },
+    });
+
+    let page_group = make_group_form(&mut pdf, img_page_mask);
+    let indirect_smask = pdf.document.add_object(dictionary! {
+        "Type" => "Mask",
+        "S" => "Luminosity",
+        "G" => page_group,
+    });
+    let page_gs = pdf.document.add_object(dictionary! {
+        "Type" => "ExtGState",
+        "SMask" => indirect_smask,
+    });
+
+    add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! {
+            "XObject" => dictionary! {
+                "ApMask" => img_ap_mask,
+                "PageMask" => img_page_mask,
+                "Eligible" => eligible,
+            },
+        },
+        "q 72 0 0 72 0 0 cm /ApMask Do Q\nq 72 0 0 72 80 0 cm /PageMask Do Q\nq 144 0 0 108 160 0 cm /Eligible Do Q\n",
+    );
+    let page2 = add_page_with_box(
+        &mut pdf,
+        800,
+        dictionary! { "ExtGState" => dictionary! { "GS" => page_gs } },
+        "q 1 0 0 1 350 0 cm /GS gs 0.8 0.3 0.2 rg 0 0 300 300 re f Q\n",
+    );
+    pdf.document
+        .get_dictionary_mut(page2)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(stamp)]);
+    pdf.save(&scratch.path("source.pdf"));
+    let before = Document::load(scratch.path("source.pdf")).unwrap();
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[]);
+
+    image_report(&report, eligible, "recompressed");
+    for pinned_id in [img_ap_mask, img_page_mask] {
+        assert!(
+            report["images"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["objectNumber"] != pinned_id.0),
+            "ExtGState soft-mask Form image {pinned_id:?} must be pinned: {report}"
+        );
+    }
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before, &after, img_ap_mask);
+    assert_stream_kept(&before, &after, img_page_mask);
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(
+        before_p2, after_p2,
+        "ExtGState soft-mask page 2 must be pixel-identical"
+    );
+}
+
+#[test]
+fn neutral_rgb_jpeg_under_default_rgb_keeps_rgb_encoding_and_pixels() {
+    // Mirrors jpeg-default-rgb.pdf (L-44): neutral 512x512 /DeviceRGB JPEG on a
+    // page with /ColorSpace << /DefaultRGB [/CalRGB << /Gamma [4 4 4] ... >>] >>.
+    // Must never switch to /DeviceGray or pair a 1-component JPEG with /DeviceRGB.
+    let scratch = Scratch::new("l44-default-rgb");
+    let mut pdf = Pdf::new();
+    let neutral_rgb = pdf.image(512, 512, 95, true, false);
+    add_page_with_box(
+        &mut pdf,
+        200,
+        dictionary! {
+            "XObject" => dictionary! { "Scan" => neutral_rgb },
+            "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb_gamma4() },
+        },
+        "q 200 0 0 200 0 0 cm /Scan Do Q\n",
+    );
+    pdf.save(&scratch.path("source.pdf"));
+
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[]);
+
+    image_report(&report, neutral_rgb, "unsupported");
+    assert_eq!(report["pages"], json!([]));
+    assert!(!scratch.path("output.pdf").exists());
+
+    // Also verify when an eligible neighbor forces an output PDF to be written:
+    // the neutral /DefaultRGB image stays 3-component /DeviceRGB and page 1's
+    // CalRGB-rendered pixels are completely unchanged.
+    let scratch2 = Scratch::new("l44-default-rgb-with-output");
+    let mut pdf2 = Pdf::new();
+    let neutral_rgb2 = pdf2.image(512, 512, 95, true, false);
+    let color_rgb = pdf2.image(512, 512, 95, false, false);
+    add_page_with_box(
+        &mut pdf2,
+        200,
+        dictionary! {
+            "XObject" => dictionary! { "Scan" => neutral_rgb2 },
+            "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb_gamma4() },
+        },
+        "q 200 0 0 200 0 0 cm /Scan Do Q\n",
+    );
+    add_page_with_box(
+        &mut pdf2,
+        200,
+        dictionary! {
+            "XObject" => dictionary! { "Color" => color_rgb },
+            "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb_gamma4() },
+        },
+        "q 200 0 0 200 0 0 cm /Color Do Q\n",
+    );
+    pdf2.save(&scratch2.path("source.pdf"));
+    let before2 = Document::load(scratch2.path("source.pdf")).unwrap();
+
+    let report2 = run_with(&scratch2, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[]);
+
+    image_report(&report2, neutral_rgb2, "unsupported");
+    // Non-neutral RGB under /DefaultRGB still recompresses as 3-component /DeviceRGB.
+    image_report(&report2, color_rgb, "recompressed");
+
+    let after2 = Document::load(scratch2.path("output.pdf")).unwrap();
+    assert_stream_kept(&before2, &after2, neutral_rgb2);
+    assert_eq!(
+        stream(&after2, neutral_rgb2)
+            .dict
+            .get(b"ColorSpace")
+            .unwrap()
+            .as_name()
+            .unwrap(),
+        b"DeviceRGB"
+    );
+    assert_eq!(
+        stream(&after2, color_rgb)
+            .dict
+            .get(b"ColorSpace")
+            .unwrap()
+            .as_name()
+            .unwrap(),
+        b"DeviceRGB"
+    );
+
+    let rows = pdfimages_list(&scratch2.path("output.pdf"));
+    for row in &rows {
+        assert_eq!(
+            row.color, "rgb",
+            "never pair 1-component JPEG with /DeviceRGB"
+        );
+        assert_eq!(row.components, 3);
+    }
+
+    let before_p1 = pdftoppm_page_pixels(&scratch2.path("source.pdf"), 1);
+    let after_p1 = pdftoppm_page_pixels(&scratch2.path("output.pdf"), 1);
+    assert_eq!(
+        before_p1, after_p1,
+        "DefaultRGB neutral JPEG pixels must be unchanged by recompression"
+    );
+}
+
+#[test]
+fn neutral_rgb_jpeg_under_form_default_rgb_or_default_gray_keeps_rgb_encoding() {
+    // L-44 multi-context control:
+    // 1. Neutral RGB shared between plain page 1 and a Form with /DefaultRGB on
+    //    skipped page 2 must keep its 3-component RGB encoding.
+    // 2. Neutral RGB on a page with /DefaultGray must not be switched to
+    //    /DeviceGray (which would activate /DefaultGray and shift its colors).
+    let scratch = Scratch::new("l44-form-and-default-gray");
+    let mut pdf = Pdf::new();
+    let shared_form_rgb = pdf.image(512, 512, 95, true, false);
+    let under_default_gray = pdf.image(512, 512, 95, true, false);
+    let eligible = pdf.image(1200, 900, 96, false, false);
+
+    let form_with_default_rgb = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Scan" => shared_form_rgb },
+                "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb_gamma4() },
+            },
+        },
+        b"q 200 0 0 200 0 0 cm /Scan Do Q\n".to_vec(),
+    ));
+
+    add_page_with_box(
+        &mut pdf,
+        400,
+        dictionary! {
+            "XObject" => dictionary! {
+                "Shared" => shared_form_rgb,
+                "Eligible" => eligible,
+            },
+        },
+        "q 72 0 0 72 0 0 cm /Shared Do Q\nq 144 0 0 108 100 0 cm /Eligible Do Q\n",
+    );
+    add_page_with_box(
+        &mut pdf,
+        200,
+        dictionary! { "XObject" => dictionary! { "Fm" => form_with_default_rgb } },
+        "/Fm Do\n",
+    );
+    add_page_with_box(
+        &mut pdf,
+        200,
+        dictionary! {
+            "XObject" => dictionary! { "GrayCtx" => under_default_gray },
+            "ColorSpace" => dictionary! { "DefaultGray" => cal_gray_gamma4() },
+        },
+        "q 200 0 0 200 0 0 cm /GrayCtx Do Q\n",
+    );
+    pdf.save(&scratch.path("source.pdf"));
+    let before = Document::load(scratch.path("source.pdf")).unwrap();
+
+    // Skip page 2 so we also verify DefaultRGB propagates from skipped pages.
+    let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 75, 0.9, &[2]);
+
+    image_report(&report, shared_form_rgb, "unsupported");
+    image_report(&report, under_default_gray, "unsupported");
+    image_report(&report, eligible, "recompressed");
+
+    let after = Document::load(scratch.path("output.pdf")).unwrap();
+    assert_stream_kept(&before, &after, shared_form_rgb);
+    assert_stream_kept(&before, &after, under_default_gray);
+
+    let before_p2 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 2);
+    let after_p2 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 2);
+    assert_eq!(
+        before_p2, after_p2,
+        "Form /DefaultRGB page must be pixel-identical"
+    );
+
+    let before_p3 = pdftoppm_page_pixels(&scratch.path("source.pdf"), 3);
+    let after_p3 = pdftoppm_page_pixels(&scratch.path("output.pdf"), 3);
+    assert_eq!(
+        before_p3, after_p3,
+        "/DefaultGray page must be pixel-identical"
     );
 }
