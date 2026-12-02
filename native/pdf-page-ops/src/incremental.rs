@@ -369,6 +369,11 @@ pub(crate) fn open_mutation_base<S: ByteSource>(
         Some(streams),
         &mutations.placed_image_geometry_updates,
     )?;
+    materialize_stamp_appearance_forms(
+        &mut incremental,
+        streams,
+        &mutations.placed_image_geometry_updates,
+    )?;
     crate::free_text_frame::materialize_free_text_appearances(
         &mut incremental,
         streams,
@@ -2107,6 +2112,11 @@ mod targeted_incremental_tests {
         materialize_stamp_recovery_sources(
             &mut incremental,
             Some(streams),
+            &mutations.placed_image_geometry_updates,
+        )?;
+        materialize_stamp_appearance_forms(
+            &mut incremental,
+            streams,
             &mutations.placed_image_geometry_updates,
         )?;
         crate::free_text_frame::materialize_free_text_appearances(

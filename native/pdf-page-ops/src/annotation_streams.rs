@@ -81,35 +81,34 @@ fn stamp_stream_refs(document: &impl PdfObjectSource) -> Result<Vec<(ObjectId, u
             {
                 continue;
             }
-            if let Ok(mut graph) = stamp_image_graph(document, dictionary) {
-                // The raster identity binds its alpha samples as well as its
-                // colors. Materialize the soft mask before recognizing it.
-                if let Some(mask) = graph
-                    .last()
-                    .and_then(|(_, stream)| stream.dict.get(b"SMask").ok()?.as_reference().ok())
-                {
-                    if let Ok(Object::Stream(stream)) = document.object(mask) {
-                        graph.push((mask, stream));
+            if let Ok(graph) = discover_stamp_image_graph(document, dictionary) {
+                for form in &graph.forms {
+                    if seen_streams.insert(form.id) {
+                        stream_refs.push((form.id, MAX_STAMP_APPEARANCE_STREAM_BYTES));
                     }
                 }
-                for (object_id, stream) in graph {
-                    let is_image = stream
+                if seen_streams.insert(graph.image_id) {
+                    stream_refs.push((graph.image_id, MAX_PLACED_IMAGE_BYTES as usize));
+                }
+                // The raster identity binds its alpha samples as well as its
+                // colors. Materialize the soft mask for supported direct
+                // managed images before recognizing them.
+                if graph.forms.len() == 1 && managed {
+                    if let Some(mask) = graph
+                        .image_stream
                         .dict
-                        .get(b"Subtype")
+                        .get(b"SMask")
                         .ok()
-                        .and_then(|value| value.as_name().ok())
-                        == Some(b"Image".as_slice());
-                    if !seen_streams.insert(object_id) {
-                        continue;
+                        .and_then(|value| value.as_reference().ok())
+                    {
+                        if document
+                            .object(mask)
+                            .is_ok_and(|object| matches!(object, Object::Stream(_)))
+                            && seen_streams.insert(mask)
+                        {
+                            stream_refs.push((mask, MAX_PLACED_IMAGE_BYTES as usize));
+                        }
                     }
-                    stream_refs.push((
-                        object_id,
-                        if is_image {
-                            MAX_PLACED_IMAGE_BYTES as usize
-                        } else {
-                            MAX_STAMP_APPEARANCE_STREAM_BYTES
-                        },
-                    ));
                 }
             }
         }

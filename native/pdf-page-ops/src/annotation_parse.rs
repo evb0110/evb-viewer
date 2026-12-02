@@ -1198,10 +1198,447 @@ fn parse_stamp_entry(
     if annotation_is_restricted(document, dict)? {
         return Err("Stamp has visibility or edit restrictions".to_string());
     }
+    let validated = validate_stamp_image_graph(document, dict, page_view, page_rotation)?;
+    let image = stamp_image_reference(document, validated.image_id, validated.image_stream)?;
+    Ok(PdfAnnotationParseStamp {
+        replies: Vec::new(),
+        page_index,
+        object_number: u64::from(object_id.0),
+        generation_number: u64::from(object_id.1),
+        name: name.to_string(),
+        author: read_optional_annotation_author(document, dict)?,
+        created_at: read_annotation_date(document, dict, b"CreationDate"),
+        modified_at: read_annotation_date(document, dict, b"M"),
+        rect: validated.marker_rect,
+        rotation: validated.rotation,
+        image,
+    })
+}
+
+const MAX_STAMP_GRAPHICS_STATE_DEPTH: usize = 64;
+
+pub(crate) struct StampFormNode<'a> {
+    pub(crate) id: ObjectId,
+    pub(crate) stream: &'a Stream,
+    pub(crate) child_name: Vec<u8>,
+}
+
+pub(crate) struct DiscoveredStampImageGraph<'a> {
+    pub(crate) forms: Vec<StampFormNode<'a>>,
+    pub(crate) image_id: ObjectId,
+    pub(crate) image_stream: &'a Stream,
+}
+
+impl DiscoveredStampImageGraph<'_> {
+    pub(crate) fn appearance_id(&self) -> ObjectId {
+        self.forms[0].id
+    }
+}
+
+pub(crate) struct ValidatedStampImageGraph<'a> {
+    pub(crate) appearance_id: ObjectId,
+    pub(crate) image_id: ObjectId,
+    pub(crate) image_stream: &'a Stream,
+    pub(crate) marker_rect: MarkerRect,
+    pub(crate) rotation: f64,
+}
+
+/// Dictionary-only discovery of a single-chain stamp appearance graph:
+/// `/AP /N` -> one indirect `/XObject` per Form -> terminal indirect Image.
+/// Shared by stream materialization, parse admission, geometry save, and
+/// postconditions so unread structural base streams can be discovered before
+/// loading their bytes.
+pub(crate) fn discover_stamp_image_graph<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<DiscoveredStampImageGraph<'a>, String> {
+    let appearance = resolve_optional(document, dict, b"AP")?
+        .and_then(|object| object.as_dict().ok())
+        .ok_or_else(|| "Stamp has no JPEG image in its appearance graph".to_string())?;
+    let appearance_id = annotation_related_ref(appearance, b"N")
+        .filter(|id| id.0 > 0)
+        .ok_or_else(|| "Stamp has no JPEG image in its appearance graph".to_string())?;
+
+    let mut visited = HashSet::new();
+    let mut forms = Vec::new();
+    let mut current_id = appearance_id;
+    loop {
+        if visited.len() >= MAX_STAMP_IMAGE_GRAPH_NODES {
+            return Err("Stamp appearance graph exceeds the admission ceiling".to_string());
+        }
+        if !visited.insert(current_id) {
+            return Err("Stamp appearance graph contains a cycle".to_string());
+        }
+        let Object::Stream(stream) = document
+            .object(current_id)
+            .map_err(|_| "Stamp appearance graph references a missing XObject".to_string())?
+        else {
+            return Err("Stamp appearance graph references a non-stream XObject".to_string());
+        };
+        let subtype = resolve_optional(document, &stream.dict, b"Subtype")?
+            .and_then(|value| value.as_name().ok());
+        if subtype == Some(b"Image".as_slice()) {
+            if forms.is_empty() {
+                return Err("Stamp has no JPEG image appearance form".to_string());
+            }
+            validate_stamp_image_dict(document, dict, stream, forms.len() > 1)?;
+            return Ok(DiscoveredStampImageGraph {
+                forms,
+                image_id: current_id,
+                image_stream: stream,
+            });
+        }
+        if subtype != Some(b"Form".as_slice()) {
+            return Err("Stamp appearance graph references an unsupported XObject".to_string());
+        }
+        if resolve_optional(document, &stream.dict, b"Group")?.is_some() {
+            return Err("Stamp appearance Form uses a transparency group".to_string());
+        }
+        if resolve_optional(document, &stream.dict, b"SMask")?.is_some()
+            || resolve_optional(document, &stream.dict, b"Mask")?.is_some()
+        {
+            return Err("Stamp appearance Form uses an unsupported mask".to_string());
+        }
+        let resources = resolve_optional(document, &stream.dict, b"Resources")?
+            .and_then(|value| value.as_dict().ok())
+            .ok_or_else(|| "Stamp appearance Form has no JPEG image resources".to_string())?;
+        let xobjects = resolve_optional(document, resources, b"XObject")?
+            .and_then(|value| value.as_dict().ok())
+            .ok_or_else(|| "Stamp appearance Form has no JPEG image XObject".to_string())?;
+        if xobjects.is_empty() {
+            return Err("Stamp appearance Form has no JPEG image XObject".to_string());
+        }
+        if xobjects.len() > 1 {
+            return Err("Stamp appearance Form declares multiple XObjects".to_string());
+        }
+        let (child_name, child_value) = xobjects
+            .iter()
+            .next()
+            .ok_or_else(|| "Stamp appearance Form has no JPEG image XObject".to_string())?;
+        let child_id = child_value
+            .as_reference()
+            .ok()
+            .filter(|id| id.0 > 0)
+            .ok_or_else(|| {
+                "Stamp appearance Form XObject must be an indirect reference".to_string()
+            })?;
+        forms.push(StampFormNode {
+            id: current_id,
+            stream,
+            child_name: child_name.clone(),
+        });
+        current_id = child_id;
+    }
+}
+
+fn validate_stamp_image_dict(
+    document: &impl PdfObjectSource,
+    stamp_dict: &Dictionary,
+    image_stream: &Stream,
+    nested: bool,
+) -> std::result::Result<(), String> {
+    if resolve_optional(document, &image_stream.dict, b"Mask")?.is_some()
+        || resolve_optional(document, &image_stream.dict, b"ImageMask")?.is_some()
+    {
+        return Err("Stamp image uses an unsupported mask".to_string());
+    }
+    let has_smask = resolve_optional(document, &image_stream.dict, b"SMask")?.is_some();
+    let is_jpeg =
+        resolve_optional(document, &image_stream.dict, b"Filter")?.is_some_and(
+            |value| match value {
+                Object::Name(name) => name == b"DCTDecode",
+                Object::Array(names) => {
+                    names.len() == 1
+                        && document
+                            .resolved(&names[0])
+                            .ok()
+                            .and_then(|item| item.as_name().ok())
+                            == Some(b"DCTDecode".as_slice())
+                }
+                _ => false,
+            },
+        );
+    if is_jpeg {
+        if has_smask
+            || resolve_optional(document, &image_stream.dict, b"Decode")?.is_some()
+            || resolve_optional(document, &image_stream.dict, b"DecodeParms")?.is_some()
+        {
+            return Err("Unsupported JPEG sample interpretation".to_string());
+        }
+        return Ok(());
+    }
+    if nested {
+        return Err("Nested stamp appearance must reference a JPEG image".to_string());
+    }
+    if !is_managed_placed_image_stamp(stamp_dict) || !image_stream.dict.has(b"EVBImageSourceLength")
+    {
+        return Err("Stamp image is not JPEG-encoded or an EVB raster".to_string());
+    }
+    Ok(())
+}
+
+fn stamp_matrix_is_finite(matrix: crate::split_pages::PdfMatrix) -> bool {
+    [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+        .iter()
+        .all(|value| value.is_finite())
+}
+
+fn read_stamp_form_bbox(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<PdfRect, String> {
+    let values = resolve_optional(document, dict, b"BBox")?
+        .and_then(|value| value.as_array().ok())
+        .ok_or_else(|| "Stamp appearance Form is missing a valid BBox".to_string())?;
+    if values.len() != 4 {
+        return Err("Stamp appearance Form BBox must contain 4 values".to_string());
+    }
+    let mut coords = [0.0f64; 4];
+    for (slot, value) in coords.iter_mut().zip(values.iter()) {
+        let resolved = document
+            .resolved(value)
+            .map_err(|error| error.to_string())?;
+        *slot = object_to_f64(resolved).map_err(|error| error.to_string())?;
+    }
+    let rect = PdfRect {
+        x1: coords[0].min(coords[2]),
+        y1: coords[1].min(coords[3]),
+        x2: coords[0].max(coords[2]),
+        y2: coords[1].max(coords[3]),
+    };
+    if !rect.width().is_finite()
+        || !rect.height().is_finite()
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+    {
+        return Err("Stamp appearance Form BBox has degenerate dimensions".to_string());
+    }
+    Ok(rect)
+}
+
+fn read_stamp_form_matrix(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<crate::split_pages::PdfMatrix, String> {
+    let Some(value) = resolve_optional(document, dict, b"Matrix")? else {
+        return Ok(crate::split_pages::PdfMatrix::IDENTITY);
+    };
+    let values = value
+        .as_array()
+        .map_err(|_| "Stamp appearance Form Matrix must be an array".to_string())?;
+    if values.len() != 6 {
+        return Err("Stamp appearance Form Matrix must contain 6 numbers".to_string());
+    }
+    let mut entries = [0.0f64; 6];
+    for (slot, item) in entries.iter_mut().zip(values.iter()) {
+        let resolved = document.resolved(item).map_err(|error| error.to_string())?;
+        *slot = object_to_f64(resolved).map_err(|error| error.to_string())?;
+    }
+    let matrix = crate::split_pages::PdfMatrix::from_values(entries);
+    if !stamp_matrix_is_finite(matrix) {
+        return Err("Stamp appearance Form Matrix is not finite".to_string());
+    }
+    Ok(matrix)
+}
+
+fn parse_stamp_form_content_ctm(
+    bytes: &[u8],
+    expected_child_name: &[u8],
+) -> std::result::Result<crate::split_pages::PdfMatrix, String> {
+    let content = crate::content_parse::parse_content(bytes)
+        .map_err(|error| error.to_string())?
+        .map_err(|_| "Stamp appearance stream could not be parsed".to_string())?;
+    let mut ctm = crate::split_pages::PdfMatrix::IDENTITY;
+    let mut stack: Vec<crate::split_pages::PdfMatrix> = Vec::new();
+    let mut do_ctm: Option<crate::split_pages::PdfMatrix> = None;
+    for operation in &content.operations {
+        match operation.operator.as_str() {
+            "q" => {
+                if !operation.operands.is_empty() {
+                    return Err("Stamp appearance q operator has unexpected operands".to_string());
+                }
+                if stack.len() >= MAX_STAMP_GRAPHICS_STATE_DEPTH {
+                    return Err(
+                        "Stamp appearance graphics state nesting exceeds the admission ceiling"
+                            .to_string(),
+                    );
+                }
+                stack.push(ctm);
+            }
+            "Q" => {
+                if !operation.operands.is_empty() {
+                    return Err("Stamp appearance Q operator has unexpected operands".to_string());
+                }
+                ctm = stack.pop().ok_or_else(|| {
+                    "Stamp appearance has unbalanced Q graphics state".to_string()
+                })?;
+            }
+            "cm" => {
+                let matrix = crate::split_pages::PdfMatrix::from_operation(operation)
+                    .filter(|matrix| stamp_matrix_is_finite(*matrix))
+                    .ok_or_else(|| {
+                        "Stamp appearance cm operator must have six finite numbers".to_string()
+                    })?;
+                ctm = ctm.concat(matrix);
+                if !stamp_matrix_is_finite(ctm) {
+                    return Err("Stamp appearance transform overflowed".to_string());
+                }
+            }
+            "Do" => {
+                if operation.operands.len() != 1 {
+                    return Err("Stamp appearance Do operator has unexpected operands".to_string());
+                }
+                let name = operation.operands[0].as_name().map_err(|_| {
+                    "Stamp appearance Do operand must be an XObject name".to_string()
+                })?;
+                if name != expected_child_name {
+                    return Err("Stamp appearance Do targets an unexpected XObject".to_string());
+                }
+                if do_ctm.is_some() {
+                    return Err("Stamp appearance draws multiple XObjects".to_string());
+                }
+                do_ctm = Some(ctm);
+            }
+            _ => {
+                return Err(format!(
+                    "Stamp appearance uses unsupported operator '{}'",
+                    operation.operator
+                ));
+            }
+        }
+    }
+    if !stack.is_empty() {
+        return Err("Stamp appearance has unbalanced q graphics state".to_string());
+    }
+    do_ctm.ok_or_else(|| "Stamp appearance Form does not draw its XObject".to_string())
+}
+
+fn unit_square_within_bbox(matrix: crate::split_pages::PdfMatrix, bbox: PdfRect) -> bool {
+    let tolerance = bbox.width().max(bbox.height()).max(1.0) * 1e-4 + 1e-4;
+    [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        .into_iter()
+        .all(|(u, v)| {
+            let (x, y) = matrix.transform(u, v);
+            x.is_finite()
+                && y.is_finite()
+                && x >= bbox.x1 - tolerance
+                && x <= bbox.x2 + tolerance
+                && y >= bbox.y1 - tolerance
+                && y <= bbox.y2 + tolerance
+        })
+}
+
+/// Validates a stamp's loaded appearance graph end-to-end and proves that a
+/// single canonical placed-image Form can faithfully rebuild it. Used by parse
+/// admission, geometry save, and postconditions.
+pub(crate) fn validate_stamp_image_graph<'a>(
+    document: &'a impl PdfObjectSource,
+    dict: &Dictionary,
+    page_view: PdfRect,
+    page_rotation: i64,
+) -> std::result::Result<ValidatedStampImageGraph<'a>, String> {
+    let discovered = discover_stamp_image_graph(document, dict)?;
+    struct FormStep {
+        bbox: PdfRect,
+        matrix: crate::split_pages::PdfMatrix,
+        content_ctm: crate::split_pages::PdfMatrix,
+    }
+    let mut remaining_bytes = MAX_STAMP_APPEARANCE_STREAM_BYTES;
+    let mut steps = Vec::with_capacity(discovered.forms.len());
+    for form in &discovered.forms {
+        if is_unread_base_stream(document, form.stream) {
+            return Err("Stamp appearance Form stream is unavailable".to_string());
+        }
+        let bbox = read_stamp_form_bbox(document, &form.stream.dict)?;
+        let matrix = read_stamp_form_matrix(document, &form.stream.dict)?;
+        let bytes = decompressed_stream_with_limit(form.stream, remaining_bytes)
+            .map_err(|error| error.to_string())?;
+        remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+        let content_ctm = parse_stamp_form_content_ctm(&bytes, &form.child_name)?;
+        steps.push(FormStep {
+            bbox,
+            matrix,
+            content_ctm,
+        });
+    }
+
+    let mut image_in_form = crate::split_pages::PdfMatrix::IDENTITY;
+    for (index, step) in steps.iter().enumerate().rev() {
+        image_in_form = if index + 1 == steps.len() {
+            step.content_ctm
+        } else {
+            step.content_ctm
+                .concat(steps[index + 1].matrix)
+                .concat(image_in_form)
+        };
+        if !stamp_matrix_is_finite(image_in_form) {
+            return Err("Stamp appearance transform is not finite".to_string());
+        }
+        if !unit_square_within_bbox(image_in_form, step.bbox) {
+            return Err("Stamp appearance Form clips its image outside BBox".to_string());
+        }
+    }
+
     let painted_rect = read_annotation_rect(document, dict)?;
-    let rotation = stamp_rotation(document, dict).map_err(|error| error.to_string())?;
-    let rotation = if is_managed_placed_image_stamp(dict) {
-        let measured = (page_rotation as f64 + rotation).rem_euclid(360.0);
+    let rect_width = painted_rect.width();
+    let rect_height = painted_rect.height();
+    if !rect_width.is_finite()
+        || !rect_height.is_finite()
+        || rect_width <= 0.0
+        || rect_height <= 0.0
+    {
+        return Err("Stamp annotation rectangle is degenerate".to_string());
+    }
+    let top = &steps[0];
+    let top_bounds = top.matrix.bounds(top.bbox);
+    if !top_bounds.width().is_finite()
+        || !top_bounds.height().is_finite()
+        || top_bounds.width() <= 0.0
+        || top_bounds.height() <= 0.0
+    {
+        return Err("Stamp appearance bounds are degenerate".to_string());
+    }
+    let sx = rect_width / top_bounds.width();
+    let sy = rect_height / top_bounds.height();
+    let ap_to_rect_local = crate::split_pages::PdfMatrix::from_values([
+        sx,
+        0.0,
+        0.0,
+        sy,
+        -sx * top_bounds.x1,
+        -sy * top_bounds.y1,
+    ]);
+    let image_in_rect = ap_to_rect_local.concat(top.matrix).concat(image_in_form);
+    if !stamp_matrix_is_finite(image_in_rect) {
+        return Err("Stamp image transform is not finite".to_string());
+    }
+    let determinant = image_in_rect.a * image_in_rect.d - image_in_rect.b * image_in_rect.c;
+    if !determinant.is_finite() || determinant <= 0.0 {
+        return Err("Stamp image transform is flipped or degenerate".to_string());
+    }
+    let width = image_in_rect.a.hypot(image_in_rect.b);
+    let height = image_in_rect.c.hypot(image_in_rect.d);
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 1e-6
+        || height <= 1e-6
+        || (image_in_rect.a * image_in_rect.c + image_in_rect.b * image_in_rect.d).abs()
+            > width * height * 1e-4 + (width + height) * 1e-4
+    {
+        return Err("Stamp image transform is not rectangular".to_string());
+    }
+
+    let managed = is_managed_placed_image_stamp(dict);
+    let rotate = read_optional(document, dict, b"Rotate", Object::as_i64)?;
+    let measured_pdf_angle = -image_in_rect.b.atan2(image_in_rect.a).to_degrees();
+    if !measured_pdf_angle.is_finite() {
+        return Err("Stamp rotation is not finite".to_string());
+    }
+    let measured = (page_rotation as f64 + measured_pdf_angle).rem_euclid(360.0);
+    let rotation = if managed {
+        if rotate.is_some_and(|rotation| rotation != 0) {
+            return Err("Managed stamp has an unsupported external rotation override".to_string());
+        }
         if let Some(authored) = read_optional_annotation_text(document, dict, b"EVBImageRotation")?
         {
             let authored = authored
@@ -1222,215 +1659,87 @@ fn parse_stamp_entry(
             measured
         }
     } else {
-        rotation
-    };
-    let rect = if is_managed_placed_image_stamp(dict) {
-        let [a, b, c, d, _, _] = stamp_appearance_cm_matrix(document, dict)
-            .ok_or("Managed stamp has no supported image transform")?;
-        let width = a.hypot(b);
-        let height = c.hypot(d);
-        if width <= 0.0 || height <= 0.0 || (a * c + b * d).abs() > width * height * 1e-6 {
-            return Err("Managed stamp image transform is not rectangular".to_string());
+        let quarter_turn = (measured / 90.0).round() * 90.0;
+        if (measured - quarter_turn).abs() > 0.001 {
+            return Err("Foreign stamp rotation is not representable by the editor".to_string());
         }
-        let (width, height) = if matches!(normalize_page_rotation(page_rotation), 90 | 270) {
+        let quarter_turn = quarter_turn.rem_euclid(360.0);
+        if let Some(rotate) = rotate {
+            if rotate.rem_euclid(90) != 0 {
+                return Err("Foreign stamp rotation is not representable by the editor".to_string());
+            }
+            let rotate_degrees = (rotate as f64).rem_euclid(360.0);
+            let difference = (rotate_degrees - quarter_turn + 180.0).rem_euclid(360.0) - 180.0;
+            if difference.abs() > 0.001 {
+                return Err(
+                    "Foreign stamp rotation metadata differs from its appearance".to_string(),
+                );
+            }
+        }
+        quarter_turn
+    };
+
+    let (unrotated_width, unrotated_height) =
+        if matches!(normalize_page_rotation(page_rotation), 90 | 270) {
             (height, width)
         } else {
             (width, height)
         };
-        let center_x = (painted_rect.x1 + painted_rect.x2) / 2.0;
-        let center_y = (painted_rect.y1 + painted_rect.y2) / 2.0;
-        let rect = pdf_rect_to_marker_rect_unbounded(
-            PdfRect {
-                x1: center_x - width / 2.0,
-                y1: center_y - height / 2.0,
-                x2: center_x + width / 2.0,
-                y2: center_y + height / 2.0,
-            },
-            page_view,
-            page_rotation,
-        )
-        .map_err(|error| error.to_string())?;
-        let probe = placed_image_geometry_probe(&PlacedImageGeometryUpdate {
-            author: None,
-            page_index: u32::try_from(page_index).map_err(|error| error.to_string())?,
-            source_image: None,
-            stable_key: None,
-            annotation_id: None,
-            x: rect.left,
-            y: rect.top,
-            width: rect.width,
-            height: rect.height,
-            rotation_degrees: Some(rotation),
-        });
-        let geometry = placed_image_geometry(&probe, page_view, page_rotation)
-            .map_err(|error| error.to_string())?;
-        validate_rect_approximately(
-            painted_rect,
-            geometry.rect,
-            "Managed stamp painted rectangle",
-        )
-        .map_err(|error| error.to_string())?;
-        rect
-    } else {
-        pdf_rect_to_marker_rect(painted_rect, page_view, page_rotation)
-            .map_err(|error| error.to_string())?
-    };
-    let image = resolve_stamp_image(document, dict)?;
-    Ok(PdfAnnotationParseStamp {
-        replies: Vec::new(),
-        page_index,
-        object_number: u64::from(object_id.0),
-        generation_number: u64::from(object_id.1),
-        name: name.to_string(),
-        author: read_optional_annotation_author(document, dict)?,
-        created_at: read_annotation_date(document, dict, b"CreationDate"),
-        modified_at: read_annotation_date(document, dict, b"M"),
-        rect,
-        rotation,
-        image,
-    })
-}
-
-/// Managed images retain arbitrary clockwise angles. Foreign appearance
-/// conventions stay bounded to the previously supported quarter turns.
-fn stamp_rotation(document: &impl PdfObjectSource, dict: &Dictionary) -> Result<f64> {
-    let managed = is_managed_placed_image_stamp(dict);
-    let rotate = read_optional(document, dict, b"Rotate", Object::as_i64)?;
-    if managed && rotate.is_some_and(|rotation| rotation != 0) {
-        return Err("Managed stamp has an unsupported external rotation override".into());
-    }
-    let degrees = if let Some(rotate) = rotate.filter(|_| !managed) {
-        rotate as f64
-    } else if let Some([a, b, ..]) = stamp_appearance_cm_matrix(document, dict) {
-        -b.atan2(a).to_degrees()
-    } else {
-        0.0
-    };
-    if !degrees.is_finite() {
-        return Err("Stamp rotation is not finite".into());
-    }
-    if managed {
-        return Ok(degrees.rem_euclid(360.0));
-    }
-    let quarter_turn = (degrees / 90.0).round() * 90.0;
-    if (degrees - quarter_turn).abs() > 0.001 {
-        return Err("Foreign stamp rotation is not representable by the editor".into());
-    }
-    Ok(quarter_turn.rem_euclid(360.0))
-}
-
-/// Read the first `cm` matrix from the stamp's appearance stream. Compressed
-/// foreign appearance streams are left compressed by the structural loader;
-/// without a parseable matrix the rotation falls back to `/Rotate` or 0.
-fn stamp_appearance_cm_matrix(
-    document: &impl PdfObjectSource,
-    dict: &Dictionary,
-) -> Option<[f64; 6]> {
-    let appearance = dict
-        .get(b"AP")
-        .ok()
-        .and_then(|object| document.resolved(object).ok())
-        .and_then(|object| object.as_dict().ok())?;
-    let appearance_id = annotation_related_ref(appearance, b"N")?;
-    let Object::Stream(appearance_stream) = document.object(appearance_id).ok()? else {
-        return None;
-    };
-    let bytes =
-        decompressed_stream_with_limit(appearance_stream, MAX_STAMP_APPEARANCE_STREAM_BYTES)
-            .ok()?;
-    let content = std::str::from_utf8(&bytes).ok()?;
-    let mut values: Vec<f64> = Vec::with_capacity(6);
-    for token in content.split_whitespace() {
-        if token == "cm" {
-            return (values.len() == 6 && values.iter().all(|value| value.is_finite()))
-                .then(|| values.try_into().ok())
-                .flatten();
-        }
-        match token.parse::<f64>() {
-            Ok(value) => {
-                if values.len() == 6 {
-                    values.remove(0);
-                }
-                values.push(value);
-            }
-            Err(_) => values.clear(),
-        }
-    }
-    None
-}
-
-/// Walk the stamp's `/AP` `/N` `/Resources` `/XObject` graph, the same graph
-/// the delete walk traverses, and hash the first JPEG image stream. Unknown
-/// stamp forms (no image, a non-JPEG image) must not become a lossy stamp
-/// entity, so the caller reports them as foreign.
-fn resolve_stamp_image(
-    document: &impl PdfObjectSource,
-    dict: &Dictionary,
-) -> std::result::Result<PdfAnnotationParseStampImage, String> {
-    let graph = stamp_image_graph(document, dict)?;
-    let Some((object_id, stream)) = graph.last().copied() else {
-        return Err("Stamp has no JPEG image in its appearance graph".to_string());
-    };
-    stamp_image_reference(document, object_id, stream)
-}
-
-pub(crate) fn stamp_image_graph<'a>(
-    document: &'a impl PdfObjectSource,
-    dict: &Dictionary,
-) -> std::result::Result<Vec<(ObjectId, &'a Stream)>, String> {
-    let appearance = dict
-        .get(b"AP")
-        .ok()
-        .and_then(|object| document.resolved(object).ok())
-        .and_then(|object| object.as_dict().ok());
-    let appearance_id = annotation_related_ref(
-        appearance.ok_or("Stamp has no JPEG image in its appearance graph")?,
-        b"N",
+    let center_x = (painted_rect.x1 + painted_rect.x2) / 2.0;
+    let center_y = (painted_rect.y1 + painted_rect.y2) / 2.0;
+    let marker_rect = pdf_rect_to_marker_rect_unbounded(
+        PdfRect {
+            x1: center_x - unrotated_width / 2.0,
+            y1: center_y - unrotated_height / 2.0,
+            x2: center_x + unrotated_width / 2.0,
+            y2: center_y + unrotated_height / 2.0,
+        },
+        page_view,
+        page_rotation,
     )
-    .ok_or_else(|| "Stamp has no JPEG image in its appearance graph".to_string())?;
+    .map_err(|error| error.to_string())?;
+    let probe = placed_image_geometry_probe(&PlacedImageGeometryUpdate {
+        author: None,
+        page_index: 0,
+        source_image: None,
+        stable_key: None,
+        annotation_id: None,
+        x: marker_rect.left,
+        y: marker_rect.top,
+        width: marker_rect.width,
+        height: marker_rect.height,
+        rotation_degrees: Some(rotation),
+    });
+    let geometry = placed_image_geometry(&probe, page_view, page_rotation)
+        .map_err(|error| error.to_string())?;
+    validate_rect_approximately(painted_rect, geometry.rect, "Stamp painted rectangle")
+        .map_err(|error| error.to_string())?;
 
-    let mut visited = HashSet::new();
-    let mut pending = vec![appearance_id];
-    let mut streams = Vec::new();
-    while let Some(object_id) = pending.pop() {
-        if visited.contains(&object_id) {
-            continue;
-        }
-        if visited.len() >= MAX_STAMP_IMAGE_GRAPH_NODES {
-            return Err("Stamp appearance graph exceeds the admission ceiling".to_string());
-        }
-        visited.insert(object_id);
-        let Ok(Object::Stream(stream)) = document.object(object_id) else {
-            continue;
-        };
-        streams.push((object_id, stream));
-        if stream
-            .dict
-            .get(b"Subtype")
-            .ok()
-            .and_then(|value| value.as_name().ok())
-            == Some(b"Image".as_slice())
-        {
-            return Ok(streams);
-        }
-        if let Some(xobjects) = stream
-            .dict
-            .get(b"Resources")
-            .ok()
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(|value| value.as_dict().ok())
-            .and_then(|resources| resources.get(b"XObject").ok())
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(|value| value.as_dict().ok())
-        {
-            pending.extend(
-                xobjects
-                    .iter()
-                    .filter_map(|(_, value)| value.as_reference().ok()),
-            );
+    let radians = geometry.rotation_degrees.to_radians();
+    let canonical_in_rect = crate::split_pages::PdfMatrix::from_values([
+        geometry.width * radians.cos(),
+        geometry.width * radians.sin(),
+        -geometry.height * radians.sin(),
+        geometry.height * radians.cos(),
+        geometry.image_x,
+        geometry.image_y,
+    ]);
+    let corner_tol = rect_width.max(rect_height).max(1.0) * 1e-4 + 0.01;
+    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let (ax, ay) = image_in_rect.transform(u, v);
+        let (ex, ey) = canonical_in_rect.transform(u, v);
+        if (ax - ex).abs() > corner_tol || (ay - ey).abs() > corner_tol {
+            return Err("Stamp appearance transform differs from canonical placement".to_string());
         }
     }
-    Err("Stamp has no JPEG image in its appearance graph".to_string())
+
+    Ok(ValidatedStampImageGraph {
+        appearance_id: discovered.appearance_id(),
+        image_id: discovered.image_id,
+        image_stream: discovered.image_stream,
+        marker_rect,
+        rotation,
+    })
 }
 
 fn stamp_image_reference(
@@ -2805,7 +3114,7 @@ mod tests {
             },
             jpeg_bytes.clone(),
         ));
-        let appearance_id = document.add_object(Stream::new(
+        let appearance_90 = document.add_object(Stream::new(
             dictionary! {
                 "Type" => "XObject",
                 "Subtype" => "Form",
@@ -2814,14 +3123,33 @@ mod tests {
                     "XObject" => dictionary! { "Im5" => image_id },
                 },
             },
-            b"q\n0 -60 20 0 40 0 cm\n/Im5 Do\nQ\n".to_vec(),
+            b"q\n0 -20 60 0 0 20 cm\n/Im5 Do\nQ\n".to_vec(),
+        ));
+        let appearance_180 = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => rect(0.0, 0.0, 40.0, 20.0),
+                "Matrix" => vec![
+                    (-1).into(),
+                    0.into(),
+                    0.into(),
+                    (-1).into(),
+                    40.into(),
+                    20.into(),
+                ],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Im5" => image_id },
+                },
+            },
+            b"q\n40 0 0 20 0 0 cm\n/Im5 Do\nQ\n".to_vec(),
         ));
         let stamp = dictionary! {
             "Type" => "Annot",
             "Subtype" => "Stamp",
             "Rect" => rect(20.0, 50.0, 80.0, 70.0),
             "NM" => text("stamp-one"),
-            "AP" => dictionary! { "N" => appearance_id },
+            "AP" => dictionary! { "N" => appearance_90 },
         };
         let acrobat_stamp = dictionary! {
             "Type" => "Annot",
@@ -2829,7 +3157,7 @@ mod tests {
             "Rect" => rect(20.0, 20.0, 60.0, 40.0),
             "NM" => text("stamp-two"),
             "Rotate" => 180,
-            "AP" => dictionary! { "N" => appearance_id },
+            "AP" => dictionary! { "N" => appearance_180 },
         };
         let annots = vec![
             Object::Reference(document.add_object(Object::Dictionary(stamp))),
@@ -2849,7 +3177,8 @@ mod tests {
         // The appearance matrix rotates by -90 degrees in PDF space, which is
         // +90 in marker space (the writer negates marker-space rotation).
         assert_eq!(stamp_entry.rotation, 90.0);
-        assert_marker_rect_approx(&stamp_entry.rect, 0.1, 0.3, 0.3, 0.2);
+        // Unrotated 20x60 box centered at (50, 60) on a 200x100 page.
+        assert_marker_rect_approx(&stamp_entry.rect, 0.2, 0.1, 0.1, 0.6);
         assert_eq!(stamp_entry.image.object_number, u64::from(image_id.0));
         assert_eq!(stamp_entry.image.generation_number, u64::from(image_id.1));
         assert_eq!(
@@ -2862,6 +3191,7 @@ mod tests {
             other => panic!("expected stamp, got {other:?}"),
         };
         assert_eq!(acrobat_entry.rotation, 180.0);
+        assert_marker_rect_approx(&acrobat_entry.rect, 0.1, 0.6, 0.2, 0.2);
     }
 
     #[test]

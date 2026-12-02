@@ -520,8 +520,14 @@ pub(crate) fn validate_placed_image_document_postconditions(
             expected_geometry.rect,
             modified_at,
         )?;
-        let (appearance, image_ref) = placed_image_appearance_refs(document, stamp)
-            .ok_or("Saved image resources are missing")?;
+        let validated = validate_stamp_image_graph(
+            document,
+            document.dictionary(stamp)?,
+            page_view,
+            page_rotation,
+        )
+        .map_err(|error| format!("Saved image appearance is invalid: {error}"))?;
+        let (appearance, image_ref) = (validated.appearance_id, validated.image_id);
         let stream = document.object(image_ref)?.as_stream()?;
         let (byte_length, sha256) = placed_raster_source_identity(document, stream)?;
         if byte_length != image.byte_length || !sha256.eq_ignore_ascii_case(&image.sha256) {
@@ -561,14 +567,18 @@ pub(crate) fn validate_placed_image_geometry_postconditions(
         let name = update.stable_key.as_deref().unwrap_or_default();
         let stamp = resolve_placed_image_target(document, page_id, &probe, name)?
             .ok_or("Saved image geometry target is missing")?;
-        let geometry = placed_image_geometry(
-            &probe,
-            resolve_page_view(document, page_id)?,
-            resolve_page_rotation(document, page_id)?,
-        )?;
+        let page_view = resolve_page_view(document, page_id)?;
+        let page_rotation = resolve_page_rotation(document, page_id)?;
+        let geometry = placed_image_geometry(&probe, page_view, page_rotation)?;
         validate_placed_image_annotation(document, stamp, name, geometry.rect, modified_at)?;
-        let (appearance_ref, image_ref) = placed_image_appearance_refs(document, stamp)
-            .ok_or("Saved image resources are missing")?;
+        let validated = validate_stamp_image_graph(
+            document,
+            document.dictionary(stamp)?,
+            page_view,
+            page_rotation,
+        )
+        .map_err(|error| format!("Saved image appearance is invalid: {error}"))?;
+        let (appearance_ref, image_ref) = (validated.appearance_id, validated.image_id);
         if let Some(source) = &update.source_image {
             if validate_recovery_image(document, source)? != image_ref {
                 return Err("Restored stamp references the wrong image".into());
