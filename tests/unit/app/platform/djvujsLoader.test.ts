@@ -1,6 +1,12 @@
 import {readFileSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {createRequestId} from '@contracts/shared';
+import {createDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
+import {matchPdfSearchPageWindow} from '@pdf-core/pdfSearchCore';
 import {MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
@@ -8,13 +14,22 @@ import {
     createDjvuPagePreviewSourceFromPath,
     createDjvuWorkerFromPath,
     getDjvuWorkerPageSizes,
+    searchDjvuWorkerText,
 } from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {parseDjvuPageHead, readBrowserDjvuSourceLayout} from '@app/platform/browser-api/browserDjvuSource';
+import {parseDjvuPageHead, readBrowserDjvuSourceLayout, setDjvuWorkerPageSizes} from '@app/platform/browser-api/browserDjvuSource';
 import {
     findIndirectDjvuSelection,
     getBrowserDjvuComponentFiles,
     setBrowserDjvuComponentFiles,
 } from '@app/platform/browser-api/browserDjvuComponents';
+import {resolveDocumentPageSourceSearchHighlights} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
+import {
+    buildSearchMarkerDjvu,
+    MEASURED_SEARCH_MARKER_ORIENTATIONS,
+    SEARCH_MARKER_RAW_HEIGHT,
+    SEARCH_MARKER_RAW_WIDTH,
+} from '@tests/helpers/djvuSearchFixture';
+import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 
 const workerMocks = vi.hoisted(() => ({createBrowserDjvuWorker: vi.fn()}));
@@ -22,6 +37,13 @@ const workerMocks = vi.hoisted(() => ({createBrowserDjvuWorker: vi.fn()}));
 vi.mock('@app/platform/browser-api/browserDjvuWorkerClient', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/platform/browser-api/browserDjvuWorkerClient')>()),
     createBrowserDjvuWorker: workerMocks.createBrowserDjvuWorker,
+}));
+
+vi.mock('@app/platform/browser-api/matchBrowserSearchPageWindow', () => ({
+    matchBrowserSearchPageWindow: vi.fn(async (text, query, options, maxMatches, resultOffset, _budget, signal: AbortSignal) => {
+        signal.throwIfAborted();
+        return matchPdfSearchPageWindow(text, query, options, maxMatches, resultOffset);
+    }),
 }));
 
 describe('DjVu document components (DjVuLibre WASM worker source)', () => {
@@ -489,5 +511,476 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         } finally {
             cachedWorker.terminate();
         }
+    });
+
+    async function openWasmSearchWorker(fixtureBytes: Uint8Array) {
+        const engine = createDjvuLibreEngine({
+            loadEngine: async () => {
+                const [imported, wasmBytes] = await Promise.all([
+                    import(pathToFileURL(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')).href) as Promise<{
+                        default: TDjvuLibreModuleFactory;
+                    }>,
+                    readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
+                ]);
+                return {
+                    factory: imported.default,
+                    module: await WebAssembly.compile(wasmBytes),
+                };
+            },
+        });
+        const docHandle = await engine.openDocument({initBytes: fixtureBytes});
+        const info = await docHandle.getPageInfo(1);
+        const getPageInfo = vi.fn((pageNumber: number) => docHandle.getPageInfo(pageNumber));
+        const getPageText = vi.fn((pageNumber: number, options?: {includeZones?: boolean}) => docHandle.getPageText(pageNumber, options));
+        const worker = {
+            getPageInfo,
+            getPageText,
+            terminate: vi.fn(() => docHandle.close()),
+        } as unknown as IDjvuWorker;
+        // Browser page table carries upright display dimensions without rotation.
+        setDjvuWorkerPageSizes(worker, [
+            {
+                width: info.width,
+                height: info.height,
+                dpi: info.dpi,
+            },
+        ]);
+        return {
+            docHandle,
+            getPageInfo,
+            worker,
+        };
+    }
+
+    it.each(MEASURED_SEARCH_MARKER_ORIENTATIONS)(
+        'aligns browser DjVu worker search highlights on real WASM fixture for INFO flag $infoFlag ($djvuRotation° CCW)',
+        async ({infoFlag, overlayRotation, renderWidth, renderHeight, inkEdges}) => {
+            const {docHandle, getPageInfo, worker} = await openWasmSearchWorker(buildSearchMarkerDjvu(infoFlag));
+            try {
+                const response = await searchDjvuWorkerText(worker, {
+                    query: 'MARKER',
+                    matchOptions: {
+                        matchCase: false,
+                        wholeWord: false,
+                        useRegex: false,
+                    },
+                    pageCount: 1,
+                    requestId: createRequestId(`browser-djvu-rot-${infoFlag}`),
+                    signal: new AbortController().signal,
+                });
+
+                expect(getPageInfo).toHaveBeenCalledTimes(1);
+                expect(getPageInfo).toHaveBeenCalledWith(1);
+                expect(response.results).toHaveLength(1);
+                const [hit] = response.results;
+                expect(hit?.pageWidth).toBe(SEARCH_MARKER_RAW_WIDTH);
+                expect(hit?.pageHeight).toBe(SEARCH_MARKER_RAW_HEIGHT);
+                expect(hit?.rotation).toBe(overlayRotation);
+                expect(hit?.words).toEqual([
+                    {
+                        text: 'MARKER',
+                        x: 45,
+                        y: 24,
+                        width: 60,
+                        height: 22,
+                    },
+                ]);
+
+                const [highlight] = resolveDocumentPageSourceSearchHighlights({
+                    currentResultIndex: 0,
+                    pageNumber: 1,
+                    results: [
+                        {
+                            pageIndex: 0,
+                            matchIndex: 0,
+                            startOffset: hit!.startOffset,
+                            endOffset: hit!.endOffset,
+                            words: hit!.words!,
+                            pageWidth: hit!.pageWidth!,
+                            pageHeight: hit!.pageHeight!,
+                            rotation: hit!.rotation!,
+                        },
+                    ],
+                });
+                expect(highlight!.rect.left * renderWidth).toBeCloseTo(inkEdges.left, 6);
+                expect(highlight!.rect.top * renderHeight).toBeCloseTo(inkEdges.top, 6);
+                expect((highlight!.rect.left + highlight!.rect.width) * renderWidth).toBeCloseTo(inkEdges.right, 6);
+                expect((highlight!.rect.top + highlight!.rect.height) * renderHeight).toBeCloseTo(inkEdges.bottom, 6);
+            } finally {
+                docHandle.close();
+            }
+        },
+    );
+
+    it.each([MEASURED_SEARCH_MARKER_ORIENTATIONS[0]!, MEASURED_SEARCH_MARKER_ORIENTATIONS[1]!])(
+        'uses raw INFO dimensions in browser DjVu search when the text root is smaller than the image (INFO flag $infoFlag)',
+        async ({infoFlag, overlayRotation, renderWidth, renderHeight, inkEdges}) => {
+            const fixture = buildSearchMarkerDjvu(infoFlag, {
+                textRoot: {
+                    xmin: 10,
+                    ymin: 20,
+                    xmax: 290,
+                    ymax: 130,
+                },
+            });
+            const {docHandle, worker} = await openWasmSearchWorker(fixture);
+            try {
+                const rawText = await docHandle.getPageText(1, {includeZones: true});
+                expect(rawText.pageWidth).toBe(280);
+                expect(rawText.pageHeight).toBe(110);
+
+                const response = await searchDjvuWorkerText(worker, {
+                    query: 'MARKER',
+                    matchOptions: {
+                        matchCase: false,
+                        wholeWord: false,
+                        useRegex: false,
+                    },
+                    pageCount: 1,
+                    requestId: createRequestId(`browser-djvu-subroot-${infoFlag}`),
+                    signal: new AbortController().signal,
+                });
+
+                const [hit] = response.results;
+                expect(hit?.pageWidth).toBe(SEARCH_MARKER_RAW_WIDTH);
+                expect(hit?.pageHeight).toBe(SEARCH_MARKER_RAW_HEIGHT);
+                expect(hit?.rotation).toBe(overlayRotation);
+                const [highlight] = resolveDocumentPageSourceSearchHighlights({
+                    currentResultIndex: 0,
+                    pageNumber: 1,
+                    results: [
+                        {
+                            pageIndex: 0,
+                            matchIndex: 0,
+                            startOffset: hit!.startOffset,
+                            endOffset: hit!.endOffset,
+                            words: hit!.words!,
+                            pageWidth: hit!.pageWidth!,
+                            pageHeight: hit!.pageHeight!,
+                            rotation: hit!.rotation!,
+                        },
+                    ],
+                });
+                expect(highlight!.rect.left * renderWidth).toBeCloseTo(inkEdges.left, 6);
+                expect(highlight!.rect.top * renderHeight).toBeCloseTo(inkEdges.top, 6);
+                expect((highlight!.rect.left + highlight!.rect.width) * renderWidth).toBeCloseTo(inkEdges.right, 6);
+                expect((highlight!.rect.top + highlight!.rect.height) * renderHeight).toBeCloseTo(inkEdges.bottom, 6);
+            } finally {
+                docHandle.close();
+            }
+        },
+    );
+
+    it('lazily fetches page info once per matched page, preserves geometry-less hits on unreadable metadata, and propagates abort', async () => {
+        const getPageInfo = vi.fn(async (pageNumber: number) => {
+            if (pageNumber === 2) {
+                return {
+                    width: 200,
+                    height: 200,
+                    rawWidth: 200,
+                    rawHeight: 200,
+                    dpi: 150,
+                    rotation: 90 as const,
+                    pageType: 'bitonal' as const,
+                };
+            }
+            if (pageNumber === 4) {
+                throw new Error('corrupt INFO header');
+            }
+            if (pageNumber === 5) {
+                return {
+                    width: 0,
+                    height: 0,
+                    rawWidth: 0,
+                    rawHeight: 200,
+                    dpi: 150,
+                    rotation: 0 as const,
+                    pageType: 'unknown' as const,
+                };
+            }
+            throw new Error(`Unexpected getPageInfo(${pageNumber})`);
+        });
+        const getPageText = vi.fn(async (pageNumber: number, options?: {includeZones?: boolean}) => {
+            if (pageNumber === 1) {
+                return {
+                    text: 'Unmatched page',
+                    pageWidth: 200,
+                    pageHeight: 200,
+                    zones: [
+                        {
+                            type: 'word',
+                            lineId: 1,
+                            xmin: 10,
+                            ymin: 10,
+                            xmax: 50,
+                            ymax: 30,
+                            text: 'Unmatched',
+                        },
+                    ],
+                };
+            }
+            if (pageNumber === 2) {
+                return {
+                    text: 'MARKER one\nMARKER two',
+                    pageWidth: 180,
+                    pageHeight: 180,
+                    zones: [
+                        {
+                            type: 'word',
+                            lineId: 1,
+                            xmin: 0,
+                            ymin: 0,
+                            xmax: 0,
+                            ymax: 0,
+                            text: '',
+                        },
+                        {
+                            type: 'word',
+                            lineId: 1,
+                            xmin: 20,
+                            ymin: 140,
+                            xmax: 80,
+                            ymax: 170,
+                            text: 'MARKER',
+                        },
+                        {
+                            type: 'word',
+                            lineId: 1,
+                            xmin: 90,
+                            ymin: 140,
+                            xmax: 80,
+                            ymax: 170,
+                            text: 'one',
+                        },
+                        {
+                            type: 'word',
+                            lineId: 2,
+                            xmin: 20,
+                            ymin: 80,
+                            xmax: 80,
+                            ymax: 110,
+                            text: 'MARKER',
+                        },
+                        {
+                            type: 'word',
+                            lineId: 2,
+                            xmin: 90,
+                            ymin: 80,
+                            xmax: 130,
+                            ymax: 110,
+                            text: 'two',
+                        },
+                    ],
+                };
+            }
+            if (pageNumber === 3) {
+                if (options?.includeZones) {
+                    throw new Error('zone limit exceeded');
+                }
+                return {
+                    text: 'Plain MARKER fallback',
+                    pageWidth: 0,
+                    pageHeight: 0,
+                    zones: [],
+                };
+            }
+            if (pageNumber === 4 || pageNumber === 5) {
+                return {
+                    text: 'MARKER metadata',
+                    pageWidth: 200,
+                    pageHeight: 200,
+                    zones: [
+                        {
+                            type: 'word',
+                            lineId: 1,
+                            xmin: 20,
+                            ymin: 140,
+                            xmax: 80,
+                            ymax: 170,
+                            text: 'MARKER',
+                        },
+                    ],
+                };
+            }
+            throw new Error(`Unexpected getPageText(${pageNumber})`);
+        });
+        const worker = {
+            getPageInfo,
+            getPageText,
+            terminate: vi.fn(),
+        } as unknown as IDjvuWorker;
+        setDjvuWorkerPageSizes(
+            worker,
+            Array.from({length: 5}, () => ({
+                width: 200,
+                height: 200,
+                dpi: 150,
+            })),
+        );
+
+        const response = await searchDjvuWorkerText(worker, {
+            query: 'MARKER',
+            matchOptions: {
+                matchCase: false,
+                wholeWord: false,
+                useRegex: false,
+            },
+            pageCount: 5,
+            requestId: createRequestId('browser-djvu-lazy-info'),
+            signal: new AbortController().signal,
+        });
+
+        // Page 1 had no match and page 3 used plain-text fallback; page 2 had 2 matches but called getPageInfo once.
+        expect(getPageInfo.mock.calls).toEqual([[2], [4], [5]]);
+        expect(response.results).toHaveLength(5);
+
+        // Page 2 square rotated matches have 270° CW overlay rotation and distinct top-left word boxes.
+        expect(response.results[0]).toMatchObject({
+            pageNumber: 2,
+            pageWidth: 200,
+            pageHeight: 200,
+            rotation: 270,
+            words: [
+                {
+                    text: 'MARKER',
+                    x: 20,
+                    y: 30,
+                    width: 60,
+                    height: 30,
+                },
+            ],
+        });
+        expect(response.results[1]).toMatchObject({
+            pageNumber: 2,
+            pageWidth: 200,
+            pageHeight: 200,
+            rotation: 270,
+            words: [
+                {
+                    text: 'MARKER',
+                    x: 20,
+                    y: 90,
+                    width: 60,
+                    height: 30,
+                },
+            ],
+        });
+        // Multi-word query across a reversed box keeps searchable text while skipping the reversed box.
+        const multiWordResponse = await searchDjvuWorkerText(worker, {
+            query: 'MARKER one',
+            matchOptions: {
+                matchCase: false,
+                wholeWord: false,
+                useRegex: false,
+            },
+            pageCount: 2,
+            requestId: createRequestId('browser-djvu-multiword'),
+            signal: new AbortController().signal,
+        });
+        expect(multiWordResponse.results).toHaveLength(1);
+        expect(multiWordResponse.results[0]?.words).toEqual([
+            {
+                text: 'MARKER',
+                x: 20,
+                y: 30,
+                width: 60,
+                height: 30,
+            },
+        ]);
+
+        // Pages 3 (plain-text fallback), 4 (corrupt INFO), and 5 (invalid rawWidth) keep textual hits without geometry or guessed 0°.
+        for (const index of [2, 3, 4]) {
+            expect(response.results[index]?.words).toBeUndefined();
+            expect(response.results[index]?.pageWidth).toBeUndefined();
+            expect(response.results[index]?.pageHeight).toBeUndefined();
+            expect(response.results[index]?.rotation).toBeUndefined();
+        }
+
+        // Abort while getPageInfo is still pending must reject immediately instead of waiting for metadata to settle.
+        const abortController = new AbortController();
+        let notifyInfoRequested: (() => void) | undefined;
+        const infoRequested = new Promise<void>((resolve) => {
+            notifyInfoRequested = resolve;
+        });
+        const abortingWorker = {
+            getPageText: vi.fn(async () => ({
+                text: 'MARKER',
+                pageWidth: 200,
+                pageHeight: 200,
+                zones: [
+                    {
+                        type: 'word',
+                        lineId: 1,
+                        xmin: 20,
+                        ymin: 140,
+                        xmax: 80,
+                        ymax: 170,
+                        text: 'MARKER',
+                    },
+                ],
+            })),
+            getPageInfo: vi.fn(
+                () =>
+                    new Promise(() => {
+                        notifyInfoRequested?.();
+                    }),
+            ),
+            terminate: vi.fn(),
+        } as unknown as IDjvuWorker;
+        setDjvuWorkerPageSizes(abortingWorker, [
+            {
+                width: 200,
+                height: 200,
+                dpi: 150,
+            },
+        ]);
+        const pendingSearch = searchDjvuWorkerText(abortingWorker, {
+            query: 'MARKER',
+            matchOptions: {
+                matchCase: false,
+                wholeWord: false,
+                useRegex: false,
+            },
+            pageCount: 1,
+            requestId: createRequestId('browser-djvu-abort'),
+            signal: abortController.signal,
+        });
+        await infoRequested;
+        abortController.abort();
+        await expect(pendingSearch).rejects.toMatchObject({name: 'AbortError'});
+
+        // Pages whose only zones are wholly left of the image keep textual hits and skip getPageInfo.
+        const offPageInfo = vi.fn();
+        const offPageWorker = {
+            getPageText: vi.fn(async () => ({
+                text: 'MARKER',
+                pageWidth: 300,
+                pageHeight: 140,
+                zones: [
+                    {
+                        type: 'word',
+                        lineId: 1,
+                        xmin: -100,
+                        ymin: 94,
+                        xmax: -40,
+                        ymax: 116,
+                        text: 'MARKER',
+                    },
+                ],
+            })),
+            getPageInfo: offPageInfo,
+            terminate: vi.fn(),
+        } as unknown as IDjvuWorker;
+        setDjvuWorkerPageSizes(offPageWorker, [{width: 300, height: 140, dpi: 100}]);
+        const offPageResponse = await searchDjvuWorkerText(offPageWorker, {
+            query: 'MARKER',
+            matchOptions: {matchCase: false, wholeWord: false, useRegex: false},
+            pageCount: 1,
+            requestId: createRequestId('browser-djvu-off-page'),
+            signal: new AbortController().signal,
+        });
+        expect(offPageResponse.results).toHaveLength(1);
+        expect(offPageResponse.results[0]?.words).toBeUndefined();
+        expect(offPageInfo).not.toHaveBeenCalled();
     });
 });

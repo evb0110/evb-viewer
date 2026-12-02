@@ -15,7 +15,8 @@ import {
     TextRenderingMode,
 } from 'pdf-lib';
 import type {Page} from 'playwright';
-import {describe, expect, it} from 'vitest';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {buildSearchMarkerDjvu, MEASURED_SEARCH_MARKER_ORIENTATIONS} from '@tests/helpers/djvuSearchFixture';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {
     lifecycle,
@@ -1955,3 +1956,130 @@ it.each([
     },
     120000,
 );
+
+describe('rotated DjVu search highlight alignment', () => {
+    let page: Page;
+    let consoleProblems: string[] = [];
+
+    beforeAll(async () => {
+        page = await lifecycle.browser.newPage({
+            viewport: {
+                width: 1_280,
+                height: 900,
+            },
+        });
+        consoleProblems = collectConsoleProblems(page);
+        await page.addInitScript(() => {
+            Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+            Reflect.set(window, 'showSaveFilePicker', undefined);
+            window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+        });
+        await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        await waitForOpenFileReady(page);
+        keepFileChooserInterceptionEnabled(page);
+    });
+
+    afterAll(async () => {
+        await page?.close();
+        await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
+    });
+
+    it.each(MEASURED_SEARCH_MARKER_ORIENTATIONS)(
+        'aligns DjVu search highlight overlay on intrinsic $djvuRotation° CCW orientation',
+        async (orientation) => {
+            const problemsBefore = consoleProblems.length;
+            const chooserPromise = page.waitForEvent('filechooser');
+            await page
+                .getByRole('button', {
+                    name: 'Open File',
+                    exact: true,
+                })
+                .first()
+                .click();
+            await (
+                await chooserPromise
+            ).setFiles({
+                name: `search-marker-rot-${orientation.djvuRotation}.djvu`,
+                mimeType: 'image/vnd.djvu',
+                buffer: Buffer.from(buildSearchMarkerDjvu(orientation.infoFlag)),
+            });
+
+            try {
+                const pageImage = page.locator('[data-testid="document-page-source-image"]').first();
+                await pageImage.waitFor({state: 'visible'});
+                await page.evaluate(async () => {
+                    const testApi = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi | undefined;
+                    if (!(await testApi?.waitForActiveDocumentOpenSettled?.())) {
+                        throw new Error('DjVu viewer open did not settle');
+                    }
+                });
+
+                const searchInput = page.locator('.document-search-bar input:visible').first();
+                if ((await searchInput.count()) === 0) {
+                    if ((await page.locator('[data-testid="document-sidebar"]:visible').count()) === 0) {
+                        await page.locator('button[aria-label="Toggle Sidebar"]:visible').first().click();
+                    }
+                    await page.locator('[data-testid="document-sidebar"] [role="tab"]:visible', {hasText: 'Search'}).first().click();
+                }
+                await searchInput.fill('MARKER');
+                await searchInput.press('Enter');
+
+                const resultButton = page.locator('.document-search-result:visible').first();
+                await resultButton.waitFor({state: 'visible'});
+                await resultButton.click();
+
+                const highlight = page.locator('[data-testid="document-page-source-search-highlight"]').first();
+                await highlight.waitFor({state: 'visible'});
+
+                const assertAligned = async () => {
+                    const geometry = await page.evaluate(() => {
+                        const image = document.querySelector('[data-testid="document-page-source-image"]');
+                        const mark = document.querySelector('[data-testid="document-page-source-search-highlight"]');
+                        if (!image || !mark) {
+                            return null;
+                        }
+                        const imageRect = image.getBoundingClientRect();
+                        const markRect = mark.getBoundingClientRect();
+                        return {
+                            imageWidth: imageRect.width,
+                            imageHeight: imageRect.height,
+                            left: markRect.left - imageRect.left,
+                            top: markRect.top - imageRect.top,
+                            right: markRect.right - imageRect.left,
+                            bottom: markRect.bottom - imageRect.top,
+                        };
+                    });
+                    expect(geometry).not.toBeNull();
+                    const {imageWidth, imageHeight, left, top, right, bottom} = geometry!;
+                    expect(imageWidth).toBeGreaterThan(0);
+                    expect(imageHeight).toBeGreaterThan(0);
+                    expect(Math.abs(left - (orientation.inkEdges.left / orientation.renderWidth) * imageWidth)).toBeLessThanOrEqual(1);
+                    expect(Math.abs(top - (orientation.inkEdges.top / orientation.renderHeight) * imageHeight)).toBeLessThanOrEqual(1);
+                    expect(Math.abs(right - (orientation.inkEdges.right / orientation.renderWidth) * imageWidth)).toBeLessThanOrEqual(1);
+                    expect(Math.abs(bottom - (orientation.inkEdges.bottom / orientation.renderHeight) * imageHeight)).toBeLessThanOrEqual(
+                        1,
+                    );
+                    return imageWidth;
+                };
+
+                const initialWidth = await assertAligned();
+                if (orientation.djvuRotation === 90) {
+                    const zoomIn = page.locator('#editor-global-toolbar-host button[aria-label^="Zoom In"]:not([disabled])').first();
+                    await zoomIn.click();
+                    await expect.poll(async () => (await pageImage.boundingBox())?.width ?? 0).toBeGreaterThan(initialWidth + 5);
+                    await assertAligned();
+                }
+                expect(consoleProblems.slice(problemsBefore)).toEqual([]);
+            } finally {
+                const closeTab = page.getByRole('button', {
+                    name: 'Close Tab',
+                    exact: true,
+                });
+                if ((await closeTab.count()) > 0) {
+                    await closeTab.first().click();
+                    await waitForOpenFileReady(page);
+                }
+            }
+        },
+    );
+});
