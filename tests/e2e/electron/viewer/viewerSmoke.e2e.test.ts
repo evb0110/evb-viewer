@@ -1269,6 +1269,11 @@ async function readWindowLayoutObservation(
                     : 0,
                 anchorPageHeight: anchorPageRect?.height ?? 0,
                 anchorPageWidth: anchorPageRect?.width ?? 0,
+                // How far the anchor page's centre sits right of the centre of
+                // the viewport's client area.
+                anchorPageCentreOffset: anchorPageRect
+                    ? anchorPageRect.left + anchorPageRect.width / 2 - (viewportRect.left + viewport.clientLeft + viewport.clientWidth / 2)
+                    : null,
                 contentWidth: window.innerWidth,
                 horizontalScrollRange: viewport.scrollWidth - viewport.clientWidth,
                 overflowReachable,
@@ -3399,6 +3404,73 @@ describe('Electron E2E - Viewer Smoke', () => {
         const restored = await observeSettledLayout('restored');
         expect(restored.contentWidth).toBe(originalWindow.contentSize.width);
         expect(restored.anchorPageWidth).toBeGreaterThan(narrow.anchorPageWidth);
+    });
+
+    // R3 across a real window resize that leaves a fit-height page wider than
+    // the viewport. The observer that relayouts runs after the window has
+    // laid out, when the page has already moved to stay centred in the new
+    // width, so the old viewport centre no longer names the page's centre.
+    it('keeps a clipped fit-height page centred across a real window resize', async () => {
+        const session = await sessionFixture.restart({
+            clean: true,
+            sessionName: () => `e2e-viewer-fit-height-resize-${Date.now()}`,
+        });
+        const fixturePath = await createMultiPageTextFixturePdf(
+            `viewer-fit-height-resize-${Date.now()}.pdf`,
+            WINDOW_RESIZE_FIXTURE_PAGE_COUNT,
+        );
+        await session.page.setViewport(null);
+        const originalWindow = await readElectronWindowMetrics(session.page);
+        onTestFinished(async () => {
+            try {
+                await session.command('windowResize', [originalWindow.contentSize.width, originalWindow.contentSize.height]);
+            } catch (error) {
+                console.warn(`[E2E window resize] Restoring the window size failed: ${getErrorMessage(error)}`);
+            }
+        });
+        await session.command('windowResize', [1_280, 1_000]);
+        await openPdfInApp(session.page, fixturePath, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
+        await waitForPdfLoaded(session.page, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
+        await requireWorkspaceCommand(session.page, 'handleFitHeight');
+        if ((await getWorkspaceToolbarSnapshot(session.page))?.continuousScroll !== true) {
+            await requireWorkspaceCommand(session.page, 'handleToggleContinuousScroll');
+        }
+        await waitForWorkspaceToolbarSnapshot(session.page, {
+            continuousScroll: true,
+            zoomMode: 'fit-height',
+        });
+        await scrollToPageWithWheel(session.page, WINDOW_RESIZE_ANCHOR_PAGE);
+        await waitForViewportQuiet(session.page);
+        const anchor = {
+            needle: `Page ${WINDOW_RESIZE_ANCHOR_PAGE} sample text`,
+            page: WINDOW_RESIZE_ANCHOR_PAGE,
+        };
+        const observe = async (label: string) => {
+            await waitForViewerInteractive(session.page);
+            await waitForViewportQuiet(session.page);
+            const layout = await readWindowLayoutObservation(session, anchor);
+            const evidence = JSON.stringify({
+                label,
+                layout,
+            });
+            expect(layout.anchorLineVisible, evidence).toBe(true);
+            expect(Math.abs(layout.anchorPageCentreOffset ?? Number.POSITIVE_INFINITY), evidence).toBeLessThanOrEqual(2);
+            return layout;
+        };
+
+        const wide = await observe('wide');
+        expect(wide.horizontalScrollRange).toBeLessThanOrEqual(1);
+        // The narrow window clips the page on both sides, once in a single
+        // resize and once in steps, as a window manager animates a resize.
+        await session.command('windowResize', [600, 1_000]);
+        const narrow = await observe('narrow');
+        expect(narrow.anchorPageWidth, JSON.stringify(narrow)).toBeGreaterThan(narrow.viewportWidth);
+        await session.command('windowResize', [1_280, 1_000]);
+        await observe('restored');
+        for (const width of [1_100, 900, 740, 600]) {
+            await session.command('windowResize', [width, 1_000]);
+        }
+        await observe('narrow in steps');
     });
 
     it('preserves a user-established PDF viewport anchor through separate split-divider drags', async () => {
