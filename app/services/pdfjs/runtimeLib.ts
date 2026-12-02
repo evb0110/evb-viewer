@@ -3,7 +3,7 @@ import {getPdfjsAssetDir, getViewerAssetResolver} from '@app/services/pdfjs/view
 
 ensurePdfjsSsrGlobals();
 
-const pdfjsLib = await (import.meta.server ? import('pdfjs-dist/legacy/build/pdf.mjs') : import('pdfjs-dist'));
+const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
 type TPdfjsRuntimeLib = typeof pdfjsLib;
 type TPdfjsDocumentInit = Parameters<TPdfjsRuntimeLib['getDocument']>[0];

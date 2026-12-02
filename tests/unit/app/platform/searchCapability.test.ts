@@ -411,7 +411,7 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
     BROWSER_DOCUMENT_CHUNK_SIZE: 4 * 1024 * 1024,
     browserDocumentStore: browserDocumentStoreMock,
 }));
-vi.mock('pdfjs-dist', () => pdfjsModule);
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => pdfjsModule);
 
 describe('createBrowserSearchCapability', () => {
     beforeEach(() => {

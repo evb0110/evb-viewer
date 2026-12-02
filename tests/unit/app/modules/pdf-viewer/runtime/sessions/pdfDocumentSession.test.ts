@@ -65,7 +65,7 @@ const pdfjsState: {
     PDFDataRangeTransport: MockPdfDataRangeTransport,
 };
 
-vi.mock('pdfjs-dist', () => pdfjsState);
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => pdfjsState);
 
 const electronApi = createElectronPlatformApiFixture({documentFiles: {readFileRange: vi.fn()}});
 

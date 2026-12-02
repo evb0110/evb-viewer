@@ -415,7 +415,7 @@ export async function verify(options = {}) {
         'public version stamp mismatch',
     );
     const publicWorker = await readFile(join(root, 'public/pdf/pdf.worker.min.mjs'));
-    const installedWorker = await readFile(join(root, 'node_modules/pdfjs-dist/build/pdf.worker.mjs'), 'utf8');
+    const installedWorker = await readFile(join(root, 'node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'), 'utf8');
     for (const marker of rangeWorkerMarkers) {
         assert(installedWorker.includes(marker), `installed worker is missing ${marker}`);
     }

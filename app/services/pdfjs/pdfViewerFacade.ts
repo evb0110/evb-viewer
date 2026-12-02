@@ -77,6 +77,6 @@ export function createPdfjsTextLayer(options: ICreatePdfjsTextLayerOptions): IPd
 
 export async function createPdfjsStructTreeLayer(options: {page: IPdfPage; rawDims: object}): Promise<IPdfStructTreeLayer> {
     (globalThis as typeof globalThis & {pdfjsLib?: typeof pdfjsRuntime}).pdfjsLib ??= pdfjsRuntime;
-    const {StructTreeLayerBuilder} = await import('pdfjs-dist/web/pdf_viewer.mjs');
+    const {StructTreeLayerBuilder} = await import('pdfjs-dist/legacy/web/pdf_viewer.mjs');
     return new StructTreeLayerBuilder(options.page, options.rawDims);
 }

@@ -686,4 +686,75 @@ describe('browser document lifecycle UI', () => {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
     }, 90_000);
+
+    it('opens and renders a PDF when post-Chrome-128 ES2025 APIs are absent in main and worker realms', async () => {
+        const chrome128MissingApisScript = `(() => {
+            const targets = [
+                [Uint8Array.prototype, 'toHex'],
+                [Uint8Array.prototype, 'toBase64'],
+                [Uint8Array, 'fromBase64'],
+                [Map.prototype, 'getOrInsertComputed'],
+                [Map.prototype, 'getOrInsert'],
+                [WeakMap.prototype, 'getOrInsertComputed'],
+                [Math, 'sumPrecise'],
+                [RegExp, 'escape'],
+            ];
+            for (const [target, key] of targets) {
+                if (key in target && !Reflect.deleteProperty(target, key)) {
+                    throw new Error('Failed to remove post-Chrome-128 API: ' + String(key));
+                }
+            }
+        })();`;
+        const page = await lifecycle.browser.newPage({
+            viewport: {
+                width: 1_280,
+                height: 900,
+            },
+        });
+        const consoleProblems = collectConsoleProblems(page);
+        const interceptedWorkers: string[] = [];
+        try {
+            await page.context().route(
+                (url) => /\/pdf\/(?:[a-f0-9]{64}\/)?pdf\.worker\.min\.mjs$/u.test(url.pathname),
+                async (route) => {
+                    const pathname = new URL(route.request().url()).pathname;
+                    interceptedWorkers.push(pathname);
+                    const response = await route.fetch();
+                    const workerSource = await response.text();
+                    await route.fulfill({
+                        status: response.status(),
+                        contentType: 'text/javascript; charset=utf-8',
+                        body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF.js worker to run in a DedicatedWorkerGlobalScope'); }\n${chrome128MissingApisScript}\n${workerSource}`,
+                    });
+                },
+            );
+            await page.addInitScript(chrome128MissingApisScript);
+            await openPdfFromChooser(page, resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
+            const active = page.locator('.workspace-host[data-workspace-active="true"]');
+            const canvas = active.locator('.page_container--rendered canvas').first();
+            await canvas.waitFor({state: 'visible'});
+            await settleActiveOpen(page);
+            await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Hello Arabic world');
+            const inkPixels = await canvas.evaluate((element: HTMLCanvasElement) => {
+                const context = element.getContext('2d');
+                if (!context || element.width === 0 || element.height === 0) {
+                    return 0;
+                }
+                const {data} = context.getImageData(0, 0, element.width, element.height);
+                let count = 0;
+                for (let index = 0; index < data.length; index += 4) {
+                    if (data[index + 3]! > 0 && (data[index]! < 240 || data[index + 1]! < 240 || data[index + 2]! < 240)) {
+                        count += 1;
+                    }
+                }
+                return count;
+            });
+            expect(interceptedWorkers.some((pathname) => /\/pdf\/[a-f0-9]{64}\/pdf\.worker\.min\.mjs$/u.test(pathname))).toBe(true);
+            expect(inkPixels).toBeGreaterThan(0);
+            expect(await page.locator('.app-toast-failure').count()).toBe(0);
+            expect(consoleProblems).toEqual([]);
+        } finally {
+            await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
+        }
+    });
 });
