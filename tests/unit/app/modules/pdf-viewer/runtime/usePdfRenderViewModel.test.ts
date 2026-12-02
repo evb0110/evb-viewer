@@ -44,7 +44,6 @@ function createHarness(options?: {
             zoom: computed(() => 1),
             zoomMode: computed(() => 'fit-height' as const),
             fitMode: computed(() => 'height' as const),
-            effectiveScale: ref(1),
             continuousScroll: computed(() => false),
             numPages: ref(1_000),
             linksByPage: shallowReactive(

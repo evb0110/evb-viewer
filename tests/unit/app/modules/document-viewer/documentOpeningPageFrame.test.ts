@@ -495,6 +495,188 @@ describe('documentOpeningPageFrame', () => {
         });
     });
 
+    it('places a restored continuous Fit Height opening frame inside the reserved classic scrollbar height even after shrinkage (S3)', () => {
+        const surface = createDocumentOpenSurfaceSession();
+        const viewport = document.createElement('div');
+        Object.defineProperties(viewport, {
+            offsetWidth: {value: 867},
+            clientWidth: {value: 850},
+        });
+        const pages = Array.from({length: 3}, () => ({
+            widthPoints: 410,
+            heightPoints: 350,
+            rotation: 0,
+            userUnit: 1,
+        }));
+        const generation = surface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 3,
+                pageNumber: 2,
+                width: 410,
+                height: 350,
+                pages,
+            },
+            2,
+        );
+        surface.navigate(
+            createPageNavigationRequest(2, 'restore', {
+                page: 2,
+                pageXFraction: 0.5,
+                pageYFraction: 0.5,
+                viewportXFraction: 0.5,
+                viewportYFraction: 0.5,
+                affinity: 'center',
+            }),
+        );
+        const authority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test',
+            openSurface: surface,
+            readPolicy: () => ({
+                fitMode: 'height',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-height',
+                continuousScroll: true,
+            }),
+            readViewportSize: () => ({
+                width: 850,
+                height: 740,
+            }),
+            readViewport: () => viewport,
+        });
+
+        expect(authority.prepareOpeningPageFrame(generation)).toBe(true);
+        // Unobstructed 410x350 at scale 2.0 overflows 850 px (860 px), reserving the
+        // 17 px bar. That shrinks the page to 683 px tall (840.1 px wide with gutters),
+        // and the centered anchor must use the reserved 723 px height: 723/2 - 683/2 = 20 px.
+        expect(authority.shell.value?.style).toMatchObject({
+            height: '683px',
+            top: '20px',
+        });
+
+        // Paged Fit Height also reserves the classic bar before sizing the opening frame.
+        const pagedSurface = createDocumentOpenSurfaceSession();
+        const pagedGeneration = pagedSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 1,
+                pageNumber: 1,
+                width: 410,
+                height: 350,
+                pages: [{widthPoints: 410, heightPoints: 350, rotation: 0, userUnit: 1}],
+            },
+            1,
+        );
+        const pagedAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test-paged',
+            openSurface: pagedSurface,
+            readPolicy: () => ({
+                fitMode: 'height',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-height',
+                continuousScroll: false,
+            }),
+            readViewportSize: () => ({width: 850, height: 740}),
+            readViewport: () => viewport,
+        });
+        expect(pagedAuthority.prepareOpeningPageFrame(pagedGeneration)).toBe(true);
+        expect(pagedAuthority.shell.value?.style).toMatchObject({
+            height: '683px',
+            top: '20px',
+        });
+
+        // Single-page continuous restore clamps to the arrived 723 px track height, not 740 px.
+        const singleSurface = createDocumentOpenSurfaceSession();
+        const singleGeneration = singleSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 1,
+                pageNumber: 1,
+                width: 410,
+                height: 350,
+                pages: [{widthPoints: 410, heightPoints: 350, rotation: 0, userUnit: 1}],
+            },
+            1,
+        );
+        singleSurface.navigate(
+            createPageNavigationRequest(1, 'restore', {
+                page: 1,
+                pageXFraction: 0.5,
+                pageYFraction: 0.6,
+                viewportXFraction: 0.5,
+                viewportYFraction: 0.5,
+                affinity: 'center',
+            }),
+        );
+        const singleAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test-single',
+            openSurface: singleSurface,
+            readPolicy: () => ({
+                fitMode: 'height',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-height',
+                continuousScroll: true,
+            }),
+            readViewportSize: () => ({width: 850, height: 740}),
+            readViewport: () => viewport,
+        });
+        expect(singleAuthority.prepareOpeningPageFrame(singleGeneration)).toBe(true);
+        expect(singleAuthority.shell.value?.style).toMatchObject({
+            height: '683px',
+            top: '20px',
+        });
+
+        // Fallback path (without geometry.pages) also reserves the classic bar when shown overflows.
+        const fallbackSurface = createDocumentOpenSurfaceSession();
+        const fallbackGeneration = fallbackSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 1,
+                pageNumber: 1,
+                width: 410,
+                height: 350,
+            },
+            1,
+        );
+        const fallbackAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test-fallback',
+            openSurface: fallbackSurface,
+            readPolicy: () => ({
+                fitMode: 'height',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-height',
+                continuousScroll: true,
+            }),
+            readViewportSize: () => ({width: 850, height: 740}),
+            readViewport: () => viewport,
+        });
+        expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
+        expect(fallbackAuthority.shell.value?.style).toMatchObject({
+            height: '683px',
+        });
+        expect(fallbackSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBe(683);
+    });
+
     it('keeps a DjVu first page at its layout top when the restored point would scroll above the document', () => {
         const surface = createDocumentOpenSurfaceSession();
         const generation = surface.begin(

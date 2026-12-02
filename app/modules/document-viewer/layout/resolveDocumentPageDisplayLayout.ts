@@ -1,5 +1,6 @@
 import type {TZoomMode} from '@contracts/shared';
-import {clampDocumentFitScale, clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
+import {resolveFitScaleForRow} from '@app/modules/document-viewer/layout/resolveFitLayout';
+import {clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
 
 export interface IDocumentPageDisplaySize {
     readonly height: number;
@@ -30,18 +31,17 @@ interface IDocumentPageDisplayLayoutsInput extends Omit<IDocumentPageDisplayScal
 }
 
 export function resolveDocumentPageDisplayScale(input: IDocumentPageDisplayScaleInput) {
-    const manualZoom = clampDocumentManualZoom(input.manualZoom);
     if (!input.pageSize) {
-        return manualZoom;
+        return clampDocumentManualZoom(input.manualZoom);
     }
-    const fitWidth = input.fitWidthPageWidth ?? input.pageSize.width;
-    if (input.zoomMode === 'fit-width' && fitWidth > 0) {
-        return clampDocumentFitScale(input.availableWidth / fitWidth);
-    }
-    if (input.zoomMode === 'fit-height' && input.pageSize.height > 0) {
-        return clampDocumentFitScale(input.availableHeight / input.pageSize.height);
-    }
-    return manualZoom;
+    return resolveFitScaleForRow({
+        zoomMode: input.zoomMode,
+        manualZoom: input.manualZoom,
+        availableWidth: input.availableWidth,
+        availableHeight: input.availableHeight,
+        rowWidth: input.fitWidthPageWidth ?? input.pageSize.width,
+        rowHeight: input.pageSize.height,
+    });
 }
 
 export function resolveDocumentPageDisplayLayouts(input: IDocumentPageDisplayLayoutsInput): IDocumentPageDisplayLayout[] {

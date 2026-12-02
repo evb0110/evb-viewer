@@ -2,7 +2,11 @@ import {clamp} from 'es-toolkit/math';
 import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
 import type {IDocumentOpenSurfacePageGeometry} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {clampDocumentFitScale, clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
+import {
+    resolveFitAvailableHeight,
+    resolveFitAvailableWidth,
+    resolveFitScaleForRow,
+} from '@app/modules/document-viewer/layout/resolveFitLayout';
 import {resolveDocumentPageLeft, resolveDocumentZoomAnchorScroll} from '@app/modules/document-viewer/zoomAnchor';
 
 export interface IDocumentPageSourceOpeningFrameInput {
@@ -57,7 +61,12 @@ export function readArrivedViewportClientSize(viewport: HTMLElement, isHorizonta
         width: viewport.clientWidth,
         height: viewport.clientHeight,
     };
-    if (viewport.style.overflow !== 'hidden' || isHorizontalScrollLocked || viewport.scrollWidth <= viewport.clientWidth) {
+    const forcesHorizontalScrollbar = viewport.classList?.contains('pdfViewer--fit-height-overflow') === true;
+    if (
+        viewport.style.overflow !== 'hidden' ||
+        isHorizontalScrollLocked ||
+        (!forcesHorizontalScrollbar && viewport.scrollWidth <= viewport.clientWidth)
+    ) {
         return live;
     }
     const style = getComputedStyle(viewport);
@@ -88,12 +97,14 @@ export function resolveDocumentPageSourceOpeningFrame(input: IDocumentPageSource
         return null;
     }
 
-    const scale =
-        input.zoomMode === 'custom'
-            ? clampDocumentManualZoom(input.zoom)
-            : input.zoomMode === 'fit-height'
-              ? clampDocumentFitScale((viewport.height - DOCUMENT_PAGE_GUTTER_PX * 2) / input.geometry.height)
-              : clampDocumentFitScale((viewport.width - DOCUMENT_PAGE_GUTTER_PX * 2) / input.geometry.width);
+    const scale = resolveFitScaleForRow({
+        zoomMode: input.zoomMode,
+        manualZoom: input.zoom,
+        availableWidth: resolveFitAvailableWidth(viewport.width, 1),
+        availableHeight: resolveFitAvailableHeight(viewport.height),
+        rowWidth: input.geometry.width,
+        rowHeight: input.geometry.height,
+    });
     const width = input.geometry.width * scale;
     const height = input.geometry.height * scale;
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {

@@ -63,6 +63,14 @@ function resolvePdfCommittedOpenVirtualSpacerHeight(input: {
     if (pageNumber === null) {
         return null;
     }
+    if (
+        pageNumber === geometry.pageNumber &&
+        typeof frame.trailingSpacerHeight === 'number' &&
+        Number.isFinite(frame.trailingSpacerHeight) &&
+        frame.trailingSpacerHeight >= 0
+    ) {
+        return frame.trailingSpacerHeight;
+    }
     const hiddenRows = Math.max(
         0,
         resolveUniformPageRowCount(geometry.pageCount, input.viewMode) - resolveUniformPageRowIndex(pageNumber, input.viewMode) - 1,
@@ -71,7 +79,11 @@ function resolvePdfCommittedOpenVirtualSpacerHeight(input: {
         return null;
     }
     const gap = Number.isFinite(input.gap) ? Math.max(0, input.gap) : 0;
-    return hiddenRows * height + Math.max(0, hiddenRows - 1) * gap;
+    const rowHeight =
+        typeof frame.targetRowHeight === 'number' && Number.isFinite(frame.targetRowHeight) && frame.targetRowHeight > 0
+            ? frame.targetRowHeight
+            : height;
+    return hiddenRows * rowHeight + Math.max(0, hiddenRows - 1) * gap;
 }
 
 export function buildPdfCommittedOpenVirtualSpacerStyle(input: {
@@ -82,7 +94,7 @@ export function buildPdfCommittedOpenVirtualSpacerStyle(input: {
     lastMountedPage: number;
 }) {
     const spacerHeight = resolvePdfCommittedOpenVirtualSpacerHeight(input);
-    if (spacerHeight === null) {
+    if (spacerHeight === null || spacerHeight <= 0) {
         return null;
     }
     const value = `${String(spacerHeight)}px`;

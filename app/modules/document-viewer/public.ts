@@ -199,15 +199,32 @@ export {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     createLayoutPhysicalScrollSession,
     getLayoutContentHeight,
+    getLayoutContentWidth,
     getLayoutPageHeight,
+    getLayoutPageScale,
     getLayoutPageTop,
     getLayoutPageWidth,
     getLayoutPhysicalScrollSegment,
     resolveLayoutPhysicalScrollOrigin,
     getLayoutRowHeight,
+    getLayoutRowScale,
     getLayoutRowTop,
     type IPdfPageLayoutMetrics,
+    type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
+export {
+    doesPdfFitHeightReserveHorizontalScrollbar,
+    doesSingleRowFitHeightOverflowWidth,
+    resolveFitAvailableHeight,
+    resolveFitAvailableWidth,
+    resolveFitHeightRowScale,
+    resolveFitScaleForRow,
+    resolvePdfFitHeightTrackOverflowSummary,
+    resolveRowBaseDimensions,
+    resolveWholePageRowFit,
+    type IPdfFitHeightTrackOverflowSummary,
+    type IRowBaseDimensions,
+} from '@app/modules/document-viewer/layout/resolveFitLayout';
 export {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
 export {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
 export {resolvePdfFitWidthDimensions, resolvePdfFitWidthRowWidths} from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';

@@ -841,7 +841,6 @@ describe('usePdfPageRenderer page release', () => {
                 zoom: computed(() => 1),
                 zoomMode: computed(() => 'custom'),
                 fitMode: computed(() => 'width'),
-                effectiveScale: ref(1),
                 continuousScroll: computed(() => true),
                 numPages: ref(1),
                 linksByPage: harness.linkAnnotations,

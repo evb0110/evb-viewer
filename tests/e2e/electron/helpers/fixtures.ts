@@ -843,6 +843,41 @@ export async function createRotated90FixturePdf(filename: string, pageCount = 3)
 }
 
 /**
+ * Creates a mixed-size PDF modelled on the Brockellmann cover-to-body ratio:
+ * page 1 is a small cover, pages 2-5 are ~2.43x larger body pages, page 6 is
+ * a wide landscape fold-out, and page 7 is a 90-degree rotated page.
+ */
+export async function createMixedCoverBodyFixturePdf(filename: string) {
+    ensureFixtureDir();
+    const filePath = join(getFixtureDir(), filename);
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const specs: ReadonlyArray<{width: number; height: number; rotation?: number; label: string}> = [
+        {width: 180, height: 260, label: 'Small Cover 1'},
+        {width: 438, height: 632, label: 'Body Page 2'},
+        {width: 438, height: 632, label: 'Body Page 3'},
+        {width: 438, height: 632, label: 'Body Page 4'},
+        {width: 438, height: 632, label: 'Body Page 5'},
+        {width: 1100, height: 500, label: 'Wide Fold-Out 6'},
+        {width: 438, height: 632, rotation: 90, label: 'Rotated Page 7'},
+    ];
+    for (const spec of specs) {
+        const page = doc.addPage([spec.width, spec.height]);
+        if (spec.rotation) {
+            page.setRotation(degrees(spec.rotation));
+        }
+        page.drawText(spec.label, {
+            font,
+            size: Math.max(12, Math.round(Math.min(spec.width, spec.height) / 10)),
+            x: 24,
+            y: spec.height * 0.5,
+        });
+    }
+    writeFileSync(filePath, await doc.save());
+    return filePath;
+}
+
+/**
  * Creates a small multi-page PDF whose fifth page has both a link and a
  * persisted annotation. The close-tab regression opens that page so the
  * viewer has populated its page-scoped link cache before teardown.

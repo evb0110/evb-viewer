@@ -5,6 +5,7 @@ import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/creat
 import {
     createBlankFixturePdf,
     createCorruptPdfFixture,
+    createMixedCoverBodyFixturePdf,
     createMixedSize66FixturePdf,
     createMultiPageTextFixturePdf,
     createRotated90FixturePdf,
@@ -1027,6 +1028,31 @@ async function clickFitWidthWithTrustedInput(session: IElectronE2ESession) {
     await waitForAnimationFrames(session.page, 4);
 }
 
+async function clickFitHeightWithTrustedInput(session: IElectronE2ESession) {
+    await clickAsUser(session.page, '.zoom-controls-display');
+    await clickFoundAsUser(
+        session.page,
+        () =>
+            Array.from(document.querySelectorAll<HTMLButtonElement>('button.zoom-toggle-btn')).find(
+                (button) => /Fit Height/iu.test(button.textContent ?? '') && button.checkVisibility(),
+            ),
+        null,
+        {
+            description: 'Fit Height in the zoom menu',
+            timeoutMs: SETTLE_TIMEOUT_MS,
+        },
+    );
+    await waitForFunctionInPage(
+        session.page,
+        () =>
+            (
+                window as {__evbTestApi?: {getActiveToolbarSnapshot?: () => {zoomMode?: string} | null}}
+            ).__evbTestApi?.getActiveToolbarSnapshot?.()?.zoomMode === 'fit-height',
+        {timeout: SETTLE_TIMEOUT_MS},
+    );
+    await waitForAnimationFrames(session.page, 4);
+}
+
 async function readActiveSidebarPresentation(session: IElectronE2ESession) {
     return evaluateInPage(session.page, () => {
         const activeHost = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
@@ -1975,4 +2001,147 @@ describe('standard PDF.js fit-mode continuity', () => {
         });
         await expect.poll(async () => (await readActiveSidebarPresentation(session)).sidebarWidth, {timeout: SETTLE_TIMEOUT_MS}).toBe(372);
     }, 180_000);
+
+    it('fits each row in continuous Fit Height across cover, body, fold-out, and paged toggle', async () => {
+        const session = sessionFixture.getSession();
+        const fixturePath = await createMixedCoverBodyFixturePdf(`standard-pdf-fit-height-mixed-${Date.now()}.pdf`);
+        await openPdfInApp(session.page, fixturePath, OPEN_TIMEOUT_MS);
+        await waitForPdfLoaded(session.page, OPEN_TIMEOUT_MS);
+
+        await clickFitHeightWithTrustedInput(session);
+        // Opening in Fit Width left the tiny cover above the viewport center;
+        // jump explicitly to page 1 so the cover owns the viewport before the
+        // wheel-scroll replay begins.
+        await goToPageViaToolbar(session.page, 1);
+        await waitForToolbarCurrentPage(session.page, 1, SETTLE_TIMEOUT_MS);
+        await waitForAnimationFrames(session.page, 4);
+
+        const readContinuousFitHeightSnapshot = (targetPage: number) =>
+            evaluateInPage(
+                session.page,
+                (pageNumber: number) => {
+                    const activeHost =
+                        document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]') ??
+                        document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
+                    const viewport = activeHost?.querySelector<HTMLElement>('#pdf-viewer') ?? null;
+                    const pageElement =
+                        activeHost?.querySelector<HTMLElement>(`.page_container[data-page="${String(pageNumber)}"]`) ?? null;
+                    const zoomText =
+                        Array.from(document.querySelectorAll<HTMLElement>('.zoom-controls-display-value, .zoom-controls-display'))
+                            .find((element) => element.checkVisibility())
+                            ?.textContent?.trim() ?? null;
+                    if (!viewport || !pageElement) {
+                        return null;
+                    }
+                    const rect = pageElement.getBoundingClientRect();
+                    const viewportRect = viewport.getBoundingClientRect();
+                    return {
+                        clientHeight: viewport.clientHeight,
+                        clientWidth: viewport.clientWidth,
+                        overflowX: getComputedStyle(viewport).overflowX,
+                        pageHeight: rect.height,
+                        pageWidth: rect.width,
+                        scrollLeft: viewport.scrollLeft,
+                        scrollTop: viewport.scrollTop,
+                        scrollWidth: viewport.scrollWidth,
+                        viewportHeight: viewportRect.height,
+                        zoomText,
+                    };
+                },
+                targetPage,
+            );
+
+        const coverBefore = await readContinuousFitHeightSnapshot(1);
+        expect(coverBefore, JSON.stringify(coverBefore)).not.toBeNull();
+        if (!coverBefore) {
+            return;
+        }
+        const expectedRowHeight = Math.min(coverBefore.clientHeight, Math.floor(coverBefore.viewportHeight)) - 40;
+        expect(Math.abs(coverBefore.pageHeight - expectedRowHeight), JSON.stringify({coverBefore, expectedRowHeight})).toBeLessThanOrEqual(
+            2,
+        );
+
+        // Scroll via trusted wheel input from the small cover to the 2.43x larger body page 2.
+        await wheelPdfViewportAndWaitForSettlement(session.page, Math.round(coverBefore.clientHeight * 1.1));
+        await waitForAnimationFrames(session.page, 4);
+
+        const bodyAfterScroll = await readContinuousFitHeightSnapshot(2);
+        expect(bodyAfterScroll, JSON.stringify(bodyAfterScroll)).not.toBeNull();
+        if (!bodyAfterScroll) {
+            return;
+        }
+        const expectedBodyHeight = Math.min(bodyAfterScroll.clientHeight, Math.floor(bodyAfterScroll.viewportHeight)) - 40;
+        expect(
+            Math.abs(bodyAfterScroll.pageHeight - expectedBodyHeight),
+            JSON.stringify({bodyAfterScroll, expectedBodyHeight}),
+        ).toBeLessThanOrEqual(2);
+        expect(bodyAfterScroll.zoomText, JSON.stringify({coverBefore, bodyAfterScroll})).not.toBe(coverBefore.zoomText);
+
+        // Scroll back to the cover and verify it still fits the viewport height.
+        await wheelPdfViewportAndWaitForSettlement(session.page, -Math.round(bodyAfterScroll.clientHeight * 1.5));
+        await waitForAnimationFrames(session.page, 4);
+        const coverAfterReturn = await readContinuousFitHeightSnapshot(1);
+        expect(coverAfterReturn, JSON.stringify(coverAfterReturn)).not.toBeNull();
+        if (!coverAfterReturn) {
+            return;
+        }
+        expect(
+            Math.abs(coverAfterReturn.pageHeight - expectedRowHeight),
+            JSON.stringify({coverAfterReturn, expectedRowHeight}),
+        ).toBeLessThanOrEqual(2);
+
+        // Toggling continuous <-> paged keeps the current row's Fit Height size.
+        await requireWorkspaceCommand(session.page, 'handleToggleContinuousScroll');
+        await waitForWorkspaceToolbarSnapshot(session.page, {continuousScroll: false}, {timeoutMs: SETTLE_TIMEOUT_MS});
+        await waitForAnimationFrames(session.page, 4);
+        const coverPaged = await readContinuousFitHeightSnapshot(1);
+        expect(coverPaged, JSON.stringify(coverPaged)).not.toBeNull();
+        if (!coverPaged) {
+            return;
+        }
+        expect(
+            Math.abs(coverPaged.pageHeight - coverAfterReturn.pageHeight),
+            JSON.stringify({coverPaged, coverAfterReturn}),
+        ).toBeLessThanOrEqual(20);
+        await requireWorkspaceCommand(session.page, 'handleToggleContinuousScroll');
+        await waitForWorkspaceToolbarSnapshot(session.page, {continuousScroll: true}, {timeoutMs: SETTLE_TIMEOUT_MS});
+
+        // Jump to the wide landscape fold-out (page 6): it must fit height and remain horizontally scrollable.
+        await goToPageViaToolbar(session.page, 6);
+        await waitForToolbarCurrentPage(session.page, 6, SETTLE_TIMEOUT_MS);
+        await waitForAnimationFrames(session.page, 4);
+        const foldout = await readContinuousFitHeightSnapshot(6);
+        expect(foldout, JSON.stringify(foldout)).not.toBeNull();
+        if (!foldout) {
+            return;
+        }
+        const expectedFoldoutHeight = Math.min(foldout.clientHeight, Math.floor(foldout.viewportHeight)) - 40;
+        expect(Math.abs(foldout.pageHeight - expectedFoldoutHeight), JSON.stringify({foldout, expectedFoldoutHeight})).toBeLessThanOrEqual(
+            2,
+        );
+        expect(foldout.scrollWidth, JSON.stringify(foldout)).toBeGreaterThan(foldout.clientWidth);
+        expect(foldout.overflowX, JSON.stringify(foldout)).not.toBe('hidden');
+
+        // Verify F3 zoom-out monotonicity from a body page (smaller scale than the cover):
+        // zooming out via toolbar "-" from page 2 (~78%) must shrink page 2, never jump toward the cover's ~190%.
+        await goToPageViaToolbar(session.page, 2);
+        await waitForToolbarCurrentPage(session.page, 2, SETTLE_TIMEOUT_MS);
+        await waitForAnimationFrames(session.page, 4);
+        const bodyBeforeZoomOut = await readContinuousFitHeightSnapshot(2);
+        expect(bodyBeforeZoomOut, JSON.stringify(bodyBeforeZoomOut)).not.toBeNull();
+        if (!bodyBeforeZoomOut) {
+            return;
+        }
+        await clickVisibleToolbarButton(session.page, 'Zoom Out');
+        await waitForWorkspaceToolbarSnapshot(session.page, {zoomMode: 'custom'}, {timeoutMs: SETTLE_TIMEOUT_MS});
+        await waitForAnimationFrames(session.page, 4);
+        const bodyAfterZoomOut = await readContinuousFitHeightSnapshot(2);
+        expect(bodyAfterZoomOut, JSON.stringify(bodyAfterZoomOut)).not.toBeNull();
+        if (!bodyAfterZoomOut) {
+            return;
+        }
+        expect(bodyAfterZoomOut.pageHeight, JSON.stringify({bodyBeforeZoomOut, bodyAfterZoomOut})).toBeLessThan(
+            bodyBeforeZoomOut.pageHeight,
+        );
+    });
 });

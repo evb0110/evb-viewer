@@ -6,7 +6,7 @@ import type {ISettingsData, TPdfViewMode, TPdfViewRotation, TPdfZoomState} from 
 import type {IAnnotationSettings} from '@app/types/annotations';
 import type {IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
 import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
-import {DOCUMENT_PAGE_GUTTER_PX, getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
+import {getPageRowBoundsForViewMode, resolveWholePageRowFit} from '@app/modules/document-viewer/public';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 type TSavedView = Pick<IWorkspaceCheckpointTab, 'zoom' | 'zoomMode' | 'continuousScroll' | 'viewMode' | 'viewRotation'>;
@@ -199,9 +199,13 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
             const sizes = pages.filter((page) => page !== null);
             const rowWidth = sizes.reduce((width, page) => width + page.width, 0);
             const rowHeight = Math.max(...sizes.map((page) => page.height));
-            const fitHeightScale = (viewport.height - DOCUMENT_PAGE_GUTTER_PX * 2) / rowHeight;
-            const fitWidthScale = (viewport.width - DOCUMENT_PAGE_GUTTER_PX * (sizes.length + 1)) / rowWidth;
-            return fitHeightScale <= fitWidthScale ? 'fit-height' : 'fit-width';
+            return resolveWholePageRowFit({
+                viewportWidth: viewport.width,
+                viewportHeight: viewport.height,
+                rowWidth,
+                rowHeight,
+                columns: sizes.length,
+            });
         },
         /**
          * Applies a seed to its current source or an empty view; otherwise

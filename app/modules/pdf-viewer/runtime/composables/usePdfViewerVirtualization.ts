@@ -1,4 +1,4 @@
-import {clampPageNumber, requirePageNumber} from '@contracts/pageNumbers';
+import {clampPageNumber, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 import type {ComputedRef, Ref} from 'vue';
@@ -12,16 +12,19 @@ import {
     getPageMetricMaximum,
     normalizePageMetrics,
     getLayoutContentHeight,
+    getLayoutPageScale,
     getLayoutPhysicalScrollSegment,
+    getLayoutRowHeight,
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     createAnchorPageWindow,
+    type IPdfPageLayoutMetrics,
+    type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
 import {
     getLeadingSpacerHeightForPage,
     getInterSegmentSpacerHeight,
     getPageRowBounds,
     getTrailingSpacerHeightForPage,
-    getPageHeight,
     getPageTop,
 } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import {buildPdfPageScaleStyle, createPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
@@ -51,6 +54,8 @@ interface IUsePdfViewerVirtualizationOptions {
     pageMetrics: Ref<IPdfPageMetric[]>;
     pageMetricsVersion: Ref<number>;
     effectiveScale: Ref<number>;
+    rowScaleMode?: ComputedRef<TPdfLayoutRowScaleMode> | undefined;
+    targetRowHeight?: Readonly<Ref<number | null>> | undefined;
     scaledMargin: Ref<number>;
     visibleRange: Ref<{
         start: number;
@@ -115,6 +120,8 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         pageMetrics,
         pageMetricsVersion,
         effectiveScale,
+        rowScaleMode: providedRowScaleMode,
+        targetRowHeight: providedTargetRowHeight,
         scaledMargin,
         visibleRange,
         navigationAnchorPage,
@@ -123,6 +130,8 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         physicalScrollOrigin,
     } = options;
     const viewRotation = providedViewRotation ?? computed<TPdfViewRotation>(() => 0);
+    const rowScaleMode = providedRowScaleMode ?? computed<TPdfLayoutRowScaleMode>(() => 'uniform');
+    const targetRowHeight = providedTargetRowHeight ?? computed<number | null>(() => null);
 
     const pageMetricsSnapshot = computed(() => ({
         metrics: pageMetrics.value,
@@ -140,19 +149,27 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
     );
 
     const maxBasePageHeight = computed(() => getPageMetricMaximum(normalizedPageMetrics.value, 'height'));
-    const pageHeightEstimate = computed(() => maxBasePageHeight.value * effectiveScale.value);
+    const pageHeightEstimate = computed(() => {
+        if (rowScaleMode.value === 'fit-height' && targetRowHeight.value !== null && targetRowHeight.value > 0) {
+            return targetRowHeight.value;
+        }
+        return maxBasePageHeight.value * effectiveScale.value;
+    });
 
     const pageLayout = computed(() => {
         if (numPages.value <= 0 || pageHeightEstimate.value <= 0) {
             return null;
         }
 
+        const isPerRowHeight = rowScaleMode.value === 'fit-height' && targetRowHeight.value !== null && targetRowHeight.value > 0;
         return buildPageLayoutMetrics({
             pageMetrics: normalizedPageMetrics.value,
             pageMetricsVersion: pageMetricsSnapshot.value.version,
             totalPages: numPages.value,
             viewMode: viewMode.value,
             scale: effectiveScale.value,
+            rowScaleMode: isPerRowHeight ? 'fit-height' : 'uniform',
+            ...(isPerRowHeight ? {targetRowHeight: targetRowHeight.value} : {}),
             gap: scaledMargin.value,
             paddingTop: scaledMargin.value,
             paddingBottom: scaledMargin.value,
@@ -198,34 +215,51 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         return navigationVisualHandoffTargetPage === undefined ? navigationAnchorPage.value : navigationVisualHandoffTargetPage.value;
     }
 
-    // The scale page boxes were last laid out at before a handoff began. A
-    // committed raster can be older than its box: after a resize or fit change
-    // the box follows the new scale at once while the canvas stretches until
-    // its re-render commits. Preserving the raster scale would put an outgoing
-    // page back to a size it no longer had. The post flush observes the scale
-    // after the DOM patch, and a scale that changes in the same tick as a
+    // The layout page boxes were last laid out with before a handoff began.
+    // Capturing the full published layout snapshot keeps outgoing mixed-size
+    // rows and both leaves of a retained facing spread at their pre-handoff
+    // box scales while their canvases stretch. The post flush observes the
+    // layout after the DOM patch, and a change in the same tick as a
     // navigation is not recorded because the handoff is already active.
+    let paintedLayout: IPdfPageLayoutMetrics | null = pageLayout.value;
     let paintedLayoutScale = effectiveScale.value;
     watch(
-        [effectiveScale, readHandoffTargetPage],
-        ([scale, targetPage]) => {
+        [pageLayout, effectiveScale, readHandoffTargetPage],
+        ([layout, scale, targetPage]) => {
             if (targetPage === null) {
+                paintedLayout = layout;
                 paintedLayoutScale = scale;
             }
         },
         {flush: 'post'},
     );
 
+    function getTargetPageScale(pageNumber: TPageNumber) {
+        const layout = pageLayout.value;
+        if (!layout || numPages.value <= 0) {
+            return effectiveScale.value;
+        }
+        return getLayoutPageScale(layout, requirePageIndex(clampPageNumber(pageNumber, numPages.value) - 1, layout.base.totalPages));
+    }
+
+    function getPaintedPageScale(pageNumber: TPageNumber) {
+        if (paintedLayout && paintedLayout.base.totalPages >= pageNumber) {
+            return getLayoutPageScale(paintedLayout, requirePageIndex(pageNumber - 1, paintedLayout.base.totalPages));
+        }
+        return paintedLayoutScale;
+    }
+
     function getPageLayoutScale(pageNumber: TPageNumber) {
+        const targetScale = getTargetPageScale(pageNumber);
         const committedScale = getCommittedPageScale?.(pageNumber);
         return shouldPreserveCommittedPageGeometry(pageNumber) &&
             committedScale !== null &&
             committedScale !== undefined &&
             Number.isFinite(committedScale) &&
             committedScale > 0 &&
-            committedScale !== effectiveScale.value
-            ? paintedLayoutScale
-            : effectiveScale.value;
+            committedScale !== targetScale
+            ? getPaintedPageScale(pageNumber)
+            : targetScale;
     }
 
     function getPageScale(pageNumber: TPageNumber) {
@@ -435,8 +469,9 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         const segment = physicalScrollSegment.value;
         if (segment) {
             const pageTop = getPageTop(layout, virtualWindowEndPageNumber) ?? segment.origin;
-            const pageHeight = getPageHeight(layout, virtualWindowEndPageNumber) ?? 0;
-            spacerHeight = Math.min(spacerHeight, Math.max(0, segment.height - (pageTop - segment.origin + pageHeight)));
+            const rowIndex = layout.base.pageRowIndices[virtualWindowEndPageNumber - 1] ?? -1;
+            const rowHeight = rowIndex >= 0 ? getLayoutRowHeight(layout, rowIndex) : 0;
+            spacerHeight = Math.min(spacerHeight, Math.max(0, segment.height - (pageTop - segment.origin + rowHeight)));
         }
         if (spacerHeight <= 0) {
             return null;

@@ -1,3 +1,4 @@
+import {requirePageNumber} from '@contracts/pageNumbers';
 import {describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
 import {usePdfScale} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
@@ -473,5 +474,69 @@ describe('usePdfScale', () => {
         } finally {
             iteratorSpy.mockRestore();
         }
+    });
+
+    it('computes per-row continuous Fit Height scales and track-wide overflow reservation (D1)', () => {
+        const {scale, currentPage} = createScaleComposable({
+            width: 180,
+            height: 260,
+            pageMetrics: [
+                {width: 180, height: 260}, // small cover
+                {width: 438, height: 632}, // 2.43x body
+                {width: 1100, height: 500}, // wide fold-out
+            ],
+            mode: 'height',
+            zoomMode: 'fit-height',
+            continuousScroll: true,
+        });
+        const container = createContainer(900, 640);
+        expect(scale.computeFitWidthScale(container)).toBe(true);
+        expect(scale.perRowFitHeightTarget.value).toBe(600);
+        expect(scale.getScaleForPage(requirePageNumber(1))).toBeCloseTo(600 / 260, 6);
+        expect(scale.getScaleForPage(requirePageNumber(2))).toBeCloseTo(600 / 632, 6);
+        expect(scale.getScaleForPage(requirePageNumber(3))).toBeCloseTo(600 / 500, 6);
+
+        // Changing currentPage does not invalidate layoutScaleKey in continuous Fit Height.
+        const keyBefore = scale.layoutScaleKey.value;
+        currentPage.value = 2;
+        expect(scale.layoutScaleKey.value).toBe(keyBefore);
+
+        // Even while viewing the narrow cover, track-wide overflow reserves the horizontal bar for the fold-out.
+        expect(scale.shouldReserveFitHeightHorizontalScrollbar(container, requirePageNumber(1))).toBe(true);
+
+        // While opening suppresses overflow (`overflow: hidden`) on a classic scrollbar host,
+        // computeFitWidthScale subtracts the reserved horizontal bar thickness so initial fit
+        // matches the opening frame and arrived clientHeight (S3).
+        const openingContainer = {
+            clientWidth: 883,
+            offsetWidth: 900,
+            clientHeight: 640,
+            offsetHeight: 640,
+            style: {overflow: 'hidden'},
+            getBoundingClientRect: () => ({width: 900, height: 640}),
+        } as unknown as HTMLElement;
+        scale.invalidateScaleCache();
+        expect(scale.computeFitWidthScale(openingContainer)).toBe(true);
+        expect(scale.perRowFitHeightTarget.value).toBe(640 - 17 - 40);
+    });
+
+    it('returns false on unusable dimensions and checks explicit continuous width-fit for auto-snap (D6)', () => {
+        const {scale} = createScaleComposable({
+            width: 300,
+            height: 600,
+            pageMetrics: [
+                {width: 300, height: 600},
+                {width: 600, height: 600},
+            ],
+            mode: 'height',
+            zoomMode: 'custom',
+            zoom: 1,
+            continuousScroll: true,
+        });
+        expect(scale.isFitWidthScaleCurrent(null)).toBe(false);
+        expect(scale.isFitWidthScaleCurrent(createContainer(0, 0))).toBe(false);
+        expect(scale.resolveContinuousFitWidthScale(createContainer(0, 600))).toBeNull();
+        // Continuous Fit Width fits the 600pt page into 960px -> 1.6x regardless of remembered fitMode='height'.
+        expect(scale.resolveContinuousFitWidthScale(createContainer(1000, 600))).toBeCloseTo(960 / 600, 6);
     });
 });

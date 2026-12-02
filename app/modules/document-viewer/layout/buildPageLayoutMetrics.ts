@@ -3,8 +3,15 @@ import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageIndex} from '@contracts/pageNumbers';
 
 import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {IPdfPageLayoutBase, IPdfPageLayoutMetrics} from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
+import type {
+    IPdfPageLayoutBase,
+    IPdfPageLayoutMetrics,
+    IPdfPerRowHeightPrefix,
+    TPdfLayoutRowScaleMode,
+} from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
+import {ZOOM} from '@app/constants/pdfLayout';
 import {getPageNumbersForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+import {resolveFitHeightRowScale} from '@app/modules/document-viewer/layout/resolveFitLayout';
 import {createLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import {
     getIndexedValue,
@@ -367,6 +374,9 @@ function buildDensePageLayoutBase(options: {pageMetrics: IPdfPageMetric[]; total
     const rowStartPages: number[] = [];
     const rowEndPages: number[] = [];
     const rowHeights: number[] = [];
+    const maxRowBaseWidthByColumns = new Map<number, number>();
+    let minRowHeight = Number.POSITIVE_INFINITY;
+    let maxRowHeight = 0;
     let rowIndex = 0;
 
     for (let pageNumber = 1; pageNumber <= options.totalPages;) {
@@ -376,9 +386,18 @@ function buildDensePageLayoutBase(options: {pageMetrics: IPdfPageMetric[]; total
             totalPages: options.totalPages,
         });
         const rowEndPage = rowPages[rowPages.length - 1] ?? pageNumber;
+        const rowHeight = Math.max(...rowPages.map((rowPage) => pageHeights[rowPage - 1] ?? 0));
+        const rowBaseWidth = rowPages.reduce((sum, rowPage) => sum + (pageWidths[rowPage - 1] ?? 0), 0);
         rowStartPages.push(pageNumber);
         rowEndPages.push(rowEndPage);
-        rowHeights.push(Math.max(...rowPages.map((rowPage) => pageHeights[rowPage - 1] ?? 0)));
+        rowHeights.push(rowHeight);
+        if (rowHeight > 0 && rowHeight < minRowHeight) {
+            minRowHeight = rowHeight;
+        }
+        if (rowHeight > maxRowHeight) {
+            maxRowHeight = rowHeight;
+        }
+        maxRowBaseWidthByColumns.set(rowPages.length, Math.max(maxRowBaseWidthByColumns.get(rowPages.length) ?? 0, rowBaseWidth));
         for (const rowPage of rowPages) {
             pageRowIndices[rowPage - 1] = rowIndex;
         }
@@ -391,6 +410,9 @@ function buildDensePageLayoutBase(options: {pageMetrics: IPdfPageMetric[]; total
         isSparse: false,
         maxPageWidth: pageWidths.reduce((maxWidth, pageWidth) => (pageWidth > maxWidth ? pageWidth : maxWidth), 0),
         maxPageHeight: pageHeights.reduce((maxHeight, pageHeight) => (pageHeight > maxHeight ? pageHeight : maxHeight), 0),
+        minRowHeight: Number.isFinite(minRowHeight) ? minRowHeight : 0,
+        maxRowHeight,
+        maxRowBaseWidthByColumns,
         pageWidths: Object.freeze(pageWidths),
         pageHeights: Object.freeze(pageHeights),
         pageHeightPrefixSums: Object.freeze(buildPrefixSums(pageHeights)),
@@ -470,12 +492,47 @@ function buildSparsePageLayoutBase(options: {
         (start, end) => estimateRowHeightPrefix(end) - estimateRowHeightPrefix(start),
         estimateRowHeightPrefix,
     );
+    const exactRowIndexSet = new Set<number>();
+    if (isSparsePageMetricCollection(options.pageMetrics)) {
+        for (const knownIndex of options.pageMetrics.knownIndices) {
+            if (knownIndex >= 0 && knownIndex < options.totalPages) {
+                exactRowIndexSet.add(getLayoutRowIndex(requirePageIndex(knownIndex), options.totalPages, options.viewMode));
+            }
+        }
+    }
+    const exactRowIndices = [...exactRowIndexSet].sort((left, right) => left - right);
+    let minRowHeight = Number.POSITIVE_INFINITY;
+    let maxRowHeight = 0;
+    for (const height of estimatedRowHeights) {
+        if (height > 0 && height < minRowHeight) {
+            minRowHeight = height;
+        }
+        if (height > maxRowHeight) {
+            maxRowHeight = height;
+        }
+    }
+    for (const rowIndex of exactRowIndices) {
+        const height = getRowHeight(rowIndex, options.totalPages, options.viewMode, (index) =>
+            getMetricDimension(options.pageMetrics, requirePageIndex(index), 'height'),
+        );
+        if (height > 0 && height < minRowHeight) {
+            minRowHeight = height;
+        }
+        if (height > maxRowHeight) {
+            maxRowHeight = height;
+        }
+    }
 
     return Object.freeze({
         totalPages: options.totalPages,
         isSparse: true,
         maxPageWidth: getPageMetricMaximum(options.pageMetrics, 'width'),
         maxPageHeight: getPageMetricMaximum(options.pageMetrics, 'height'),
+        minRowHeight: Number.isFinite(minRowHeight) ? minRowHeight : 0,
+        maxRowHeight,
+        estimatedRowStarts: Object.freeze(estimatedRowStarts),
+        estimatedRowHeights: Object.freeze(estimatedRowHeights),
+        exactRowIndices: Object.freeze(exactRowIndices),
         pageWidths,
         pageHeights,
         pageHeightPrefixSums,
@@ -522,6 +579,179 @@ function buildPageLayoutBase(options: {
     return base;
 }
 
+const MIN_FIT_SCALE = ZOOM.FIT_MIN;
+const MAX_FIT_SCALE = ZOOM.MAX;
+
+function resolveScaledFitHeight(rowBaseHeight: number, targetRowHeight: number, fallbackScale: number) {
+    if (rowBaseHeight <= 0) {
+        return 0;
+    }
+    return rowBaseHeight * resolveFitHeightRowScale(targetRowHeight, rowBaseHeight, fallbackScale);
+}
+
+/**
+ * F2 scale-independent vertical prefix for per-row continuous Fit Height.
+ * Every unclamped row has rendered height `targetRowHeight`, so ordinary
+ * dense and sparse documents evaluate `rowTop` in O(1) without allocating a
+ * prefix array or walking measured rows.
+ */
+function buildPerRowHeightPrefix(base: IPdfPageLayoutBase, targetRowHeight: number, fallbackScale: number): IPdfPerRowHeightPrefix {
+    const rowCount = base.rowHeights.length;
+    if (rowCount === 0) {
+        return {sumBefore: () => 0};
+    }
+
+    const minRowHeight = base.minRowHeight ?? 0;
+    const maxRowHeight = base.maxRowHeight ?? 0;
+    if (minRowHeight > 0 && minRowHeight >= targetRowHeight / MAX_FIT_SCALE && maxRowHeight <= targetRowHeight / MIN_FIT_SCALE) {
+        return {
+            sumBefore: (rowCountBefore) => Math.max(0, Math.min(rowCount, rowCountBefore)) * targetRowHeight,
+        };
+    }
+
+    if (!base.isSparse) {
+        const clampedIndices: number[] = [];
+        const clampedDeltaPrefixes: number[] = [];
+        let runningDelta = 0;
+        for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+            const scaledHeight = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale);
+            const delta = scaledHeight - targetRowHeight;
+            if (Math.abs(delta) > 1e-9) {
+                runningDelta += delta;
+                clampedIndices.push(rowIndex);
+                clampedDeltaPrefixes.push(runningDelta);
+            }
+        }
+        return {
+            sumBefore: (rowCountBefore) => {
+                const count = Math.max(0, Math.min(rowCount, rowCountBefore));
+                const deltaPosition = findFirstAtOrAfter(clampedIndices, count) - 1;
+                return count * targetRowHeight + (deltaPosition >= 0 ? (clampedDeltaPrefixes[deltaPosition] ?? 0) : 0);
+            },
+        };
+    }
+
+    const estimatedStarts = base.estimatedRowStarts ?? [0];
+    const estimatedHeights = base.estimatedRowHeights ?? [base.maxPageHeight];
+    const estimatedScaledHeights = estimatedHeights.map((height) => resolveScaledFitHeight(height, targetRowHeight, fallbackScale));
+    const estimatedScaledPrefixes = buildPrefixSums(
+        estimatedStarts.map((start, index) => ((estimatedStarts[index + 1] ?? rowCount) - start) * (estimatedScaledHeights[index] ?? 0)),
+    );
+    const estimateScaledPrefix = (end: number) => {
+        if (end <= 0) {
+            return 0;
+        }
+        const index = Math.max(0, findFirstAtOrAfter(estimatedStarts, end) - 1);
+        return (estimatedScaledPrefixes[index - 1] ?? 0) + (end - (estimatedStarts[index] ?? 0)) * (estimatedScaledHeights[index] ?? 0);
+    };
+
+    const exactDeltaRows: number[] = [];
+    const exactDeltaPrefixes: number[] = [];
+    let runningExactDelta = 0;
+    for (const rowIndex of base.exactRowIndices ?? []) {
+        if (rowIndex < 0 || rowIndex >= rowCount) {
+            continue;
+        }
+        const actualScaled = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale);
+        const runIndex = Math.max(0, findFirstAtOrAfter(estimatedStarts, rowIndex + 1) - 1);
+        const estimatedScaled = estimatedScaledHeights[runIndex] ?? 0;
+        const delta = actualScaled - estimatedScaled;
+        if (Math.abs(delta) > 1e-9) {
+            runningExactDelta += delta;
+            exactDeltaRows.push(rowIndex);
+            exactDeltaPrefixes.push(runningExactDelta);
+        }
+    }
+    return {
+        sumBefore: (rowCountBefore) => {
+            const count = Math.max(0, Math.min(rowCount, rowCountBefore));
+            const exactPos = findFirstAtOrAfter(exactDeltaRows, count) - 1;
+            return estimateScaledPrefix(count) + (exactPos >= 0 ? (exactDeltaPrefixes[exactPos] ?? 0) : 0);
+        },
+    };
+}
+
+function createMaxRenderedRowWidthResolver(options: {
+    base: IPdfPageLayoutBase;
+    scale: number;
+    rowScaleMode: TPdfLayoutRowScaleMode;
+    targetRowHeight: number | undefined;
+    gap: number;
+}) {
+    let cached: number | null = null;
+    const {base, scale, rowScaleMode, targetRowHeight, gap} = options;
+    const resolveRowWidth = (rowIndex: number) => {
+        const startPage = base.rowStartPages[rowIndex] ?? rowIndex + 1;
+        const endPage = base.rowEndPages[rowIndex] ?? startPage;
+        const rowScale =
+            rowScaleMode === 'fit-height' && targetRowHeight !== undefined && targetRowHeight > 0
+                ? resolveFitHeightRowScale(targetRowHeight, base.rowHeights[rowIndex] ?? 0, scale)
+                : scale;
+        let width = 0;
+        for (let page = startPage; page <= endPage; page += 1) {
+            width += (base.pageWidths[page - 1] ?? 0) * rowScale;
+        }
+        return width + Math.max(0, endPage - startPage) * gap;
+    };
+
+    return () => {
+        if (cached !== null) {
+            return cached;
+        }
+        let maxWidth = 0;
+        if (!base.isSparse && rowScaleMode === 'uniform' && base.maxRowBaseWidthByColumns) {
+            for (const [columns, baseWidth] of base.maxRowBaseWidthByColumns) {
+                maxWidth = Math.max(maxWidth, baseWidth * scale + Math.max(0, columns - 1) * gap);
+            }
+            cached = maxWidth;
+            return cached;
+        }
+        const rowCount = base.rowStartPages.length;
+        if (!base.isSparse) {
+            for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+                const width = resolveRowWidth(rowIndex);
+                if (width > maxWidth) {
+                    maxWidth = width;
+                }
+            }
+            cached = maxWidth;
+            return cached;
+        }
+        const candidateRows = new Set<number>();
+        if (rowCount > 0) {
+            candidateRows.add(0);
+            if (rowCount > 1) {
+                candidateRows.add(1);
+            }
+            candidateRows.add(rowCount - 1);
+            if (rowCount > 2) {
+                candidateRows.add(rowCount - 2);
+            }
+        }
+        for (const start of base.estimatedRowStarts ?? []) {
+            if (start >= 0 && start < rowCount) {
+                candidateRows.add(start);
+                if (start + 1 < rowCount) {
+                    candidateRows.add(start + 1);
+                }
+            }
+        }
+        for (const exactRow of base.exactRowIndices ?? []) {
+            if (exactRow >= 0 && exactRow < rowCount) {
+                candidateRows.add(exactRow);
+            }
+        }
+        for (const rowIndex of candidateRows) {
+            const width = resolveRowWidth(rowIndex);
+            if (width > maxWidth) {
+                maxWidth = width;
+            }
+        }
+        cached = maxWidth;
+        return cached;
+    };
+}
+
 /**
  * `pageMetrics` may be a dense array for ordinary documents or a lazy indexed
  * collection returned by `normalizePageMetrics` for large documents. The
@@ -534,11 +764,18 @@ export function buildPageLayoutMetrics(options: {
     totalPages: number;
     viewMode: TPdfViewMode;
     scale: number;
+    rowScaleMode?: TPdfLayoutRowScaleMode;
+    targetRowHeight?: number | null | undefined;
     gap: number;
     paddingTop: number;
     paddingBottom?: number;
 }): IPdfPageLayoutMetrics | null {
-    if (options.totalPages <= 0 || !Number.isFinite(options.scale) || options.scale <= 0) {
+    const usePerRowFitHeight =
+        options.rowScaleMode === 'fit-height' &&
+        typeof options.targetRowHeight === 'number' &&
+        Number.isFinite(options.targetRowHeight) &&
+        options.targetRowHeight > 0;
+    if (options.totalPages <= 0 || (!usePerRowFitHeight && (!Number.isFinite(options.scale) || options.scale <= 0))) {
         return null;
     }
 
@@ -554,9 +791,31 @@ export function buildPageLayoutMetrics(options: {
         paddingTop: options.paddingTop,
         ...(options.paddingBottom !== undefined ? {paddingBottom: options.paddingBottom} : {}),
     });
+    const safeScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
+    if (!usePerRowFitHeight) {
+        return {
+            base,
+            scale: safeScale,
+            gap,
+            paddingTop,
+            paddingBottom,
+        };
+    }
+    const targetRowHeight = options.targetRowHeight!;
+    const perRowHeightPrefix = buildPerRowHeightPrefix(base, targetRowHeight, safeScale);
     return {
         base,
-        scale: options.scale,
+        scale: safeScale,
+        rowScaleMode: 'fit-height',
+        targetRowHeight,
+        perRowHeightPrefix,
+        resolveMaxRenderedRowWidth: createMaxRenderedRowWidthResolver({
+            base,
+            scale: safeScale,
+            rowScaleMode: 'fit-height',
+            targetRowHeight,
+            gap,
+        }),
         gap,
         paddingTop,
         paddingBottom,

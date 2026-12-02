@@ -123,7 +123,7 @@ export function createPdfDetailRaster(options: {
         container: HTMLElement;
         detailHost: HTMLElement | null;
     } | null;
-    getScale: () => number;
+    getScale: (pageNumber: TPageNumber) => number;
     getOutputScale: () => number;
     getRotation: () => TPdfViewRotation;
     getHiddenAnnotationIds: () => Set<string>;
@@ -415,7 +415,7 @@ export function createPdfDetailRaster(options: {
         if (!visible) {
             return 'keep';
         }
-        const scale = options.getScale();
+        const scale = options.getScale(pageNumber);
         const outputScale = options.getOutputScale();
         const rotation = options.getRotation();
         const current = shown.get(pageNumber);

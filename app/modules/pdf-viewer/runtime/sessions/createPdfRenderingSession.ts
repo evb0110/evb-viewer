@@ -235,10 +235,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function isRasterScaleCurrent(targetScale: number, currentScale: number) {
         return Math.abs(targetScale - currentScale) <= Math.max(1, Math.abs(currentScale)) * PDF_RASTER_SCALE_RELATIVE_TOLERANCE;
     }
-    function isRasterTargetCurrent(target: Pick<IPdfRasterJob, 'targetScale' | 'targetOutputScale' | 'targetViewRotation'>) {
+    function isRasterTargetCurrent(
+        target: Pick<IPdfRasterJob, 'targetScale' | 'targetOutputScale' | 'targetViewRotation'>,
+        pageNumber: TPageNumber,
+    ) {
         return (
             target.targetViewRotation === (options.viewRotation?.value ?? 0) &&
-            isRasterScaleCurrent(target.targetScale, viewport.scale.effectiveScale.value) &&
+            isRasterScaleCurrent(target.targetScale, viewport.getPageRenderScale(pageNumber)) &&
             isRasterScaleCurrent(target.targetOutputScale, options.outputScale.value)
         );
     }
@@ -301,7 +304,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pageRenderer.isAnnotationInputCurrent(pageNumber, shown.render.annotationInput) &&
             shown.documentToken === getRenderDocumentToken() &&
             shown.version === renderVersion &&
-            isRasterTargetCurrent(shown)
+            isRasterTargetCurrent(shown, pageNumber)
         );
     }
     // A committed raster that a raster of the same page at another zoom may
@@ -354,7 +357,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function getPageRasterState(pageNumber: TPageNumber): TPdfPageRasterState {
         const {job, shown} = pageResources.get(pageNumber);
         if (job?.rasterState === 'in-flight' || job?.rasterState === 'failed') {
-            return isRasterTargetCurrent(job) ? job.rasterState : 'stale-scale';
+            return isRasterTargetCurrent(job, pageNumber) ? job.rasterState : 'stale-scale';
         }
         if (isCommittedVisual(pageNumber)) {
             return 'current';
@@ -384,7 +387,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 ((shown?.render === prepared.reusedRender || shown?.render === prepared.render) &&
                     !rotationPreviewCanvases.has(pageNumber) &&
                     !isAwaitingRotationRevision(pageNumber))) &&
-            (isRasterTargetCurrent(prepared.job) || isStretchFirstPaintReusable(pageNumber, prepared.job)) &&
+            (isRasterTargetCurrent(prepared.job, pageNumber) || isStretchFirstPaintReusable(pageNumber, prepared.job)) &&
             documentSession.pdfDocument.value !== null &&
             (prepared.job.renderOptions.annotationCommit?.isCurrent() ??
                 pageRenderer.isAnnotationInputCurrent(prepared.job.demand.pageNumber, prepared.render.annotationInput)) &&
@@ -414,7 +417,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             const shouldContinue = () =>
                 !signal.aborted &&
                 pageResources.get(demand.pageNumber).job === job &&
-                (isRasterTargetCurrent(job) || isStretchFirstPaintReusable(demand.pageNumber, job)) &&
+                (isRasterTargetCurrent(job, demand.pageNumber) || isStretchFirstPaintReusable(demand.pageNumber, job)) &&
                 (job.renderOptions.annotationCommit?.isCurrent() ?? true) &&
                 isViewportRasterDemanded(demand.pageNumber, job.demand.lane);
             // Declined up front on everything a start would check, so a
@@ -620,7 +623,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         const override = renderOptions.renderWindowOverride;
         const start = Math.max(1, Math.min(range.start, range.start - buffer, override?.start ?? range.start));
         const end = Math.min(documentSession.numPages.value, Math.max(range.end, range.end + buffer, override?.end ?? range.end));
-        const scale = viewport.scale.effectiveScale.value;
         const outputScale = options.outputScale.value;
         const jobs: IPdfRasterJob[] = [];
         const pageNumbers = resolvePdfRasterJobPages({
@@ -633,6 +635,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             if (isAwaitingRotationRevision(pageNumber)) {
                 continue;
             }
+            const scale = viewport.getPageRenderScale(pageNumber);
             const metric = documentSession.pageMetrics.value[pageNumber - 1];
             const width = metric?.width ?? documentSession.basePageWidth.value ?? 1;
             const height = metric?.height ?? documentSession.basePageHeight.value ?? 1;
@@ -659,7 +662,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 renderOptions.forceRerender !== true &&
                 !renderOptions.annotationCommit &&
                 (renderOptions.contentIntent ?? 'full-visible') === 'full-visible' &&
-                isRasterTargetCurrent(wantedJob) &&
+                isRasterTargetCurrent(wantedJob, pageNumber) &&
                 isSameSchedulerDocumentFence(wantedJob.demand.documentFence, scheduler.documentFence) &&
                 wantedJob.demand.consumerGeneration === renderVersion &&
                 (wantedJob.renderOptions.annotationCommit?.isCurrent() ?? true);
@@ -682,7 +685,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                       }
                     : !renderOptions.annotationCommit &&
                         wantedJob?.renderOptions.annotationCommit?.isCurrent() &&
-                        isRasterTargetCurrent(wantedJob)
+                        isRasterTargetCurrent(wantedJob, pageNumber)
                       ? wantedJob.renderOptions
                       : renderOptions;
             const committedRasterState = getPageRasterState(pageNumber);
@@ -1339,7 +1342,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getScheduler: () => documentSession.rasterScheduler,
         getDocument: () => documentSession.pdfDocument.value,
         getMountedTarget: getMountedRasterTarget,
-        getScale: () => viewport.scale.effectiveScale.value,
+        getScale: (pageNumber) => viewport.getPageRenderScale(pageNumber),
         getOutputScale: () => options.outputScale.value,
         getRotation: () => options.viewRotation?.value ?? 0,
         getHiddenAnnotationIds: () => pageRenderer.canvasHiddenAnnotationIds.value,

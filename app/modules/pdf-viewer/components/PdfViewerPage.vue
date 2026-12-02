@@ -122,15 +122,16 @@ const pageScaleStyle = computed(() => {
     return resolved ? buildPdfPageScaleStyle(resolved) : undefined;
 });
 
-const {scaledSkeletonPadding, scaledPageHeight} = usePdfSkeletonContext();
+const {scaledSkeletonPadding, scaledPageHeight, resolvePageSkeletonMetrics} = usePdfSkeletonContext();
 const fallbackSkeletonPadding = Object.freeze({
     top: 56,
     right: 56,
     bottom: 56,
     left: 56,
 });
-const pageSkeletonPadding = computed(() => scaledSkeletonPadding.value ?? fallbackSkeletonPadding);
-const pageSkeletonContentHeight = computed(() => scaledPageHeight.value ?? 760);
+const pageSkeletonMetrics = computed(() => resolvePageSkeletonMetrics(page));
+const pageSkeletonPadding = computed(() => pageSkeletonMetrics.value?.padding ?? scaledSkeletonPadding.value ?? fallbackSkeletonPadding);
+const pageSkeletonContentHeight = computed(() => pageSkeletonMetrics.value?.height ?? scaledPageHeight.value ?? 760);
 
 const annotationEditorSurface = inject(annotationEditorSurfaceKey, null);
 

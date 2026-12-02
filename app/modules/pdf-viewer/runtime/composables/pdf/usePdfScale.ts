@@ -5,12 +5,19 @@ import type {IPdfPageMetric} from '@app/types/pdfUi';
 import type {TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode} from '@contracts/shared';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {
+    doesPdfFitHeightReserveHorizontalScrollbar,
+    doesSingleRowFitHeightOverflowWidth,
     getPageRowBoundsForViewMode,
     normalizePageMetrics,
     resolveCurrentSpreadBaseWidth,
+    resolveFitAvailableHeight,
+    resolveFitAvailableWidth,
+    resolveFitHeightRowScale,
+    resolvePdfFitHeightTrackOverflowSummary,
     resolvePdfFitWidthDimensions as resolveSharedPdfFitWidthDimensions,
     resolvePdfFitWidthRowWidths,
     DOCUMENT_PAGE_GUTTER_PX,
+    type IPdfFitHeightTrackOverflowSummary,
 } from '@app/modules/document-viewer/public';
 import {resolveDocumentBaseMetric} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import {clampPdfFitScale, resolvePdfZoomScale} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
@@ -34,7 +41,10 @@ export const usePdfScale = (
     continuousScroll: MaybeRefOrGetter<boolean> = false,
 ) => {
     const fitWidthScale = ref(1);
+    const perRowFitHeightTarget = ref<number | null>(null);
     const lastFitScaleSignature = ref<string | null>(null);
+
+    const isPerRowFitHeight = computed(() => toValue(zoomMode) === 'fit-height' && toValue(continuousScroll));
 
     const effectiveScale = computed(
         () =>
@@ -44,6 +54,14 @@ export const usePdfScale = (
                 manualZoom: toValue(zoom),
                 fitScale: fitWidthScale.value,
             }).effectiveScale,
+    );
+
+    // Key layout, virtualization, and raster demand on this instead of a
+    // scrolling per-row `%` readout so plain scrolls never invalidate demand.
+    const layoutScaleKey = computed(() =>
+        isPerRowFitHeight.value && perRowFitHeightTarget.value !== null
+            ? `per-row-height:${perRowFitHeightTarget.value.toFixed(3)}`
+            : `uniform:${effectiveScale.value}`,
     );
 
     const containerStyle = computed(() => {
@@ -113,18 +131,39 @@ export const usePdfScale = (
         return rowHeight > 0 ? rowHeight : documentBaseHeight;
     }
 
-    function getFitRawSize(container: HTMLElement, mode: TFitMode) {
+    function getFitRawSize(container: HTMLElement, mode: TFitMode, scalePage?: TPageNumber) {
+        if (mode !== 'height') {
+            return container.clientWidth;
+        }
         // clientHeight rounds fractional CSS pixels up at some UI zoom
         // levels. Fit inside the physical box or Chromium still exposes
         // a subpixel scroll range and paints a vertical scrollbar.
-        return mode === 'height'
-            ? Math.min(container.clientHeight, Math.floor(container.getBoundingClientRect().height))
-            : container.clientWidth;
+        const baseRawHeight = Math.min(container.clientHeight, Math.floor(container.getBoundingClientRect().height));
+        // While opening suppresses overflow (`overflow: hidden`), classic
+        // scrollbars are not yet subtracted from `clientHeight`. Subtract the
+        // reserved horizontal bar thickness so initial fit and placement match
+        // the opening frame and arrived viewport height (S3).
+        if (
+            container.style?.overflow === 'hidden' &&
+            toValue(zoomMode) === 'fit-height' &&
+            scalePage !== undefined &&
+            shouldReserveFitHeightHorizontalScrollbar(container, scalePage)
+        ) {
+            const style = typeof getComputedStyle === 'function' ? getComputedStyle(container) : null;
+            const px = (value: string | undefined) => Number.parseFloat(value ?? '') || 0;
+            const offsetWidth = typeof container.offsetWidth === 'number' ? container.offsetWidth : container.clientWidth;
+            const offsetHeight = typeof container.offsetHeight === 'number' ? container.offsetHeight : container.clientHeight;
+            const gutter = offsetWidth - container.clientWidth - px(style?.borderLeftWidth) - px(style?.borderRightWidth);
+            const bar = Math.max(0, gutter / (style?.getPropertyValue('scrollbar-gutter')?.includes('both-edges') ? 2 : 1));
+            const shown = Math.max(0, offsetHeight - container.clientHeight - px(style?.borderTopWidth) - px(style?.borderBottomWidth));
+            return Math.max(0, baseRawHeight - Math.max(0, bar - shown));
+        }
+        return baseRawHeight;
     }
 
     function getFitAvailableSize(rawSize: number, mode: TFitMode, page: TPageNumber) {
         if (mode === 'height') {
-            return rawSize - DOCUMENT_PAGE_GUTTER_PX * 2;
+            return resolveFitAvailableHeight(rawSize);
         }
 
         const row = getPageRowBoundsForViewMode({
@@ -133,7 +172,56 @@ export const usePdfScale = (
             totalPages: toValue(numPages),
         });
         const columns = row.end - row.start + 1;
-        return rawSize - DOCUMENT_PAGE_GUTTER_PX * (columns + 1);
+        return resolveFitAvailableWidth(rawSize, columns);
+    }
+
+    let fitHeightOverflowCacheKey = '';
+    let fitHeightOverflowSummary: IPdfFitHeightTrackOverflowSummary | null = null;
+
+    function getFitHeightTrackOverflowSummary(metrics: IPdfPageMetric[], rawWidth: number) {
+        const cacheKey = `${normalizedMetricsCacheKey}|${toValue(viewMode)}|${Math.round(rawWidth)}`;
+        if (fitHeightOverflowCacheKey !== cacheKey || !fitHeightOverflowSummary) {
+            fitHeightOverflowCacheKey = cacheKey;
+            fitHeightOverflowSummary = resolvePdfFitHeightTrackOverflowSummary({
+                metrics,
+                viewMode: toValue(viewMode),
+                totalPages: toValue(numPages),
+                rawWidth,
+            });
+        }
+        return fitHeightOverflowSummary;
+    }
+
+    /**
+     * Output 1 of the horizontal policy (§5.2): whether classic scrollbars must
+     * reserve a horizontal bar before solving the Fit Height scale (I5).
+     */
+    function shouldReserveFitHeightHorizontalScrollbar(container: HTMLElement, page: TPageNumber) {
+        const metrics = getNormalizedPageMetrics();
+        const height = resolveDocumentBaseMetric(metrics, 'height');
+        const width = resolveCurrentSpreadBaseWidth(metrics, toValue(viewMode), toValue(numPages), page);
+        if (!height || !width) {
+            return false;
+        }
+
+        const unobstructedRawHeight = Math.floor(container.getBoundingClientRect().height);
+        if (toValue(continuousScroll)) {
+            const summary = getFitHeightTrackOverflowSummary(metrics, container.clientWidth);
+            return doesPdfFitHeightReserveHorizontalScrollbar(summary, resolveFitAvailableHeight(unobstructedRawHeight));
+        }
+
+        const row = getPageRowBoundsForViewMode({
+            pageNumber: page,
+            viewMode: toValue(viewMode),
+            totalPages: toValue(numPages),
+        });
+        return doesSingleRowFitHeightOverflowWidth({
+            rowWidth: width,
+            rowHeight: resolveFitHeightBaseDimension(metrics, height, page),
+            columns: row.end - row.start + 1,
+            rawWidth: container.clientWidth,
+            unobstructedRawHeight,
+        });
     }
 
     function doesFitHeightSpreadFitWidth(container: HTMLElement, page: TPageNumber) {
@@ -143,13 +231,20 @@ export const usePdfScale = (
         if (!height || !width) {
             return false;
         }
+        return !shouldReserveFitHeightHorizontalScrollbar(container, page);
+    }
 
-        // Decide scrollbar admission from the unobstructed viewport, never
-        // from the scale already reduced by that scrollbar. Otherwise hiding
-        // the bar enlarges the spread and immediately admits the bar again.
-        const availableHeight = getFitAvailableSize(Math.floor(container.getBoundingClientRect().height), 'height', page);
-        const scale = clampFitScale(availableHeight / resolveFitHeightBaseDimension(metrics, height, page));
-        return width * scale <= getFitAvailableSize(container.clientWidth, 'width', page);
+    function getScaleForPage(pageNumber: TPageNumber) {
+        if (!isPerRowFitHeight.value || perRowFitHeightTarget.value === null) {
+            return effectiveScale.value;
+        }
+        const metrics = getNormalizedPageMetrics();
+        const height = resolveDocumentBaseMetric(metrics, 'height');
+        if (!height) {
+            return effectiveScale.value;
+        }
+        const rowHeight = resolveFitHeightBaseDimension(metrics, height, pageNumber);
+        return resolveFitHeightRowScale(perRowFitHeightTarget.value, rowHeight, effectiveScale.value);
     }
 
     let widthRowsCacheKey = '';
@@ -193,6 +288,7 @@ export const usePdfScale = (
     }) {
         return [
             options.mode,
+            toValue(continuousScroll) ? 1 : 0,
             toValue(viewMode),
             toValue(viewRotation),
             options.totalPages,
@@ -236,7 +332,7 @@ export const usePdfScale = (
         }
 
         const mode = toValue(fitMode);
-        const rawSize = getFitRawSize(container, mode);
+        const rawSize = getFitRawSize(container, mode, scalePage);
 
         if (rawSize <= 0) {
             BrowserLogger.diagnostic('pdf-nav', `[scale] skipped computeFitWidthScale: rawSize<=0 mode=${mode}`, {
@@ -263,12 +359,13 @@ export const usePdfScale = (
             });
             return false;
         }
+        const isContinuousFitHeight = mode === 'height' && toValue(continuousScroll);
         const fitScaleSignature = buildFitScaleSignature({
             mode,
             rawSize,
             availableSize,
-            baseDimension,
-            scalePage: mode === 'width' && toValue(continuousScroll) ? 0 : scalePage,
+            baseDimension: isContinuousFitHeight ? 0 : baseDimension,
+            scalePage: toValue(continuousScroll) ? 0 : scalePage,
             totalPages,
         });
 
@@ -285,9 +382,12 @@ export const usePdfScale = (
         lastFitScaleSignature.value = fitScaleSignature;
 
         const newScale = clampFitScale(availableSize / baseDimension);
+        const nextPerRowHeightTarget = isContinuousFitHeight ? availableSize : null;
+        const targetChanged = perRowFitHeightTarget.value !== nextPerRowHeightTarget;
+        perRowFitHeightTarget.value = nextPerRowHeightTarget;
 
         const currentScale = fitWidthScale.value;
-        if (newScale === currentScale) {
+        if (newScale === currentScale && !targetChanged) {
             BrowserLogger.diagnostic('pdf-nav', `[scale] skipped computeFitWidthScale: scale unchanged mode=${mode}`, {
                 currentScale,
                 newScale,
@@ -323,7 +423,7 @@ export const usePdfScale = (
         return true;
     }
 
-    function isFitWidthScaleCurrent(container: HTMLElement | null, options?: IFitScalePageOptions) {
+    function isFitScaleCurrentForMode(container: HTMLElement | null, mode: TFitMode, options?: IFitScalePageOptions) {
         const totalPages = toValue(numPages);
         const normalizedPageMetrics = getNormalizedPageMetrics();
         const scalePage = resolveFitScalePage(options);
@@ -331,13 +431,12 @@ export const usePdfScale = (
         const width = resolveCurrentSpreadBaseWidth(normalizedPageMetrics, toValue(viewMode), totalPages, scalePage);
 
         if (!container || !width || !height) {
-            return true;
+            return false;
         }
 
-        const mode = toValue(fitMode);
-        const rawSize = getFitRawSize(container, mode);
+        const rawSize = getFitRawSize(container, mode, scalePage);
         if (rawSize <= 0) {
-            return true;
+            return false;
         }
 
         const dimensions =
@@ -349,7 +448,11 @@ export const usePdfScale = (
                 : resolveFitWidthDimensions(normalizedPageMetrics, rawSize, scalePage, width);
         const {availableSize, baseDimension} = dimensions;
         if (availableSize <= 0) {
-            return true;
+            return false;
+        }
+
+        if (mode === 'height' && toValue(continuousScroll)) {
+            return perRowFitHeightTarget.value !== null && Math.abs(perRowFitHeightTarget.value - availableSize) < 0.5;
         }
 
         const expectedScale = clampFitScale(availableSize / baseDimension);
@@ -357,18 +460,51 @@ export const usePdfScale = (
         return expectedScale === fitWidthScale.value;
     }
 
+    function isFitWidthScaleCurrent(container: HTMLElement | null, options?: IFitScalePageOptions) {
+        return isFitScaleCurrentForMode(container, toValue(fitMode), options);
+    }
+
+    /** Explicit continuous width-fit scale for auto-snap (D6): never reads the remembered `fitMode`. */
+    function resolveContinuousFitWidthScale(container: HTMLElement | null) {
+        if (!toValue(continuousScroll) || !container) {
+            return null;
+        }
+        const totalPages = toValue(numPages);
+        const normalizedPageMetrics = getNormalizedPageMetrics();
+        const scalePage = resolveFitScalePage();
+        const height = resolveDocumentBaseMetric(normalizedPageMetrics, 'height');
+        const width = resolveCurrentSpreadBaseWidth(normalizedPageMetrics, toValue(viewMode), totalPages, scalePage);
+        if (!width || !height) {
+            return null;
+        }
+        const rawSize = getFitRawSize(container, 'width');
+        if (rawSize <= 0) {
+            return null;
+        }
+        const {availableSize, baseDimension} = resolveFitWidthDimensions(normalizedPageMetrics, rawSize, scalePage, width);
+        if (availableSize <= 0 || baseDimension <= 0) {
+            return null;
+        }
+        return clampFitScale(availableSize / baseDimension);
+    }
+
     function invalidateScaleCache() {
         lastFitScaleSignature.value = null;
     }
 
-    function seedOpeningFitScale(scale: number) {
+    function seedOpeningFitScale(scale: number, targetRowHeight?: number | null) {
+        const seededTarget =
+            typeof targetRowHeight === 'number' && Number.isFinite(targetRowHeight) && targetRowHeight > 0 ? targetRowHeight : null;
+        if (seededTarget !== null && isPerRowFitHeight.value) {
+            perRowFitHeightTarget.value = seededTarget;
+        }
         if (!Number.isFinite(scale) || scale <= 0) {
-            return false;
+            return seededTarget !== null;
         }
         const nextScale = clampFitScale(scale);
         invalidateScaleCache();
         if (Math.abs(nextScale - fitWidthScale.value) < 0.001) {
-            return false;
+            return seededTarget !== null;
         }
         fitWidthScale.value = nextScale;
         return true;
@@ -376,17 +512,24 @@ export const usePdfScale = (
 
     function resetScale() {
         fitWidthScale.value = 1;
+        perRowFitHeightTarget.value = null;
         invalidateScaleCache();
     }
 
     return {
         fitWidthScale,
+        perRowFitHeightTarget,
+        isPerRowFitHeight,
         effectiveScale,
+        layoutScaleKey,
         containerStyle,
         scaledMargin,
+        getScaleForPage,
         computeFitWidthScale,
+        shouldReserveFitHeightHorizontalScrollbar,
         doesFitHeightSpreadFitWidth,
         isFitWidthScaleCurrent,
+        resolveContinuousFitWidthScale,
         invalidateScaleCache,
         seedOpeningFitScale,
         resetScale,

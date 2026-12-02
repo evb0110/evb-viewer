@@ -1,7 +1,15 @@
 import type {TPageIndex} from '@contracts/pageNumbers';
 import {createLazyIndexedCollection, isLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import {resolveFitHeightRowScale} from '@app/modules/document-viewer/layout/resolveFitLayout';
 import type {IDocumentViewportWrite, IDocumentViewportWritePort} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+
+export type TPdfLayoutRowScaleMode = 'uniform' | 'fit-height';
+
+export interface IPdfPerRowHeightPrefix {
+    /** Sum of rendered row heights for rows `0 .. rowCountBefore - 1`. */
+    sumBefore(rowCountBefore: number): number;
+}
 
 export interface IPdfPageLayoutBase {
     totalPages: number;
@@ -9,6 +17,15 @@ export interface IPdfPageLayoutBase {
     isSparse: boolean;
     maxPageWidth: number;
     maxPageHeight: number;
+    minRowHeight?: number;
+    maxRowHeight?: number;
+    /** Largest base row width per column count (dense layouts). */
+    maxRowBaseWidthByColumns?: ReadonlyMap<number, number>;
+    /** Sparse piecewise-constant estimated row runs (sparse layouts). */
+    estimatedRowStarts?: readonly number[];
+    estimatedRowHeights?: readonly number[];
+    /** Sorted row indices touched by known exact metrics (sparse layouts). */
+    exactRowIndices?: readonly number[];
     pageWidths: readonly number[];
     pageHeights: readonly number[];
     pageHeightPrefixSums: readonly number[];
@@ -22,13 +39,23 @@ export interface IPdfPageLayoutBase {
 export interface IPdfPageLayoutMetrics {
     base: IPdfPageLayoutBase;
     scale: number;
+    rowScaleMode?: TPdfLayoutRowScaleMode;
+    /** Available row height (`rawHeight - 2 * gutter`) when `rowScaleMode === 'fit-height'`. */
+    targetRowHeight?: number;
+    /** Scale-independent F2 vertical prefix evaluator when `rowScaleMode === 'fit-height'`. */
+    perRowHeightPrefix?: IPdfPerRowHeightPrefix;
+    /** Cached maximum rendered row width (pages + internal column gaps, excluding outer paddingInline). */
+    resolveMaxRenderedRowWidth?: () => number;
     gap: number;
     paddingTop: number;
     paddingBottom: number;
 }
 
 // Physical scrolling needs the vertical rows, independent of page-width policy.
-type TLayoutScrollMetrics = Pick<IPdfPageLayoutMetrics, 'scale' | 'gap' | 'paddingTop' | 'paddingBottom'> & {
+type TLayoutScrollMetrics = Pick<
+    IPdfPageLayoutMetrics,
+    'scale' | 'rowScaleMode' | 'targetRowHeight' | 'perRowHeightPrefix' | 'gap' | 'paddingTop' | 'paddingBottom'
+> & {
     base: Pick<IPdfPageLayoutBase, 'totalPages' | 'rowHeights' | 'rowHeightPrefixSums' | 'rowStartPages' | 'rowEndPages'>;
 };
 type TDocumentPageHeights = readonly number[] & {readonly sumRange?: (start: number, end: number) => number};
@@ -125,20 +152,39 @@ export function resolveLayoutPhysicalScrollOrigin(
     );
 }
 
+export function getLayoutRowScale(layout: TLayoutScrollMetrics, rowIndex: number) {
+    if (layout.rowScaleMode === 'fit-height' && layout.targetRowHeight !== undefined && layout.targetRowHeight > 0) {
+        return resolveFitHeightRowScale(layout.targetRowHeight, layout.base.rowHeights[rowIndex] ?? 0, layout.scale);
+    }
+    return layout.scale;
+}
+
+export function getLayoutPageScale(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
+    if (layout.rowScaleMode !== 'fit-height') {
+        return layout.scale;
+    }
+    const rowIndex = layout.base.pageRowIndices[pageIndex] ?? -1;
+    return rowIndex < 0 ? layout.scale : getLayoutRowScale(layout, rowIndex);
+}
+
 export function getLayoutPageWidth(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
-    return (layout.base.pageWidths[pageIndex] ?? 0) * layout.scale;
+    return (layout.base.pageWidths[pageIndex] ?? 0) * getLayoutPageScale(layout, pageIndex);
 }
 
 export function getLayoutPageHeight(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
-    return (layout.base.pageHeights[pageIndex] ?? 0) * layout.scale;
+    return (layout.base.pageHeights[pageIndex] ?? 0) * getLayoutPageScale(layout, pageIndex);
 }
 
 export function getLayoutRowHeight(layout: TLayoutScrollMetrics, rowIndex: number) {
-    return (layout.base.rowHeights[rowIndex] ?? 0) * layout.scale;
+    return (layout.base.rowHeights[rowIndex] ?? 0) * getLayoutRowScale(layout, rowIndex);
 }
 
 export function getLayoutRowTop(layout: TLayoutScrollMetrics, rowIndex: number) {
-    return layout.paddingTop + (layout.base.rowHeightPrefixSums[rowIndex - 1] ?? 0) * layout.scale + rowIndex * layout.gap;
+    const heightSum =
+        layout.rowScaleMode === 'fit-height' && layout.perRowHeightPrefix
+            ? layout.perRowHeightPrefix.sumBefore(rowIndex)
+            : (layout.base.rowHeightPrefixSums[rowIndex - 1] ?? 0) * layout.scale;
+    return layout.paddingTop + heightSum + rowIndex * layout.gap;
 }
 
 export function getLayoutPageTop(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
@@ -148,12 +194,79 @@ export function getLayoutPageTop(layout: IPdfPageLayoutMetrics, pageIndex: TPage
 
 export function getLayoutContentHeight(layout: TLayoutScrollMetrics) {
     const rowCount = layout.base.rowHeights.length;
-    return (
-        layout.paddingTop +
-        layout.paddingBottom +
-        (layout.base.rowHeightPrefixSums[rowCount - 1] ?? 0) * layout.scale +
-        Math.max(0, rowCount - 1) * layout.gap
-    );
+    const heightSum =
+        layout.rowScaleMode === 'fit-height' && layout.perRowHeightPrefix
+            ? layout.perRowHeightPrefix.sumBefore(rowCount)
+            : (layout.base.rowHeightPrefixSums[rowCount - 1] ?? 0) * layout.scale;
+    return layout.paddingTop + layout.paddingBottom + heightSum + Math.max(0, rowCount - 1) * layout.gap;
+}
+
+export function getLayoutContentWidth(layout: IPdfPageLayoutMetrics, viewportWidth: number, paddingInline: number) {
+    const safePadding = Math.max(0, paddingInline);
+    if (layout.resolveMaxRenderedRowWidth) {
+        return Math.max(viewportWidth, layout.resolveMaxRenderedRowWidth() + safePadding * 2);
+    }
+    if (layout.rowScaleMode !== 'fit-height' && layout.base.maxRowBaseWidthByColumns) {
+        let maxRowWidth = 0;
+        for (const [columns, baseWidth] of layout.base.maxRowBaseWidthByColumns) {
+            const width = baseWidth * layout.scale + Math.max(0, columns - 1) * layout.gap;
+            if (width > maxRowWidth) {
+                maxRowWidth = width;
+            }
+        }
+        return Math.max(viewportWidth, maxRowWidth + safePadding * 2);
+    }
+    const resolveRowWidth = (rowIndex: number) => {
+        const startPage = layout.base.rowStartPages[rowIndex] ?? rowIndex + 1;
+        const endPage = layout.base.rowEndPages[rowIndex] ?? startPage;
+        const rowScale = getLayoutRowScale(layout, rowIndex);
+        let rowWidth = 0;
+        for (let page = startPage; page <= endPage; page += 1) {
+            rowWidth += (layout.base.pageWidths[page - 1] ?? 0) * rowScale;
+        }
+        return rowWidth + Math.max(0, endPage - startPage) * layout.gap;
+    };
+    const rowCount = layout.base.rowStartPages.length;
+    if (layout.base.isSparse) {
+        const candidateRows = new Set<number>();
+        if (rowCount > 0) {
+            candidateRows.add(0);
+            candidateRows.add(rowCount - 1);
+            if (rowCount > 1) {
+                candidateRows.add(1);
+                candidateRows.add(rowCount - 2);
+            }
+        }
+        for (const start of layout.base.estimatedRowStarts ?? []) {
+            if (start >= 0 && start < rowCount) {
+                candidateRows.add(start);
+                if (start + 1 < rowCount) {
+                    candidateRows.add(start + 1);
+                }
+            }
+        }
+        for (const exactRow of layout.base.exactRowIndices ?? []) {
+            if (exactRow >= 0 && exactRow < rowCount) {
+                candidateRows.add(exactRow);
+            }
+        }
+        let maxRowWidth = 0;
+        for (const rowIndex of candidateRows) {
+            const width = resolveRowWidth(rowIndex);
+            if (width > maxRowWidth) {
+                maxRowWidth = width;
+            }
+        }
+        return Math.max(viewportWidth, maxRowWidth + safePadding * 2);
+    }
+    let maxRowWidth = 0;
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+        const rowWidth = resolveRowWidth(rowIndex);
+        if (rowWidth > maxRowWidth) {
+            maxRowWidth = rowWidth;
+        }
+    }
+    return Math.max(viewportWidth, maxRowWidth + safePadding * 2);
 }
 
 export function resolveDocumentPageTopsBounded(heights: TDocumentPageHeights) {

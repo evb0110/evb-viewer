@@ -5,6 +5,7 @@ import {clamp} from 'es-toolkit/math';
 import type {IPdfPageLayoutMetrics} from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import {
     getLayoutContentHeight,
+    getLayoutContentWidth,
     getLayoutPageHeight,
     getLayoutPageTop,
     getLayoutPageWidth,
@@ -90,7 +91,6 @@ export function createPdfViewportGeometryFromLayout(
         getValue: getRow,
         cacheValues: false,
     });
-    const maxPageWidth = Number.isFinite(metrics.base.maxPageWidth) ? Math.max(0, metrics.base.maxPageWidth) : 0;
     return {
         revision,
         insetTop: metrics.paddingTop,
@@ -99,20 +99,7 @@ export function createPdfViewportGeometryFromLayout(
         // Native scroll needs only indexed page/row reads. Authored anchor
         // placement asks for the exact horizontal extent when clamping it.
         get contentWidth() {
-            if (metrics.base.isSparse) {
-                return Math.max(
-                    viewport.width,
-                    maxPageWidth * metrics.scale * (metrics.base.rowStartPages.length < metrics.base.totalPages ? 2 : 1) +
-                        (metrics.base.rowStartPages.length < metrics.base.totalPages ? metrics.gap : 0) +
-                        paddingInline * 2,
-                );
-            }
-            let width = viewport.width;
-            for (const endPage of metrics.base.rowEndPages) {
-                const rect = getPageRect(endPage - 1);
-                width = Math.max(width, rect.left + rect.width + paddingInline);
-            }
-            return width;
+            return getLayoutContentWidth(metrics, viewport.width, paddingInline);
         },
         contentHeight: Math.max(viewport.height, getLayoutContentHeight(metrics)),
         physicalScrollOrigin: Math.max(0, physicalScrollOrigin),

@@ -1,6 +1,7 @@
 import {pageNumberToPageIndex, requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
 import {
+    getLayoutContentHeight,
     getLayoutPageHeight,
     getLayoutPageTop,
     getLayoutPageWidth,
@@ -56,7 +57,7 @@ export function getLeadingSpacerHeightForPage(layout: IPdfPageLayoutMetrics, fir
         return 0;
     }
 
-    return (layout.base.rowHeightPrefixSums[rowIndex - 1] ?? 0) * layout.scale + Math.max(0, rowIndex - 1) * layout.gap;
+    return Math.max(0, getLayoutRowTop(layout, rowIndex) - layout.paddingTop - layout.gap);
 }
 
 export function getTrailingSpacerHeightForPage(layout: IPdfPageLayoutMetrics, lastVisiblePage: number) {
@@ -70,13 +71,13 @@ export function getTrailingSpacerHeightForPage(layout: IPdfPageLayoutMetrics, la
         return 0;
     }
 
-    const hiddenRows = Math.max(0, layout.base.rowHeights.length - rowIndex - 1);
-    return (
-        ((layout.base.rowHeightPrefixSums[layout.base.rowHeightPrefixSums.length - 1] ?? 0) -
-            (layout.base.rowHeightPrefixSums[rowIndex] ?? 0)) *
-            layout.scale +
-        Math.max(0, hiddenRows - 1) * layout.gap
-    );
+    const rowCount = layout.base.rowHeights.length;
+    if (rowIndex >= rowCount - 1) {
+        return 0;
+    }
+
+    const rowBottom = getLayoutRowTop(layout, rowIndex) + getLayoutRowHeight(layout, rowIndex);
+    return Math.max(0, getLayoutContentHeight(layout) - layout.paddingBottom - rowBottom - layout.gap);
 }
 
 /**

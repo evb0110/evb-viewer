@@ -17,6 +17,8 @@ interface IUsePdfViewerWheelZoomOptions {
     viewerContainer: Ref<HTMLElement | null>;
     isReady: () => boolean;
     effectiveScale: Readonly<Ref<number>>;
+    /** Resolves the scale of the row under the pointer before the first wheel step (F3). */
+    resolveScaleAtPoint?: ((point: {x: number; y: number}) => number) | undefined;
     readZoom: () => IZoomStateAccess;
     handlePagedWheel: (event: IDocumentWheelSourceEvent, deltaPx?: number) => boolean;
     cancelPendingSearchScroll: () => void;
@@ -73,7 +75,17 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
         };
     };
 
-    const handleWheelZoom = createDocumentWheelZoomHandler(options.effectiveScale, readGestureZoom, {
+    // Sample the pointer row's scale before the first packet of a wheel zoom
+    // gesture so zooming over a non-indicator row never starts from another
+    // row's scale (F3).
+    let pendingPointerScale: number | null = null;
+    const wheelZoomScale = {
+        get value() {
+            return pendingPointerScale ?? options.effectiveScale.value;
+        },
+    };
+
+    const handleWheelZoom = createDocumentWheelZoomHandler(wheelZoomScale, readGestureZoom, {
         beforeZoom: ({event}) => {
             const container = options.viewerContainer.value;
             if (!container) {
@@ -107,12 +119,27 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
                 // Extend an already-active raster gesture on every zoom packet
                 // (including clamped packets) so it shares the wheel grace window.
                 options.markZoomGestureActivity?.();
-                handleWheelZoom(interaction);
+                const container = options.viewerContainer.value;
+                if (container && options.resolveScaleAtPoint) {
+                    const rect = container.getBoundingClientRect();
+                    pendingPointerScale = options.resolveScaleAtPoint({
+                        x: clamp(event.clientX - rect.left, 0, Math.max(container.clientWidth, 0)),
+                        y: clamp(event.clientY - rect.top, 0, Math.max(container.clientHeight, 0)),
+                    });
+                } else {
+                    pendingPointerScale = null;
+                }
+                try {
+                    handleWheelZoom(interaction);
+                } finally {
+                    pendingPointerScale = null;
+                }
             } else {
                 event.preventDefault();
             }
             return;
         }
+        pendingPointerScale = null;
         handleWheelZoom.reset();
         if (interaction.intent === 'scroll') {
             if (performance.now() - lastZoomPacketAt <= WHEEL_ZOOM_MOMENTUM_WINDOW_MS) {
