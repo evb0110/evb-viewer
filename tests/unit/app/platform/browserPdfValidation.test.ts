@@ -609,5 +609,12 @@ describe('browser qpdf engine worker', () => {
         // qpdf exits 3 (succeeded with warnings) when repairing a damaged xref table.
         expect(repairedBlob.data.exitCode).toBe(3);
         expect(repairedBlob.data.output).toEqual(repairedBytes.data.output);
+
+        // conformance-repair passes --warning-exit-0 --preserve-unreferenced --stream-data=preserve.
+        const conformanceRepaired = await run('conformance-repair', damagedBlob);
+        expect(conformanceRepaired.ok).toBe(true);
+        expect(conformanceRepaired.data.exitCode).toBe(0);
+        expect(conformanceRepaired.data.output).toBeInstanceOf(Uint8Array);
+        expect(conformanceRepaired.data.output!.byteLength).toBeGreaterThan(0);
     });
 });

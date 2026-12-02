@@ -2,6 +2,8 @@ import {describe, expect, it} from 'vitest';
 import {parseBrowserSearchWorkerRequest} from '@app/platform/browser-api/browserSearchWorker.types';
 import {parseBrowserPdfCombineWorkerRequest} from '@contracts/browserPdfCombineWorker';
 import {parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import {parseBrowserQpdfEngineRequest} from '@contracts/browserQpdfEngine';
+import {getQpdfConformanceRepairArgs} from '@pdf-core/qpdfCommands';
 
 describe('browser worker request parsers', () => {
     it('parses and rejects browser search worker requests', () => {
@@ -497,5 +499,33 @@ describe('browser worker request parsers', () => {
                 },
             }),
         ).toBeNull();
+    });
+
+    it('accepts conformance-repair browser qpdf requests and matches desktop repair arguments', () => {
+        const input = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]);
+        expect(
+            parseBrowserQpdfEngineRequest({
+                id: 101,
+                type: 'run',
+                payload: {
+                    command: 'conformance-repair',
+                    input,
+                },
+            }),
+        ).toEqual({
+            id: 101,
+            type: 'run',
+            payload: {
+                command: 'conformance-repair',
+                input,
+            },
+        });
+        expect(getQpdfConformanceRepairArgs('/work/input.pdf', '/work/output.pdf')).toEqual([
+            '--warning-exit-0',
+            '--preserve-unreferenced',
+            '--stream-data=preserve',
+            '/work/input.pdf',
+            '/work/output.pdf',
+        ]);
     });
 });

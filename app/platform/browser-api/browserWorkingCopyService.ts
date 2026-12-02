@@ -13,6 +13,7 @@ import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatf
 import {
     isBrowserQpdfEngineUnavailableError,
     normalizeBrowserPdfAppendBase,
+    probeBrowserPdfSignedOrInconclusive,
     runBrowserQpdfCommand,
 } from '@app/platform/browser-api/browserQpdfEngineClient';
 import {BROWSER_QPDF_ENGINE_ERROR_CODES, BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
@@ -72,11 +73,20 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
         }
         unlocked = new Uint8Array(result.data);
     }
-    const bytes = open?.fileName === undefined ? unlocked : ((await normalizeAppendBase(workingPath, unlocked, open.fileName)) ?? unlocked);
+    const normalized = open?.fileName === undefined ? null : await normalizeAppendBase(workingPath, unlocked, open.fileName);
+    const bytes = normalized ?? unlocked;
+    const requiresSaveAsOnFirstSave =
+        open?.fileName !== undefined && bytes !== null
+            ? await probeBrowserPdfSignedOrInconclusive(unlocked ?? (await browserDocumentStore.readableBlob(workingPath)))
+            : false;
     if (bytes) {
         await browserDocumentStore.write(workingPath, bytes, {expectedDocumentRevisionToken: revision.token, opened: open !== undefined});
     }
-    return {outcome: encrypted ? 'decrypted' : 'plain', wasEncrypted: encrypted} as const;
+    return {
+        outcome: encrypted ? 'decrypted' : 'plain',
+        wasEncrypted: encrypted,
+        ...(requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
+    } as const;
 }
 
 /**
@@ -256,6 +266,7 @@ export async function openDocumentPaths(
                 workingPath,
                 originalPath: sourcePath,
                 ...(isGenerated ? {isGenerated: true as const} : {}),
+                ...(decryption.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
                 ...(decryption.wasEncrypted ? {wasEncrypted: true as const} : {}),
             } satisfies TOpenFileResult;
         } finally {

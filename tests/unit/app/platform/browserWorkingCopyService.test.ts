@@ -46,11 +46,18 @@ vi.mock('@app/platform/browserDocumentStore', async (importOriginal) => ({
 const wasmRun = vi.hoisted(() => vi.fn());
 // Node runs no engine worker; tests that open a PDF see the input its append admission was given.
 const normalizeAppendBaseRun = vi.hoisted(() => vi.fn());
+const probeSignedOverride = vi.hoisted(() => ({
+    run: null as ((input: Uint8Array | Blob, options?: TBrowserQpdfEngineClient.IBrowserQpdfRequestOptions) => Promise<boolean>) | null,
+}));
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => {
     const original = await importOriginal<typeof TBrowserQpdfEngineClient>();
     return {
         ...original,
         normalizeBrowserPdfAppendBase: normalizeAppendBaseRun,
+        probeBrowserPdfSignedOrInconclusive: (input: Uint8Array | Blob, options?: TBrowserQpdfEngineClient.IBrowserQpdfRequestOptions) =>
+            probeSignedOverride.run
+                ? probeSignedOverride.run(input, options)
+                : original.probeBrowserPdfSignedOrInconclusive(input, options),
         runBrowserQpdfCommand: vi.fn(original.runBrowserQpdfCommand),
     };
 });
@@ -129,6 +136,7 @@ describe('browser working-copy decryption', () => {
         serviceState.store = new BrowserDocumentStore();
         wasmRun.mockReset();
         pageOpsWorkerOverride.run = null;
+        probeSignedOverride.run = null;
         normalizeAppendBaseRun.mockReset();
         normalizeAppendBaseRun.mockImplementation(async () => {
             const {BrowserQpdfEngineUnavailableError} = await import('@app/platform/browser-api/browserQpdfEngineClient');
@@ -1294,6 +1302,200 @@ describe('browser working-copy decryption', () => {
             editedRelease.resolve(undefined);
             browserDocumentStore.onDirectoryEdited = async () => {};
         }
+    });
+
+    it('preserves signed-original Save As guard across browser open-time repair and decryption without guarding healthy or unsigned files', async () => {
+        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const originalBytes = new TextEncoder().encode('%PDF-1.7\noriginal-signed-or-damaged\n%%EOF\n');
+        const rewrittenBytes = new TextEncoder().encode('%PDF-1.7\nrewritten-base\n%%EOF\n');
+        const probeInputs: Uint8Array[] = [];
+
+        // (a) Signed + damaged xref (normalized): probes pre-rewrite original bytes and sets requiresSaveAsOnFirstSave.
+        probeSignedOverride.run = async (input) => {
+            probeInputs.push(input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input.slice());
+            return true;
+        };
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: rewrittenBytes, stderr: ''});
+        const signedDamagedSource = await browserDocumentStore.createStoredDocument(
+            'signed-damaged.pdf',
+            originalBytes,
+            PDF_SOURCE_OPTIONS,
+        );
+        const signedDamagedResult = await openDocumentPaths([signedDamagedSource]);
+        expect(signedDamagedResult).toMatchObject({
+            kind: 'pdf',
+            originalPath: signedDamagedSource,
+            requiresSaveAsOnFirstSave: true,
+        });
+        expect(probeInputs).toEqual([originalBytes]);
+        await expect(browserDocumentStore.read((signedDamagedResult as {workingPath: string}).workingPath)).resolves.toEqual(
+            rewrittenBytes,
+        );
+
+        // (b) Signed + healthy xref (not rewritten): skips probe and does NOT set requiresSaveAsOnFirstSave.
+        probeInputs.length = 0;
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
+        const signedHealthySource = await browserDocumentStore.createStoredDocument(
+            'signed-healthy.pdf',
+            originalBytes,
+            PDF_SOURCE_OPTIONS,
+        );
+        const signedHealthyResult = await openDocumentPaths([signedHealthySource]);
+        expect(signedHealthyResult).toMatchObject({
+            kind: 'pdf',
+            originalPath: signedHealthySource,
+        });
+        expect(signedHealthyResult).not.toHaveProperty('requiresSaveAsOnFirstSave');
+        expect(probeInputs).toEqual([]);
+
+        // (c) Unsigned + damaged xref (normalized): probe returns false, does NOT set requiresSaveAsOnFirstSave.
+        probeSignedOverride.run = async () => false;
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: rewrittenBytes, stderr: ''});
+        const unsignedDamagedSource = await browserDocumentStore.createStoredDocument(
+            'unsigned-damaged.pdf',
+            originalBytes,
+            PDF_SOURCE_OPTIONS,
+        );
+        const unsignedDamagedResult = await openDocumentPaths([unsignedDamagedSource]);
+        expect(unsignedDamagedResult).toMatchObject({
+            kind: 'pdf',
+            originalPath: unsignedDamagedSource,
+        });
+        expect(unsignedDamagedResult).not.toHaveProperty('requiresSaveAsOnFirstSave');
+
+        // (e) Signed + encrypted: probes decrypted bytes before normalize and sets both wasEncrypted and requiresSaveAsOnFirstSave.
+        probeInputs.length = 0;
+        probeSignedOverride.run = async (input) => {
+            probeInputs.push(input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input.slice());
+            return true;
+        };
+        wasmRun.mockResolvedValueOnce({data: DECRYPTED_PDF, pageCount: 1});
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
+        const signedEncryptedSource = await browserDocumentStore.createStoredDocument(
+            'signed-encrypted.pdf',
+            ENCRYPTED_PDF,
+            PDF_SOURCE_OPTIONS,
+        );
+        const signedEncryptedResult = await openDocumentPaths([signedEncryptedSource], undefined, {password: 'secret'});
+        expect(signedEncryptedResult).toMatchObject({
+            kind: 'pdf',
+            originalPath: signedEncryptedSource,
+            wasEncrypted: true,
+            requiresSaveAsOnFirstSave: true,
+        });
+        expect(probeInputs).toEqual([DECRYPTED_PDF]);
+
+        // Unsigned + encrypted: decrypted bytes probe unsigned -> wasEncrypted without requiresSaveAsOnFirstSave.
+        probeSignedOverride.run = async () => false;
+        wasmRun.mockResolvedValueOnce({data: DECRYPTED_PDF, pageCount: 1});
+        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
+        const unsignedEncryptedSource = await browserDocumentStore.createStoredDocument(
+            'unsigned-encrypted.pdf',
+            ENCRYPTED_PDF,
+            PDF_SOURCE_OPTIONS,
+        );
+        const unsignedEncryptedResult = await openDocumentPaths([unsignedEncryptedSource], undefined, {password: 'secret'});
+        expect(unsignedEncryptedResult).toMatchObject({
+            kind: 'pdf',
+            originalPath: unsignedEncryptedSource,
+            wasEncrypted: true,
+        });
+        expect(unsignedEncryptedResult).not.toHaveProperty('requiresSaveAsOnFirstSave');
+    });
+
+    it('probes structural signature with conformance-repair retry and fails closed when inconclusive', async () => {
+        const {probeBrowserPdfSignedOrInconclusive} = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const {SerializableError} = await import('@contracts/serializableError');
+        const rawBytes = new TextEncoder().encode('%PDF-1.7\ndamaged-original\n%%EOF\n');
+        const repairedBytes = new TextEncoder().encode('%PDF-1.7\nrepaired-for-conformance\n%%EOF\n');
+        let qpdfResponder: (payload: {command: string; input: Uint8Array | Blob}) =>
+            | {
+                  ok: true;
+                  data: {exitCode: number; stdout: string; stderr: string; output: Uint8Array | null};
+              }
+            | {
+                  ok: false;
+                  error: string;
+              } = () => ({
+            ok: true,
+            data: {exitCode: 0, stdout: '', stderr: '', output: repairedBytes.slice()},
+        });
+        const qpdfCommands: string[] = [];
+
+        class FakeQpdfWorker extends EventTarget {
+            public postMessage(message: {id: number; type: string; payload?: {command: string; input: Uint8Array | Blob}}) {
+                if (message.type !== 'run' || !message.payload) {
+                    return;
+                }
+                qpdfCommands.push(message.payload.command);
+                const reply = qpdfResponder(message.payload);
+                queueMicrotask(() => {
+                    this.dispatchEvent(
+                        new MessageEvent('message', {
+                            data: reply.ok
+                                ? {id: message.id, ok: true, type: message.type, data: reply.data}
+                                : {id: message.id, ok: false, error: reply.error},
+                        }),
+                    );
+                });
+            }
+            public terminate() {}
+        }
+
+        vi.stubGlobal('Worker', FakeQpdfWorker);
+        const facts = (isSigned: boolean) => ({
+            isSigned,
+            isEncrypted: false,
+            isTagged: false,
+            hasAcroForm: isSigned,
+            hasXfa: false,
+        });
+
+        // 1. Direct structural read succeeds without invoking qpdf.
+        pageOpsWorkerOverride.run = async () => facts(false);
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(false);
+        expect(qpdfCommands).toEqual([]);
+
+        // 2. Structural failure (corrupt-xref wrapped as native-failure by browserPageOpsCore) retries on conformance-repair.
+        let attempt = 0;
+        pageOpsWorkerOverride.run = async () => {
+            attempt += 1;
+            if (attempt === 1) {
+                throw new SerializableError({code: 'native-failure', message: 'corrupt xref'});
+            }
+            return facts(false);
+        };
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(false);
+        expect(qpdfCommands).toEqual(['conformance-repair']);
+
+        // 3. Signed damaged PDF: corrupt-xref -> conformance-repair -> isSigned: true.
+        attempt = 0;
+        qpdfCommands.length = 0;
+        pageOpsWorkerOverride.run = async () => {
+            attempt += 1;
+            if (attempt === 1) {
+                throw new SerializableError({code: 'corrupt-xref', message: 'corrupt xref'});
+            }
+            return facts(true);
+        };
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(true);
+        expect(qpdfCommands).toEqual(['conformance-repair']);
+
+        // 4. Inconclusive probe (conformance-repair fails) fails closed to true.
+        qpdfCommands.length = 0;
+        qpdfResponder = () => ({ok: true, data: {exitCode: 2, stdout: '', stderr: 'unable to recover', output: null}});
+        pageOpsWorkerOverride.run = async () => {
+            throw new SerializableError({code: 'corrupt-xref', message: 'corrupt xref'});
+        };
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(true);
+        expect(qpdfCommands).toEqual(['conformance-repair']);
+
+        // 5. AbortError is propagated, never swallowed.
+        const controller = new AbortController();
+        controller.abort(new DOMException('canceled', 'AbortError'));
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, {signal: controller.signal})).rejects.toMatchObject({
+            name: 'AbortError',
+        });
     });
 });
 

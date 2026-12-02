@@ -38,7 +38,7 @@ function getRecoveryTarget(tab: IWorkspaceCheckpointTab): TOpenFileResult | null
               workingPath: tab.workingCopyRef,
               originalPath: tab.sourceRef,
               recoveryDirtyBaseline: true,
-              ...(tab.requiresSaveAsOnFirstSave ? {isGenerated: true} : {}),
+              ...(tab.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
               ...(tab.keptOriginalPath ? {keptOriginalPath: tab.keptOriginalPath} : {}),
           }
         : null;

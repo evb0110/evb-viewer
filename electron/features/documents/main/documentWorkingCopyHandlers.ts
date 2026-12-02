@@ -28,8 +28,12 @@ import {isPdfFileEncrypted} from '@electron/file-access/isPdfFileEncrypted';
 import {decryptWorkingCopyWithWriter, PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
 import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {normalizePdfAppendBase, pdfNeedsAppendBaseRewrite} from '@electron/pdf/pdfAppendBase';
+import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
+import {isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
+import {getErrorMessage} from '@electron/utils/error';
 import {IPC_FILENAME_MAX_LENGTH} from '@electron/utils/ipcLimits';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
 import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
 
@@ -55,17 +59,42 @@ interface IPreparePdfOptions {
     admitRewrite?: (() => Promise<void>) | undefined;
 }
 
+interface IPreparePdfResult {
+    wasEncrypted: boolean;
+    requiresSaveAsOnFirstSave: boolean;
+}
+
+async function isSourceSignedOrInconclusive(filePath: string, signal?: AbortSignal) {
+    try {
+        const profile = await analyzePdfConformancePath(filePath, {
+            markerEvidence: 'structural-only',
+            ...(signal ? {signal} : {}),
+        });
+        return profile.isSigned;
+    } catch (error) {
+        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        logger.warn('Pre-rewrite PDF signature probe was inconclusive; requiring Save As on first save', {
+            error: getErrorMessage(error),
+        });
+        return true;
+    }
+}
+
 /**
  * Decrypting or repairing a PDF is its first mutation, made before anyone reads it: the viewer reads decrypted
  * bytes, and the object numbers it captures belong to the file its edits are appended to. An ordinary PDF is left
  * as it is and the document stays without bytes of its own. A wrong password removes the document.
  */
-async function preparePdf(entry: IOpenDocument, readPath: string, options: IPreparePdfOptions) {
+async function preparePdf(entry: IOpenDocument, readPath: string, options: IPreparePdfOptions): Promise<IPreparePdfResult> {
     let wasEncrypted = false;
+    let requiresSaveAsOnFirstSave = false;
     try {
         const encrypted = await isPdfFileEncrypted(readPath);
-        if (!encrypted && !(await pdfNeedsAppendBaseRewrite(readPath, options.signal))) {
-            return false;
+        const needsRewrite = !encrypted && (await pdfNeedsAppendBaseRewrite(readPath, options.signal));
+        if (!encrypted && !needsRewrite) {
+            return {wasEncrypted: false, requiresSaveAsOnFirstSave: false};
         }
         await rewriteOpenDocument(
             entry,
@@ -79,10 +108,17 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
                     }
                     wasEncrypted = decryption.wasEncrypted;
                 }
-                await normalizePdfAppendBase(staged, staged, {
+                const willRewriteBase = wasEncrypted || needsRewrite || (await pdfNeedsAppendBaseRewrite(staged, options.signal));
+                const sourceSignedOrInconclusive = willRewriteBase
+                    ? await isSourceSignedOrInconclusive(wasEncrypted ? staged : readPath, options.signal)
+                    : false;
+                const normalized = await normalizePdfAppendBase(staged, staged, {
                     ...(options.signal ? {signal: options.signal} : {}),
                     ...(options.admitRewrite ? {admitRewrite: options.admitRewrite} : {}),
                 });
+                if (wasEncrypted || normalized) {
+                    requiresSaveAsOnFirstSave = sourceSignedOrInconclusive;
+                }
             },
             'open',
         );
@@ -90,14 +126,14 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
         await discardOpenDocument(entry);
         throw error;
     }
-    return wasEncrypted;
+    return {wasEncrypted, requiresSaveAsOnFirstSave};
 }
 
 /** Opens the PDF or image at `path` as a document whose Save replaces that file. */
 export async function openFileAsDocument(path: TOpenPath, ownerWebContentsId: number | undefined, options: IPreparePdfOptions = {}) {
     const entry = await openDocumentFromFile(path, ownerWebContentsId === undefined ? {} : {ownerWebContentsId});
-    const wasEncrypted = isPdfPath(path) ? await preparePdf(entry, path, options) : false;
-    return {entry, wasEncrypted};
+    const prepared = isPdfPath(path) ? await preparePdf(entry, path, options) : {wasEncrypted: false, requiresSaveAsOnFirstSave: false};
+    return {entry, ...prepared};
 }
 
 /** A new document holding the bytes of `source` that Save As publishes; `originalPath` only names it. */

@@ -9,6 +9,7 @@ import {
     type TBrowserQpdfEngineRequest,
 } from '@contracts/browserQpdfEngine';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import {isAbortError} from '@contracts/isAbortError';
 import {SerializableError} from '@contracts/serializableError';
 import {
     BrowserQpdfEngineTimeoutError,
@@ -231,4 +232,66 @@ export async function normalizeBrowserPdfAppendBase(
         output: rewrite.output,
         stderr: rewrite.stderr,
     };
+}
+
+function isNonRecoverableConformanceError(error: unknown) {
+    if (error instanceof BrowserPageOpsWorkerUnavailableError || isBrowserQpdfEngineUnavailableError(error)) {
+        return true;
+    }
+    const code = error instanceof SerializableError ? error.code : undefined;
+    return code === 'too-large' || code === 'native-unavailable' || code === 'io' || code === 'timeout';
+}
+
+async function readBrowserPdfStructuralSignature(source: Blob, options: IBrowserQpdfRequestOptions) {
+    const facts = await runBrowserPageOpsWorkerRequest(
+        'conformance',
+        {source},
+        {
+            dedicated: true,
+            requireWorker: true,
+            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+        },
+    );
+    return facts.isSigned;
+}
+
+/**
+ * Structural pre-rewrite signature probe matching desktop's
+ * `analyzePdfConformancePath(..., {markerEvidence: 'structural-only'})`:
+ * reads structural `isSigned`, retries once on `conformance-repair` output when
+ * xref damage prevents direct indexing, and fails closed (`true`) when the probe
+ * is inconclusive so a signed original is never overwritten in place.
+ */
+export async function probeBrowserPdfSignedOrInconclusive(
+    input: Uint8Array | Blob,
+    options: IBrowserQpdfRequestOptions = {},
+): Promise<boolean> {
+    options.signal?.throwIfAborted();
+    const source = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>]);
+    if (source.size === 0) {
+        return true;
+    }
+    try {
+        return await readBrowserPdfStructuralSignature(source, options);
+    } catch (error) {
+        if (options.signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
+        if (isNonRecoverableConformanceError(error) || source.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+            return true;
+        }
+    }
+    try {
+        const repaired = await runBrowserQpdfCommand('conformance-repair', source, options);
+        if (repaired.output === null || repaired.output.byteLength === 0) {
+            return true;
+        }
+        return await readBrowserPdfStructuralSignature(new Blob([repaired.output as Uint8Array<ArrayBuffer>]), options);
+    } catch (error) {
+        if (options.signal?.aborted || isAbortError(error)) {
+            throw error;
+        }
+        return true;
+    }
 }

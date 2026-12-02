@@ -23,6 +23,11 @@ export function getQpdfRewriteArgs(inputPath: string, outputPath: string) {
     return [inputPath, outputPath];
 }
 
+/** Rebuilds a damaged cross-reference table for conformance inspection without dropping unreferenced objects or re-encoding streams. */
+export function getQpdfConformanceRepairArgs(inputPath: string, outputPath: string) {
+    return ['--warning-exit-0', '--preserve-unreferenced', '--stream-data=preserve', inputPath, outputPath];
+}
+
 /** The full structural check behind PDF validation. */
 export function getQpdfCheckArgs(inputPath: string) {
     return ['--check', inputPath];
