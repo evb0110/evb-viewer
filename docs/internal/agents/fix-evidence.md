@@ -165,8 +165,9 @@ exclusive from updating the branch through the merge: update it from `origin/mai
 `land-pr` describes, run the affected real-app lane on the result, merge. If `main` moves
 in between, update and revalidate.
 
-Before the first push of a viewer-core change, run a focused local real-app
-pass rather than duplicating every CI-selected lane across fleet hosts:
+After local lint, typecheck and each affected Vitest unit project pass in full,
+open a non-draft PR without `land`. While `draft_gates`, cubic and CodeRabbit
+run, finish the focused local real-app pass.
 
 1. Run the real-app reproduction or verification script required by this standard
    plus any changed or directly relevant E2E test file(s).
@@ -180,12 +181,16 @@ lane runs with `bash scripts/test-electron-e2e-headless.sh --no-build <lane> <fi
 Tests in the `e2e-visible-window` project cannot use the headless script; run them
 with `pnpm run test:e2e:visible-window` (or `pnpm exec vitest run --project e2e-visible-window <file>`
 after building). Run Electron tests on a host with room and not beside other
-Electron sessions on the same host. Let hosted CI run the full parallel 11-lane
-Electron E2E and 8-shard browser integration matrices instead of re-running every
-selected lane locally before push.
+Electron sessions on the same host. Before labeling `land`, run affected Linux
+browser, native and Rust checks on an idle x86_64 VPS or Kubuntu host when the
+PR changes more than 30 files, touches `native/`, or required conflict resolution.
+Hosted CI runs the full applicable matrix after labeling.
 
-Run the local real-app pass after unit tests and any comparison under
-[Refactors](#refactors), and fix what it finds before opening the pull request.
-One run for each head you publish is enough: repeat it after a correction, not
-after every edit, and report a failure the change did not cause without chasing
-it.
+Run any comparison under [Refactors](#refactors) as part of local verification.
+Once local verification passes, proceed when both bots have replied or
+10 minutes have elapsed since opening the PR. Batch local and review fixes in
+one push and repeat affected checks after corrections. Follow
+[landing a PR](../../contributing/local-gates.md#landing-a-pr)
+to resolve threads, wait for `draft_gates`, sync with `origin/main`, and label
+`land` for auto-merge without a second review wait. If `gates_ok` catches a real
+defect, reproduce it and pass the failing test locally before pushing again.

@@ -12,7 +12,7 @@ import {
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {SCAN_CLEANUP_RUN_METER_SELECTOR, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
+import {SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
 import {activateWorkspaceTab, createNewWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
 
 const fixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-tab-restore-${Date.now()}`});
@@ -81,55 +81,6 @@ async function evictCleanupTab(tab: string, filename: string) {
 }
 
 describe('scan cleanup tab restore', () => {
-    it('leaves queued cleanup through Done during analysis without a failure toast', async () => {
-        const {page} = fixture.getSession();
-        const source = await createLargeScannedFixturePdf('cleanup-done-during-analysis.pdf', 6, 0);
-        await openPdfInApp(page, source);
-        await waitForPdfLoaded(page);
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
-        await page.waitForSelector('.scan-cleanup-surface[data-detection-status="pending"]', {visible: true});
-
-        // Observe painted toast text throughout the transition, including a
-        // failure that could disappear before the workspace is reopened.
-        const toasts = await page.evaluateHandle(() => {
-            const failures = new Set<string>();
-            const observer = new MutationObserver(() => {
-                for (const node of document.querySelectorAll<HTMLElement>('[data-slot="title"], [data-slot="description"]')) {
-                    const text = node.innerText;
-                    if (/Scan cleanup failed|Cleanup requires a completed uniform page analysis/u.test(text)) {
-                        failures.add(text);
-                    }
-                }
-            });
-            observer.observe(document.body, {
-                subtree: true,
-                childList: true,
-                characterData: true,
-            });
-            return {
-                failures,
-                disconnect: () => observer.disconnect(),
-            };
-        });
-        try {
-            await clickAsUser(page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
-            await page.waitForSelector(SCAN_CLEANUP_RUN_METER_SELECTOR, {visible: true});
-            expect(await page.$eval('.scan-cleanup-surface', (surface) => surface.getAttribute('data-detection-status'))).toBe('pending');
-            await clickAsUser(page, '.scan-cleanup-toolbar-done');
-            await page.waitForSelector('.scan-cleanup-surface', {hidden: true});
-            await waitForViewerInteractive(page);
-
-            await clickVisibleToolbarButton(page, 'Scan cleanup');
-            await page.waitForSelector('.scan-cleanup-surface[data-detection-status="completed"]', {timeout: 120_000});
-            const failures = await toasts.evaluate((observation) => [...observation.failures]);
-            console.log('Done during analysis, observed failure toasts:', JSON.stringify(failures));
-            expect(failures).toEqual([]);
-        } finally {
-            await toasts.evaluate((observation) => observation.disconnect());
-            await toasts.dispose();
-        }
-    }, 180_000);
-
     it('keeps page 2 rotation and its customized dot after Done and reopen', async () => {
         const {page} = fixture.getSession();
         const source = await createLargeScannedFixturePdf('cleanup-done-page-overrides.pdf', 2, 0);

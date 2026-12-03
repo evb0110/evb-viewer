@@ -315,26 +315,25 @@ describe('browser document lifecycle UI', () => {
                 await page.addInitScript(chrome128MissingApisScript);
                 await openPdfFromChooser(page, resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
                 const active = page.locator('.workspace-host[data-workspace-active="true"]');
-                const canvas = active.locator('.page_container--rendered canvas').first();
-                await canvas.waitFor({state: 'visible'});
                 await settleActiveOpen(page);
                 await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Hello Arabic world');
-                const inkPixels = await canvas.evaluate((element: HTMLCanvasElement) => {
-                    const context = element.getContext('2d');
-                    if (!context || element.width === 0 || element.height === 0) {
-                        return 0;
+                await page.waitForFunction(() => {
+                    const canvas = document.querySelector<HTMLCanvasElement>(
+                        '.workspace-host[data-workspace-active="true"] .page_container[data-page="1"][data-page-raster="current"] canvas',
+                    );
+                    const context = canvas?.getContext('2d');
+                    if (!canvas || !context || canvas.width === 0 || canvas.height === 0) {
+                        return false;
                     }
-                    const {data} = context.getImageData(0, 0, element.width, element.height);
-                    let count = 0;
+                    const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
                     for (let index = 0; index < data.length; index += 4) {
                         if (data[index + 3]! > 0 && (data[index]! < 240 || data[index + 1]! < 240 || data[index + 2]! < 240)) {
-                            count += 1;
+                            return true;
                         }
                     }
-                    return count;
+                    return false;
                 });
                 expect(interceptedWorkers.some((pathname) => /\/pdf\/[a-f0-9]{64}\/pdf\.worker\.min\.mjs$/u.test(pathname))).toBe(true);
-                expect(inkPixels).toBeGreaterThan(0);
                 expect(await page.locator('.app-toast-failure').count()).toBe(0);
                 expect(consoleProblems).toEqual([]);
             } finally {
