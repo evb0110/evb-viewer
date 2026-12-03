@@ -156,7 +156,7 @@ const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/*
 const SCOPED_NATIVE_TEST_PATTERNS = Object.freeze(['tests/integration/native/**']);
 
 /** @typedef {{lanes: string[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{draft?: boolean, event?: string, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {{event?: string, fastGateOnly?: boolean, lanes?: Array<{directory: string, name: string}>, verifiedTree?: boolean}} IClassifyOptions */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -223,7 +223,7 @@ function finalizeSelectedJobs(selected) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
-    if (event === 'pull_request' && options.draft === true) {
+    if (event === 'pull_request' && options.fastGateOnly === true) {
         return {
             lanes: [],
             selected: finalizeSelectedJobs(new Set(['publication_policy', 'lint', 'unit', 'build_wasm'])),
@@ -455,8 +455,8 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     }
 
     const selection = classifyChangedFiles(files, {
-        draft: readSingleArg(argv, 'draft') === 'true',
         event,
+        fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
         verifiedTree: isVerifiedTree,
     });
     const outputLines = [`selected=${JSON.stringify(selection.selected)}`, `lanes=${JSON.stringify(selection.lanes)}`];

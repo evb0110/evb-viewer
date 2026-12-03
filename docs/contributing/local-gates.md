@@ -1,12 +1,7 @@
 # Local checks
 
-Run the smallest check that can detect a defect in the change. Remove a check
-when its value is unclear. Counts, quotas, source spelling, file layout, and
-duplicated proof are not acceptance criteria. The default
-Run the smallest direct package command that covers the change: `pnpm lint`,
-`pnpm run format:check` (or `pnpm run format` to autoformat), `pnpm typecheck`,
-`pnpm run test:unit`, or a focused Vitest project/file.
-CI selects platform and Electron lanes from the changed areas.
+Use focused checks while editing and run the full affected checks before
+pushing. CI selects platform and Electron lanes from the changed areas.
 
 The pre-push hook runs the publication policy first, then `pnpm typecheck` only
 when a pushed range includes TypeScript or Vue files. It reads the ref-update
@@ -36,6 +31,49 @@ fixtures, runners, compiler settings, and dependencies can affect consumers
 beyond the edited file. A regression test should fail on the defect it claims
 to detect. Keep observable assertions; avoid freezing source spelling or a
 particular file layout.
+
+## Checks before pushing
+
+Run `pnpm run lint`, `pnpm run typecheck`, and the entire affected Vitest unit
+projects. Use `pnpm run test:unit` for the full suite or `pnpm exec vitest run`
+with each affected `--project unit-*` named explicitly. A focused test file is
+for iteration. Use `pnpm run format:check` to check formatting.
+
+For changes to `native/`, `electron/`, or `packages/document-store/`, including
+native or Electron changes brought in by a merge from `origin/main`, prepare
+the WASM artifacts and rebuild Electron, then run native integration before
+pushing.
+
+```sh
+node scripts/ensure-wasm-artifacts.mjs && pnpm run build:electron
+pnpm exec vitest run --project native-integration
+```
+
+A `unit-*` test taking more than 1,500 ms on Apple Silicon can hit Vitest's 5 s
+timeout on 4-vCPU Ubuntu CI. Move fixture, PDF, and file setup into `beforeAll`
+and rerun the project before pushing.
+
+## Landing a PR
+
+1. After local lint, typecheck, and affected unit projects pass, open a
+   non-draft PR without `land`. Cubic, CodeRabbit, and the roughly five-minute
+   `draft_gates` run can start while you finish
+   [local real-app verification](../internal/agents/fix-evidence.md#viewer-core-integration),
+   including changed E2E files and `e2e-smoke` or the directly affected lane.
+2. Once local verification passes, proceed when both bots have replied or
+   10 minutes have elapsed since opening the PR. Use local CodeRabbit CLI as
+   the fallback only if neither bot has replied. Batch all local and review
+   fixes in one push after rechecking the affected projects. Reply to and
+   resolve all review threads, then wait for `draft_gates` on the current head.
+3. Sync with `origin/main` if behind, revalidate affected checks, and wait for
+   fast gates on any updated head. Before adding `land`, run the affected
+   Linux browser, native, and Rust checks on an idle x86_64 VPS or Kubuntu host
+   for PRs changing more than 30 files, touching `native/`, or requiring
+   conflict resolution.
+4. Run `gh pr edit --add-label land && gh pr merge --auto --merge` to start the
+   full applicable matrix and merge on `gates_ok`. A second review round does
+   not gate labeling. If the matrix finds a real defect, reproduce it and pass
+   the failing test locally before pushing a correction.
 
 ## Adding a check
 
@@ -78,9 +116,9 @@ optional diagnostic without percentage thresholds.
 Every push to main runs `ci.yml` to completion; a newer push does not cancel
 it. The changed-area classifier diffs from the last push whose run succeeded,
 so lanes that an unfinished or failed run has not verified are selected again
-by the next run. A merge whose tree is already proven runs only Electron smoke
-with Build Browser WASM, Strict Build, policy and classification; the four
-conditions are in [the CI guide](./ci.md#changed-areas). Build Browser WASM
+by the next run. A merge whose tree is already proven runs only Build Browser
+WASM, policy and classification. See the four conditions in
+[the CI guide](./ci.md#changed-areas). Build Browser WASM
 produces `browser-wasm` once for `unit`, `strict_build` and
 `browser_integration`. Strict Build produces the one Linux desktop and native
 bundle consumed by the Electron E2E lanes, native PDF integration and
