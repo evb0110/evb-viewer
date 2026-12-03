@@ -1,0 +1,28 @@
+tests/integration/browser/documentTransfersUi.test.ts
+  s_ec52458335fbaf::t_df38447dea93e5 234-241,266-267,272-274,276-277
+app/platform/browser/browserWorkspaceRecovery.ts
+  s_ec52458335fbaf::t_ad66c5b2b8ad8a 1,172-174
+  s_ec52458335fbaf::t_506b5fba0922f8 138-140
+  s_ec52458335fbaf::t_99b6b9a73d9542 50-52
+  s_ec52458335fbaf::t_35c32cf684eb50 164
+  s_ec52458335fbaf::t_c1259b332c5817 170
+  s_ec52458335fbaf::t_bfcee2a575b1cb 169,171,176,192
+tests/unit/app/platform/browserWindowTabs.test.ts
+  s_ec52458335fbaf::t_f1aa4c0ce1ea7e 443-462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7eff34b3576acb3c555a11dd23a646b94a4dd811",
+  "prompts": {},
+  "sessions": {
+    "s_ec52458335fbaf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ab3bce98-e24a-404d-b2e7-97c5f69f0647",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
