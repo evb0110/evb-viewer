@@ -633,6 +633,8 @@ jobs:
       - strict_build
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      EVB_E2E_MAX_WORKERS: '2'
     strategy:
       fail-fast: false
       matrix:
@@ -650,11 +652,12 @@ jobs:
         env:
           E2E_LANE: ${{ matrix.lane }}
         run: |
+          # Interop checks use ImageMagick, drawing and save capture video,
+          # and the save lane's quit tests send real keystrokes with xdotool.
           case "$E2E_LANE" in
             e2e-annotations) group=pdf-imagemagick ;;
             e2e-drawing) group=chromium-pdf-ffmpeg ;;
-            e2e-save) group=pdf-ffmpeg ;;
-            e2e-recovery) group=pdf-xdotool ;;
+            e2e-save) group=pdf-ffmpeg-xdotool ;;
             *) group=pdf ;;
           esac
           echo "group=$group" >> "$GITHUB_OUTPUT"

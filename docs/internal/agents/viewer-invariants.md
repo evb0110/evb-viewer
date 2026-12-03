@@ -132,7 +132,7 @@ the gate with an `import.meta.dev` check; that would remove the path E2E uses.
   looking green. `requirePresent` names the annotations, note windows and page
   indicator the scenario created and has not deleted: the checker cannot judge
   that, because deleting is legitimate and it does not know the user's intent.
-- `tests/e2e/electron/navigation/viewerInvariantJourney.e2e.test.ts` drives one composed
+- `tests/e2e/electron/viewer/viewerInvariantJourney.e2e.test.ts` drives one composed
   reading session with trusted input.
 
 ## Discovery run on real documents

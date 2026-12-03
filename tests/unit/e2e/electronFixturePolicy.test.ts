@@ -482,10 +482,10 @@ describe('Electron E2E deterministic isolation policy', () => {
     });
 
     it('keeps a requested default session run-scoped with a separate profile', () => {
-        const env = {[E2E_RUN_ID_ENV]: 'coexistence'};
+        const env = {[E2E_RUN_ID_ENV]: 'coexistence', VITEST_POOL_ID: '1'};
         const testSession = createE2ERunScopedSessionName('default', env);
 
-        expect(testSession).toBe('e2e-coexistence-default');
+        expect(testSession).toBe('e2e-coexistence-w1-default');
         expect(isE2ESessionName(testSession)).toBe(true);
         expect(sessionDir(testSession)).not.toBe(sessionDir('default'));
         expect(electronUserDataPath(testSession)).not.toBe(electronUserDataPath('default'));

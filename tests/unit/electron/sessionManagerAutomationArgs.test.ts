@@ -959,10 +959,13 @@ describe('sessionManager automation launch args', () => {
         expect(warnings.some((message) => message.includes('Dependency warmup did not settle; continuing anyway'))).toBe(true);
     });
 
-    it('scopes e2e session names by run id', () => {
-        const env = {[E2E_RUN_ID_ENV]: 'run/with spaces'};
-        expect(createE2ERunScopedSessionName('e2e-viewer-smoke', env)).toBe('e2e-run-with-spaces-viewer-smoke');
-        expect(createE2ERunScopedSessionName('e2e-run-with-spaces-viewer-smoke', env)).toBe('e2e-run-with-spaces-viewer-smoke');
+    it('scopes e2e session names by run id and Vitest worker', () => {
+        const env = {[E2E_RUN_ID_ENV]: 'run/with spaces', VITEST_POOL_ID: '1'};
+        expect(createE2ERunScopedSessionName('e2e-viewer-smoke', env)).toBe('e2e-run-with-spaces-w1-viewer-smoke');
+        expect(createE2ERunScopedSessionName('e2e-run-with-spaces-w1-viewer-smoke', env)).toBe('e2e-run-with-spaces-w1-viewer-smoke');
+        expect(createE2ERunScopedSessionName('e2e-viewer-smoke', {...env, VITEST_POOL_ID: '2'})).toBe(
+            'e2e-run-with-spaces-w2-viewer-smoke',
+        );
     });
 
     it('uses isolated Nuxt and distinct automation ports for non-default sessions', async () => {

@@ -68,8 +68,13 @@ A lane is a directory of `tests/e2e/electron`: `smoke/` is the project
 `e2e-smoke`, and so on. When all lanes are selected, every directory except
 `helpers/` and `nightly/` is one matrix job (`scripts/electron-e2e-lanes.mjs` lists
 them), so a new test runs in CI by being saved in a lane directory, and a test
-file outside one fails the run. Lanes are sized to finish in about ten minutes
-on a hosted Linux runner; balance them by moving files. The tests run against
+file outside one fails the run. On Linux CI a lane runs two files at once
+(`EVB_E2E_MAX_WORKERS`, default 2 there and 1 elsewhere), and each Vitest worker
+starts its own Xvfb (`tests/e2e/electron/helpers/workerXvfbSetup.ts`) and
+names its sessions after its worker slot, so parallel files share no display,
+clipboard or session directory. Lanes are balanced to finish their tests in
+about eight minutes at that width; balance them by moving files. A single file
+is the floor: `viewerSmoke` alone takes about ten minutes. The tests run against
 the production renderer in `nuxt-output/public`, the one the packaged app
 loads, which Strict Build builds once per run. Run a lane locally
 with `pnpm run test:e2e <lane>`, which builds first.
@@ -77,15 +82,11 @@ with `pnpm run test:e2e <lane>`, which builds first.
 | Lane | Files |
 | --- | --- |
 | `e2e-smoke` | Blocking PDF save, startup, OCR models, scan-cleanup page operations, input and DjVu print |
-| `e2e-viewer` | Viewer smoke, zoom, page numbering and performance visuals |
-| `e2e-annotations` | Annotation interop, clipboard, OCR and stamp picker |
-| `e2e-markup` | Text interaction, markup, annotation controls, dialogs and MCP capture |
-| `e2e-drawing` | Annotation and shape lifecycle, stroke parity, shared PDF split |
-| `e2e-djvu` | DjVu conversion, bookmarks and inactive tabs |
-| `e2e-save` | Save pipeline, native save, page labels and optimization |
-| `e2e-documents` | PDF opening, Recent files and fling handoff |
-| `e2e-navigation` | Page navigation, fit modes, viewer invariants and zoom menu |
-| `e2e-recovery` | Crash, unsaved work and close recovery |
+| `e2e-viewer` | Viewer smoke, zoom, page numbering, performance visuals, page navigation, fit modes, viewer invariants, zoom menu and fling handoff |
+| `e2e-annotations` | Annotation interop, clipboard, OCR, stamp picker, text markup, dialogs, MCP capture and unsaved annotation recovery |
+| `e2e-drawing` | Annotation and shape lifecycle, stroke parity, shared PDF split, annotation controls and text interaction |
+| `e2e-documents` | PDF and JPEG 2000 opening, Recent files, DjVu conversion, bookmarks and inactive tabs |
+| `e2e-save` | Save pipeline, native save, page labels, optimization, tab moves, crash, unsaved work and close recovery |
 | `e2e-scan-cleanup` | Scan cleanup and assistant model, draft and provider tests |
 
 Wall-clock budgets in these tests report a miss as a `[timing-budget]` log line

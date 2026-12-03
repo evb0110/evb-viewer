@@ -374,6 +374,10 @@ jobs:
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
 
+      - name: Install PDF test tools
+        # largePdfOpening reads expected page geometry from Poppler's pdfinfo.
+        run: brew install poppler
+
       - name: Electron E2E large PDF
         env:
           EVB_E2E_REQUIRE_LARGE_PDF_FIXTURE: '1'
@@ -453,7 +457,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [pdf, pdf-imagemagick, pdf-ffmpeg, pdf-xdotool, chromium, chromium-poppler, chromium-pdf-ffmpeg, scan-cleanup-oracles]
+        group: [pdf, pdf-imagemagick, pdf-ffmpeg-xdotool, chromium, chromium-poppler, chromium-pdf-ffmpeg, scan-cleanup-oracles]
 
     steps:
       - name: Checkout
