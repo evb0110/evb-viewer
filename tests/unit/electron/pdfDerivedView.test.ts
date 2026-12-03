@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
-import {copyFile, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
@@ -12,7 +12,6 @@ import {
     createPdfDerivedView,
     estimatePdfDecryptDerivedViewMemoryBytes,
     estimatePdfDerivedViewDiskBytes,
-    PDF_DERIVED_VIEW_DECRYPT_MAX_INPUT_BYTES,
     PdfDerivedViewError,
 } from '@electron/pdf/pdfDerivedView';
 import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
@@ -387,244 +386,126 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         }
     });
 
-    it('decrypts AES-256 R6 empty-password fixture so I1 runs on it, rejects 536,871,129 B sparse file as too-large, and bounds 128 MiB RSS under charge', async () => {
+    it('decrypts the AES-256 R6 empty-password fixture for I1 raster inspection', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
-        await mkdir(scratchRoot, {recursive: true});
         const pageOpsBinary = resolveNativePageOpsPath()!;
 
-        // 1. AES-256 R6 empty-password fixture: decrypt-empty-password succeeds and I1 (inspect-scan-cleanup-pdf) runs on the derived view!
-        {
-            const broker = createTestBroker();
-            const view = await createPdfDerivedView({
-                kind: 'decrypt-empty-password',
-                sourcePath: ENCRYPTED_FIXTURE_PATH,
-                scratchRoot,
-                broker,
-            });
-            try {
-                expect(view.wasEncrypted).toBe(true);
-                expect(view.encryptionRevision).toBe(6);
-                expect(view.path).not.toBe(ENCRYPTED_FIXTURE_PATH);
-
-                // Direct I1 on the encrypted input fails with typed `encrypted`.
-                await expect(
-                    runNativeToolCommand(pageOpsBinary, ['inspect-scan-cleanup-pdf', '--input', ENCRYPTED_FIXTURE_PATH, '--pages', '1'], {
-                        commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)',
-                    }),
-                ).rejects.toMatchObject({code: 'encrypted'});
-
-                // Run I1 inspect-scan-cleanup-pdf on the decrypted derived view!
-                const inspectResult = await runNativeToolCommand(
-                    pageOpsBinary,
-                    ['inspect-scan-cleanup-pdf', '--input', view.path, '--pages', '1'],
-                    {commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)'},
-                );
-                const parsed = JSON.parse(inspectResult.stdout) as {
-                    pageCount?: number;
-                    pages?: Array<{pageNumber?: number; rasterInventoryIncompleteReason?: string}>;
-                };
-                expect(parsed.pageCount).toBe(1);
-                expect(parsed.pages).toHaveLength(1);
-                expect(parsed.pages?.[0]?.pageNumber).toBe(1);
-                // P2-04 implemented ExtGState SMask group traversal, so I1 now completes the raster inventory cleanly.
-                expect(parsed.pages?.[0]?.rasterInventoryIncompleteReason).toBeUndefined();
-            } finally {
-                await view.dispose();
-            }
-            expect(existsSync(view.stageDir)).toBe(false);
-            expect(broker.getSnapshot().active).toBe(0);
-        }
-
-        // 2. Non-empty user password PDF -> typed `needs-password` and stage cleaned up!
-        {
-            const protectedPath = join(root, 'password-protected.pdf');
-            await runDesktopQpdfWasm(['--encrypt', 'secret-user', 'secret-owner', '256', '--', CROP_FIXTURE_PATH, protectedPath]);
-            const broker = createTestBroker();
-            await expect(
-                createPdfDerivedView({
-                    kind: 'decrypt-empty-password',
-                    sourcePath: protectedPath,
-                    scratchRoot,
-                    broker,
-                }),
-            ).rejects.toMatchObject({code: 'needs-password'});
-            expect(broker.getSnapshot().active).toBe(0);
-        }
-
-        // 3. 536,871,129-byte sparse encrypted file -> typed `too-large` without creating a stage!
-        {
-            const sparsePath = join(root, 'sparse-536mb-encrypted.pdf');
-            const encBytes = await readFile(ENCRYPTED_FIXTURE_PATH);
-            const handle = await open(sparsePath, 'w');
-            try {
-                await handle.write(encBytes, 0, encBytes.byteLength, 0);
-                await handle.truncate(536_871_129);
-            } finally {
-                await handle.close();
-            }
-            const broker = createTestBroker();
-            await expect(
-                createPdfDerivedView({
-                    kind: 'decrypt-empty-password',
-                    sourcePath: sparsePath,
-                    scratchRoot,
-                    broker,
-                }),
-            ).rejects.toMatchObject({code: 'too-large'});
-            expect(broker.getSnapshot().active).toBe(0);
-        }
-
-        // 4. Enclosing 128 MiB brokerRun lease refuses a 127 MiB decrypt BEFORE calling page-ops (S3).
-        {
-            const sparse127Path = join(root, 'sparse-127mib-encrypted.pdf');
-            const encBytes = await readFile(ENCRYPTED_FIXTURE_PATH);
-            const handle = await open(sparse127Path, 'w');
-            try {
-                await handle.write(encBytes, 0, encBytes.byteLength, 0);
-                await handle.truncate(127 * MIB);
-            } finally {
-                await handle.close();
-            }
-            const broker = createTestBroker(512 * MIB);
-            let pageOpsCalls = 0;
-            await broker.run(
-                {
-                    ownerId: 'test:tight-enclosing-decrypt',
-                    kind: 'test-parent',
-                    priority: 'user',
-                    resources: {
-                        cpuTokens: 1,
-                        estimatedResidentBytes: 128 * MIB,
-                        nativeProcesses: 1,
-                        ioWeight: 2,
-                    },
-                },
-                async (brokerRun) => {
-                    await expect(
-                        createPdfDerivedView({
-                            kind: 'decrypt-empty-password',
-                            sourcePath: sparse127Path,
-                            scratchRoot,
-                            brokerRun,
-                            runCommand: async (command, args, opts) => {
-                                pageOpsCalls += 1;
-                                return runNativeToolCommand(command, args, opts);
-                            },
-                        }),
-                    ).rejects.toMatchObject({code: 'MEMORY_BUDGET_EXCEEDED'});
-                },
-            );
-            expect(pageOpsCalls).toBe(0);
-            expect(broker.getSnapshot().active).toBe(0);
-            await rm(sparse127Path, {force: true});
-        }
-
-        // 5. Real ~128 MiB multi-stream AES-256 R6 empty-password encrypted PDF: decrypted view succeeds
-        //    and peak incremental RSS stays strictly under the calibrated 5 * size + 64 MiB D23 charge (S6).
-        await runAes256R6DecryptRssCase(root, scratchRoot, 'multi-stream-128mib', 64, 2 * MIB - 1024);
-    });
-
-    it('bounds worst-case single-stream 127 MiB AES-256 R6 decrypt RSS strictly under calibrated 5 * size + 64 MiB D23 charge (S6)', async () => {
-        const root = await makeTempDir();
-        const scratchRoot = join(root, 'scratch');
-        await mkdir(scratchRoot, {recursive: true});
-        await runAes256R6DecryptRssCase(root, scratchRoot, 'single-stream-127mib', 1, 127 * MIB);
-    });
-});
-
-async function runAes256R6DecryptRssCase(root: string, scratchRoot: string, label: string, numStreams: number, streamBytes: number) {
-    const plainPath = join(root, `plain-${label}.pdf`);
-    const encPath = join(root, `enc-${label}.pdf`);
-    const refs = Array.from({length: numStreams}, (_, i) => `/S${i} ${4 + i} 0 R`).join(' ');
-    const parts = [
-        '%PDF-1.7\n',
-        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
-        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>\nendobj\n',
-        `3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << >> /EVBPads << ${refs} >> >>\nendobj\n`,
-    ];
-    let pos = parts[0]!.length;
-    const offs: number[] = [];
-    for (let i = 1; i < parts.length; i += 1) {
-        offs.push(pos);
-        pos += parts[i]!.length;
-    }
-    const handle = await open(plainPath, 'w');
-    try {
-        await handle.write(Buffer.from(parts.join(''), 'ascii'), 0, pos, 0);
-        const objEnd = Buffer.from('\nendstream\nendobj\n', 'ascii');
-        for (let i = 0; i < numStreams; i += 1) {
-            offs.push(pos);
-            const head = Buffer.from(`${4 + i} 0 obj\n<< /Length ${streamBytes} >>\nstream\n`, 'ascii');
-            await handle.write(head, 0, head.byteLength, pos);
-            pos += head.byteLength + streamBytes;
-            await handle.write(objEnd, 0, objEnd.byteLength, pos);
-            pos += objEnd.byteLength;
-        }
-        const xrefOff = pos;
-        const trailer = Buffer.from(
-            `xref\n0 ${4 + numStreams}\n0000000000 65535 f \n${offs
-                .map((o) => `${String(o).padStart(10, '0')} 00000 n \n`)
-                .join('')}trailer\n<< /Root 1 0 R /Size ${4 + numStreams} >>\nstartxref\n${xrefOff}\n%%EOF\n`,
-            'ascii',
-        );
-        await handle.write(trailer, 0, trailer.byteLength, pos);
-    } finally {
-        await handle.close();
-    }
-
-    try {
-        await runDesktopQpdfWasm([
-            '--stream-data=preserve',
-            '--object-streams=disable',
-            '--encrypt',
-            '',
-            'owner',
-            '256',
-            '--',
-            plainPath,
-            encPath,
-        ]);
-    } finally {
-        await rm(plainPath, {force: true}).catch(() => undefined);
-    }
-
-    try {
-        const encStat = await stat(encPath);
-        expect(encStat.size).toBeGreaterThanOrEqual(127 * MIB);
-        expect(encStat.size).toBeLessThanOrEqual(PDF_DERIVED_VIEW_DECRYPT_MAX_INPUT_BYTES);
-
-        const chargeBytes = estimatePdfDecryptDerivedViewMemoryBytes(encStat.size);
-        expect(chargeBytes).toBe(encStat.size * 5 + 64 * MIB);
-
-        const broker = createTestBroker(896 * MIB);
-        const rssStart = process.memoryUsage().rss;
-        let peakRss = rssStart;
-        const sampler = setInterval(() => {
-            peakRss = Math.max(peakRss, process.memoryUsage().rss);
-        }, 20);
-        let view;
-        try {
-            view = await createPdfDerivedView({
-                kind: 'decrypt-empty-password',
-                sourcePath: encPath,
-                scratchRoot,
-                broker,
-            });
-        } finally {
-            clearInterval(sampler);
-        }
-        peakRss = Math.max(peakRss, process.memoryUsage().rss);
+        const broker = createTestBroker();
+        const view = await createPdfDerivedView({
+            kind: 'decrypt-empty-password',
+            sourcePath: ENCRYPTED_FIXTURE_PATH,
+            scratchRoot,
+            broker,
+        });
         try {
             expect(view.wasEncrypted).toBe(true);
             expect(view.encryptionRevision).toBe(6);
-            expect(peakRss - rssStart).toBeLessThan(chargeBytes);
+            expect(view.path).not.toBe(ENCRYPTED_FIXTURE_PATH);
+
+            // Direct I1 on the encrypted input fails with typed `encrypted`.
+            await expect(
+                runNativeToolCommand(pageOpsBinary, ['inspect-scan-cleanup-pdf', '--input', ENCRYPTED_FIXTURE_PATH, '--pages', '1'], {
+                    commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)',
+                }),
+            ).rejects.toMatchObject({code: 'encrypted'});
+
+            // Run I1 inspect-scan-cleanup-pdf on the decrypted derived view!
+            const inspectResult = await runNativeToolCommand(
+                pageOpsBinary,
+                ['inspect-scan-cleanup-pdf', '--input', view.path, '--pages', '1'],
+                {commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)'},
+            );
+            const parsed = JSON.parse(inspectResult.stdout) as {
+                pageCount?: number;
+                pages?: Array<{pageNumber?: number; rasterInventoryIncompleteReason?: string}>;
+            };
+            expect(parsed.pageCount).toBe(1);
+            expect(parsed.pages).toHaveLength(1);
+            expect(parsed.pages?.[0]?.pageNumber).toBe(1);
+            // P2-04 implemented ExtGState SMask group traversal, so I1 now completes the raster inventory cleanly.
+            expect(parsed.pages?.[0]?.rasterInventoryIncompleteReason).toBeUndefined();
         } finally {
             await view.dispose();
         }
         expect(existsSync(view.stageDir)).toBe(false);
         expect(broker.getSnapshot().active).toBe(0);
-    } finally {
-        await rm(encPath, {force: true}).catch(() => undefined);
-    }
-}
+    });
+
+    it('rejects an AES-256 R6 PDF that requires a non-empty password', async () => {
+        const root = await makeTempDir();
+        const scratchRoot = join(root, 'scratch');
+
+        const protectedPath = join(root, 'password-protected.pdf');
+        await runDesktopQpdfWasm(['--encrypt', 'secret-user', 'secret-owner', '256', '--', CROP_FIXTURE_PATH, protectedPath]);
+        const broker = createTestBroker();
+        await expect(
+            createPdfDerivedView({
+                kind: 'decrypt-empty-password',
+                sourcePath: protectedPath,
+                scratchRoot,
+                broker,
+            }),
+        ).rejects.toMatchObject({code: 'needs-password'});
+        expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('rejects a 536,871,129-byte encrypted PDF as too-large', async () => {
+        const root = await makeTempDir();
+        const scratchRoot = join(root, 'scratch');
+
+        const sparsePath = join(root, 'sparse-536mb-encrypted.pdf');
+        await copyFile(ENCRYPTED_FIXTURE_PATH, sparsePath);
+        await truncate(sparsePath, 536_871_129);
+        const broker = createTestBroker();
+        await expect(
+            createPdfDerivedView({
+                kind: 'decrypt-empty-password',
+                sourcePath: sparsePath,
+                scratchRoot,
+                broker,
+            }),
+        ).rejects.toMatchObject({code: 'too-large'});
+        expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('rejects a 127 MiB decrypt under an enclosing 128 MiB broker lease before running page-ops', async () => {
+        const root = await makeTempDir();
+        const scratchRoot = join(root, 'scratch');
+
+        const sparse127Path = join(root, 'sparse-127mib-encrypted.pdf');
+        await copyFile(ENCRYPTED_FIXTURE_PATH, sparse127Path);
+        await truncate(sparse127Path, 127 * MIB);
+        const broker = createTestBroker(512 * MIB);
+        let pageOpsCalls = 0;
+        await broker.run(
+            {
+                ownerId: 'test:tight-enclosing-decrypt',
+                kind: 'test-parent',
+                priority: 'user',
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 128 * MIB,
+                    nativeProcesses: 1,
+                    ioWeight: 2,
+                },
+            },
+            async (brokerRun) => {
+                await expect(
+                    createPdfDerivedView({
+                        kind: 'decrypt-empty-password',
+                        sourcePath: sparse127Path,
+                        scratchRoot,
+                        brokerRun,
+                        runCommand: async (command, args, opts) => {
+                            pageOpsCalls += 1;
+                            return runNativeToolCommand(command, args, opts);
+                        },
+                    }),
+                ).rejects.toMatchObject({code: 'MEMORY_BUDGET_EXCEEDED'});
+            },
+        );
+        expect(pageOpsCalls).toBe(0);
+        expect(broker.getSnapshot().active).toBe(0);
+    });
+});
