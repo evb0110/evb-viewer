@@ -345,8 +345,28 @@ jobs:
           CARGO_TERM_COLOR: always
         run: '"$RUNNER_TEMP/cargo-deny-bin/cargo-deny" --log-level warn --manifest-path native/Cargo.toml --all-features check bans licenses sources'
 
+      - name: Restore cargo-nextest archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          key: cargo-nextest-0.9.152-x86_64-unknown-linux-gnu
+
+      - name: Install cargo-nextest
+        env:
+          CARGO_NEXTEST_ARCHIVE: ${{ runner.temp }}/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+        run: |
+          set -euo pipefail
+          if [ ! -f "$CARGO_NEXTEST_ARCHIVE" ]; then
+            curl --fail --silent --show-error --location --output "$CARGO_NEXTEST_ARCHIVE" \
+              https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          fi
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $CARGO_NEXTEST_ARCHIVE" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cargo-nextest-bin"
+          tar -xzf "$CARGO_NEXTEST_ARCHIVE" -C "$RUNNER_TEMP/cargo-nextest-bin" cargo-nextest
+          echo "$RUNNER_TEMP/cargo-nextest-bin" >> "$GITHUB_PATH"
+
       - name: Rust tests
-        run: pnpm run test:rust
+        run: cargo nextest run --manifest-path native/Cargo.toml --workspace --locked
 
       - name: Scan-cleanup catastrophe baseline
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
