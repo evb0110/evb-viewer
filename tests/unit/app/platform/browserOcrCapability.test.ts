@@ -1796,7 +1796,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 3,
+                schemaVersion: 4,
                 pages: [],
             })),
         }));
@@ -1965,7 +1965,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 3,
+                schemaVersion: 4,
                 pages: [],
             })),
         }));
@@ -2557,7 +2557,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 3,
+                schemaVersion: 4,
                 pages: [],
             })),
         }));
@@ -2827,7 +2827,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 3,
+                schemaVersion: 4,
                 pages: [],
             })),
         }));

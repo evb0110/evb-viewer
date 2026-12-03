@@ -14,7 +14,9 @@ import {
 } from '@contracts/pdfOcrTextVisibility';
 
 const OCR_TEXT_VISIBILITY_TIMEOUT_MS = 2 * 60 * 1000;
-// A request batch holds at most a few thousand pages of fixed-size records.
+// Bounded page windows keep every visibility response small (~40 KiB per window)
+// while reusing one cached WASM visibility session across whole-book requests.
+const OCR_TEXT_VISIBILITY_MAX_BATCH_PAGES = 256;
 const OCR_TEXT_VISIBILITY_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 // With the layers' text, a record carries the page's recognized text too.
 const OCR_TEXT_VISIBILITY_WITH_TEXT_MAX_STDOUT_BYTES = PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES;
@@ -140,7 +142,103 @@ export async function inspectPdfPageTextVisibility(input: {
     signal?: AbortSignal;
     withEvbOcrText?: boolean;
 }): Promise<TOcrPdfTextVisibilityAnalysis> {
-    return inspectPdfPageTextVisibilityWithSession(input);
+    const uniquePages = [...new Set(input.pageNumbers)];
+    if (
+        input.pdfPageOpsBinary === undefined ||
+        input.withEvbOcrText === true ||
+        uniquePages.length <= OCR_TEXT_VISIBILITY_MAX_BATCH_PAGES
+    ) {
+        return inspectPdfPageTextVisibilityWithSession({
+            ...input,
+            pageNumbers: uniquePages,
+        });
+    }
+    const session = openPdfPageTextVisibilitySession({
+        pdfPath: input.pdfPath,
+        pdfPageOpsBinary: input.pdfPageOpsBinary,
+        tempDir: input.tempDir,
+        ...(input.withEvbOcrText === undefined ? {} : {withEvbOcrText: input.withEvbOcrText}),
+    });
+    const visibility = new Map<number, IPdfOcrPageTextVisibility>();
+    let firstDegraded: Extract<TOcrPdfTextVisibilityAnalysis, {status: 'degraded'}> | null = null;
+    try {
+        for (let offset = 0; offset < uniquePages.length; offset += OCR_TEXT_VISIBILITY_MAX_BATCH_PAGES) {
+            const batchPages = uniquePages.slice(offset, offset + OCR_TEXT_VISIBILITY_MAX_BATCH_PAGES);
+            const batch = await session.inspectPages(batchPages, input.signal);
+            for (const [pageNumber, pageVisibility] of batch.visibility) {
+                visibility.set(pageNumber, pageVisibility);
+            }
+            if (batch.status === 'degraded') {
+                firstDegraded ??= batch;
+                if (batch.reason === 'document-unreadable' || batch.reason === 'native-tool-unavailable') {
+                    break;
+                }
+            }
+        }
+    } finally {
+        await session.close();
+    }
+    if (firstDegraded !== null) {
+        return {
+            status: 'degraded',
+            reason: firstDegraded.reason,
+            message: firstDegraded.message,
+            visibility,
+        };
+    }
+    return {
+        status: 'available',
+        visibility,
+    };
+}
+
+/**
+ * Produces the incremental PDF append bytes that omit marked EVB OCR streams
+ * from `pageNumbers` so repeat OCR runs can probe painted text boxes directly
+ * without copying the source PDF. Returns `null` when unavailable or failed.
+ */
+export async function readEvbOcrStripIncrement(input: {
+    pdfPath: string;
+    pageNumbers: readonly number[];
+    pdfPageOpsBinary?: string | undefined;
+    tempDir: string;
+    signal?: AbortSignal;
+}): Promise<Uint8Array | null> {
+    const uniquePages = [...new Set(input.pageNumbers)];
+    if (input.pdfPageOpsBinary === undefined || uniquePages.length === 0) {
+        return null;
+    }
+    const pagesPath = join(input.tempDir, `ocr-strip-evb-${randomUUID()}.txt`);
+    let failure: unknown;
+    try {
+        await writeFile(pagesPath, `${uniquePages.join('\n')}\n`);
+        const result = await runNativeToolCommand(
+            input.pdfPageOpsBinary,
+            ['ocr-text-visibility', '--input', input.pdfPath, '--pages-file', pagesPath, '--strip-evb-ocr-increment'],
+            {
+                commandLabel: 'evb-pdf-page-ops(ocr-strip-evb-increment)',
+                timeoutMs: OCR_TEXT_VISIBILITY_TIMEOUT_MS,
+                maxStdoutBytes: OCR_TEXT_VISIBILITY_WITH_TEXT_MAX_STDOUT_BYTES,
+                rejectOnStdoutTruncation: true,
+                ...(input.signal ? {signal: input.signal} : {}),
+            },
+        );
+        const report = decodePdfOcrTextVisibilityReport(JSON.parse(result.stdout));
+        if (report.stripIncrementBase64 === undefined) {
+            return null;
+        }
+        return Uint8Array.from(Buffer.from(report.stripIncrementBase64, 'base64'));
+    } catch (error) {
+        failure = error;
+        if (getUnprovenNativeTerminationDetail(error) !== undefined || isAbortError(error) || input.signal?.aborted) {
+            throw error;
+        }
+        return null;
+    } finally {
+        if (getUnprovenNativeTerminationDetail(failure) === undefined) {
+            await rm(pagesPath, {force: true}).catch(() => undefined);
+        }
+    }
 }
 
 async function inspectPdfPageTextVisibilityWithSession(input: {

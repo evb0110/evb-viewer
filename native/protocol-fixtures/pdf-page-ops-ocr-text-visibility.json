@@ -1,6 +1,6 @@
 {
   "format": "evb-pdf-ocr-text-visibility",
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "pages": [
     {
       "pageNumber": 1,
@@ -9,7 +9,10 @@
       "hiddenText": true,
       "uncertain": null,
       "unsupported": null,
-      "evbOcrLines": null
+      "evbOcrLines": null,
+      "imageCoverage": 0.6372,
+      "bitonalImageCoverage": 0.6372,
+      "rotation": 0
     },
     {
       "pageNumber": 3,
@@ -35,7 +38,10 @@
           "baseline": 2689.0,
           "size": 45.0
         }
-      ]
+      ],
+      "imageCoverage": 0.0,
+      "bitonalImageCoverage": 0.0,
+      "rotation": 0
     }
   ]
 }

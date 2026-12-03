@@ -24,6 +24,8 @@ pub(crate) enum Operation {
         pages_file: PathBuf,
         /// Also report the text of each page's EVB OCR layer.
         with_evb_ocr_text: bool,
+        /// Instead of reporting visibility, output an incremental append omitting marked EVB streams.
+        strip_evb_ocr_increment: bool,
     },
     Crop {
         pages_file: PathBuf,
@@ -120,6 +122,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
     let mut physical = false;
     let mut append = false;
     let mut with_evb_ocr_text = false;
+    let mut strip_evb_ocr_increment = false;
     let mut append_in_place = false;
     let mut metadata_only = false;
     let mut strict = false;
@@ -223,6 +226,9 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
             "--with-evb-ocr-text" => {
                 with_evb_ocr_text = true;
             }
+            "--strip-evb-ocr-increment" => {
+                strip_evb_ocr_increment = true;
+            }
             "--append" => {
                 append = true;
             }
@@ -308,6 +314,7 @@ pub(crate) fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Confi
         "ocr-text-visibility" => Operation::OcrTextVisibility {
             pages_file: pages_file.ok_or("Missing --pages-file value")?,
             with_evb_ocr_text,
+            strip_evb_ocr_increment,
         },
         "crop" => Operation::Crop {
             pages_file: pages_file.ok_or("Missing --pages-file value")?,
@@ -444,9 +451,17 @@ pub(crate) fn mutate_pdf(config: Config) -> Result<()> {
         Operation::OcrTextVisibility {
             pages_file,
             with_evb_ocr_text,
+            strip_evb_ocr_increment,
         } => {
             let pages = read_pages_file(pages_file)
                 .map_err(|error| reclassify_domain_error(error, NativeErrorCode::InvalidRequest))?;
+            if *strip_evb_ocr_increment {
+                return crate::ocr_layer::visibility::write_evb_ocr_strip_increment(
+                    &config.input_path,
+                    &pages,
+                    &mut std::io::stdout().lock(),
+                );
+            }
             return write_ocr_text_visibility(
                 &config.input_path,
                 &pages,

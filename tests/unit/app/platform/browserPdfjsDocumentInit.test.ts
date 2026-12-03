@@ -387,4 +387,22 @@ describe('browserPdfjsDocumentInit', () => {
             delete (browserDocumentStoreMock as Record<string, unknown>).assertDocumentRevisionCurrent;
         }
     });
+
+    it('aborts pending loadBrowserPdfjsDocument and destroys the loading task when canceled', async () => {
+        const destroy = vi.fn(async () => undefined);
+        const neverSettling = new Promise<never>(() => undefined);
+        pdfjsModule.getDocument.mockReturnValueOnce({
+            promise: neverSettling,
+            destroy,
+        });
+        const {loadBrowserPdfjsDocument} = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
+        const controller = new AbortController();
+        const pending = loadBrowserPdfjsDocument(new Blob(['%PDF-1.7']), {signal: controller.signal});
+
+        await vi.waitFor(() => expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(1));
+        controller.abort(new DOMException('OCR was canceled', 'AbortError'));
+
+        await expect(pending).rejects.toThrow('OCR was canceled');
+        expect(destroy).toHaveBeenCalledTimes(1);
+    });
 });

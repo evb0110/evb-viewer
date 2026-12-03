@@ -5,7 +5,12 @@ import {preprocessBrowserOcrRaster, resolveBrowserOcrLanes, runBrowserOcrEngine}
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {
+    isRepeatHybridVisibility,
+    openBrowserEvbStrippedPdfForPages,
+    readBrowserOcrVisibility,
+    resolveBrowserPagePaintedBoxes,
+} from '@app/platform/browser-api/browserOcrVisibility';
 import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
 import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
@@ -39,9 +44,10 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {assertOcrPageSelectionWithinDocument} from '@contracts/ocrRequestValidation';
 import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
 import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {canReadEarlyPrintForSelection} from '@ocr-core/multilingualFusion';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
+import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {OcrFatalJobError, OcrJobMessages, recognizeOcrPages, type IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 import {readPdfjsPageText, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
@@ -239,37 +245,6 @@ function probePageTextForOcr(page: IPdfPage, signal: AbortSignal): Promise<TPdfj
         signal,
     );
 }
-
-async function readVisibility(source: Blob, pageNumbers: number[], signal: AbortSignal) {
-    try {
-        const report = await runBrowserPageOpsWorkerRequest(
-            'ocrTextVisibility',
-            {
-                source,
-                pages: pageNumbers,
-                withEvbOcrText: false,
-            },
-            {
-                signal,
-                admissionPriority: 'batch',
-            },
-        );
-        if (isBrowserPageOpsWasmFailure(report)) {
-            return {
-                visibility: new Map<number, IPdfOcrPageTextVisibility>(),
-                warning: `Existing-text inspection was unavailable: ${report.error.message}`,
-            };
-        }
-        return {visibility: new Map(report.pages.map((page) => [page.pageNumber, page]))};
-    } catch (error) {
-        throwIfAborted(signal);
-        return {
-            visibility: new Map<number, IPdfOcrPageTextVisibility>(),
-            warning: `Existing-text inspection was unavailable: ${getErrorMessage(error)}`,
-        };
-    }
-}
-
 /**
  * A copy of a page raster for one engine request, which takes what it is
  * sent: the page keeps its own raster for its next pass. A copy that fails
@@ -437,7 +412,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
     let outcome: TBrowserOcrJobOutcome;
     const renderDpi = input.options.renderDpi;
     const sourceDpiByPage = new Map<number, number>();
-    const queue: IOcrSearchablePdfPage[] = [];
+    const queue: Array<IOcrSearchablePdfPage & {paintedTextBoxes?: readonly TPdfOcrNormalizedBox[]}> = [];
     let finestSourceDpi: number | null = null;
     const pageAreas = new Map<number, number>();
     try {
@@ -447,7 +422,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         const pages = [...iterateOcrPageRequestBatches(input.selection)].flat();
 
         stage('pdf-prep');
-        const visibility = await readVisibility(
+        const visibility = await readBrowserOcrVisibility(
             source,
             pages.map((page) => page.pageNumber),
             signal,
@@ -455,49 +430,71 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         if (visibility.warning) {
             errors.push(visibility.warning);
         }
-        const probedPages = await runBounded(pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
-            throwIfAborted(probeSignal);
-            // A page PDF.js cannot open reads as unknown text, never as an empty page.
-            let page: IPdfPage | null = null;
-            try {
-                page = await getPdfPageWithAbort(probePdf, request.pageNumber, probeSignal);
-            } catch {
+        const strippedPdf = await openBrowserEvbStrippedPdfForPages(source, pages, visibility.visibility, signal);
+        let probedPages;
+        try {
+            probedPages = await runBounded(pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
                 throwIfAborted(probeSignal);
-            }
-            try {
-                throwIfAborted(probeSignal);
-                const textProbe: TPdfjsPageTextResult = page
-                    ? await probePageTextForOcr(page, probeSignal)
-                    : {
-                          status: 'unavailable',
-                          reason: 'extraction-failed',
-                          message: 'Page could not be opened by PDF.js',
-                      };
-                throwIfAborted(probeSignal);
-                const pageTexts = new Map<number, string>();
-                if (textProbe.status === 'available') {
-                    pageTexts.set(request.pageNumber, textProbe.text);
+                // A page PDF.js cannot open reads as unknown text, never as an empty page.
+                let page: IPdfPage | null = null;
+                try {
+                    page = await getPdfPageWithAbort(probePdf, request.pageNumber, probeSignal);
+                } catch {
+                    throwIfAborted(probeSignal);
                 }
-                const selection = selectOcrPagesByExistingText({
-                    pages: [request],
-                    supersessionPolicy: input.options.supersessionPolicy ?? 'missing-only',
-                    visibility: visibility.visibility,
-                    texts: pageTexts,
-                });
-                let pageArea = 0;
-                if (page && selection.pages.length > 0) {
-                    const viewport = page.getViewport({scale: 1});
-                    pageArea = viewport.width * viewport.height;
+                try {
+                    throwIfAborted(probeSignal);
+                    const textProbe: TPdfjsPageTextResult = page
+                        ? await probePageTextForOcr(page, probeSignal)
+                        : {
+                              status: 'unavailable',
+                              reason: 'extraction-failed',
+                              message: 'Page could not be opened by PDF.js',
+                          };
+                    throwIfAborted(probeSignal);
+                    const pageTexts = new Map<number, string>();
+                    if (textProbe.status === 'available') {
+                        pageTexts.set(request.pageNumber, textProbe.text);
+                    }
+                    const pageVisibility = visibility.visibility.get(request.pageNumber);
+                    let paintedBoxes: TPdfOcrNormalizedBox[] | undefined;
+                    if (pageVisibility?.paintedText === true && pageVisibility.unsupported === null) {
+                        const fallbackBoxes =
+                            page !== null && !isRepeatHybridVisibility(pageVisibility)
+                                ? (await awaitWithAbort(probePdfjsPageTextAndBoxes(page, ''), probeSignal)).boxes
+                                : undefined;
+                        paintedBoxes = await resolveBrowserPagePaintedBoxes(
+                            pageVisibility,
+                            strippedPdf,
+                            request.pageNumber,
+                            fallbackBoxes,
+                            probeSignal,
+                        );
+                    }
+                    const selection = selectOcrPagesByExistingText({
+                        pages: [request],
+                        supersessionPolicy: input.options.supersessionPolicy ?? 'missing-only',
+                        visibility: visibility.visibility,
+                        texts: pageTexts,
+                        textBoxes: new Map([[request.pageNumber, paintedBoxes]]),
+                    });
+                    let pageArea = 0;
+                    if (page && selection.pages.length > 0) {
+                        const viewport = page.getViewport({scale: 1});
+                        pageArea = viewport.width * viewport.height;
+                    }
+                    return {
+                        pageNumber: request.pageNumber,
+                        selection,
+                        pageArea,
+                    };
+                } finally {
+                    page?.cleanup();
                 }
-                return {
-                    pageNumber: request.pageNumber,
-                    selection,
-                    pageArea,
-                };
-            } finally {
-                page?.cleanup();
-            }
-        });
+            });
+        } finally {
+            await strippedPdf?.loadingTask.destroy().catch(() => {});
+        }
         for (const probed of probedPages) {
             errors.push(...probed.selection.warnings);
             diagnostics.push(...probed.selection.diagnostics);

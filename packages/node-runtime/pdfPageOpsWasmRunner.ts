@@ -1,4 +1,5 @@
 import {execFileSync} from 'node:child_process';
+import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
 import {randomFillSync, randomUUID} from 'node:crypto';
 import {
     chmodSync,
@@ -1625,6 +1626,7 @@ interface IParsedCliArgs {
     withMarkers: boolean;
     markersOnly: boolean;
     withEvbOcrText: boolean;
+    stripEvbOcrIncrement: boolean;
     sessionId?: number;
     closeSession?: number;
     viewMode?: string;
@@ -1676,6 +1678,7 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
     let withMarkers = false;
     let markersOnly = false;
     let withEvbOcrText = false;
+    let stripEvbOcrIncrement = false;
     let sessionId: number | undefined;
     let closeSession: number | undefined;
     let viewMode: string | undefined;
@@ -1861,6 +1864,9 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
             case '--with-evb-ocr-text':
                 withEvbOcrText = true;
                 break;
+            case '--strip-evb-ocr-increment':
+                stripEvbOcrIncrement = true;
+                break;
             case '--session-id': {
                 if (
                     command !== 'ocr-text-visibility' &&
@@ -1991,6 +1997,7 @@ function parseDesktopPageOpsCliArgs(args: readonly string[]): IParsedCliArgs {
         withMarkers,
         markersOnly,
         withEvbOcrText,
+        stripEvbOcrIncrement,
         ...(sessionId === undefined ? {} : {sessionId}),
         ...(closeSession === undefined ? {} : {closeSession}),
         ...(viewMode === undefined ? {} : {viewMode}),
@@ -2819,21 +2826,19 @@ function dispatchDesktopPageOpsCommand(
             if (parsed.sessionId !== undefined && parsed.closeSession !== undefined) {
                 throw new PdfPageOpsNativeError('invalid-request', '--session-id and --close-session cannot be combined');
             }
+            const closeSession = (id: number) =>
+                runner.runFileRequest(
+                    encodeFileRequest({
+                        operation: OPERATION_CODES.ocrTextVisibility,
+                        sourceCount: 0,
+                        afterPage: id,
+                        tail: textEncoder.encode('close'),
+                    }),
+                    {sources: [], extraOpenOrder: [], sink: null, memory: null},
+                );
             if (parsed.closeSession !== undefined) {
-                const request = encodeFileRequest({
-                    operation: OPERATION_CODES.ocrTextVisibility,
-                    sourceCount: 0,
-                    afterPage: parsed.closeSession,
-                    tail: textEncoder.encode('close'),
-                });
-                const emptyIo: IHostIoContext = {
-                    sources: [],
-                    extraOpenOrder: [],
-                    sink: null,
-                    memory: null,
-                };
                 try {
-                    return okResult(decodeJsonResponse(runner.runFileRequest(request, emptyIo)));
+                    return okResult(decodeJsonResponse(closeSession(parsed.closeSession)));
                 } finally {
                     runner.setVisibilitySessionIdentity?.(parsed.closeSession, null);
                 }
@@ -2842,23 +2847,9 @@ function dispatchDesktopPageOpsCommand(
             return withHostFiles({sourcePaths: [parsed.inputPath]}, (io) => {
                 const fdIdentity = io.sources[0]?.fdIdentity ?? null;
                 const evictVisibilitySession = (id: number) => {
-                    const evictRequest = encodeFileRequest({
-                        operation: OPERATION_CODES.ocrTextVisibility,
-                        sourceCount: 0,
-                        afterPage: id,
-                        tail: textEncoder.encode('close'),
-                    });
-                    const emptyIo: IHostIoContext = {
-                        sources: [],
-                        extraOpenOrder: [],
-                        sink: null,
-                        memory: null,
-                    };
                     try {
-                        runner.runFileRequest(evictRequest, emptyIo);
+                        closeSession(id);
                     } catch {
-                        // If the WASM instance cannot clean up the session cleanly,
-                        // discard the instance so stale cached indices cannot survive.
                         runner.dispose();
                     } finally {
                         runner.setVisibilitySessionIdentity?.(id, null);
@@ -2870,12 +2861,13 @@ function dispatchDesktopPageOpsCommand(
                         evictVisibilitySession(parsed.sessionId);
                     }
                 }
+                const tail = encodeOcrTextVisibilityTail(parsed);
                 const request = encodeFileRequest({
                     operation: OPERATION_CODES.ocrTextVisibility,
                     sourceCount: 1,
                     ...(parsed.sessionId === undefined ? {} : {afterPage: parsed.sessionId}),
                     pages,
-                    ...(parsed.withEvbOcrText ? {tail: textEncoder.encode('with-evb-ocr-text')} : {}),
+                    ...(tail ? {tail} : {}),
                 });
                 try {
                     const result = okResult(decodeJsonResponse(runner.runFileRequest(request, io)));

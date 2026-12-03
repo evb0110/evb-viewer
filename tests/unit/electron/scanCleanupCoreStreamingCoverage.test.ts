@@ -196,7 +196,7 @@ async function rasterTextVisibilityResult(args: readonly string[]) {
         stderr: '',
         stdout: JSON.stringify({
             format: 'evb-pdf-ocr-text-visibility',
-            schemaVersion: 3,
+            schemaVersion: 4,
             pages: pages.map((pageNumber) => ({
                 pageNumber,
                 evbOcrLayer: false,
@@ -205,6 +205,9 @@ async function rasterTextVisibilityResult(args: readonly string[]) {
                 uncertain: null,
                 unsupported: null,
                 evbOcrLines: null,
+                imageCoverage: 0,
+                bitonalImageCoverage: 0,
+                rotation: 0,
             })),
         }),
     };

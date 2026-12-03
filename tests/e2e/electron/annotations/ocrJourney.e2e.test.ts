@@ -257,6 +257,62 @@ async function createExistingTextVisibilityFixturePdf(filename: string) {
     return filePath;
 }
 
+/**
+ * Three pages matching scanned books that typeset vector folios or footnotes beside scans:
+ * page 1 is born-digital text without a scan, page 2 is a body scan with a visible
+ * painted page number in the top margin, and page 3 is a body scan with a visible
+ * painted page number and a short vector footnote at the bottom.
+ */
+async function createHybridScannedFolioFixturePdf(filename: string) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+
+    const renderBodyScan = async (label: string) => {
+        const canvas = createCanvas(1126, 1800);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = '#111111';
+        context.font = '60px EvbOcrJourneySans';
+        context.fillText(label, 80, 420);
+        return doc.embedPng(canvas.toBuffer('image/png'));
+    };
+
+    const scanPage2 = await renderBodyScan('Quiet meadow anchor');
+    const scanPage3 = await renderBodyScan('Harbor lantern signal');
+
+    // Page 1: pure born-digital text (no raster scan).
+    const p1 = doc.addPage([612, 792]);
+    p1.node.setFontDictionary(PDFName.of('F1'), font.ref);
+    p1.node.set(PDFName.of('Contents'), doc.context.register(doc.context.stream('BT /F1 24 Tf 72 600 Td (Copper weather beacon) Tj ET')));
+
+    // Page 2: body scan (~64% area) + visible painted page number "8" in the top margin.
+    const p2 = doc.addPage([612, 792]);
+    p2.node.setFontDictionary(PDFName.of('F1'), font.ref);
+    p2.node.setXObject(PDFName.of('Im0'), scanPage2.ref);
+    p2.node.set(
+        PDFName.of('Contents'),
+        doc.context.register(doc.context.stream('BT /F1 12 Tf 72 748 Td (8) Tj ET\nq 468 0 0 660 72 60 cm /Im0 Do Q')),
+    );
+
+    // Page 3: body scan (~62% area) + visible painted page number "22" + short bottom footnote.
+    const p3 = doc.addPage([612, 792]);
+    p3.node.setFontDictionary(PDFName.of('F1'), font.ref);
+    p3.node.setXObject(PDFName.of('Im0'), scanPage3.ref);
+    p3.node.set(
+        PDFName.of('Contents'),
+        doc.context.register(
+            doc.context.stream(
+                'BT /F1 12 Tf 72 748 Td (22) Tj ET\nq 468 0 0 640 72 80 cm /Im0 Do Q\nBT /F1 12 Tf 72 42 Td (Original footnote preserved) Tj ET',
+            ),
+        ),
+    );
+
+    const filePath = createFixturePath(filename);
+    await writeFile(filePath, await doc.save());
+    return filePath;
+}
+
 /** A blank scan under another app's hidden reading of it: OCR finds no words on the page. */
 async function createBlankScanUnderHiddenTextFixturePdf(filename: string) {
     const doc = await PDFDocument.create();
@@ -1785,6 +1841,66 @@ if (process.versions.electron && process.type === 'browser') {
             repairedScanStaleWord: 0,
         });
     }, 300_000);
+
+    it('recognizes scanned pages that carry a painted page number or sparse vector overlay without duplicating painted text', async () => {
+        const session = await sessionFixture.restart({
+            clean: true,
+            hard: true,
+            sessionName: () => `e2e-ocr-hybrid-folio-${Date.now()}`,
+        });
+        const {page} = session;
+        const sourcePath = await createHybridScannedFolioFixturePdf('ocr-hybrid-scanned-folio.pdf');
+        await openPdfInApp(page, sourcePath, 90_000);
+        await waitForViewerInteractive(page, 90_000);
+        await session.command('windowResize', [1440, 900]);
+
+        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
+        await waitForFunctionInPage(page, () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete') === true, {
+            timeout: OCR_TIMEOUT_MS,
+        });
+        expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '')).toContain('OCR complete - PDF is now searchable');
+        await clickVisibleButton(page, '[role="dialog"]', 'Close');
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await saveViaVisibleToolbar(page, 90_000);
+
+        const assertExpectedCounts = (savedPages: Awaited<ReturnType<typeof extractTextWithPdfjs>>) => {
+            expect(
+                {
+                    nativePageKeptOnce: countWord(savedPages[0]?.text ?? '', 'beacon'),
+                    folioScanBodyRecognized: countWord(savedPages[1]?.text ?? '', 'meadow'),
+                    folioNumberNotDuplicated: countWord(savedPages[1]?.text ?? '', '8'),
+                    footnoteScanBodyRecognized: countWord(savedPages[2]?.text ?? '', 'lantern'),
+                    footnoteNumberNotDuplicated: countWord(savedPages[2]?.text ?? '', '22'),
+                    footnoteTextNotDuplicated: countWord(savedPages[2]?.text ?? '', 'footnote'),
+                },
+                JSON.stringify(savedPages),
+            ).toEqual({
+                nativePageKeptOnce: 1,
+                folioScanBodyRecognized: 1,
+                folioNumberNotDuplicated: 1,
+                footnoteScanBodyRecognized: 1,
+                footnoteNumberNotDuplicated: 1,
+                footnoteTextNotDuplicated: 1,
+            });
+        };
+
+        assertExpectedCounts(await extractTextWithPdfjs(sourcePath));
+
+        // Repeat OCR ("Recognize scanned text again") must still preserve painted folios and footnotes once.
+        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
+        await waitForFunctionInPage(page, () => document.querySelector('[role="dialog"]')?.textContent?.includes('OCR complete') === true, {
+            timeout: OCR_TIMEOUT_MS,
+        });
+        await clickVisibleButton(page, '[role="dialog"]', 'Close');
+        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await saveViaVisibleToolbar(page, 90_000);
+
+        assertExpectedCounts(await extractTextWithPdfjs(sourcePath));
+    });
 
     it('keeps the hidden text of a page OCR reads without words and tells the user why nothing changed', async () => {
         const session = await sessionFixture.restart({

@@ -10,6 +10,19 @@ const OCR_TEXT_BASE_CHARACTER_RE = /[\p{L}\p{N}]/gu;
 const OCR_TEXT_SINGLE_CHARACTER_TOKEN_MAX_FRACTION = 0.6;
 const OCR_TEXT_MINIMUM_LONG_TOKEN_COUNT = 2;
 const OCR_TEXT_SHORT_PHRASE_MAX_TOKEN_COUNT = 2;
+// Hybrid scanned pages that carry only a visible page number, running header,
+// Bates stamp, or sparse patched footnote/formula alongside a raster body.
+// Low-coverage (<45%) cropped scans require 1-bit monochrome scan evidence
+// (`bitonalImageCoverage`) so ordinary born-digital pages with small or medium
+// captioned photos stay `native-text`. Pages dominated by a large raster
+// (>=45% coverage) with only sparse painted text (<=300 non-whitespace chars)
+// are treated as OCR candidates (covering color/grayscale scans and full-page
+// figure plates while keeping their painted caption/folio untouched); dense
+// born-digital text (>300 chars) stays `native-text`.
+const OCR_HYBRID_MINIMAL_TEXT_MIN_BITONAL_COVERAGE = 0.15;
+const OCR_HYBRID_MINIMAL_TEXT_MAX_NON_WHITESPACE_CHARS = 40;
+const OCR_HYBRID_SPARSE_TEXT_MIN_IMAGE_COVERAGE = 0.45;
+const OCR_HYBRID_SPARSE_TEXT_MAX_NON_WHITESPACE_CHARS = 300;
 
 // A letter written in the script: digits, marks and letters several scripts
 // share, such as the Arabic tatweel, belong to none of them.
@@ -83,6 +96,22 @@ function isLikelyUsableOcrText(text: string, languages?: readonly string[]) {
     );
 }
 
+function isScannedPageWithSparsePaintedText(extractedText: string, visibility: IPdfOcrPageTextVisibility | undefined) {
+    if (visibility === undefined || !visibility.paintedText || visibility.hiddenText || visibility.uncertain !== null) {
+        return false;
+    }
+    const nonWhitespaceLength = extractedText.replace(/\s+/gu, '').length;
+    if (nonWhitespaceLength === 0) {
+        return false;
+    }
+    return (
+        (visibility.bitonalImageCoverage >= OCR_HYBRID_MINIMAL_TEXT_MIN_BITONAL_COVERAGE &&
+            nonWhitespaceLength <= OCR_HYBRID_MINIMAL_TEXT_MAX_NON_WHITESPACE_CHARS) ||
+        (visibility.imageCoverage >= OCR_HYBRID_SPARSE_TEXT_MIN_IMAGE_COVERAGE &&
+            nonWhitespaceLength <= OCR_HYBRID_SPARSE_TEXT_MAX_NON_WHITESPACE_CHARS)
+    );
+}
+
 export function classifyOcrPageText(input: {
     extractedText: string;
     visibility?: IPdfOcrPageTextVisibility;
@@ -98,10 +127,18 @@ export function classifyOcrPageText(input: {
     if (input.extractedText.trim().length === 0) {
         return 'no-text';
     }
-    // Only hidden text the writer removes, and nothing else, is a foreign layer
-    // OCR may replace; anything painted or unread is the document's own text.
     const visibility = input.visibility;
-    return visibility?.hiddenText && !visibility.paintedText && visibility.uncertain === null ? 'foreign-hidden-ocr' : 'native-text';
+    // Only hidden text the writer removes, and nothing else, is a foreign layer
+    // OCR may replace; a scanned page carrying only sparse visible text (such
+    // as a vector page number or footnote beside a body scan) still lacks text
+    // for its scan and keeps its painted text untouched.
+    if (visibility?.hiddenText && !visibility.paintedText && visibility.uncertain === null) {
+        return 'foreign-hidden-ocr';
+    }
+    if (isScannedPageWithSparsePaintedText(input.extractedText, visibility)) {
+        return 'no-text';
+    }
+    return 'native-text';
 }
 
 export function shouldOcrClassifiedPage(classification: TOcrPageTextClassification, policy: TOcrTextSupersessionPolicy) {

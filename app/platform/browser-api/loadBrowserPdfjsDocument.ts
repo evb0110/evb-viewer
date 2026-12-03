@@ -27,17 +27,34 @@ export async function loadBrowserPdfjsDocument(stored: string | Blob, options?: 
         throw getAbortError(signal);
     }
     const {createPdfjsDocumentInitFromBrowserDocument, getPdfjsLib} = await import('@app/platform/browser-api/browserPdfjsDocumentInit');
+    if (signal?.aborted) {
+        throw getAbortError(signal);
+    }
     const pdfjsLib = await getPdfjsLib();
     if (signal?.aborted) {
         throw getAbortError(signal);
     }
     let rejectRangeReadFailure: ((error: Error) => void) | null = null;
+    let rejectAbort: ((error: Error) => void) | null = null;
     let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
     let destroyPromise: Promise<void> | null = null;
     let destroyTask: (() => Promise<void>) | null = null;
     const rangeReadFailure = new Promise<never>((_resolve, reject) => {
         rejectRangeReadFailure = reject;
     });
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+        rejectAbort = reject;
+    });
+    // Prevent unhandled rejections if abort or range failure settles after the race finishes.
+    void rangeReadFailure.catch(() => {});
+    void abortPromise.catch(() => {});
+    const onAbort = () => {
+        if (signal) {
+            rejectAbort?.(getAbortError(signal));
+        }
+        void destroyTask?.().catch(() => {});
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
     const init = await createPdfjsDocumentInitFromBrowserDocument(pdfjsLib, stored, {
         onRangeReadFailure: (error) => {
             const reject = rejectRangeReadFailure;
@@ -51,40 +68,23 @@ export async function loadBrowserPdfjsDocument(stored: string | Blob, options?: 
         ...(options?.stopAtErrors === undefined ? {} : {stopAtErrors: options.stopAtErrors}),
     });
     if (signal?.aborted) {
+        signal.removeEventListener('abort', onAbort);
         throw getAbortError(signal);
     }
     const task = (loadingTask = pdfjsLib.getDocument(init));
     destroyTask = () => (destroyPromise ??= loadingTask.destroy());
-    let onAbort: (() => void) | null = null;
-    const racers: Array<Promise<IPdfDocument>> = [task.promise, rangeReadFailure];
-    if (signal) {
-        racers.push(
-            new Promise<never>((_resolve, reject) => {
-                onAbort = () => {
-                    reject(getAbortError(signal));
-                    void destroyTask?.().catch(() => {});
-                };
-                if (signal.aborted) {
-                    onAbort();
-                } else {
-                    signal.addEventListener('abort', onAbort, {once: true});
-                }
-            }),
-        );
-    }
     try {
-        return await Promise.race(racers);
+        return await Promise.race([task.promise, rangeReadFailure, abortPromise]);
     } catch (error) {
         try {
             await destroyTask();
         } catch {
-            // Preserve the original load, abort, or range-read failure.
+            // Preserve the original load, range-read, or abort failure.
         }
         throw error;
     } finally {
-        if (signal && onAbort) {
-            signal.removeEventListener('abort', onAbort);
-        }
+        signal?.removeEventListener('abort', onAbort);
         rejectRangeReadFailure = null;
+        rejectAbort = null;
     }
 }

@@ -1,4 +1,5 @@
 import {getErrorMessage} from '@app/utils/error';
+import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
 import {
     BYTES_HEADER,
     INSTRUCTED_REQUEST_HEADER,
@@ -19,11 +20,12 @@ import {
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
 import {
+    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
+    isBrowserPageOpsWasmFailure,
+    type IBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWorkerRequestMap,
     type IBrowserPageOpsWorkerResultMap,
-    type IBrowserPageOpsWasmFailure,
 } from '@contracts/browserPageOpsWorker';
-import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import {isRecord} from '@contracts/runtimeGuards';
 import {resolvePdfjsPageCropStatus, type IPdfjsRectBox, type TPdfjsPageCropStatus} from '@pdf-core/pdfjsPageText';
@@ -532,14 +534,10 @@ async function runCachedScanCleanupRaster(
     return parsed;
 }
 
-const NO_SINK = {
-    write: () => {
-        throw new Error('A read writes nothing');
-    },
-    read: () => {
-        throw new Error('A read writes nothing');
-    },
+const rejectReadSink = () => {
+    throw new Error('A read writes nothing');
 };
+const NO_SINK = {write: rejectReadSink, read: rejectReadSink};
 
 /** A read of one document the engine takes by range from `payload.source`, answered as the byte request was. */
 async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports, type: K, payload: IBrowserPageOpsWasmRequestMap[K]) {
@@ -549,6 +547,7 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
     try {
+        const tail = encodeOcrTextVisibilityTail(payload);
         const output = await withOpenFiles(files, async () =>
             runFileRequest(
                 tool,
@@ -557,9 +556,7 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
                     sourceCount: 1,
                     ...('pages' in payload ? {pages: payload.pages} : {}),
                     ...('pageNumber' in payload ? {pages: [payload.pageNumber]} : {}),
-                    ...('withEvbOcrText' in payload && payload.withEvbOcrText
-                        ? {payload: new TextEncoder().encode('with-evb-ocr-text')}
-                        : {}),
+                    ...(tail ? {payload: tail} : {}),
                 },
                 cachedDocument?.tool === tool ? {skipHighWaterRelease: true} : undefined,
             ),

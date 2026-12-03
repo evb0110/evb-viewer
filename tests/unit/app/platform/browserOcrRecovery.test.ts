@@ -87,7 +87,7 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
         };
     });
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 3, pages: []})),
+        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 4, pages: []})),
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
         loadBrowserPdfjsDocument: vi.fn(async () => ({getPage, loadingTask: {destroy: vi.fn(async () => undefined)}})),
@@ -1222,7 +1222,7 @@ describe('browser document text catalog requests', () => {
             },
         }));
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-            runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 3, pages: []})),
+            runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 4, pages: []})),
         }));
         vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
             loadBrowserPdfjsDocument: vi.fn(async () => ({

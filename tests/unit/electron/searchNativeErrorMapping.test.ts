@@ -246,7 +246,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
             return result(
                 JSON.stringify({
                     format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 3,
+                    schemaVersion: 4,
                     pages: pageNumbers.map((pageNumber) => {
                         const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
                         if (pageEvbText === undefined || pageEvbText === null) {
@@ -258,6 +258,9 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
                                 uncertain: null,
                                 unsupported: null,
                                 evbOcrLines: null,
+                                imageCoverage: 0,
+                                bitonalImageCoverage: 0,
+                                rotation: 0,
                             };
                         }
                         return {
@@ -277,6 +280,9 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
                                     size: 10,
                                 },
                             ],
+                            imageCoverage: 0,
+                            bitonalImageCoverage: 0,
+                            rotation: 0,
                         };
                     }),
                 }),

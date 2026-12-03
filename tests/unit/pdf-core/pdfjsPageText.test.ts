@@ -204,6 +204,9 @@ describe('shared pdfjsPageText owner', () => {
                         uncertain: null,
                         unsupported: null,
                         evbOcrLines: null,
+                        imageCoverage: 0,
+                        bitonalImageCoverage: 0,
+                        rotation: 0 as const,
                     },
                 ],
             ]);
@@ -421,6 +424,9 @@ describe('shared pdfjsPageText owner', () => {
                             uncertain: null,
                             unsupported: null,
                             evbOcrLines: null,
+                            imageCoverage: 0,
+                            bitonalImageCoverage: 0,
+                            rotation: 0 as const,
                         },
                     ],
                 ]);
@@ -577,6 +583,9 @@ describe('shared pdfjsPageText owner', () => {
                     uncertain: null,
                     unsupported: null,
                     evbOcrLines: null,
+                    imageCoverage: 0,
+                    bitonalImageCoverage: 0,
+                    rotation: 0 as const,
                 },
             ],
         ]);
@@ -651,6 +660,9 @@ describe('shared pdfjsPageText owner', () => {
             uncertain: null,
             unsupported: null,
             evbOcrLines: null,
+            imageCoverage: 0,
+            bitonalImageCoverage: 0,
+            rotation: 0 as const,
         };
         expect(
             await readPdfjsPageText(neverReadPage, {
@@ -710,6 +722,9 @@ describe('shared pdfjsPageText owner', () => {
             uncertain: null,
             unsupported: null,
             evbOcrLines: null,
+            imageCoverage: 0,
+            bitonalImageCoverage: 0,
+            rotation: 0 as const,
         };
         const clippedPage: IPdfjsPageTextSource = {
             view: [0, 0, 200, 200],

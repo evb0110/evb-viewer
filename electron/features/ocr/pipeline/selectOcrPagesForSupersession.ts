@@ -1,9 +1,13 @@
 import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IOcrPdfPageRequest, TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {probePdfjsOcrPageBatches, type IPdfjsOcrProbeBatch} from '@electron/features/search/public';
-import {inspectPdfPageTextVisibility} from '@electron/pdf/inspectPdfPageTextVisibility';
+import {extractPdfjsAppendedPageTextBoxes, probePdfjsOcrPageBatches, type IPdfjsOcrProbeBatch} from '@electron/features/search/public';
+import {inspectPdfPageTextVisibility, readEvbOcrStripIncrement} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {groupContiguousPages} from '@electron/pdf/pdfTextPageBatching';
+import {isAbortError} from '@electron/utils/abort';
+import {getErrorMessage} from '@electron/utils/error';
 import {iterateOcrPageRanges} from '@ocr-core/ocrPageSelection';
+import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
 import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
 const TEXT_PROBE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -59,6 +63,74 @@ async function extractPageTextForClassification(input: {
     };
 }
 
+async function extractPaintedTextBoxesForHybridPages(input: {
+    sourcePdfPath: string;
+    pageNumbers: readonly number[];
+    log: TWorkerLog;
+    signal: AbortSignal;
+}): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
+    if (input.pageNumbers.length === 0) {
+        return new Map();
+    }
+    try {
+        return await extractPdfjsAppendedPageTextBoxes({
+            pdfPath: input.sourcePdfPath,
+            increment: new Uint8Array(0),
+            pageNumbers: input.pageNumbers,
+            signal: input.signal,
+        });
+    } catch (err) {
+        if (isAbortError(err) || input.signal.aborted) {
+            throw err;
+        }
+        input.log('warn', `Painted-text box probe failed for hybrid pages: ${getErrorMessage(err)}`);
+        return new Map();
+    }
+}
+
+/**
+ * Probes painted text boxes for repeat hybrid pages (`evbOcrLayer && paintedText`)
+ * by overlaying a tiny stripped incremental revision onto `sourcePdfPath` via
+ * Search's zero-copy PDF.js range transport, so prior EVB and foreign hidden
+ * text are omitted before boxes are extracted.
+ */
+async function extractPaintedTextBoxesForRepeatHybridPages(input: {
+    sourcePdfPath: string;
+    pageNumbers: readonly number[];
+    pdfPageOpsBinary: string | undefined;
+    tempDir: string;
+    log: TWorkerLog;
+    signal: AbortSignal;
+}): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
+    if (input.pageNumbers.length === 0) {
+        return new Map();
+    }
+    const increment = await readEvbOcrStripIncrement({
+        pdfPath: input.sourcePdfPath,
+        pageNumbers: input.pageNumbers,
+        pdfPageOpsBinary: input.pdfPageOpsBinary,
+        tempDir: input.tempDir,
+        signal: input.signal,
+    });
+    if (increment === null || increment.byteLength === 0) {
+        return new Map();
+    }
+    try {
+        return await extractPdfjsAppendedPageTextBoxes({
+            pdfPath: input.sourcePdfPath,
+            increment,
+            pageNumbers: input.pageNumbers,
+            signal: input.signal,
+        });
+    } catch (err) {
+        if (isAbortError(err) || input.signal.aborted) {
+            throw err;
+        }
+        input.log('warn', `Stripped painted-text box probe failed for repeat hybrid pages: ${getErrorMessage(err)}`);
+        return new Map();
+    }
+}
+
 export async function selectOcrPagesForSupersession(input: {
     sourcePdfPath: string;
     pages: readonly IOcrPdfPageRequest[];
@@ -89,11 +161,55 @@ export async function selectOcrPagesForSupersession(input: {
     });
     warnings.push(...textProbe.warnings);
 
+    // Candidate hybrid pages need painted-text suppression boxes: fresh pages
+    // have no EVB layer and probe directly via PDF.js, while repeat hybrid
+    // pages probe an EVB-stripped view so prior EVB text cannot hide
+    // overlapping painted folios. Failed probes stay absent and fail closed.
+    const freshHybridPageNumbers: number[] = [];
+    const repeatHybridPageNumbers: number[] = [];
+    for (const page of input.pages) {
+        const pageVisibility = visibilityAnalysis.visibility.get(page.pageNumber);
+        const extractedText = textProbe.texts.get(page.pageNumber);
+        if (extractedText === undefined || pageVisibility?.paintedText !== true || pageVisibility.unsupported !== null) {
+            continue;
+        }
+        const classification = classifyOcrPageText({
+            extractedText,
+            visibility: pageVisibility,
+            languages: [...page.languages],
+        });
+        if (!shouldOcrClassifiedPage(classification, input.supersessionPolicy)) {
+            continue;
+        }
+        if (pageVisibility.evbOcrLayer) {
+            repeatHybridPageNumbers.push(page.pageNumber);
+        } else {
+            freshHybridPageNumbers.push(page.pageNumber);
+        }
+    }
+    const rawPaintedBoxes = await extractPaintedTextBoxesForHybridPages({
+        sourcePdfPath: input.sourcePdfPath,
+        pageNumbers: freshHybridPageNumbers,
+        log: input.log,
+        signal: input.signal,
+    });
+    const repeatPaintedBoxes = await extractPaintedTextBoxesForRepeatHybridPages({
+        sourcePdfPath: input.sourcePdfPath,
+        pageNumbers: repeatHybridPageNumbers,
+        pdfPageOpsBinary: input.pdfPageOpsBinary,
+        tempDir: input.tempDir,
+        log: input.log,
+        signal: input.signal,
+    });
+    for (const [pageNumber, boxes] of repeatPaintedBoxes) {
+        rawPaintedBoxes.set(pageNumber, boxes);
+    }
     const selection = selectOcrPagesByExistingText({
         pages: input.pages,
         supersessionPolicy: input.supersessionPolicy,
         visibility: visibilityAnalysis.visibility,
         texts: textProbe.texts,
+        textBoxes: rawPaintedBoxes,
         log: input.log,
     });
     return {

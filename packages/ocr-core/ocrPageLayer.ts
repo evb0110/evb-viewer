@@ -1,6 +1,14 @@
 import {isGreekOcrLanguage} from '@contracts/ocrLanguages';
-import type {IOcrStructuredLine, IOcrStructuredPageLayer, IOcrStructuredWord, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
+import {
+    encodeOcrStructuredPageLayer,
+    type IOcrStructuredLine,
+    type IOcrStructuredPageLayer,
+    type IOcrStructuredWord,
+    type TOcrAffine,
+} from '@contracts/ocrStructuredPageLayer';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IHocrPage, THocrBox} from '@ocr-core/hocrReading';
+import {filterOcrLayerPaintedWords} from '@ocr-core/paintedTextBoxes';
 
 const LETTER_RUN = /[\p{L}\p{M}]+/gu;
 const GREEK_LETTER = /^\p{Script=Greek}$/u;
@@ -58,6 +66,7 @@ export function buildOcrPageLayer(
     pages: readonly IHocrPage[],
     raster: IOcrLayerRaster,
     edits: ReadonlyMap<number, string> = new Map(),
+    excludeBoxes?: readonly TPdfOcrNormalizedBox[],
 ): IOcrStructuredPageLayer {
     let ordinal = 0;
     const blocks = pages.flatMap((page) =>
@@ -95,12 +104,25 @@ export function buildOcrPageLayer(
     if (last) {
         last.spaceAfter = false;
     }
-    return {
+    const layer: IOcrStructuredPageLayer = {
         rasterWidthPx: raster.width,
         rasterHeightPx: raster.height,
         ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
         blocks,
     };
+    return filterOcrLayerPaintedWords(layer, excludeBoxes);
+}
+
+/** Builds a page layer, drops words overlapping painted text, and enforces the serialized byte ceiling. */
+export function buildValidatedOcrPageLayer(
+    pages: readonly IHocrPage[],
+    raster: IOcrLayerRaster,
+    edits?: ReadonlyMap<number, string>,
+    excludeBoxes?: readonly TPdfOcrNormalizedBox[],
+): IOcrStructuredPageLayer {
+    const layer = buildOcrPageLayer(pages, raster, edits, excludeBoxes);
+    encodeOcrStructuredPageLayer(layer);
+    return layer;
 }
 
 function unionOf(boxes: readonly THocrBox[]): THocrBox {
