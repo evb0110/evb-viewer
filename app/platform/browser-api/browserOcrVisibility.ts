@@ -113,7 +113,7 @@ export async function openBrowserEvbStrippedPdf(
             return null;
         }
         const strippedBlob = new Blob([source, incrementBytes as BlobPart], {type: 'application/pdf'});
-        return await loadBrowserPdfjsDocument(strippedBlob);
+        return await loadBrowserPdfjsDocument(strippedBlob, {signal});
     } catch {
         throwIfAborted(signal);
         return null;

@@ -362,14 +362,22 @@ fn union_rect_area(rects: &[PdfRect]) -> f64 {
     total
 }
 
+const MIN_IMAGE_BBOX_FILL_RATIO: f64 = 0.85;
+
+fn is_near_axis_aligned_unit_quad(ctm: PdfMatrix, raw_bbox: PdfRect) -> bool {
+    let bbox_area = raw_bbox.width().max(0.0) * raw_bbox.height().max(0.0);
+    let quad_area = (ctm.a * ctm.d - ctm.b * ctm.c).abs();
+    bbox_area.is_finite()
+        && quad_area.is_finite()
+        && bbox_area > 0.0
+        && quad_area >= MIN_IMAGE_BBOX_FILL_RATIO * bbox_area
+}
+
 fn push_image_rect(rects: &mut Vec<PdfRect>, rect: PdfRect) {
+    // Keep a conservative lower bound once the rectangle budget is full rather
+    // than merging into a bounding box that would credit unpainted space.
     if rects.len() < MAX_IMAGE_COVERAGE_RECTS {
         rects.push(rect);
-    } else if let Some(last) = rects.last_mut() {
-        last.x1 = last.x1.min(rect.x1);
-        last.y1 = last.y1.min(rect.y1);
-        last.x2 = last.x2.max(rect.x2);
-        last.y2 = last.y2.max(rect.y2);
     }
 }
 
@@ -811,6 +819,7 @@ fn inspect_xobject_with_budget(
     mode: i64,
     draw_ctm: Option<PdfMatrix>,
     clip_bounds: Option<PdfRect>,
+    count_images: bool,
     image_rects: &mut Vec<PdfRect>,
     bitonal_image_rects: &mut Vec<PdfRect>,
     depth: usize,
@@ -840,7 +849,10 @@ fn inspect_xobject_with_budget(
     match subtype {
         Some(b"Form") => {}
         Some(b"Image") => {
-            if is_qualifying_scan_image(document, &stream.dict) {
+            if count_images
+                && !stream.dict.has(b"OC")
+                && is_qualifying_scan_image(document, &stream.dict)
+            {
                 if let (Some(ctm), Some(bounds)) = (draw_ctm, clip_bounds) {
                     if let Some(bbox) = transform_rect_bbox(
                         ctm,
@@ -851,6 +863,7 @@ fn inspect_xobject_with_budget(
                             y2: 1.0,
                         },
                     )
+                    .filter(|raw| is_near_axis_aligned_unit_quad(ctm, *raw))
                     .and_then(|bbox| intersect_positive_rect(bbox, bounds))
                     {
                         push_image_rect(image_rects, bbox);
@@ -972,6 +985,7 @@ fn inspect_xobject_with_budget(
     if let Some(id) = form_id {
         active_path.push(id);
     }
+    let child_count_images = count_images && !stream.dict.has(b"OC");
     for (child, child_mode, local_ctm, local_clip) in draws {
         if budget.is_exhausted() {
             break;
@@ -981,8 +995,14 @@ fn inspect_xobject_with_budget(
             .map(|(outer, inner)| outer.concat(inner))
             .filter(is_finite_pdf_matrix);
         let child_clip = match (form_clip, local_clip, form_ctm) {
-            (Some(bounds), Some(local), Some(ctm)) => transform_rect_bbox(ctm, local)
-                .and_then(|transformed| intersect_positive_rect(bounds, transformed)),
+            (Some(bounds), Some(local), Some(ctm)) => {
+                if local.x2 > local.x1 && local.y2 > local.y1 {
+                    transform_rect_bbox(ctm, local)
+                        .and_then(|transformed| intersect_positive_rect(bounds, transformed))
+                } else {
+                    None
+                }
+            }
             (bounds, _, _) => bounds,
         };
         inspect_xobject_with_budget(
@@ -994,6 +1014,7 @@ fn inspect_xobject_with_budget(
             child_mode,
             child_ctm,
             child_clip,
+            child_count_images,
             image_rects,
             bitonal_image_rects,
             depth + 1,
@@ -1102,6 +1123,7 @@ fn inspect_page_text_visibility(
                     mode,
                     draw_ctm,
                     clip_bounds,
+                    true,
                     &mut image_rects,
                     &mut bitonal_image_rects,
                     0,
@@ -1158,7 +1180,7 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
         "Encrypted PDFs are not supported by native page ops",
     )?;
     let mut incremental = source.take_append_base()?;
-    let resolver = PageTreeResolver::new(&incremental.previous_document)?;
+    let resolver = PageTreeResolver::validated(&incremental.previous_document)?;
     let mut seen = HashSet::new();
     for &page_number in page_numbers {
         if !seen.insert(page_number) {
@@ -1283,7 +1305,7 @@ impl<S: ByteSource> OcrTextVisibilitySession<S> {
             "Encrypted PDFs are not supported by native page ops",
         )?;
         let incremental = source.take_append_base()?;
-        let resolver = PageTreeResolver::new(&incremental.previous_document)?;
+        let resolver = PageTreeResolver::validated(&incremental.previous_document)?;
         Ok(Self {
             source,
             incremental,
@@ -1614,5 +1636,130 @@ mod tests {
         assert!(!after.pages[0].evb_ocr_layer);
         assert!(after.pages[0].painted_text);
         assert_eq!(after.pages[0].rotation, 90);
+    }
+
+    #[test]
+    fn excludes_optional_sheared_disjoint_form_clip_and_budget_overflow_inflation() {
+        // Rectangle budget overflow keeps a conservative lower bound instead of unioning across unpainted space.
+        let mut overflow_ops = String::new();
+        for _ in 0..MAX_IMAGE_COVERAGE_RECTS {
+            overflow_ops.push_str("q 1 0 0 100 0 0 cm /Im0 Do Q\n");
+        }
+        overflow_ops.push_str("q 1 0 0 100 99 0 cm /Im0 Do Q\n");
+        let overflow = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![overflow_ops.into_bytes()],
+            vec![(b"Im0", image_stream(1000, 1000, false))],
+        );
+        assert!(
+            overflow.image_coverage <= 0.02,
+            "expected conservative lower bound <= 2%, got {}",
+            overflow.image_coverage
+        );
+
+        // Optional /OC Image XObject and /OC Form XObject are excluded from scan coverage.
+        let mut oc_image = image_stream(1000, 1000, false);
+        oc_image
+            .dict
+            .set("OC", dictionary! { "Type" => "OCG", "Name" => "Layer" });
+        let oc_direct = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![b"q 100 0 0 100 0 0 cm /Im0 Do Q".to_vec()],
+            vec![(b"Im0", oc_image)],
+        );
+        assert_eq!(oc_direct.image_coverage, 0.0);
+
+        // Strongly sheared diagonal strip is not credited with its full bounding box,
+        // while a 90-degree rotated full-page scan still reports 100% coverage.
+        let sheared = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![b"q 100 100 0 10 0 -5 cm /Im0 Do Q".to_vec()],
+            vec![(b"Im0", image_stream(1000, 1000, false))],
+        );
+        assert_eq!(sheared.image_coverage, 0.0);
+
+        let rotated = inspect_single_page(
+            (100.0, 100.0),
+            0,
+            vec![b"q 0 100 -100 0 100 0 cm /Im0 Do Q".to_vec()],
+            vec![(b"Im0", image_stream(1000, 1000, false))],
+        );
+        assert_eq!(rotated.image_coverage, 1.0);
+
+        // Disjoint clips inside a Form XObject leave zero visible area rather than inverting into [10..90].
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let img_id = doc.add_object(image_stream(1000, 1000, false));
+        let form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            },
+            b"q 0 0 10 100 re W n 90 0 10 100 re W n 100 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/Fm0 Do".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Fm0" => form_id } },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let report: OcrTextVisibilityReport = serde_json::from_slice(
+            &ocr_text_visibility_from_source(bytes.as_slice(), bytes.len() as u64, &[1], false)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report.pages[0].image_coverage, 0.0);
+
+        // Strip increment path rejects duplicate leaves in a malformed page tree.
+        let mut dup_doc = Document::with_version("1.5");
+        let dup_pages_id = dup_doc.new_object_id();
+        let dup_page_id = dup_doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => dup_pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        });
+        dup_doc.objects.insert(
+            dup_pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![dup_page_id.into(), dup_page_id.into()],
+                "Count" => 2,
+            }),
+        );
+        let dup_catalog_id = dup_doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => dup_pages_id,
+        });
+        dup_doc.trailer.set("Root", dup_catalog_id);
+        let mut dup_bytes = Vec::new();
+        dup_doc.save_to(&mut dup_bytes).unwrap();
+        assert!(evb_ocr_strip_increment_json_from_source(
+            dup_bytes.as_slice(),
+            dup_bytes.len() as u64,
+            &[1],
+        )
+        .is_err());
     }
 }

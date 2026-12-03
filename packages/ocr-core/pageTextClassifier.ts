@@ -13,8 +13,12 @@ const OCR_TEXT_SHORT_PHRASE_MAX_TOKEN_COUNT = 2;
 // Hybrid scanned pages that carry only a visible page number, running header,
 // Bates stamp, or sparse patched footnote/formula alongside a raster body.
 // Low-coverage (<45%) cropped scans require 1-bit monochrome scan evidence
-// (`bitonalImageCoverage`) so an ordinary born-digital photo with a short
-// caption is never mistaken for a scan.
+// (`bitonalImageCoverage`) so ordinary born-digital pages with small or medium
+// captioned photos stay `native-text`. Pages dominated by a large raster
+// (>=45% coverage) with only sparse painted text (<=300 non-whitespace chars)
+// are treated as OCR candidates (covering color/grayscale scans and full-page
+// figure plates while keeping their painted caption/folio untouched); dense
+// born-digital text (>300 chars) stays `native-text`.
 const OCR_HYBRID_MINIMAL_TEXT_MIN_BITONAL_COVERAGE = 0.15;
 const OCR_HYBRID_MINIMAL_TEXT_MAX_NON_WHITESPACE_CHARS = 40;
 const OCR_HYBRID_SPARSE_TEXT_MIN_IMAGE_COVERAGE = 0.45;

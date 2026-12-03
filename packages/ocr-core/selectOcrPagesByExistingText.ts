@@ -23,6 +23,7 @@ type THybridPaintedBoxesResolution =
  */
 function resolveHybridPaintedTextBoxes(
     pageVisibility: IPdfOcrPageTextVisibility | undefined,
+    extractedText: string,
     paintedBoxes: readonly TPdfOcrNormalizedBox[] | undefined,
 ): THybridPaintedBoxesResolution {
     if (!pageVisibility?.paintedText) {
@@ -30,6 +31,9 @@ function resolveHybridPaintedTextBoxes(
     }
     if (paintedBoxes === undefined) {
         return {status: 'unavailable', reason: 'painted-text geometry probe was unavailable'};
+    }
+    if (paintedBoxes.length === 0 && extractedText.trim().length > 0) {
+        return {status: 'unavailable', reason: 'painted-text geometry probe returned no word boxes'};
     }
     return {status: 'ready', boxes: [...paintedBoxes]};
 }
@@ -104,7 +108,7 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
                 skipUnsupportedPage(page.pageNumber, unsupported);
                 continue;
             }
-            const paintedBoxes = resolveHybridPaintedTextBoxes(pageVisibility, input.textBoxes?.get(page.pageNumber));
+            const paintedBoxes = resolveHybridPaintedTextBoxes(pageVisibility, extractedText, input.textBoxes?.get(page.pageNumber));
             if (paintedBoxes.status === 'unavailable') {
                 const message = `Skipped page ${page.pageNumber}: visible painted text could not be deduplicated safely (${paintedBoxes.reason})`;
                 input.log?.('warn', message);

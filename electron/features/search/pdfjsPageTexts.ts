@@ -194,7 +194,22 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
     }
     let handle: FileHandle | null = null;
     let loadingTask: PDFDocumentLoadingTask | null = null;
+    let rejectRangeReadFailure: ((error: unknown) => void) | null = null;
+    const rangeReadFailure = new Promise<never>((_resolve, reject) => {
+        rejectRangeReadFailure = reject;
+    });
+    // Prevent unhandled rejections if a range error arrives after teardown.
+    void rangeReadFailure.catch(() => {});
+    const onAbort = () => {
+        if (input.signal) {
+            rejectRangeReadFailure?.(abortErrorFromSignal(input.signal));
+        }
+        void loadingTask?.destroy().catch(() => undefined);
+    };
+    input.signal?.addEventListener('abort', onAbort, {once: true});
+    const raceFailure = <T>(promise: Promise<T>): Promise<T> => Promise.race([promise, rangeReadFailure]);
     try {
+        throwIfAborted(input.signal);
         handle = await open(input.pdfPath, 'r');
         const {size: fileSize} = await handle.stat();
         const totalLength = fileSize + input.increment.byteLength;
@@ -217,15 +232,21 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
                     if (this.aborted || end <= begin) {
                         return;
                     }
-                    this.queue = this.queue.then(async () => {
-                        if (this.aborted) {
-                            return;
-                        }
-                        const chunk = await readAppendedPdfRange(activeHandle, fileSize, activeIncrement, begin, end);
-                        if (!this.aborted) {
-                            this.onDataRange(begin, chunk);
-                        }
-                    });
+                    this.queue = this.queue
+                        .then(async () => {
+                            if (this.aborted) {
+                                return;
+                            }
+                            const chunk = await readAppendedPdfRange(activeHandle, fileSize, activeIncrement, begin, end);
+                            if (!this.aborted) {
+                                this.onDataRange(begin, chunk);
+                            }
+                        })
+                        .catch((error: unknown) => {
+                            this.aborted = true;
+                            rejectRangeReadFailure?.(error);
+                            void loadingTask?.destroy().catch(() => undefined);
+                        });
                 };
 
                 public override abort() {
@@ -237,12 +258,12 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
                 ...createPdfjsNodeDocumentOptions(),
             });
         }
-        const pdf = await loadingTask.promise;
+        const pdf = await raceFailure(loadingTask.promise);
         for (const pageNumber of new Set(input.pageNumbers)) {
             throwIfAborted(input.signal);
-            const page = await pdf.getPage(pageNumber);
+            const page = await raceFailure(pdf.getPage(pageNumber));
             try {
-                const probe = await probePdfjsPageTextAndBoxes(page, OCR_TEXT_PROBE_UNAVAILABLE);
+                const probe = await raceFailure(probePdfjsPageTextAndBoxes(page, OCR_TEXT_PROBE_UNAVAILABLE));
                 if (probe.boxes !== undefined) {
                     boxesByPage.set(pageNumber, probe.boxes);
                 }
@@ -251,6 +272,8 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
             }
         }
     } finally {
+        input.signal?.removeEventListener('abort', onAbort);
+        rejectRangeReadFailure = null;
         await loadingTask?.destroy().catch(() => undefined);
         await handle?.close().catch(() => undefined);
     }

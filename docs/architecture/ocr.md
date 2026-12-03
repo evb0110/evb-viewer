@@ -63,16 +63,20 @@ Page selection runs before any model is installed: each checkpoint batch first
 classifies its pages and validates the checkpoints of an earlier run, then
 installs only the models of the languages that the pages left to recognize
 require (`prepareLanguageModels`), so a job whose pages all keep their text or restore
-from checkpoints downloads nothing. `ocr-text-visibility` (schema version 4,
-read in bounded 256-page windows on desktop through a reusable WASM session and
-in bounded 256-page windows in browser) measures `imageCoverage` (qualifying
-drawn raster images, including 1-bit `ImageMask` scans and images inside Form
-XObjects, excluding tiny fills and clipped thumbnails), `bitonalImageCoverage`
+from checkpoints downloads nothing. `ocr-text-visibility` (schema version 4;
+visibility-only reads run in bounded 256-page windows on desktop through a
+reusable WASM session and in bounded 256-page windows in browser, while desktop
+`withEvbOcrText: true` requests run in a single pass) measures `imageCoverage`
+(qualifying drawn raster images, including 1-bit `ImageMask` scans and images
+inside Form XObjects, excluding tiny fills, clipped thumbnails, optional `/OC`
+images, and strongly sheared transforms), `bitonalImageCoverage`
 (qualifying 1-bit monochrome scans), and `rotation` (`0`, `90`, `180`, or `270`).
 A page whose only visible painted text is a page number or short header/stamp
 (`<= 40` non-whitespace characters beside `>= 15%` 1-bit monochrome scan
-coverage) or sparse vector overlay (`<= 300` non-whitespace characters beside
-`>= 45%` scan coverage) is recognized while keeping its original visible text
+coverage, so ordinary small/medium captioned photos `< 45%` stay `native-text`)
+or sparse painted text beside a dominant raster (`<= 300` non-whitespace
+characters beside `>= 45%` image coverage, covering color/grayscale scans and
+full-page figure plates) is recognized while keeping its original visible text
 untouched; both desktop and browser require usable painted-text boxes before
 scheduling a hybrid page (skipping it with a warning diagnostic if the geometry
 probe is unavailable). On repeat runs over an existing EVB layer, both pipelines

@@ -148,11 +148,25 @@ describe('OCR page text classification and supersession', () => {
             }),
         ).toBe('no-text');
 
-        // Born-digital pages stay native-text: no scan, tiny logo, captioned photo, or dense native body beside a diagram.
+        // Born-digital pages stay native-text: no scan, tiny logo, small/medium captioned photo (<45% non-bitonal), or dense native body beside a large raster.
         expect(
             classifyOcrPageText({
                 extractedText: 'Figure 1',
                 visibility: visibility({paintedText: true, imageCoverage: 0.2, bitonalImageCoverage: 0}),
+            }),
+        ).toBe('native-text');
+        // Dominant raster (>=45% coverage) with only a short caption is an OCR candidate (preserving and deduplicating the painted caption);
+        // adding a body paragraph (>300 non-whitespace chars) keeps the page native-text.
+        expect(
+            classifyOcrPageText({
+                extractedText: 'Figure 1',
+                visibility: visibility({paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0}),
+            }),
+        ).toBe('no-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: `Figure 1\n${'A'.repeat(320)}`,
+                visibility: visibility({paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0}),
             }),
         ).toBe('native-text');
         expect(
@@ -209,6 +223,8 @@ describe('OCR page text classification and supersession', () => {
             {pageNumber: 2, languages: ['eng']},
             {pageNumber: 3, languages: ['eng']},
             {pageNumber: 4, languages: ['eng']},
+            {pageNumber: 5, languages: ['eng']},
+            {pageNumber: 6, languages: ['eng']},
         ];
         const selection = selectOcrPagesByExistingText({
             pages,
@@ -240,26 +256,36 @@ describe('OCR page text classification and supersession', () => {
                 [3, visibility({pageNumber: 3, paintedText: true, imageCoverage: 0.64})],
                 // Page 4: fresh hybrid page with usable painted boxes -> scheduled.
                 [4, visibility({pageNumber: 4, paintedText: true, imageCoverage: 0.64})],
+                // Page 5: fresh hybrid page with non-empty visible text whose box probe returned [] -> skipped with warning.
+                [5, visibility({pageNumber: 5, paintedText: true, imageCoverage: 0.64})],
+                // Page 6: painted whitespace/out-of-cropbox only (empty extracted text) with [] boxes -> scheduled without exclusions.
+                [6, visibility({pageNumber: 6, paintedText: true, imageCoverage: 0.64})],
             ]),
             texts: new Map([
                 [1, '8\nLegacy body'],
                 [2, '9\nLegacy body'],
                 [3, '10'],
                 [4, '11'],
+                [5, '12'],
+                [6, '   '],
             ]),
             textBoxes: new Map<number, readonly [number, number, number, number][] | undefined>([
                 [1, [[0.1, 0.05, 0.2, 0.1]]],
                 [2, undefined],
                 [3, undefined],
                 [4, [[0.1, 0.05, 0.2, 0.1]]],
+                [5, []],
+                [6, []],
             ]),
         });
-        expect(selection.pages.map((page) => page.pageNumber)).toEqual([1, 4]);
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([1, 4, 6]);
         expect(selection.pages[0]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
         expect(selection.pages[1]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
+        expect(selection.pages[2]?.paintedTextBoxes).toBeUndefined();
         expect(selection.diagnostics).toEqual([
             expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
             expect.objectContaining({pageNumber: 3, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+            expect.objectContaining({pageNumber: 5, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
         ]);
     });
 
