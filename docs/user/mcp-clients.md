@@ -56,6 +56,3 @@ The capability registry is deliberately indirect: `evb_list_capabilities` and
 `evb_describe_capability` keep the top-level tool list small while still
 exposing annotation, note, bookmark, page-label, OCR, UI, file, export, page,
 history, search, and navigation actions.
-
-The architecture, including how requests are scoped, is in
-[docs/architecture/mcp.md](../architecture/mcp.md).

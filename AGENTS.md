@@ -1,33 +1,10 @@
 # EVB Viewer agent rules
 
-Start with [ARCHITECTURE.md](ARCHITECTURE.md) for the engineering map and the [design charter](docs/architecture/design-charter.md) for the binding design rules. Domain terms are in `docs/architecture/glossary.md` (the `CONTEXT.md` that skills mention) and decisions in `docs/architecture/adr/`. Storage details are in [the document store](packages/document-store/README.md), PDF writing in [the page engine](native/pdf-page-ops/README.md), and recognition in [OCR](docs/architecture/ocr.md). Shared personal preferences live in `~/AGENTS.md`.
-
-## Design
-
-- Prefer deletion and reuse. Give each state and lifecycle one owner and derive other views. Validate at trust boundaries with the existing contracts. Extend shared mechanisms instead of adding feature-local copies. New layers replace old ones in the same change.
-- Fix chains: once a product file has taken three fix commits in seven days, the next fix there must shrink the file or revert. Delete the redundant state or path; do not add another fence, flag, timer, retry or generation counter. The publication policy enforces this on push and in CI; only the owner can waive it with a `Fix-Chain-Override:` trailer. See [fix evidence](docs/internal/agents/fix-evidence.md#fix-chains).
-- Before changing note writing, legacy note-marker recognition or note windows, read [ADR 0003](docs/architecture/adr/0003-notes-are-text-annotations.md).
-
-## Evidence and checks
-
-- A change a user could see or feel follows [fix evidence](docs/internal/agents/fix-evidence.md): reproduce it in a hidden real-app session with real input, show the same script failing before and passing after, and otherwise report "mitigation applied, not confirmed". Expected behavior comes from the [behavior contract](docs/architecture/behavior-contract.md). Never forbid a worker from launching the hidden app for such a change.
-- Test what a user perceives: rendered text, real layout, pixels, saved bytes. Do not add tests that assert private call sequences or grep source text.
-- New check infrastructure (a workflow, job, lane, hook, CI script, lint rule, vitest project or check script) or flake tolerance needs the owner's request, quoted in an `Adds-Checks:` trailer. A test file in an existing lane needs no trailer. Editing or deleting existing checks needs no trailer.
-- Before pushing, run lint, typecheck, and each entire affected Vitest unit project. Changes to `native/`, `electron/`, or `packages/document-store/` also need verified WASM artifacts, an Electron build, and `native-integration`, including native or Electron changes brought in by a sync from `origin/main`. See [local checks](docs/contributing/local-gates.md#checks-before-pushing) for commands and the Apple Silicon timing rule.
-- Every implementation or fix task ends with `land-pr` unless the prompt names another ending. Open a non-draft PR without `land` after local lint, typecheck and unit checks pass. Run [viewer-core real-app verification](docs/internal/agents/fix-evidence.md#viewer-core-integration) while cubic, CodeRabbit and `draft_gates` run. Once local verification passes, proceed when both bots have replied or 10 minutes have elapsed since PR creation. Batch fixes in one push and resolve review threads. Follow [landing a PR](docs/contributing/local-gates.md#landing-a-pr) for fallback review, fast gates, syncing with `origin/main`, and Linux verification, then run `gh pr edit --add-label land && gh pr merge --auto --merge` without waiting for a second review round.
-- Wait for `draft_gates` on the fast PR run and for the required `gates_ok` verdict on the landing run and pushes to `main` (`ci-wait -w CI <sha>`). Reproduce a defect found by the landing matrix and pass the failing test locally before pushing a correction. If a failure reaches `main` or a release, fix or revert promptly and repair the coverage gap that let it through. Read the job log before rerunning a [failed hosted job](docs/internal/agents/fix-evidence.md#intermittent-failures): same-SHA reruns are only for pre-test infrastructure failures; under the One-Strike Nuke Rule, an unrelated test assertion flake is either fixed in the product (if user-visible or data-loss) or deleted immediately (converting pure logic to a unit test) in a one-file fast-track PR.
-- Concurrency: agents may work in parallel on disjoint file sets. When several change viewer core (`app/modules/pdf-viewer`, `document-viewer`, `workspace-shell`, annotations) at once, one integrating agent assigns the sets; an agent that needs a file outside its set stops and asks that integrator. If updating from `main` brings in changes to files you touched, rerun the affected checks before pushing. Check active threads and branches on every fleet host before starting.
-- Work comes from observed behavior: owner-blocking failures, recurring defect families, then failures from ordinary tasks on varied documents. Do not start a static audit program unless the owner asks for one, and do not commit dated audit, ledger or campaign documents; findings become fixes in the thread that found them, or issues when the owner asks for them. A found defect that loses a user's work or damages a saved file is fixed or gets its own issue; a comment on another issue is not its record. The `owner-observed` tracking issue that [triage labels](docs/internal/agents/triage-labels.md) requires still applies. The owner lets agents own issue status here: edit and label issues, and close stale, duplicate or implemented ones with a comment citing the evidence.
-
-## Product rules
-
-- Prioritize OCR quality and robustness. Use the pinned `tesseract-ocr/tessdata_best` models and keep their registry in sync.
-- Use tokens from `app/assets/css/main.css`, localize UI strings with `t()` in all nine locale files, and register icons in `clientBundle.icons` in `nuxt.config.ts`.
-
-## Operations
-
-- Before any Electron launch, follow [hidden automation](docs/internal/agents/hidden-electron-automation.md) and [session lifecycle](docs/internal/agents/electron-session-lifecycle.md). For UI evidence and video, use [recorded automation](docs/internal/agents/recorded-automation.md). Sequence dependency installs and Electron launches so `node_modules` is not relinking during a launch.
-- Keep worktrees only while their branch is open and keep scratch in `.devkit`. Follow [workspace hygiene](docs/internal/agents/workspace-hygiene.md) for direct Cargo commands and [local checks](docs/contributing/local-gates.md#checks-before-pushing) for required WASM preparation.
-- Issues live in GitHub (use `gh`); labels are in [triage labels](docs/internal/agents/triage-labels.md).
-- Run Windows checks on the BGK Windows guest (`ssh bgk-win11`), following "Windows checks" in `~/fleet-hosts.md`, or on GitHub Windows runners.
-- For an ambiguous Sentry check, start with [Sentry agent check](docs/internal/operations/sentry-agent-check.md), which defines the read-only default.
+- Shared fleet rules live in `~/AGENTS.md`.
+- Give each state and lifecycle one owner. Validate only at trust boundaries.
+  Prefer deleting redundant paths over adding wrappers or guards.
+- Verify user-visible changes in a hidden real-app session with real input.
+  Test observable behavior over private call sequences.
+- Run `pnpm run lint`, `pnpm run typecheck`, and `pnpm run test:unit`.
+  Automated checks enforce architecture boundaries, tokens, icon registration, locale parity, and publication policy.
+- Prioritize OCR quality and robustness.

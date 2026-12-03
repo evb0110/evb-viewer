@@ -118,8 +118,6 @@ boundaries around it.
   consent-gated and off until you turn it on. One scrubber removes paths, file
   names, URLs and document text before anything leaves the machine.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) is the one-page map.
-
 ### How it is built
 
 This repository is developed with a heavily gated AI-assisted workflow. Every
@@ -127,10 +125,7 @@ change, whoever or whatever writes it, goes through the same lint, type, unit,
 integration, and packaged-app checks before it lands, and a commit that adds or
 weakens a check is rejected unless a human asked for it. The commit count is
 high for that reason. The rules that workflow runs under are in
-[AGENTS.md](AGENTS.md), in the open. The design decisions are mine and are
-recorded in the [decision records](docs/architecture/adr) and the
-[glossary](docs/architecture/glossary.md) that fixes the vocabulary the code
-uses.
+[AGENTS.md](AGENTS.md), in the open. The design decisions are mine.
 
 ## Status
 
@@ -146,9 +141,6 @@ sends no server-side error reports.
 - [Formats, runtimes, and languages](docs/user/formats-and-languages.md)
 - [The assistant](docs/user/assistant.md) and
   [connecting an MCP client](docs/user/mcp-clients.md)
-- [Architecture](ARCHITECTURE.md) and [design charter](docs/architecture/design-charter.md)
-- [Development and checks](docs/contributing/development.md)
-- [Release process](docs/contributing/releasing.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Support](SUPPORT.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
 

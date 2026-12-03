@@ -158,9 +158,7 @@ The embedded assistant runs the selected instance's provider as a child
 process limited to EVB's document tools, and talks to the document over a
 private loopback server on a random port behind a bearer token. Each request is bound to one
 window, one tab, one document, and one revision, so an assistant in one window
-cannot read or change a document in another. The design decisions are recorded in
-[ADR 0004](../architecture/adr/0004-assistant-is-optional-with-provider-adapters.md)
-and [ADR 0008](../architecture/adr/0008-assistant-runs-provider-instances.md).
+cannot read or change a document in another.
 
 When EVB is opened from the Dock or Finder, the main process reads the user’s
 interactive login-shell environment once, with a five-second limit. Discovery

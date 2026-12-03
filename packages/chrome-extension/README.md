@@ -68,7 +68,7 @@ is saved once; a later click shows the same download.
 
 ## Document storage
 
-The extension uses the browser's [document store](../document-store/README.md)
+The extension uses the browser's document store
 on its own origin: one OPFS directory per document, with a Web Lock held by its
 window. Revision bytes and drafts commit through the manifest. File handles
 stay in IndexedDB; downloads acknowledge the dispatched bytes. All viewer pages
