@@ -44,16 +44,24 @@ import {
     type TBrowserScanCleanupOutcome,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
 import {
+    decodeScanCleanupWasmRenderPageResult,
     decodeScanCleanupWasmSubPageStage,
     encodeScanCleanupWasmAnalyzeRequest,
+    encodeScanCleanupWasmRenderPageRequest,
     encodeScanCleanupWasmRenderPreviewRequest,
     type IScanCleanupWasmRenderedOutput,
     type TScanCleanupWasmPlaneRole,
+    type TScanCleanupWasmRenderInkConsistency,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import {
+    resolveScanCleanupInkCalibration,
+    type IScanCleanupInkCalibrationTarget,
+    type IScanCleanupInkPlanningPage,
+} from '@contracts/scan-cleanup/scanCleanupInkCalibration';
 import type {OutputPlanes, WasmPageAnalysisV3} from '@contracts/scan-cleanup/nativeWire.generated';
 import {createOcrScanCleanupOptions, readOcrScanCleanupGeometry, type TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {resolveCliNativeToolPath, runCliNativeToolCommand} from '@scripts/scanCleanupCliAdapters';
+import {resolveCliNativeToolPath, runCliNativeToolCommand, runCliScanCleanupSidecar} from '@scripts/scanCleanupCliAdapters';
 import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
 import {isPathWithinRoot} from '@tests/helpers/isPathWithinRoot';
 import {
@@ -75,7 +83,8 @@ import {createArrayBackedPdfPageSizeStore, type IPdfPageSizeStore} from '@evb/sc
 import {formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {markUnprovenNativeTermination, getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {NativeScanCleanupError, runScanCleanupSidecar} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import {NativeScanCleanupError} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/engine/runScanCleanupEngineManifest';
 import {
     assertScanCleanupCompactSourceBudget,
     resolveScanCleanupCompactSourceBudget,
@@ -2664,7 +2673,7 @@ describe('scan cleanup pipeline', () => {
         );
         const pipelineDependencies = dependencies(runSidecar);
         pipelineDependencies.getPageCount = vi.fn(async () => 4);
-        pipelineDependencies.detectSourceDpi = vi.fn(async (_path, _binary, _log, _environment, _signal, _pages, onProgress) => {
+        pipelineDependencies.detectSourceDpi = vi.fn(async (_path, _log, _signal, _pages, onProgress) => {
             onProgress?.(2, 2);
             return dpiDetails(300, [
                 [2, 300],
@@ -3676,7 +3685,7 @@ describe('scan cleanup pipeline', () => {
             },
             {
                 ...pipelinePaths(fixture.dir),
-                pdfimagesBinary: '/pdfimages',
+                pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
             },
             new AbortController().signal,
             vi.fn(),
@@ -3828,7 +3837,7 @@ describe('scan cleanup pipeline', () => {
                 },
                 {
                     ...pipelinePaths(fixture.dir),
-                    pdfimagesBinary: '/pdfimages',
+                    pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
                 },
                 new AbortController().signal,
                 vi.fn(),
@@ -5540,7 +5549,7 @@ describe('scan cleanup pipeline', () => {
                 },
                 {
                     ...pipelinePaths(fixture.dir, true),
-                    pdfimagesBinary: '/pdfimages',
+                    pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
                 },
                 new AbortController().signal,
                 vi.fn(),
@@ -5593,7 +5602,7 @@ describe('scan cleanup pipeline', () => {
             },
             {
                 ...pipelinePaths(fixture.dir, true),
-                pdfimagesBinary: '/pdfimages',
+                pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
             },
             new AbortController().signal,
             (progress) =>
@@ -5668,7 +5677,7 @@ describe('scan cleanup pipeline', () => {
             },
             {
                 ...pipelinePaths(fixture.dir, true),
-                pdfimagesBinary: '/pdfimages',
+                pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
             },
             new AbortController().signal,
             vi.fn(),
@@ -6768,7 +6777,7 @@ const missingThreadedEngines = [scanCleanupWasmPath, scanCleanupThreadsWasmPath]
 if (process.env.EVB_REQUIRE_SCAN_CLEANUP_NATIVE_TESTS === '1' && missingThreadedEngines.length > 0) {
     throw new Error(`Required threaded scan-cleanup WASM prerequisites missing: ${missingThreadedEngines.join(', ')}`);
 }
-const nativeWasmThreadHostUrl = new URL('../../../app/platform/browser/nativeWasmThreadHost.ts', import.meta.url).href;
+const nativeWasmThreadHostUrl = new URL('../../../packages/contracts/nativeWasmThreadHost.ts', import.meta.url).href;
 // Node strips the host module's types itself, so these workers run the file
 // the browser's workers run. One pool thread:
 const NATIVE_WASM_THREAD_SOURCE = `
@@ -7709,7 +7718,8 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 totalRamBytes: 8 * 1024 ** 3,
             };
 
-            const runRealNativeConversion = async (config: {
+            const runRealConversion = async (config: {
+                runner: 'native' | 'wasm';
                 maxChunkPages: number;
                 maxInFlightPages: number;
                 maxInFlightBytes?: number;
@@ -7732,10 +7742,9 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 const workerPaths: IScanCleanupWorkerPaths = {
                     qpdfBinary: '/qpdf',
                     pdftoppmBinary: '/pdftoppm',
-                    pdfimagesBinary: '/pdfimages',
-                    scanCleanupBinary: binaryPath,
+                    scanCleanupBinary: config.runner === 'wasm' ? scanCleanupWasmPath : binaryPath,
                     pdfImageCombineBinary: '/pdf-image-combine',
-                    pdfPageOpsBinary: '/pdf-page-ops',
+                    pdfPageOpsBinary: '/pdf-page-ops.wasm',
                     tempDir: root,
                     scratchDir,
                     provenanceStampSupport: false,
@@ -7827,7 +7836,10 @@ describe.skipIf(scanCleanupCliBinary === null)(
                             abortController.abort(new DOMException(`Abort at chunk ${String(currentChunk)}`, 'AbortError'));
                             sig.throwIfAborted();
                         }
-                        await runScanCleanupSidecar(bin, manifestPath, sig, logFn, onProgress, opts);
+                        if (config.runner === 'wasm') {
+                            return await runScanCleanupEngineManifest(bin, manifestPath, sig, logFn, onProgress, opts);
+                        }
+                        return await runCliScanCleanupSidecar(bin, manifestPath, sig, logFn, onProgress, opts);
                     }),
                     runCommand: vi.fn(async (_binary, args) => {
                         if (args[0] === 'annotation-index') {
@@ -7941,22 +7953,35 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 };
             };
 
-            // 1. Monolithic baseline (all 16 pages in one sidecar call).
-            const monolithic = await runRealNativeConversion({
+            // 0. Native CLI monolithic oracle (all 16 pages in one sidecar call).
+            const nativeMonolithic = await runRealConversion({
+                runner: 'native',
+                maxChunkPages: 16,
+                maxInFlightPages: 16,
+            });
+            expect(nativeMonolithic.observedManifests).toHaveLength(1);
+            for (const outlierPage of thinOutlierPages) {
+                expect(nativeMonolithic.pageInkApplied.get(outlierPage)).toMatchObject({
+                    applied: true,
+                    priorSampleCount: 16,
+                });
+                expect(nativeMonolithic.pageInkApplied.get(outlierPage)!.addedInkPixels).toBeGreaterThan(0);
+            }
+
+            // 1. Wasm manifest host monolithic baseline (all 16 pages in one engine manifest run).
+            const monolithic = await runRealConversion({
+                runner: 'wasm',
                 maxChunkPages: 16,
                 maxInFlightPages: 16,
             });
             expect(monolithic.observedManifests).toHaveLength(1);
-            for (const outlierPage of thinOutlierPages) {
-                expect(monolithic.pageInkApplied.get(outlierPage)).toMatchObject({
-                    applied: true,
-                    priorSampleCount: 16,
-                });
-                expect(monolithic.pageInkApplied.get(outlierPage)!.addedInkPixels).toBeGreaterThan(0);
+            for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+                expect(monolithic.pageOutputBytes.get(pageNumber)!.equals(nativeMonolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
             }
 
-            // 2. Page-cap chunked streaming (4 chunks of 4 pages each).
-            const chunked = await runRealNativeConversion({
+            // 2. Page-cap chunked streaming (4 chunks of 4 pages each) on Wasm manifest host.
+            const chunked = await runRealConversion({
+                runner: 'wasm',
                 maxChunkPages: 4,
                 maxInFlightPages: 8,
             });
@@ -7971,12 +7996,13 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 });
             }
             for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-                expect(chunked.pageOutputBytes.get(pageNumber)!.equals(monolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
+                expect(chunked.pageOutputBytes.get(pageNumber)!.equals(nativeMonolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
             }
 
             // 3. Byte-cap split streaming (maxChunkPages=16, maxInFlightPages=16,
-            // no checkpoint, tight maxInFlightBytes forcing multiple chunks).
-            const byteSplit = await runRealNativeConversion({
+            // no checkpoint, tight maxInFlightBytes forcing multiple chunks) on Wasm manifest host.
+            const byteSplit = await runRealConversion({
+                runner: 'wasm',
                 maxChunkPages: 16,
                 maxInFlightPages: 16,
                 maxInFlightBytes: 800_000,
@@ -7992,13 +8018,14 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 });
             }
             for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-                expect(byteSplit.pageOutputBytes.get(pageNumber)!.equals(monolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
+                expect(byteSplit.pageOutputBytes.get(pageNumber)!.equals(nativeMonolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
             }
 
-            // 4. Interrupted & checkpoint-resumed chunked conversion.
+            // 4. Interrupted & checkpoint-resumed chunked conversion on Wasm manifest host.
             const sharedCheckpointDir = await createParityDir();
             await expect(
-                runRealNativeConversion({
+                runRealConversion({
+                    runner: 'wasm',
                     maxChunkPages: 4,
                     maxInFlightPages: 8,
                     checkpointDir: sharedCheckpointDir,
@@ -8006,7 +8033,8 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 }),
             ).rejects.toThrow('Abort at chunk 2');
 
-            const resumed = await runRealNativeConversion({
+            const resumed = await runRealConversion({
+                runner: 'wasm',
                 maxChunkPages: 4,
                 maxInFlightPages: 8,
                 checkpointDir: sharedCheckpointDir,
@@ -8023,9 +8051,690 @@ describe.skipIf(scanCleanupCliBinary === null)(
                 });
             }
             for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-                expect(resumed.pageOutputBytes.get(pageNumber)!.equals(monolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
+                expect(resumed.pageOutputBytes.get(pageNumber)!.equals(nativeMonolithic.pageOutputBytes.get(pageNumber)!)).toBe(true);
             }
         }, 30_000);
+    },
+);
+
+const missingInkWasmTools = [...(scanCleanupCliBinary === null ? ['evb-scan-cleanup'] : []), ...missingThreadedEngines];
+
+describe.skipIf(missingInkWasmTools.length > 0)(
+    `scan-cleanup WASM document ink calibration parity against native CLI${missingInkWasmTools.length ? ` (skipped: missing ${missingInkWasmTools.join(', ')})` : ''}`,
+    () => {
+        const EXPECTED_THIN_CALIBRATED_PBM_SHA256 = '8e904958fe5f159cf44e8fb13819997686ee8a52c04e199052373d5515b097db';
+        const EXPECTED_THIN_UNCALIBRATED_PBM_SHA256 = '0c254eeb56c7b0ca81b72742ea6548d17fd4465c578472216202f604a06b6afb';
+
+        const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+        const THREADED_PERSISTENT_ENGINE_SOURCE = `
+const {parentPort, Worker, workerData} = require('node:worker_threads');
+import(workerData.hostUrl).then((host) => {
+    const {hostUrl, module, threads, threadSource, trapChannel} = workerData;
+    const memory = host.createNativeWasmThreadMemory();
+    const thread = {faultPointer: 0, count: 0};
+    const pool = [];
+    const engine = new WebAssembly.Instance(module, host.createNativeWasmThreadImports({
+        memory,
+        writeOutput: () => {},
+        spawnThread: (startArg) => {
+            thread.count += 1;
+            const child = new Worker(threadSource, {
+                eval: true,
+                workerData: {hostUrl, module, memory, faultPointer: thread.faultPointer, threadId: thread.count, startArg, trapChannel},
+            });
+            child.on('error', () => {});
+            pool.push(child);
+            return thread.count;
+        },
+    })).exports;
+    engine._initialize();
+    thread.faultPointer = engine.evb_scan_cleanup_thread_fault_ptr();
+    const started = engine.evb_scan_cleanup_start_threads(threads);
+    if (started !== threads) {
+        throw new Error('Expected ' + threads + ' threads, started ' + started);
+    }
+    parentPort.on('message', (message) => {
+        if (message === 'shutdown') {
+            Promise.all(pool.map((child) => child.terminate())).finally(() => process.exit(0));
+            return;
+        }
+        const {id, request} = message;
+        const pointer = engine.evb_scan_cleanup_alloc(request.byteLength);
+        new Uint8Array(memory.buffer, pointer, request.byteLength).set(request);
+        const code = engine.evb_scan_cleanup_run(pointer, request.byteLength);
+        const result = code === 0
+            ? new Uint8Array(memory.buffer, engine.evb_scan_cleanup_output_ptr(), engine.evb_scan_cleanup_output_len()).slice()
+            : code === -1
+                ? new Uint8Array(memory.buffer, engine.evb_scan_cleanup_error_ptr(), engine.evb_scan_cleanup_error_len()).slice()
+                : new Uint8Array();
+        if (code !== -2) {
+            engine.evb_scan_cleanup_free(pointer, request.byteLength);
+        }
+        parentPort.postMessage({id, code, result});
+    });
+    parentPort.postMessage({ready: true});
+});
+`;
+
+        const createWasmEngineRunner = async (variant: 'single' | 'threads') => {
+            if (variant === 'single') {
+                const {instance} = await WebAssembly.instantiate(await readFile(scanCleanupWasmPath), {
+                    env: {
+                        evb_now_ms: () => performance.now(),
+                        evb_progress: () => undefined,
+                    },
+                });
+                const engine = instance.exports as unknown as {
+                    memory: WebAssembly.Memory;
+                    evb_scan_cleanup_alloc(byteLength: number): number;
+                    evb_scan_cleanup_free(pointer: number, byteLength: number): void;
+                    evb_scan_cleanup_run(pointer: number, byteLength: number): number;
+                    evb_scan_cleanup_output_ptr(): number;
+                    evb_scan_cleanup_output_len(): number;
+                    evb_scan_cleanup_error_ptr(): number;
+                    evb_scan_cleanup_error_len(): number;
+                };
+                return (requestFrame: Uint8Array<ArrayBuffer>): Promise<Uint8Array> => {
+                    const pointer = engine.evb_scan_cleanup_alloc(requestFrame.byteLength);
+                    try {
+                        new Uint8Array(engine.memory.buffer, pointer, requestFrame.byteLength).set(requestFrame);
+                        const code = engine.evb_scan_cleanup_run(pointer, requestFrame.byteLength);
+                        if (code !== 0) {
+                            const errorBytes = new Uint8Array(
+                                engine.memory.buffer,
+                                engine.evb_scan_cleanup_error_ptr(),
+                                engine.evb_scan_cleanup_error_len(),
+                            ).slice();
+                            throw new Error(`WASM (single) failed with code ${String(code)}: ${new TextDecoder().decode(errorBytes)}`);
+                        }
+                        return Promise.resolve(
+                            new Uint8Array(
+                                engine.memory.buffer,
+                                engine.evb_scan_cleanup_output_ptr(),
+                                engine.evb_scan_cleanup_output_len(),
+                            ).slice(),
+                        );
+                    } finally {
+                        engine.evb_scan_cleanup_free(pointer, requestFrame.byteLength);
+                    }
+                };
+            }
+
+            const trapChannel = `evb-scan-cleanup-ink-traps-${randomUUID()}`;
+            const channel = new BroadcastChannel(trapChannel);
+            onTestFinished(() => {
+                channel.close();
+            });
+            const worker = new Worker(THREADED_PERSISTENT_ENGINE_SOURCE, {
+                eval: true,
+                workerData: {
+                    hostUrl: nativeWasmThreadHostUrl,
+                    module: await WebAssembly.compile(await readFile(scanCleanupThreadsWasmPath)),
+                    threads: 2,
+                    threadSource: NATIVE_WASM_THREAD_SOURCE,
+                    trapChannel,
+                },
+            });
+            onTestFinished(async () => {
+                worker.postMessage('shutdown');
+                await worker.terminate();
+            });
+            await new Promise<void>((resolve, reject) => {
+                worker.once('message', () => resolve());
+                worker.once('error', reject);
+            });
+            let nextId = 0;
+            const pending = new Map<number, {resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void}>();
+            worker.on('message', (message: {id?: number; code?: number; result?: Uint8Array}) => {
+                if (typeof message.id !== 'number') {
+                    return;
+                }
+                const entry = pending.get(message.id);
+                if (!entry) {
+                    return;
+                }
+                pending.delete(message.id);
+                if (message.code !== 0) {
+                    entry.reject(
+                        new Error(`WASM (threads) failed with code ${String(message.code)}: ${new TextDecoder().decode(message.result)}`),
+                    );
+                    return;
+                }
+                entry.resolve(message.result!);
+            });
+            return (requestFrame: Uint8Array<ArrayBuffer>) =>
+                new Promise<Uint8Array>((resolve, reject) => {
+                    const id = nextId;
+                    nextId += 1;
+                    pending.set(id, {
+                        resolve,
+                        reject,
+                    });
+                    worker.postMessage({
+                        id,
+                        request: requestFrame,
+                    });
+                });
+        };
+
+        const buildInk12Fixture = () => {
+            const width = 120;
+            const height = 100;
+            const buildPage = (glyphWidth: number, glyphHeight: number) => {
+                const raw = new Uint8Array(width * height).fill(250);
+                const mask = new Uint8Array(width * height).fill(255);
+                for (let row = 0; row < 4; row += 1) {
+                    for (let col = 0; col < 6; col += 1) {
+                        const left = 5 + col * 18;
+                        const top = 5 + row * 23;
+                        for (let y = top - 1; y < top + glyphHeight + 1; y += 1) {
+                            for (let x = left - 1; x < left + glyphWidth + 1; x += 1) {
+                                raw[y * width + x] = 180;
+                            }
+                        }
+                        for (let y = top; y < top + glyphHeight; y += 1) {
+                            for (let x = left; x < left + glyphWidth; x += 1) {
+                                raw[y * width + x] = 32;
+                                mask[y * width + x] = 0;
+                            }
+                        }
+                    }
+                }
+                return {
+                    rawPng: new Uint8Array(
+                        encodePng({
+                            width,
+                            height,
+                            data: raw,
+                            channels: 1,
+                            depth: 8,
+                        }),
+                    ),
+                    maskPng: new Uint8Array(
+                        encodePng({
+                            width,
+                            height,
+                            data: mask,
+                            channels: 1,
+                            depth: 8,
+                        }),
+                    ),
+                };
+            };
+            const bgPng = new Uint8Array(
+                encodePng({
+                    width: 60,
+                    height: 50,
+                    data: new Uint8Array(60 * 50).fill(250),
+                    channels: 1,
+                    depth: 8,
+                }),
+            );
+            return {
+                thin: buildPage(4, 20),
+                median: buildPage(5, 16),
+                bgPng,
+            };
+        };
+
+        const ink12Options = renderOptions(150, {
+            dpi: 150,
+            sourceDpi: 150,
+            sourceHasBilevelLayer: true,
+            despeckle: true,
+            pageAlignment: 'top-center',
+            sourceBackgroundDpi: 75,
+            outputMode: 'bw',
+            layout: 'force-single',
+            normalizeIllumination: false,
+            cropContent: true,
+            matchPageSize: false,
+            margins: {
+                leftMm: 0,
+                topMm: 0,
+                rightMm: 0,
+                bottomMm: 0,
+            },
+            automaticContentBoxes: {
+                full: {
+                    xNormalized: 0.04,
+                    yNormalized: 0.04,
+                    widthNormalized: 0.9,
+                    heightNormalized: 0.92,
+                    rotationDegrees: 0,
+                },
+            },
+        });
+
+        for (const variant of ['single', 'threads'] as const) {
+            it(`matches native 12-page ink fixture PBM SHA-256 and diagnostics on ${variant} WASM and keeps old-client compat`, async () => {
+                const fixture = buildInk12Fixture();
+                const dir = await createParityDir();
+                const thinRawPath = join(dir, 'thin.png');
+                const thinMaskPath = join(dir, 'thin-mask.png');
+                const medianRawPath = join(dir, 'median.png');
+                const medianMaskPath = join(dir, 'median-mask.png');
+                const bgPath = join(dir, 'bg.png');
+                await Promise.all([
+                    writeFile(thinRawPath, fixture.thin.rawPng),
+                    writeFile(thinMaskPath, fixture.thin.maskPng),
+                    writeFile(medianRawPath, fixture.median.rawPng),
+                    writeFile(medianMaskPath, fixture.median.maskPng),
+                    writeFile(bgPath, fixture.bgPng),
+                ]);
+
+                await runCliManifest(dir, {
+                    version: 3,
+                    operation: 'render',
+                    renderMode: 'final',
+                    canvasScope: 'document',
+                    pages: Array.from({length: 12}, (_, index) => ({
+                        inputPath: index === 0 ? thinRawPath : medianRawPath,
+                        trustedForegroundMaskPath: index === 0 ? thinMaskPath : medianMaskPath,
+                        trustedMrcBackgroundPath: bgPath,
+                        sourcePageIndex: index,
+                        pageMetadataPath: join(dir, `p${String(index)}.json`),
+                        options: ink12Options,
+                        outputs: [
+                            {
+                                outputPath: join(dir, `o${String(index)}.png`),
+                                metadataPath: join(dir, `o${String(index)}.json`),
+                                bilevelOutputPath: join(dir, `o${String(index)}.pbm`),
+                            },
+                        ],
+                    })),
+                });
+                const nativeThinPbm = await readFile(join(dir, 'o0.pbm'));
+                const nativeThinMeta = await readFile(join(dir, 'o0.json'), 'utf8');
+                expect(sha256(nativeThinPbm)).toBe(EXPECTED_THIN_CALIBRATED_PBM_SHA256);
+
+                const runEngine = await createWasmEngineRunner(variant);
+                const planningPages: IScanCleanupInkPlanningPage[] = Array.from({length: 12}, (_, index) => ({
+                    sourcePageIndex: index,
+                    outputMode: 'bw',
+                    sourceHasBilevelLayer: true,
+                    thickness: 0,
+                    maxPixels: ink12Options.maxPixels,
+                    maxDimensionPx: ink12Options.maxDimensionPx,
+                    trustedMrc: {
+                        selectionKey: index === 0 ? 'thin-mask' : 'median-mask',
+                        backgroundKey: 'bg',
+                        loadTrustedMrc: () => ({
+                            selection: index === 0 ? fixture.thin.maskPng : fixture.median.maskPng,
+                            selectionEncoding: 'raster',
+                            background: fixture.bgPng,
+                        }),
+                    },
+                }));
+                const calibration = await resolveScanCleanupInkCalibration({
+                    pages: planningPages,
+                    runEngine,
+                });
+                expect(calibration.resolvedDocumentInkPrior).toBeUndefined();
+                expect(calibration.pageInkConsistencies[0]).toBeDefined();
+
+                const calibratedFrame = encodeScanCleanupWasmRenderPageRequest({
+                    input: fixture.thin.rawPng,
+                    page: {
+                        options: ink12Options,
+                        sourcePageIndex: 0,
+                        canvasScope: 'document',
+                        renderMode: 'final',
+                        outputs: [{bilevel: true}],
+                        inkConsistency: calibration.pageInkConsistencies[0]!,
+                    },
+                    trustedMrc: {
+                        selection: fixture.thin.maskPng,
+                        selectionEncoding: 'raster',
+                        background: fixture.bgPng,
+                    },
+                    planes: 'encoded',
+                });
+                const calibratedResult = decodeScanCleanupWasmRenderPageResult(await runEngine(calibratedFrame));
+                const wasmThinOutput = calibratedResult.outputs[0]!;
+                const wasmThinPbm = wasmThinOutput.planes.find((plane) => plane.role === 'bilevel')!;
+                expect(sha256(wasmThinPbm.data)).toBe(EXPECTED_THIN_CALIBRATED_PBM_SHA256);
+                expect(Buffer.from(wasmThinPbm.data).equals(nativeThinPbm)).toBe(true);
+                expect(wasmThinOutput.metadataJson).toBe(nativeThinMeta);
+                expect(wasmThinOutput.metadata.inkConsistencyDiagnostics).toMatchObject({
+                    priorSampleCount: 12,
+                    priorSurvivalMedian: 0.525,
+                    survivalBefore: 0.45,
+                    survivalAfter: 0.52875,
+                    addedInkPixels: 480,
+                    applied: true,
+                });
+
+                // Old-client backward compatibility: absent inkConsistency keeps legacy uncalibrated bytes.
+                const legacyFrame = encodeScanCleanupWasmRenderPageRequest({
+                    input: fixture.thin.rawPng,
+                    page: {
+                        options: ink12Options,
+                        sourcePageIndex: 0,
+                        canvasScope: 'document',
+                        renderMode: 'final',
+                        outputs: [{bilevel: true}],
+                    },
+                    trustedMrc: {
+                        selection: fixture.thin.maskPng,
+                        selectionEncoding: 'raster',
+                        background: fixture.bgPng,
+                    },
+                    planes: 'encoded',
+                });
+                const legacyResult = decodeScanCleanupWasmRenderPageResult(await runEngine(legacyFrame));
+                const legacyPbm = legacyResult.outputs[0]!.planes.find((plane) => plane.role === 'bilevel')!;
+                expect(sha256(legacyPbm.data)).toBe(EXPECTED_THIN_UNCALIBRATED_PBM_SHA256);
+                expect(legacyResult.outputs[0]!.metadata.inkConsistencyDiagnostics).toBeUndefined();
+            });
+        }
+
+        const loadStreaming16Fixture = (() => {
+            let cached: Promise<{
+                pageCount: number;
+                thinOutlierIndices: Set<number>;
+                pageOptions: ReturnType<typeof renderOptions>;
+                thickPage: {maskPng: Uint8Array; rawPpm: Uint8Array};
+                thinOutlierPage: {maskPng: Uint8Array; rawPpm: Uint8Array};
+                bgPpm: Uint8Array;
+                nativeCalibratedPbms: Buffer[];
+                nativeNonePbms: Buffer[];
+            }> | null = null;
+            return () => {
+                if (cached !== null) {
+                    return cached;
+                }
+                cached = (async () => {
+                    const width = 300;
+                    const height = 300;
+                    const bgWidth = 150;
+                    const bgHeight = 150;
+                    const bgPpm = new Uint8Array(
+                        Buffer.concat([
+                            Buffer.from(`P6\n${String(bgWidth)} ${String(bgHeight)}\n255\n`, 'ascii'),
+                            Buffer.alloc(bgWidth * bgHeight * 3, 0x80),
+                        ]),
+                    );
+                    const buildMrcPage = (thinOutlier: boolean) => {
+                        const mask = new Uint8Array(width * height).fill(255);
+                        const rawRgb = new Uint8Array(width * height * 3).fill(255);
+                        const drawBar = (yStart: number, barHeight: number, xStart: number, barWidth: number, addHalo: boolean) => {
+                            for (let y = yStart; y < yStart + barHeight; y += 1) {
+                                for (let x = xStart; x < xStart + barWidth; x += 1) {
+                                    mask[y * width + x] = 0;
+                                    const rgbIdx = (y * width + x) * 3;
+                                    rawRgb[rgbIdx] = 20;
+                                    rawRgb[rgbIdx + 1] = 20;
+                                    rawRgb[rgbIdx + 2] = 20;
+                                }
+                            }
+                            if (addHalo) {
+                                for (const hy of [yStart - 1, yStart + barHeight]) {
+                                    if (hy < 0 || hy >= height) {
+                                        continue;
+                                    }
+                                    for (let x = xStart; x < xStart + barWidth; x += 1) {
+                                        const rgbIdx = (hy * width + x) * 3;
+                                        rawRgb[rgbIdx] = 140;
+                                        rawRgb[rgbIdx + 1] = 140;
+                                        rawRgb[rgbIdx + 2] = 140;
+                                    }
+                                }
+                            }
+                        };
+                        if (!thinOutlier) {
+                            for (let row = 0; row < 16; row += 1) {
+                                for (let col = 0; col < 19; col += 1) {
+                                    drawBar(8 + row * 18, 6, 8 + col * 15, 8, false);
+                                }
+                            }
+                        } else {
+                            for (let row = 0; row < 35; row += 1) {
+                                for (let col = 0; col < 18; col += 1) {
+                                    drawBar(10 + row * 8, 2, 8 + col * 16, 12, true);
+                                }
+                            }
+                        }
+                        return {
+                            maskPng: new Uint8Array(
+                                encodePng({
+                                    width,
+                                    height,
+                                    data: mask,
+                                    channels: 1,
+                                    depth: 8,
+                                }),
+                            ),
+                            rawPpm: new Uint8Array(
+                                Buffer.concat([Buffer.from(`P6\n${String(width)} ${String(height)}\n255\n`, 'ascii'), Buffer.from(rawRgb)]),
+                            ),
+                        };
+                    };
+
+                    const thickPage = buildMrcPage(false);
+                    const thinOutlierPage = buildMrcPage(true);
+                    const thinOutlierIndices = new Set([5, 11]);
+                    const pageCount = 16;
+                    const pageOptions = renderOptions(300, {
+                        dpi: 300,
+                        sourceDpi: 300,
+                        sourceHasBilevelLayer: true,
+                        sourceBackgroundDpi: 150,
+                        outputMode: 'bw',
+                        layout: 'force-single',
+                        thickness: 0,
+                        cropContent: false,
+                        matchPageSize: false,
+                        pageAlignment: 'top-center',
+                        margins: {
+                            leftMm: 0,
+                            topMm: 0,
+                            rightMm: 0,
+                            bottomMm: 0,
+                        },
+                        despeckle: false,
+                        skipBlankPages: false,
+                    });
+
+                    const runNativeBatch = async (documentInkPrior?: TNativeScanCleanupDocumentInkPriorV3) => {
+                        const dir = await createParityDir();
+                        const thickRawPath = join(dir, 'thick.ppm');
+                        const thickMaskPath = join(dir, 'thick-mask.png');
+                        const thinRawPath = join(dir, 'thin.ppm');
+                        const thinMaskPath = join(dir, 'thin-mask.png');
+                        const bgPath = join(dir, 'bg.ppm');
+                        await Promise.all([
+                            writeFile(thickRawPath, thickPage.rawPpm),
+                            writeFile(thickMaskPath, thickPage.maskPng),
+                            writeFile(thinRawPath, thinOutlierPage.rawPpm),
+                            writeFile(thinMaskPath, thinOutlierPage.maskPng),
+                            writeFile(bgPath, bgPpm),
+                        ]);
+                        await runCliManifest(dir, {
+                            version: 3,
+                            operation: 'render',
+                            renderMode: 'final',
+                            canvasScope: 'document',
+                            ...(documentInkPrior === undefined ? {} : {documentInkPrior}),
+                            pages: Array.from({length: pageCount}, (_, index) => {
+                                const thin = thinOutlierIndices.has(index);
+                                return {
+                                    inputPath: thin ? thinRawPath : thickRawPath,
+                                    trustedForegroundMaskPath: thin ? thinMaskPath : thickMaskPath,
+                                    trustedMrcBackgroundPath: bgPath,
+                                    sourcePageIndex: index,
+                                    pageMetadataPath: join(dir, `p${String(index)}.json`),
+                                    options: pageOptions,
+                                    outputs: [
+                                        {
+                                            outputPath: join(dir, `o${String(index)}.png`),
+                                            metadataPath: join(dir, `o${String(index)}.json`),
+                                            bilevelOutputPath: join(dir, `o${String(index)}.pbm`),
+                                        },
+                                    ],
+                                };
+                            }),
+                        });
+                        return Promise.all(Array.from({length: pageCount}, (_, index) => readFile(join(dir, `o${String(index)}.pbm`))));
+                    };
+
+                    const [nativeCalibratedPbms, nativeNonePbms] = await Promise.all([runNativeBatch(), runNativeBatch({status: 'none'})]);
+                    for (const outlierIndex of thinOutlierIndices) {
+                        expect(nativeCalibratedPbms[outlierIndex]!.equals(nativeNonePbms[outlierIndex]!)).toBe(false);
+                    }
+                    return {
+                        pageCount,
+                        thinOutlierIndices,
+                        pageOptions,
+                        thickPage,
+                        thinOutlierPage,
+                        bgPpm,
+                        nativeCalibratedPbms,
+                        nativeNonePbms,
+                    };
+                })();
+                return cached;
+            };
+        })();
+
+        for (const variant of ['single', 'threads'] as const) {
+            it(`matches native 16-page streaming and checkpoint fixture on ${variant} WASM for computed, restored, and none priors`, async () => {
+                const {
+                    pageCount,
+                    thinOutlierIndices,
+                    pageOptions,
+                    thickPage,
+                    thinOutlierPage,
+                    bgPpm,
+                    nativeCalibratedPbms,
+                    nativeNonePbms,
+                } = await loadStreaming16Fixture();
+
+                const makeCalibrationTargets = (): IScanCleanupInkCalibrationTarget[] =>
+                    Array.from({length: pageCount}, (_, index) => {
+                        const thin = thinOutlierIndices.has(index);
+                        return {
+                            sourcePageIndex: index,
+                            selectionKey: thin ? `thin-mask-${String(index)}` : `thick-mask-${String(index)}`,
+                            backgroundKey: 'bg',
+                            maxPixels: pageOptions.maxPixels,
+                            maxDimensionPx: pageOptions.maxDimensionPx,
+                            loadTrustedMrc: () => ({
+                                selection: thin ? thinOutlierPage.maskPng : thickPage.maskPng,
+                                selectionEncoding: 'raster',
+                                background: bgPpm,
+                            }),
+                        };
+                    });
+
+                const makePlanningPages = (indices: number[], onLoad?: (index: number) => void): IScanCleanupInkPlanningPage[] =>
+                    indices.map((index) => {
+                        const thin = thinOutlierIndices.has(index);
+                        return {
+                            sourcePageIndex: index,
+                            outputMode: 'bw',
+                            sourceHasBilevelLayer: true,
+                            thickness: 0,
+                            maxPixels: pageOptions.maxPixels,
+                            maxDimensionPx: pageOptions.maxDimensionPx,
+                            trustedMrc: {
+                                selectionKey: thin ? `thin-mask-${String(index)}` : `thick-mask-${String(index)}`,
+                                backgroundKey: 'bg',
+                                loadTrustedMrc: () => {
+                                    onLoad?.(index);
+                                    return {
+                                        selection: thin ? thinOutlierPage.maskPng : thickPage.maskPng,
+                                        selectionEncoding: 'raster',
+                                        background: bgPpm,
+                                    };
+                                },
+                            },
+                        };
+                    });
+
+                const renderWasmPagePbm = async (
+                    runEngine: (frame: Uint8Array<ArrayBuffer>) => Promise<Uint8Array>,
+                    index: number,
+                    inkConsistency: TScanCleanupWasmRenderInkConsistency | undefined,
+                ) => {
+                    const pair = thinOutlierIndices.has(index) ? thinOutlierPage : thickPage;
+                    const frame = encodeScanCleanupWasmRenderPageRequest({
+                        input: pair.rawPpm,
+                        page: {
+                            options: pageOptions,
+                            sourcePageIndex: index,
+                            canvasScope: 'document',
+                            renderMode: 'final',
+                            outputs: [{bilevel: true}],
+                            ...(inkConsistency === undefined ? {} : {inkConsistency}),
+                        },
+                        trustedMrc: {
+                            selection: pair.maskPng,
+                            selectionEncoding: 'raster',
+                            background: bgPpm,
+                        },
+                        planes: 'encoded',
+                    });
+                    const rendered = decodeScanCleanupWasmRenderPageResult(await runEngine(frame));
+                    return Buffer.from(rendered.outputs[0]!.planes.find((plane) => plane.role === 'bilevel')!.data);
+                };
+
+                const runEngine = await createWasmEngineRunner(variant);
+
+                // 1. Computed prior via calibration list (chunk 0: pages 0..7) -> reuses cached calibration samples.
+                const chunk0PlanningLoads: number[] = [];
+                const chunk0Indices = [0, 1, 2, 3, 4, 5, 6, 7];
+                const chunk0Calibration = await resolveScanCleanupInkCalibration({
+                    pages: makePlanningPages(chunk0Indices, (index) => chunk0PlanningLoads.push(index)),
+                    inkCalibrationPages: makeCalibrationTargets(),
+                    runEngine,
+                });
+                expect(chunk0PlanningLoads).toEqual([]);
+                expect(chunk0Calibration.resolvedDocumentInkPrior).toMatchObject({
+                    status: 'calibrated',
+                    sampleCount: 16,
+                });
+                for (let offset = 0; offset < chunk0Indices.length; offset += 1) {
+                    const pageIndex = chunk0Indices[offset]!;
+                    const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, chunk0Calibration.pageInkConsistencies[offset]);
+                    expect(wasmPbm.equals(nativeCalibratedPbms[pageIndex]!), `${variant} computed chunk0 page ${String(pageIndex)}`).toBe(
+                        true,
+                    );
+                }
+
+                // 2. Restored checkpoint prior (chunk 1: pages 8..15).
+                const chunk1Indices = [8, 9, 10, 11, 12, 13, 14, 15];
+                const chunk1Calibration = await resolveScanCleanupInkCalibration({
+                    pages: makePlanningPages(chunk1Indices),
+                    documentInkPrior: chunk0Calibration.resolvedDocumentInkPrior,
+                    runEngine,
+                });
+                expect(chunk1Calibration.resolvedDocumentInkPrior).toEqual(chunk0Calibration.resolvedDocumentInkPrior);
+                for (let offset = 0; offset < chunk1Indices.length; offset += 1) {
+                    const pageIndex = chunk1Indices[offset]!;
+                    const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, chunk1Calibration.pageInkConsistencies[offset]);
+                    expect(wasmPbm.equals(nativeCalibratedPbms[pageIndex]!), `${variant} restored chunk1 page ${String(pageIndex)}`).toBe(
+                        true,
+                    );
+                }
+
+                // 3. Explicit unavailable prior ({status: 'none'}) on all 16 pages -> zero loads, matches native none.
+                const noneLoads: number[] = [];
+                const allIndices = Array.from({length: pageCount}, (_, index) => index);
+                const noneCalibration = await resolveScanCleanupInkCalibration({
+                    pages: makePlanningPages(allIndices, (index) => noneLoads.push(index)),
+                    documentInkPrior: {status: 'none'},
+                    runEngine,
+                });
+                expect(noneLoads).toEqual([]);
+                expect(noneCalibration.resolvedDocumentInkPrior).toEqual({status: 'none'});
+                for (const pageIndex of allIndices) {
+                    const wasmPbm = await renderWasmPagePbm(runEngine, pageIndex, noneCalibration.pageInkConsistencies[pageIndex]);
+                    expect(wasmPbm.equals(nativeNonePbms[pageIndex]!), `${variant} none prior page ${String(pageIndex)}`).toBe(true);
+                }
+            });
+        }
     },
 );
 

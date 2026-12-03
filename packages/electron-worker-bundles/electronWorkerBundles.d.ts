@@ -1,5 +1,14 @@
 export type TWorkerBundleId =
-    'pdf-search' | 'pdf-text' | 'pdf-page-ops' | 'image-export-tiff' | 'djvu-engine' | 'ocr-engine-host' | 'ocr-engine';
+    | 'pdf-search'
+    | 'pdf-text'
+    | 'pdf-page-ops'
+    | 'image-export-tiff'
+    | 'djvu-engine'
+    | 'ocr-engine-host'
+    | 'ocr-engine'
+    | 'scan-cleanup-engine'
+    | 'scan-cleanup-engine-threads-controller'
+    | 'scan-cleanup-engine-thread';
 
 export interface IWorkerBundleEntry {
     id: TWorkerBundleId;

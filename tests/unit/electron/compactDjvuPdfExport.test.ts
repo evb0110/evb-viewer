@@ -11,8 +11,10 @@ import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationPr
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(),
     renderDjvuPageToImage: vi.fn(),
-    runRegisteredDjvuProcess: vi.fn(),
-    resolveNativeToolPath: vi.fn(),
+    runPdfImageCombineHostInWorker: vi.fn(),
+    runPdfImageCombineHostProbeNetpbmInWorker: vi.fn(),
+    tryResolvePdfImageCombineHostWasmPath: vi.fn(),
+    createDjvuDiskQuotaMonitorCalls: [] as Array<{paths: readonly string[]; fileSystemPath: string}>,
 }));
 
 vi.mock('electron', () => ({
@@ -24,7 +26,6 @@ vi.mock('electron', () => ({
 vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
 vi.mock('@electron/features/djvu/main/ddjvuConversion', () => ({
     renderDjvuPageToImage: mocks.renderDjvuPageToImage,
-    runRegisteredDjvuProcess: mocks.runRegisteredDjvuProcess,
     withDjvuNativeResourceLease: (options: {
         jobId: string;
         kind: 'metadata' | 'structure';
@@ -47,7 +48,28 @@ vi.mock('@electron/features/djvu/main/ddjvuConversion', () => ({
             ({onTerminationProof}) => options.task(onTerminationProof),
         ),
 }));
-vi.mock('@electron/native-tools/resolveNativeToolPath', () => ({resolveNativeToolPath: mocks.resolveNativeToolPath}));
+vi.mock('@electron/features/djvu/main/djvuArtifactManifest', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/features/djvu/main/djvuArtifactManifest')>();
+    return {
+        ...actual,
+        createDjvuDiskQuotaMonitor: async (options: Parameters<typeof actual.createDjvuDiskQuotaMonitor>[0]) => {
+            mocks.createDjvuDiskQuotaMonitorCalls.push({
+                paths: [...options.paths],
+                fileSystemPath: options.fileSystemPath,
+            });
+            return actual.createDjvuDiskQuotaMonitor(options);
+        },
+    };
+});
+vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
+    return {
+        ...actual,
+        runPdfImageCombineHostInWorker: mocks.runPdfImageCombineHostInWorker,
+        runPdfImageCombineHostProbeNetpbmInWorker: mocks.runPdfImageCombineHostProbeNetpbmInWorker,
+        tryResolvePdfImageCombineHostWasmPath: mocks.tryResolvePdfImageCombineHostWasmPath,
+    };
+});
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         debug: vi.fn(),
@@ -88,13 +110,37 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
                 background: true,
             })),
         );
-        mocks.resolveNativeToolPath.mockReturnValue('/native/evb-pdf-image-combine');
-        mocks.runRegisteredDjvuProcess.mockImplementation(
-            async (_processId: string, _command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
-                options?.onStdout?.('{"type":"progress","processed":1,"total":1,"percent":100,"elapsedMs":1,"estimatedRemainingMs":0}\n');
-                const outputPath = args[args.indexOf('--output') + 1]!;
-                await writeFile(outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
-                return {success: true};
+        mocks.createDjvuDiskQuotaMonitorCalls.length = 0;
+        mocks.tryResolvePdfImageCombineHostWasmPath.mockReturnValue('/wasm/evb-pdf-image-combine-host.wasm');
+        mocks.runPdfImageCombineHostProbeNetpbmInWorker.mockRejectedValue(new Error('use JS probe fallback in unit test'));
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(
+            async (options: {
+                outputPath: string;
+                onProgress?: (progress: {
+                    type: 'progress';
+                    processed: number;
+                    total: number;
+                    percent: number;
+                    elapsedMs: number;
+                    estimatedRemainingMs: number | null;
+                }) => void;
+            }) => {
+                options.onProgress?.({
+                    type: 'progress',
+                    processed: 1,
+                    total: 1,
+                    percent: 100,
+                    elapsedMs: 1,
+                    estimatedRemainingMs: 0,
+                });
+                await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
+                return {
+                    outputPath: options.outputPath,
+                    bytesWritten: 15,
+                    pageCount: 1,
+                    workerCount: 1,
+                    wasmLinearMemoryBytes: 0,
+                };
             },
         );
         mocks.renderDjvuPageToImage.mockImplementation(
@@ -234,7 +280,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
         const firstDone = Promise.withResolvers<undefined>();
         const missing: string[] = [];
         let combines = 0;
-        mocks.runRegisteredDjvuProcess.mockImplementation(async (_processId: string, _command: string, args: string[]) => {
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {compactManifestPath?: string; outputPath: string}) => {
             combines += 1;
             if (combines === 1) {
                 firstHeld.resolve(undefined);
@@ -242,15 +288,21 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
             } else {
                 await firstDone.promise;
             }
-            const manifest = await readFile(args[args.indexOf('--compact-manifest') + 1]!, 'utf8');
+            const manifest = await readFile(options.compactManifestPath!, 'utf8');
             for (const line of manifest.trim().split('\n').slice(1)) {
                 const raster = line.split('\t').at(-1)!;
                 if (!(await stat(raster).catch(() => null))) {
                     missing.push(raster);
                 }
             }
-            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.4\n%%EOF\n', 'utf8');
-            return {success: true};
+            await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
+            return {
+                outputPath: options.outputPath,
+                bytesWritten: 15,
+                pageCount: 2,
+                workerCount: 1,
+                wasmLinearMemoryBytes: 0,
+            };
         });
         const acquire = vi.spyOn(mainJobBroker, 'acquire');
         const convert = async (name: string) => {
@@ -413,11 +465,12 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
             }),
             expect.anything(),
         );
-        expect(mocks.runRegisteredDjvuProcess).toHaveBeenLastCalledWith(
-            'job-all-pages-compact-combine',
-            '/native/evb-pdf-image-combine',
-            expect.arrayContaining(['--compact-manifest', join(tempDir, 'compact-manifest.jsonl')]),
-            expect.objectContaining({env: expect.objectContaining({EVB_PDF_COMBINE_OUTPUT_MODE: 'file-backed'})}),
+        expect(mocks.runPdfImageCombineHostInWorker).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                wasmPath: '/wasm/evb-pdf-image-combine-host.wasm',
+                compactManifestPath: join(tempDir, 'compact-manifest.jsonl'),
+                allowLargeOutput: true,
+            }),
         );
     });
 
@@ -430,10 +483,15 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
                 background: true,
             },
         ]);
-        mocks.runRegisteredDjvuProcess.mockImplementationOnce(async (_processId: string, _command: string, args: string[]) => {
-            const outputPath = args[args.indexOf('--output') + 1]!;
-            await writeFile(outputPath, new Uint8Array(PDF_COMBINE_MAX_OUTPUT_BYTES + 1));
-            return {success: true};
+        mocks.runPdfImageCombineHostInWorker.mockImplementationOnce(async (options: {outputPath: string}) => {
+            await writeFile(options.outputPath, new Uint8Array(PDF_COMBINE_MAX_OUTPUT_BYTES + 1));
+            return {
+                outputPath: options.outputPath,
+                bytesWritten: PDF_COMBINE_MAX_OUTPUT_BYTES + 1,
+                pageCount: 1,
+                workerCount: 1,
+                wasmLinearMemoryBytes: 0,
+            };
         });
         const outputPath = join(tempDir, 'large.pdf');
 
@@ -466,11 +524,10 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
                 background: true,
             },
         ]);
-        mocks.runRegisteredDjvuProcess.mockImplementationOnce(async () => ({
-            success: false,
-            error: 'Image-combine output exceeded the shared cap',
-            cause: {code: 'too-large'},
-        }));
+        const {PdfImageCombineHostNativeError} = await import('@node-runtime/pdfImageCombineHostWasmRunner');
+        mocks.runPdfImageCombineHostInWorker.mockRejectedValueOnce(
+            new PdfImageCombineHostNativeError('too-large', 'Image-combine output exceeded the shared cap'),
+        );
 
         await expect(
             buildCompactDjvuAwarePdfFromDjvu({
@@ -504,19 +561,10 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
             'native compact combiner process tree was not proven dead',
         );
         const combinerGone = Promise.withResolvers<boolean>();
-        mocks.runRegisteredDjvuProcess.mockImplementationOnce(
-            async (
-                _processId: string,
-                _command: string,
-                _args: string[],
-                options?: {brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void}},
-            ) => {
-                options?.brokerRun?.onTerminationProof?.(combinerGone.promise);
-                return {
-                    success: false,
-                    error: 'DjVu conversion canceled',
-                    cause: terminationError,
-                };
+        mocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+            async (options?: {onTerminationProof?: (proof: Promise<boolean>) => void}) => {
+                options?.onTerminationProof?.(combinerGone.promise);
+                throw terminationError;
             },
         );
 
@@ -553,16 +601,36 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
 
     it('keeps progress moving during native PDF assembly', async () => {
         const progress: number[] = [];
-        mocks.runRegisteredDjvuProcess.mockImplementationOnce(
-            async (_processId: string, _command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
+        mocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+            async (options: {
+                outputPath: string;
+                onProgress?: (progress: {
+                    type: 'progress';
+                    processed: number;
+                    total: number;
+                    percent: number;
+                    elapsedMs: number;
+                    estimatedRemainingMs: number | null;
+                }) => void;
+            }) => {
                 for (let processed = 1; processed <= 4; processed += 1) {
-                    options?.onStdout?.(
-                        `{"type":"progress","processed":${processed},"total":4,"percent":${processed * 25},"elapsedMs":${processed},"estimatedRemainingMs":0}\n`,
-                    );
+                    options.onProgress?.({
+                        type: 'progress',
+                        processed,
+                        total: 4,
+                        percent: processed * 25,
+                        elapsedMs: processed,
+                        estimatedRemainingMs: 0,
+                    });
                 }
-                const outputPath = args[args.indexOf('--output') + 1]!;
-                await writeFile(outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
-                return {success: true};
+                await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
+                return {
+                    outputPath: options.outputPath,
+                    bytesWritten: 15,
+                    pageCount: 4,
+                    workerCount: 1,
+                    wasmLinearMemoryBytes: 0,
+                };
             },
         );
 
@@ -843,7 +911,99 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
         ).rejects.toThrow('DjVu conversion canceled');
 
         expect(renderModesForPage(44)).toEqual(['mask', 'background']);
-        expect(mocks.runRegisteredDjvuProcess).not.toHaveBeenCalled();
+        expect(mocks.runPdfImageCombineHostInWorker).not.toHaveBeenCalled();
+    });
+
+    it('S6 & S7: runs Netpbm probes in killable worker with lease proof/signal and monitors staged combine output path for quota', async () => {
+        setDjvuDump([
+            {
+                pageNumber: 1,
+                pageBytes: 32_705,
+                maskBytes: 512,
+                background: true,
+            },
+        ]);
+        const outputPath = join(tempDir, 'staged-quota-check.pdf');
+        let observedStagedPath: string | undefined;
+
+        mocks.runPdfImageCombineHostProbeNetpbmInWorker.mockImplementation(
+            async (options: {inputPath: string; signal?: AbortSignal; onTerminationProof?: unknown}) => {
+                expect(options.signal).toBeInstanceOf(AbortSignal);
+                expect(typeof options.onTerminationProof).toBe('function');
+                if (options.inputPath.endsWith('.pbm')) {
+                    return {
+                        magic: 'P4',
+                        width: 16,
+                        height: 16,
+                        dataOffset: 9,
+                        blackRatio: 0.1,
+                        maxBlackRunRatio: 0.2,
+                        nonWhiteRatio: 0.1,
+                        darkRatio: 0.1,
+                        colorRatio: 0,
+                        maxDarkRunRatio: 0.2,
+                        minChannel: 0,
+                        maxChannel: 255,
+                        dominantColor: [0, 0, 0],
+                    };
+                }
+                return {
+                    magic: 'P6',
+                    width: 2,
+                    height: 2,
+                    dataOffset: 11,
+                    blackRatio: 0,
+                    maxBlackRunRatio: 0,
+                    nonWhiteRatio: 0,
+                    darkRatio: 0,
+                    colorRatio: 0,
+                    maxDarkRunRatio: 0,
+                    minChannel: 255,
+                    maxChannel: 255,
+                    dominantColor: [255, 255, 255],
+                };
+            },
+        );
+
+        mocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+            async (options: {outputPath: string; stagedOutputPath?: string; onTerminationProof?: unknown}) => {
+                observedStagedPath = options.stagedOutputPath;
+                expect(typeof observedStagedPath).toBe('string');
+                expect(dirname(observedStagedPath!)).toBe(dirname(outputPath));
+                // Verify the quota monitor watches growing bytes on the exact staged path before final rename.
+                await writeFile(observedStagedPath!, Buffer.alloc(4096, 0x25));
+                const {createDjvuDiskQuotaMonitor} = await import('@electron/features/djvu/main/djvuArtifactManifest');
+                const tightMonitor = await createDjvuDiskQuotaMonitor({
+                    paths: [outputPath, observedStagedPath!],
+                    fileSystemPath: dirname(outputPath),
+                    maxTotalBytes: 2048,
+                    freeSpaceReserveBytes: 0,
+                    readAvailableBytesForTests: async () => 1024 * 1024 * 1024,
+                }).catch((err: unknown) => err);
+                expect(tightMonitor).toBeInstanceOf(Error);
+                expect((tightMonitor as Error).message).toMatch(/4096 bytes, above the 2048-byte ceiling/);
+                await rm(observedStagedPath!, {force: true});
+                await writeFile(options.outputPath, '%PDF-1.7\n%%EOF\n');
+            },
+        );
+
+        const result = await buildCompactDjvuAwarePdfFromDjvu({
+            jobId: 'job-s6-s7',
+            djvuPath: join(tempDir, 'input.djvu'),
+            outputPath,
+            tempDir,
+            pageCount: 1,
+            sourceDpi: 300,
+            pageSizes: pageSizes(1),
+            pages: [1],
+        });
+
+        expect(result.success).toBe(true);
+        expect(mocks.runPdfImageCombineHostProbeNetpbmInWorker).toHaveBeenCalled();
+        expect(observedStagedPath).toBeDefined();
+        const combineQuotaCall = mocks.createDjvuDiskQuotaMonitorCalls.at(-1);
+        expect(combineQuotaCall?.paths).toContain(outputPath);
+        expect(combineQuotaCall?.paths).toContain(observedStagedPath);
     });
 });
 

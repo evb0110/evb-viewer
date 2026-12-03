@@ -1935,7 +1935,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
         const enteredDestroy = Promise.withResolvers<void>();
         const releaseDestroy = Promise.withResolvers<void>();
-        let destroyPauseArmed = true;
+        let destroyPauseArmed = false;
 
         vi.doMock('@app/platform/browserDocumentStore', () => ({browserDocumentStore: repo}));
         vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
@@ -1996,6 +1996,9 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                     async (file: {writeAt(offset: number, bytes: Uint8Array): Promise<void>}, base: number) => {
                         const tail = new TextEncoder().encode('\n%ocr-incremental-tail\n%%EOF\n');
                         await file.writeAt(base, tail);
+                        // Arm the cleanup destroy pause only after stageAppend writes the tail,
+                        // so earlier text-probe PDF.js handles finish unimpeded.
+                        destroyPauseArmed = true;
                         return {
                             pageCount: 1,
                             length: base + tail.byteLength,

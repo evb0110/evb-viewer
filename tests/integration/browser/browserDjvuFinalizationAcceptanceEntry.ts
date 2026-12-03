@@ -460,11 +460,13 @@ function summarizeTiff(bytes: Uint8Array) {
     const frames: Array<{
         width: number;
         height: number;
+        compression: number;
     }> = [];
     for (let offset = view.getUint32(4); offset !== 0; offset = view.getUint32(offset + 2 + view.getUint16(offset) * 12)) {
         const frame = {
             width: 0,
             height: 0,
+            compression: 1,
         };
         for (let entry = 0; entry < view.getUint16(offset); entry += 1) {
             const at = offset + 2 + entry * 12;
@@ -475,6 +477,9 @@ function summarizeTiff(bytes: Uint8Array) {
             }
             if (tag === 257) {
                 frame.height = value;
+            }
+            if (tag === 259) {
+                frame.compression = value;
             }
         }
         frames.push(frame);

@@ -71,8 +71,8 @@ for (const [source, target] of [
     if (source === 'scripts' && target === 'electron') {
         // Erased type imports carry no runtime coupling (including menu automation).
         boundaryRules.at(-1).to.dependencyTypesNot = ['type-only'];
-        // This test-fixture stager reuses the app's native-tool path resolution and fsync helper.
-        boundaryRules.at(-1).from.pathNot = '^scripts/ci/stageExactPdfFixture\\.ts$';
+        // These CLI scripts reuse the app's desktop Wasm engine runners and fsync helper.
+        boundaryRules.at(-1).from.pathNot = '^(?:scripts/ci/stageExactPdfFixture|scripts/scanCleanupCliAdapters)\\.ts$';
     }
 }
 
@@ -234,7 +234,7 @@ boundaryRules.push(
             // This corpus oracle imports pdfjs-dist-codex-preview, outside the former canonical-package restriction.
             // The shared PDF.js structural types borrow PDF.js's render-parameter type and load no runtime code.
             pathNot:
-                '^(app/modules/pdf-viewer/|app/services/pdfjs/|app/modules/document-viewer/source/|electron/features/search/|app/platform/browser-api/browserPdfjsDocumentInit\\.ts$|app/types/pdfDocument\\.ts$|scripts/generate-interop-corpus\\.mjs$)',
+                '^(app/modules/pdf-viewer/|app/services/pdfjs/|app/modules/document-viewer/source/|electron/features/search/|app/platform/browser-api/browserPdfjsDocumentInit\\.ts$|app/types/pdfDocument\\.ts$|scripts/generate-interop-corpus\\.mjs$|scripts/scanCleanupCliAdapters\\.ts$)',
         },
         to: {path: '(^|/)node_modules/pdfjs-dist(/|$)'},
     },

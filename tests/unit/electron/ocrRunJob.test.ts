@@ -16,16 +16,14 @@ import type {IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClie
 import {isOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import type {IOcrHostRasterBatchResult, IRenderOcrPagesWithPdfRasterHostInput} from '@electron/features/ocr/pipeline/popplerStage';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
 
 const mocks = vi.hoisted(() => ({
     selectOcrPagesForSupersession: vi.fn(),
     detectSourceDpiDetails: vi.fn(),
     createOcrPageSizeSource: vi.fn(),
-    prepareOcrCanonicalRotationPdf: vi.fn(),
-    preparePdfForPoppler: vi.fn(),
-    renderOcrPageToPpm: vi.fn(),
-    renderOcrPageBatchToPpm: vi.fn(),
+    renderOcrPagesWithPdfRasterHost: vi.fn(),
     prepareOcrPageRasterFile: vi.fn(),
     writeSearchablePdf: vi.fn(),
     /** Overrides the scratch budget raster batches are planned and admitted against. */
@@ -35,7 +33,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@electron/features/ocr/pipeline/selectOcrPagesForSupersession', () => ({
     selectOcrPagesForSupersession: mocks.selectOcrPagesForSupersession,
 }));
-vi.mock('@electron/pdf/sourceDpiDetection', () => ({
+vi.mock('@electron/pdf/sourceDpiDetection', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@electron/pdf/sourceDpiDetection')>()),
     detectSourceDpiDetails: mocks.detectSourceDpiDetails,
 }));
 vi.mock('@electron/features/ocr/pipeline/pdfPageSizeProbe', async (importOriginal) => ({
@@ -44,10 +43,8 @@ vi.mock('@electron/features/ocr/pipeline/pdfPageSizeProbe', async (importOrigina
 }));
 vi.mock('@electron/features/ocr/pipeline/popplerStage', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
-    prepareOcrCanonicalRotationPdf: mocks.prepareOcrCanonicalRotationPdf,
-    preparePdfForPoppler: mocks.preparePdfForPoppler,
-    renderOcrPageToPpm: mocks.renderOcrPageToPpm,
-    renderOcrPageBatchToPpm: mocks.renderOcrPageBatchToPpm,
+    canUsePdfRasterHost: () => true,
+    renderOcrPagesWithPdfRasterHost: mocks.renderOcrPagesWithPdfRasterHost,
 }));
 vi.mock('@electron/features/ocr/pipeline/tryPreprocessOcrImage', () => ({
     prepareOcrPageRasterFile: mocks.prepareOcrPageRasterFile,
@@ -93,6 +90,28 @@ let pageSizeClose: ReturnType<typeof vi.fn>;
 let pageSizeRead: ReturnType<typeof vi.fn>;
 let mergedPageNumbers: number[];
 let onMergeStart: (() => Promise<void>) | undefined;
+let hostRenderSeq = 0;
+
+async function writeMockHostTargets(
+    input: IRenderOcrPagesWithPdfRasterHostInput,
+    options?: {bytesForPage?: (pageNumber: number) => number},
+): Promise<IOcrHostRasterBatchResult> {
+    const renderedPages: IOcrHostRasterBatchResult['renderedPages'] = [];
+    for (const target of input.targets) {
+        hostRenderSeq += 1;
+        const outputPath = join(tempDir, `host-page-${target.pageNumber}-${hostRenderSeq}.ppm`);
+        await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+        const defaultBytes = target.kind === 'render' ? target.hostPlan.pnmBytes : 16;
+        renderedPages.push({
+            pageNumber: target.pageNumber,
+            outputPath,
+            bytes: options?.bytesForPage ? options.bytesForPage(target.pageNumber) : defaultBytes,
+            width: 100,
+            height: 100,
+        });
+    }
+    return {renderedPages, failedPages: []};
+}
 
 function createJob(overrides: Partial<IOcrJob> = {}): IOcrJob {
     return {
@@ -113,8 +132,6 @@ function createJob(overrides: Partial<IOcrJob> = {}): IOcrJob {
         options: {renderDpi: 150, supersessionPolicy: 'missing-only'},
         paths: {
             tessdataPath: tempDir,
-            pdftoppmBinary: '/bin/pdftoppm',
-            pdftotextBinary: '/bin/pdftotext',
             pdfPageOpsBinary: '/bin/evb-pdf-page-ops',
             tempDir,
         },
@@ -135,6 +152,7 @@ describe('runOcrJob', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         mocks.rasterBudgetBytes = undefined;
+        hostRenderSeq = 0;
         tempDir = await mkdtemp(join(tmpdir(), 'evb-run-ocr-job-'));
         sourcePdfPath = join(tempDir, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
@@ -143,22 +161,15 @@ describe('runOcrJob', () => {
         mergedPageNumbers = [];
         onMergeStart = undefined;
         mocks.createOcrPageSizeSource.mockReturnValue({read: pageSizeRead, close: pageSizeClose});
-        mocks.prepareOcrCanonicalRotationPdf.mockResolvedValue(null);
         mocks.detectSourceDpiDetails.mockResolvedValue(null);
         mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: unknown[]}) => ({
             pages,
             warnings: [],
             diagnostics: [],
         }));
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            const renderedPath = args[4] as string;
-            await writeFile(renderedPath, 'P5\n1 1\n255\n\x00');
-        });
-        mocks.renderOcrPageBatchToPpm.mockImplementation(async ({targets}: {targets: Array<{outputPath: string}>}) => {
-            for (const target of targets) {
-                await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-            }
-        });
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation((input: IRenderOcrPagesWithPdfRasterHostInput) =>
+            writeMockHostTargets(input),
+        );
         mocks.prepareOcrPageRasterFile.mockImplementation(async ({renderedPath}: {renderedPath: string}) => ({
             width: 100,
             height: 100,
@@ -261,27 +272,22 @@ describe('runOcrJob', () => {
         expect(prepareLanguageModels).not.toHaveBeenCalled();
     });
 
-    it('renders consecutive pages left after checkpoints in one Poppler batch and renders alone when a batch fails', async () => {
+    it('renders consecutive pages left after checkpoints in one host batch and splits around restored checkpoints', async () => {
         const pages = Array.from({length: 5}, (_, index) => ({pageNumber: requirePageNumber(index + 1), languages: ['eng']}));
         pageSizeRead.mockResolvedValue({
             status: 'available',
             pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
         });
         const batches: number[][] = [];
-        mocks.renderOcrPageBatchToPpm.mockImplementation(
-            async ({targets, dpi}: {dpi: number; targets: Array<{pageNumber: number; outputPath: string; limits: unknown}>}) => {
-                batches.push(targets.map((target) => target.pageNumber));
-                expect(dpi).toBe(150);
-                expect(targets[0]!.limits).toMatchObject({expectedWidthPx: 1275, expectedHeightPx: 1650});
-                for (const target of targets) {
-                    await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-                }
-            },
-        );
         const single: number[] = [];
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            single.push(args[2] as number);
-            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            const nums = input.targets.map((target) => target.pageNumber);
+            if (nums.length > 1) {
+                batches.push(nums);
+            } else {
+                single.push(nums[0]!);
+            }
+            return writeMockHostTargets(input);
         });
         let accept = (pageNumber: number): boolean => pageNumber === 2;
         const runEngine = vi.fn(async (request: unknown) => {
@@ -327,14 +333,10 @@ describe('runOcrJob', () => {
                 pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
             });
             const batches: number[][] = [];
-            mocks.renderOcrPageBatchToPpm.mockImplementation(
-                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
-                    batches.push(targets.map((target) => target.pageNumber));
-                    for (const target of targets) {
-                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-                    }
-                },
-            );
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                batches.push(input.targets.map((target) => target.pageNumber));
+                return writeMockHostTargets(input);
+            });
             let mostRastersOnDisk = 0;
             const runEngine = vi.fn(async () => {
                 const rasters = (await readdir(tempDir)).filter((name) => name.endsWith('.ppm')).length;
@@ -366,33 +368,37 @@ describe('runOcrJob', () => {
             status: 'available',
             pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
         });
-        // Room for two letter pages at 150 DPI: batches [1, 2] and [3, 4].
-        mocks.rasterBudgetBytes = 2 * (1275 * 1650 * 3 + 64);
+        const letterBytes = 1275 * 1650 * 3 + 64;
+        // Host peak for 2 letter pages (~6.02 MiB each) is ~34.06 MiB; 3 pages is ~40.08 MiB.
+        // With 39 MiB budget: splits into [1, 2] and [3, 4]. While page 2 is held (~6.02 MiB, remaining ~32.98 MiB),
+        // batch [3, 4] (~34.06 MiB) exceeds remaining budget so pages 3 & 4 render one at a time (~28.04 MiB <= 32.98 MiB).
+        mocks.rasterBudgetBytes = 39 * 1024 * 1024;
         const concurrencySpy = vi.spyOn(ocrRuntimePolicy, 'resolveOcrPageConcurrency').mockReturnValue({lanes: 3, cleanupThreads: 1});
         try {
-            const firstBatch = Promise.withResolvers<void>();
+            const page3Rendered = Promise.withResolvers<void>();
             const batches: number[][] = [];
-            mocks.renderOcrPageBatchToPpm.mockImplementation(
-                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
-                    batches.push(targets.map((target) => target.pageNumber));
-                    await firstBatch.promise;
-                    for (const target of targets) {
-                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-                    }
-                },
-            );
             const single: number[] = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                single.push(args[2] as number);
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                const nums = input.targets.map((target) => target.pageNumber);
+                if (nums.length > 1) {
+                    batches.push(nums);
+                } else {
+                    single.push(nums[0]!);
+                    if (nums[0] === 3) {
+                        page3Rendered.resolve();
+                    }
+                }
+                return writeMockHostTargets(input, {bytesForPage: () => letterBytes});
+            });
+            const runEngine = vi.fn(async (request: unknown) => {
+                const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
+                if (pageNumber === 2) {
+                    await page3Rendered.promise;
+                }
+                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
             });
 
-            const run = runOcrJob(createJob({pages}));
-            // Lanes take pages 1 and 2 from the first batch while it renders;
-            // the third lane's page 3 would hold a second batch beside it.
-            await vi.waitFor(() => expect(batches.length + single.length).toBeGreaterThanOrEqual(2));
-            firstBatch.resolve();
-            const result = await run;
+            const result = await runOcrJob(createJob({pages, runEngine}));
 
             expect(result.success).toBe(true);
             expect(batches).toEqual([[1, 2]]);
@@ -403,42 +409,32 @@ describe('runOcrJob', () => {
         }
     });
 
-    it.each([
-        ['taken from a batch', false],
-        ['rendered alone after its batch failed', true],
-    ])('counts a page raster %s against the scratch budget until its file is deleted', async (_case, batchFails) => {
+    it('counts a page raster taken from a batch against the scratch budget until its file is deleted', async () => {
         const pages = Array.from({length: 4}, (_, index) => ({pageNumber: requirePageNumber(index + 1), languages: ['eng']}));
         pageSizeRead.mockResolvedValue({
             status: 'available',
             pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
         });
-        // Room for two letter pages at 150 DPI: batches [1, 2] and [3, 4].
-        mocks.rasterBudgetBytes = 2 * (1275 * 1650 * 3 + 64);
+        const letterBytes = 1275 * 1650 * 3 + 64;
+        // Batch [1, 2] peak is ~34.9 MiB <= 38 MiB; once page 2's 6.3 MiB raster is held, remaining is ~31.7 MiB < 34.9 MiB,
+        // so batch [3, 4] is skipped for scratch and pages 3 and 4 render one at a time (~28.6 MiB <= 31.7 MiB).
+        mocks.rasterBudgetBytes = 38 * 1024 * 1024;
         const concurrencySpy = vi.spyOn(ocrRuntimePolicy, 'resolveOcrPageConcurrency').mockReturnValue({lanes: 2, cleanupThreads: 1});
         try {
             const batches: number[][] = [];
-            const page3Rendering = Promise.withResolvers<void>();
-            mocks.renderOcrPageBatchToPpm.mockImplementation(
-                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
-                    batches.push(targets.map((target) => target.pageNumber));
-                    if (targets.some((target) => target.pageNumber === 3)) {
-                        page3Rendering.resolve();
-                    }
-                    if (batchFails) {
-                        throw new Error('pdftoppm batch exploded');
-                    }
-                    for (const target of targets) {
-                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-                    }
-                },
-            );
             const single: number[] = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                single.push(args[2] as number);
-                if (args[2] === 3) {
+            const page3Rendering = Promise.withResolvers<void>();
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                const nums = input.targets.map((target) => target.pageNumber);
+                if (nums.length > 1) {
+                    batches.push(nums);
+                } else {
+                    single.push(nums[0]!);
+                }
+                if (nums.includes(3)) {
                     page3Rendering.resolve();
                 }
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+                return writeMockHostTargets(input, {bytesForPage: () => letterBytes});
             });
             const runEngine = vi.fn(async (request: unknown) => {
                 const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
@@ -454,7 +450,7 @@ describe('runOcrJob', () => {
             expect(result.success).toBe(true);
             // Pages 3 and 4 would have joined page 2's raster past the budget, so they render alone.
             expect(batches).toEqual([[1, 2]]);
-            expect(single.sort()).toEqual(batchFails ? [1, 2, 3, 4] : [3, 4]);
+            expect(single.sort()).toEqual([3, 4]);
             expect(mergedPageNumbers).toEqual([1, 2, 3, 4]);
             expect((await readdir(tempDir)).filter((name) => name.endsWith('.ppm'))).toEqual([]);
         } finally {
@@ -462,7 +458,7 @@ describe('runOcrJob', () => {
         }
     });
 
-    it('counts a page of unknown size against the scratch budget at the largest raster until its file is deleted', async () => {
+    it('counts a page of unknown size against the scratch budget until its file is deleted', async () => {
         // Page 1's size is unknown; English pages 2-3 and German pages 4-5 are letter pages.
         const pages = [1, 2, 3, 4, 5].map((pageNumber) => ({
             pageNumber: requirePageNumber(pageNumber),
@@ -472,50 +468,48 @@ describe('runOcrJob', () => {
             status: 'available',
             pageSizes: new Map(pages.filter((page) => page.pageNumber !== 1).map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
         });
-        // Room for four letter pages at 150 DPI, far below one raster at the OCR pixel cap.
-        mocks.rasterBudgetBytes = 4 * (1275 * 1650 * 3 + 64);
+        const letterBytes = 1275 * 1650 * 3 + 64;
+        const page1Bytes = 68 * 1024 * 1024;
+        // With 100 MiB budget: while page 1's 68 MiB raster is held (remaining 32 MiB),
+        // batch [2, 3] (~34.9 MiB) cannot run, so 2 and 3 render alone (~28.6 MiB); once deleted, [4, 5] batch!
+        mocks.rasterBudgetBytes = 100 * 1024 * 1024;
         const concurrencySpy = vi.spyOn(ocrRuntimePolicy, 'resolveOcrPageConcurrency').mockReturnValue({lanes: 2, cleanupThreads: 1});
         try {
             const batches: number[][] = [];
-            const page2Rendering = Promise.withResolvers<void>();
-            mocks.renderOcrPageBatchToPpm.mockImplementation(
-                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
-                    batches.push(targets.map((target) => target.pageNumber));
-                    if (targets.some((target) => target.pageNumber === 2)) {
-                        page2Rendering.resolve();
-                    }
-                    for (const target of targets) {
-                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-                    }
-                },
-            );
             const single: number[] = [];
+            const page2Rendering = Promise.withResolvers<void>();
             let page1RasterPath: string | undefined;
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                single.push(args[2] as number);
-                if (args[2] === 1) {
-                    page1RasterPath = args[4] as string;
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                const nums = input.targets.map((target) => target.pageNumber);
+                if (nums.length > 1) {
+                    batches.push(nums);
+                } else {
+                    single.push(nums[0]!);
                 }
-                if (args[2] === 2) {
+                if (nums.includes(2)) {
                     page2Rendering.resolve();
                 }
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+                const rendered = await writeMockHostTargets(input, {
+                    bytesForPage: (pageNumber) => (pageNumber === 1 ? page1Bytes : letterBytes),
+                });
+                const p1 = rendered.renderedPages.find((page) => page.pageNumber === 1);
+                if (p1) {
+                    page1RasterPath = p1.outputPath;
+                }
+                return rendered;
             });
             const page1Released = (async () => {
                 await vi.waitFor(async () => {
                     expect(page1RasterPath).toBeDefined();
                     await expect(stat(page1RasterPath!)).rejects.toThrow();
                 });
-                // The scratch is given back once the deletion settles.
                 await new Promise((resolve) => setImmediate(resolve));
             })();
             const runEngine = vi.fn(async (request: unknown) => {
                 const pageNumber = Number(/-page-(\d+)-/u.exec(JSON.stringify(request))?.[1]);
-                // Page 1's raster stays on disk while the other lane starts page 2.
                 if (pageNumber === 1) {
                     await page2Rendering.promise;
                 }
-                // Pages 2 and 3 keep their lanes until page 1's raster is gone.
                 if (pageNumber === 2 || pageNumber === 3) {
                     await page1Released;
                 }
@@ -525,7 +519,6 @@ describe('runOcrJob', () => {
             const result = await runOcrJob(createJob({pages, runEngine}));
 
             expect(result.success).toBe(true);
-            // Beside page 1's raster, pages 2 and 3 render alone; once it is deleted, 4 and 5 batch.
             expect(single.sort()).toEqual([1, 2, 3]);
             expect(batches).toEqual([[4, 5]]);
             expect(mergedPageNumbers).toEqual([1, 2, 3, 4, 5]);
@@ -548,8 +541,7 @@ describe('runOcrJob', () => {
         onMergeStart = undefined;
         mergedPageNumbers = [];
 
-        mocks.renderOcrPageToPpm.mockClear();
-        mocks.renderOcrPageBatchToPpm.mockClear();
+        mocks.renderOcrPagesWithPdfRasterHost.mockClear();
         const runEngine = vi.fn();
         // Offline: no model can be downloaded.
         const prepareLanguageModels = vi.fn(async () => {
@@ -560,39 +552,40 @@ describe('runOcrJob', () => {
         expect(resumed.success).toBe(true);
         expect(prepareLanguageModels).not.toHaveBeenCalled();
         expect(runEngine).not.toHaveBeenCalled();
-        expect(mocks.renderOcrPageToPpm).not.toHaveBeenCalled();
-        expect(mocks.renderOcrPageBatchToPpm).not.toHaveBeenCalled();
+        expect(mocks.renderOcrPagesWithPdfRasterHost).not.toHaveBeenCalled();
         expect(mergedPageNumbers).toEqual([1, 2]);
     });
 
-    it('renders each page of a failed Poppler batch on its own', async () => {
+    it('reports per-page host batch failures while sibling pages finish and merge', async () => {
         const pages = Array.from({length: 3}, (_, index) => ({pageNumber: requirePageNumber(index + 1), languages: ['eng']}));
         pageSizeRead.mockResolvedValue({
             status: 'available',
             pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 8.5, height: 11}])),
         });
-        mocks.renderOcrPageBatchToPpm.mockRejectedValue(new Error('pdftoppm batch exploded'));
-        const single: number[] = [];
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            single.push(args[2] as number);
-            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            const partial = await writeMockHostTargets({
+                ...input,
+                targets: input.targets.filter((target) => target.pageNumber !== 2),
+            });
+            return {
+                renderedPages: partial.renderedPages,
+                failedPages: [{pageNumber: 2, code: 'RENDER_FAILED', message: 'host failed on page 2'}],
+            };
         });
-        const log = vi.fn();
 
-        const result = await runOcrJob(createJob({pages, log}));
+        const result = await runOcrJob(createJob({pages}));
 
         expect(result.success).toBe(true);
-        expect(mocks.renderOcrPageBatchToPpm).toHaveBeenCalledOnce();
-        expect(single.sort()).toEqual([1, 2, 3]);
-        expect(mergedPageNumbers).toEqual([1, 2, 3]);
-        expect(log).toHaveBeenCalledWith('warn', 'Batched OCR page render failed; rendering its pages one at a time', expect.anything());
+        expect(mocks.renderOcrPagesWithPdfRasterHost).toHaveBeenCalledOnce();
+        expect(mergedPageNumbers).toEqual([1, 3]);
+        expect(result.errors).toEqual(['Page 2: host failed on page 2']);
     });
 
     it('resumes a two-page job without reading page 1 again and writes only the pages each run accepted', async () => {
         const rendered: number[] = [];
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            rendered.push(args[2] as number);
-            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            rendered.push(...input.targets.map((target) => target.pageNumber));
+            return writeMockHostTargets(input);
         });
         let pageTwo: 'fails' | 'blank' | 'reads' = 'fails';
         const runEngine = vi.fn(async (request: unknown) => {
@@ -661,9 +654,9 @@ describe('runOcrJob', () => {
 
     it('reads a page again on the next run when its checkpoint came from a fallback', async () => {
         const rendered: number[] = [];
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            rendered.push(args[2] as number);
-            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            rendered.push(...input.targets.map((target) => target.pageNumber));
+            return writeMockHostTargets(input);
         });
         let degraded = true;
         mocks.prepareOcrPageRasterFile.mockImplementation(
@@ -706,10 +699,10 @@ describe('runOcrJob', () => {
             pageNumber: requirePageNumber(2),
             message: 'Cleanup fell back to rendered raster',
         };
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            const renderedPath = args[4] as string;
-            renderedPaths.push(renderedPath);
-            await writeFile(renderedPath, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            const result = await writeMockHostTargets(input);
+            renderedPaths.push(...result.renderedPages.map((page) => page.outputPath));
+            return result;
         });
         mocks.prepareOcrPageRasterFile.mockImplementation(
             async ({renderedPath, pageNumber}: {renderedPath: string; pageNumber: number}) => {
@@ -776,9 +769,10 @@ describe('runOcrJob', () => {
     it('aborts and retains rendered rasters and session files when raster preparation has unproven native termination', async () => {
         const unprovenError = markUnprovenNativeTermination(new Error('native helper still running'), 'pid still alive');
         let renderedPath = '';
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            renderedPath = args[4] as string;
-            await writeFile(renderedPath, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            const result = await writeMockHostTargets(input);
+            renderedPath = result.renderedPages[0]!.outputPath;
+            return result;
         });
         mocks.prepareOcrPageRasterFile.mockRejectedValueOnce(unprovenError);
 
@@ -841,22 +835,18 @@ describe('runOcrJob', () => {
         expect(checkpointDirs.at(-1)).toBe(retainedDir);
     });
 
-    it('runs lazy Poppler fallback once across degraded batches, renders from the repaired PDF, and reports degraded geometry warning once', async () => {
-        const repairedPdfPath = join(tempDir, 'repaired.pdf');
-        const renderedPdfPaths: string[] = [];
-        await writeFile(repairedPdfPath, '%PDF-1.7\nrepaired\n%%EOF\n');
+    it('routes degraded geometry batches through probe targets on pdfRasterHost and reports degraded geometry warning once', async () => {
+        const probeTargets: Array<{pageNumber: number; kind: string}> = [];
         mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: unknown[]}) => ({
             pages: pages.slice(0, 1),
             warnings: [],
             diagnostics: [],
         }));
-        mocks.preparePdfForPoppler.mockResolvedValue({
-            pdfPath: repairedPdfPath,
-            warnings: ['Normalized PDF for Poppler'],
-        });
-        mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-            renderedPdfPaths.push(args[3] as string);
-            await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+        mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+            for (const target of input.targets) {
+                probeTargets.push({pageNumber: target.pageNumber, kind: target.kind});
+            }
+            return writeMockHostTargets(input);
         });
         pageSizeRead.mockImplementation(async () => ({
             status: 'degraded',
@@ -881,10 +871,12 @@ describe('runOcrJob', () => {
             throw new Error('expected success');
         }
         expect(mocks.selectOcrPagesForSupersession).toHaveBeenCalledTimes(2);
-        expect(mocks.preparePdfForPoppler).toHaveBeenCalledOnce();
-        expect(renderedPdfPaths).toEqual([repairedPdfPath, repairedPdfPath]);
+        expect(probeTargets).toEqual([
+            {pageNumber: 1, kind: 'probe'},
+            {pageNumber: 5001, kind: 'probe'},
+        ]);
         expect(mergedPageNumbers).toEqual([1, 5001]);
-        expect(result.errors).toEqual(['Normalized PDF for Poppler', 'Native PDF page-size inspection failed']);
+        expect(result.errors).toEqual(['Native PDF page-size inspection failed']);
         expect(pageSizeClose).toHaveBeenCalledOnce();
     });
 
@@ -963,7 +955,7 @@ describe('runOcrJob', () => {
         );
 
         expect(result.success).toBe(true);
-        expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(1);
+        expect(mocks.renderOcrPagesWithPdfRasterHost).toHaveBeenCalledTimes(1);
         expect(mocks.prepareOcrPageRasterFile).toHaveBeenCalledTimes(1);
         expect(engineCalls).toHaveLength(3);
         expect(engineCalls[0]).toMatchObject({existsDuringPass: true, languages: [['eng']]});
@@ -1070,7 +1062,7 @@ describe('runOcrJob', () => {
         );
 
         expect(failingEarlyPrintResult.success).toBe(true);
-        expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(1);
+        expect(mocks.renderOcrPagesWithPdfRasterHost).toHaveBeenCalledTimes(1);
         expect(failedRasterPaths).toHaveLength(2);
         expect(failedRasterPaths[1]).toBe(failedRasterPaths[0]);
         await expect(stat(failedRasterPaths[0]!)).rejects.toMatchObject({code: 'ENOENT'});
@@ -1102,7 +1094,7 @@ describe('runOcrJob', () => {
             ),
         ).rejects.toMatchObject({name: 'AbortError'});
 
-        expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(1);
+        expect(mocks.renderOcrPagesWithPdfRasterHost).toHaveBeenCalledTimes(1);
         expect(abortedRasterPath).not.toBe('');
         await expect(stat(abortedRasterPath)).rejects.toMatchObject({code: 'ENOENT'});
     });
@@ -1378,11 +1370,12 @@ describe('runOcrJob', () => {
                 getPageRaster: async (pageNumber: number) => ({dpi: dpiByPage.get(pageNumber)!}),
             });
             const recognizedOrder: Array<{pageNumber: number; dpi: string}> = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                const pageNumber = args[2] as number;
-                const dpi = String(args[5]);
-                recognizedOrder.push({pageNumber, dpi});
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                for (const target of input.targets) {
+                    const dpi = target.kind === 'render' ? target.hostPlan.dpi : target.dpi;
+                    recognizedOrder.push({pageNumber: target.pageNumber, dpi: String(dpi)});
+                }
+                return writeMockHostTargets(input);
             });
 
             const result = await runOcrJob(
@@ -1415,9 +1408,11 @@ describe('runOcrJob', () => {
             mergedPageNumbers = [];
             const langOrder: number[] = [];
             mocks.detectSourceDpiDetails.mockResolvedValue(null);
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                langOrder.push(args[2] as number);
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                for (const target of input.targets) {
+                    langOrder.push(target.pageNumber);
+                }
+                return writeMockHostTargets(input);
             });
 
             const langResult = await runOcrJob(
@@ -1469,14 +1464,16 @@ describe('runOcrJob', () => {
             }));
             const abortController = new AbortController();
             const firstRunRendered: number[] = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                const pageNumber = args[2] as number;
-                firstRunRendered.push(pageNumber);
-                if (pageNumber === 4) {
-                    abortController.abort(new DOMException('interrupted mid-batch', 'AbortError'));
-                    throw abortController.signal.reason;
+            mocks.rasterBudgetBytes = 200 * 1024 * 1024;
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                for (const target of input.targets) {
+                    firstRunRendered.push(target.pageNumber);
+                    if (target.pageNumber === 4) {
+                        abortController.abort(new DOMException('interrupted mid-batch', 'AbortError'));
+                        throw abortController.signal.reason;
+                    }
                 }
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+                return writeMockHostTargets(input);
             });
 
             await expect(
@@ -1493,9 +1490,9 @@ describe('runOcrJob', () => {
 
             // Resume the identical job: pages 1 to 3 must restore from checkpoints without re-rendering.
             const resumedRendered: number[] = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                resumedRendered.push(args[2] as number);
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                resumedRendered.push(...input.targets.map((target) => target.pageNumber));
+                return writeMockHostTargets(input);
             });
 
             const resumed = await runOcrJob(
@@ -1539,9 +1536,9 @@ describe('runOcrJob', () => {
                 diagnostics: [],
             }));
             const renderedOrder: number[] = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                renderedOrder.push(args[2] as number);
-                await writeFile(args[4] as string, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                renderedOrder.push(...input.targets.map((target) => target.pageNumber));
+                return writeMockHostTargets(input);
             });
 
             const result = await runOcrJob(
@@ -1820,11 +1817,12 @@ describe('runOcrJob', () => {
                 height: 100,
                 image: {kind: 'file', path: renderedPath, width: 800, height: 100},
             }));
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                const pageNumber = args[2] as number;
-                const outputPath = args[4] as string;
-                rasterPathsByPage.set(pageNumber, outputPath);
-                await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                const result = await writeMockHostTargets(input);
+                for (const rendered of result.renderedPages) {
+                    rasterPathsByPage.set(rendered.pageNumber, rendered.outputPath);
+                }
+                return result;
             });
 
             const result = await runOcrJob(
@@ -1873,7 +1871,7 @@ describe('runOcrJob', () => {
                 '3:heb',
             ]);
             // Each page renders once and reuses its exact raster file across both passes, then unlinks it.
-            expect(mocks.renderOcrPageToPpm).toHaveBeenCalledTimes(3);
+            expect(rasterPathsByPage.size).toBe(3);
             expect(engineCalls.every((call) => call.exists)).toBe(true);
             expect(engineCalls[0]!.path).toBe(engineCalls[1]!.path);
             expect(engineCalls[2]!.path).toBe(engineCalls[3]!.path);
@@ -1903,10 +1901,10 @@ describe('runOcrJob', () => {
             // Now verify canceling mid-page releases the rendered raster and persists zero partial checkpoints for the aborted page.
             const cancelController = new AbortController();
             const cancelRasterPaths: string[] = [];
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                const outputPath = args[4] as string;
-                cancelRasterPaths.push(outputPath);
-                await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                const result = await writeMockHostTargets(input);
+                cancelRasterPaths.push(...result.renderedPages.map((page) => page.outputPath));
+                return result;
             });
 
             await expect(
@@ -1931,7 +1929,7 @@ describe('runOcrJob', () => {
                 ),
             ).rejects.toMatchObject({name: 'AbortError'});
 
-            expect(cancelRasterPaths).toHaveLength(1);
+            expect(cancelRasterPaths.length).toBeGreaterThanOrEqual(1);
             for (const path of cancelRasterPaths) {
                 expect(existsSync(path)).toBe(false);
             }
@@ -1946,7 +1944,7 @@ describe('runOcrJob', () => {
         }
     });
 
-    it('bounds desktop multi-script live rasters and Poppler prefetch batches by estimated scratch budget', async () => {
+    it('bounds desktop multi-script live rasters and host prefetch batches by estimated scratch budget', async () => {
         const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
             globalPageSlots: 1,
             modelDownloadConcurrency: 1,
@@ -1962,15 +1960,15 @@ describe('runOcrJob', () => {
                 pageNumber: requirePageNumber(pageNumber),
                 languages: ['eng', 'heb'],
             }));
-            // 21 x 22 in at 300 DPI = 6300 x 6600 px (~119 MiB PPM per page; 6 pages = ~714 MiB).
+            // 21 x 22 in at 300 DPI = 6300 x 6600 px (~119 MiB PPM per page; 1-page host peak ~254 MiB, 2-page ~373 MiB).
             pageSizeRead.mockResolvedValue({
                 status: 'available',
                 pageSizes: new Map(pages.map((page) => [page.pageNumber, {width: 21, height: 22}])),
             });
 
-            // Case 1: 188 MiB scratch budget (700 MiB free disk minus 512 MiB reserve) -> 1 page fits per raster batch,
-            // never prefetching 6 x 119 MiB = 714 MiB onto disk.
-            mocks.rasterBudgetBytes = 188 * 1024 * 1024;
+            // Case 1: 300 MiB scratch budget -> 1 page fits per host batch (254 MiB <= 300 MiB < 373 MiB),
+            // never prefetching multiple 119 MiB pages onto disk.
+            mocks.rasterBudgetBytes = 300 * 1024 * 1024;
             const livePaths1 = new Set<string>();
             let maxLiveDuringRecognition = 0;
             const calls1: string[] = [];
@@ -1979,15 +1977,17 @@ describe('runOcrJob', () => {
                 height: 100,
                 image: {kind: 'file', path: renderedPath, width: 800, height: 100},
             }));
-            mocks.renderOcrPageToPpm.mockImplementation(async (args: unknown[]) => {
-                const outputPath = args[4] as string;
-                livePaths1.add(outputPath);
-                await writeFile(outputPath, 'P5\n1 1\n255\n\x00');
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                const result = await writeMockHostTargets(input, {bytesForPage: () => 119 * 1024 * 1024});
+                for (const rendered of result.renderedPages) {
+                    livePaths1.add(rendered.outputPath);
+                }
+                return result;
             });
 
             const result1 = await runOcrJob(
                 createJob({
-                    jobId: 'job-multilingual-scratch-188mib',
+                    jobId: 'job-multilingual-scratch-300mib',
                     pages,
                     options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
                     runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
@@ -2030,9 +2030,9 @@ describe('runOcrJob', () => {
                 '6:eng',
             ]);
 
-            // Case 2: 250 MiB scratch budget with mixed DPI (page 1 at 150 DPI, pages 2-4 at 300 DPI).
-            // Page 1 renders alone (150 DPI); pages 2+3 (~238 MiB <= 250 MiB) batch together in Poppler; page 4 renders alone.
-            mocks.rasterBudgetBytes = 250 * 1024 * 1024;
+            // Case 2: 480 MiB scratch budget with mixed DPI (page 1 at 150 DPI, pages 2-4 at 300 DPI).
+            // pdfRasterHost handles mixed DPIs in one open window, bounded to 2 pages per batch (~373 MiB <= 480 MiB < ~492 MiB).
+            mocks.rasterBudgetBytes = 480 * 1024 * 1024;
             const fourPages = [1, 2, 3, 4].map((pageNumber) => ({
                 pageNumber: requirePageNumber(pageNumber),
                 languages: ['eng', 'heb'],
@@ -2051,18 +2051,14 @@ describe('runOcrJob', () => {
                 ]),
             });
             const batchedPageGroups: number[][] = [];
-            mocks.renderOcrPageBatchToPpm.mockImplementation(
-                async ({targets}: {targets: Array<{pageNumber: number; outputPath: string}>}) => {
-                    batchedPageGroups.push(targets.map((target) => target.pageNumber));
-                    for (const target of targets) {
-                        await writeFile(target.outputPath, 'P5\n1 1\n255\n\x00');
-                    }
-                },
-            );
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                batchedPageGroups.push(input.targets.map((target) => target.pageNumber));
+                return writeMockHostTargets(input, {bytesForPage: () => 119 * 1024 * 1024});
+            });
             const calls2: string[] = [];
             const result2 = await runOcrJob(
                 createJob({
-                    jobId: 'job-multilingual-scratch-250mib-boundary',
+                    jobId: 'job-multilingual-scratch-400mib-boundary',
                     pages: fourPages,
                     options: {supersessionPolicy: 'missing-only'},
                     runEngine: vi.fn<IOcrJob['runEngine']>(async (request) => {
@@ -2088,12 +2084,20 @@ describe('runOcrJob', () => {
 
             expect(result2.success).toBe(true);
             expect(calls2).toEqual(['1:eng', '1:heb', '2:heb', '2:eng', '3:eng', '3:heb', '4:heb', '4:eng']);
-            expect(batchedPageGroups).toEqual([[2, 3]]);
+            expect(batchedPageGroups).toEqual([
+                [1, 2],
+                [3, 4],
+            ]);
 
-            // Case 3: Unknown page geometry renders one page at a time without batching.
+            // Case 3: Unknown page geometry under a 200 MiB budget renders one page at a time without batching.
             mocks.rasterBudgetBytes = 200 * 1024 * 1024;
             mocks.detectSourceDpiDetails.mockResolvedValue(null);
             pageSizeRead.mockResolvedValue({status: 'available', pageSizes: new Map()});
+            const case3Groups: number[][] = [];
+            mocks.renderOcrPagesWithPdfRasterHost.mockImplementation(async (input: IRenderOcrPagesWithPdfRasterHostInput) => {
+                case3Groups.push(input.targets.map((target) => target.pageNumber));
+                return writeMockHostTargets(input);
+            });
             const calls3: string[] = [];
             const result3 = await runOcrJob(
                 createJob({
@@ -2124,108 +2128,12 @@ describe('runOcrJob', () => {
                 }),
             );
             expect(result3.success).toBe(true);
+            expect(case3Groups).toEqual([[1], [2], [3]]);
             expect(calls3).toEqual(['1:eng', '1:heb', '2:heb', '2:eng', '3:eng', '3:heb']);
         } finally {
             mocks.rasterBudgetBytes = undefined;
             policySpy.mockRestore();
             vi.unstubAllEnvs();
         }
-    });
-
-    it('uses the repaired Poppler PDF and keeps the memoized fallback for later pages in the same batch (S2)', async () => {
-        const repairedPdfPath = join(tempDir, 'repaired-mid-batch.pdf');
-        await writeFile(repairedPdfPath, '%PDF-1.7\nrepaired\n%%EOF\n');
-        mocks.preparePdfForPoppler.mockResolvedValue({
-            pdfPath: repairedPdfPath,
-            warnings: ['Normalized PDF for Poppler'],
-        });
-        const observedInputs: Array<{pageNumber: number; pdfPath: string; fallbackPath: string}> = [];
-        const policySpy = vi.spyOn(ocrRuntimePolicy, 'getOcrRuntimePolicy').mockReturnValue({
-            globalPageSlots: 1,
-            modelDownloadConcurrency: 1,
-        });
-        vi.stubEnv('OCR_CONCURRENCY', '1');
-        try {
-            mocks.renderOcrPageToPpm.mockImplementation(
-                async (args: unknown[], prepareFallback: () => Promise<{pdfPath: string; warnings: string[]}>) => {
-                    const pageNumber = args[2] as number;
-                    const pdfPath = args[3] as string;
-                    const renderedPath = args[4] as string;
-                    const fallback = await prepareFallback();
-                    observedInputs.push({pageNumber, pdfPath, fallbackPath: fallback.pdfPath});
-                    await writeFile(renderedPath, 'P5\n1 1\n255\n\x00');
-                },
-            );
-
-            const result = await runOcrJob(
-                createJob({
-                    pages: [
-                        {pageNumber: requirePageNumber(1), languages: ['eng']},
-                        {pageNumber: requirePageNumber(2), languages: ['eng']},
-                    ],
-                }),
-            );
-
-            expect(result.success).toBe(true);
-            expect(mocks.preparePdfForPoppler).toHaveBeenCalledOnce();
-            expect(observedInputs).toEqual([
-                {pageNumber: 1, pdfPath: sourcePdfPath, fallbackPath: repairedPdfPath},
-                {pageNumber: 2, pdfPath: repairedPdfPath, fallbackPath: repairedPdfPath},
-            ]);
-        } finally {
-            policySpy.mockRestore();
-            vi.unstubAllEnvs();
-        }
-    });
-
-    it('releases each batch canonical-rotation PDF after its renders settle, and retains it on unproven termination (S3)', async () => {
-        const canonicalPath1 = join(tempDir, 'batch-1-canonical.pdf');
-        const canonicalPath2 = join(tempDir, 'batch-2-canonical.pdf');
-        await writeFile(canonicalPath1, '%PDF-1.7\nrot1\n%%EOF\n');
-        await writeFile(canonicalPath2, '%PDF-1.7\nrot2\n%%EOF\n');
-        let canonicalBatch1ExistsWhenBatch2Starts: boolean | undefined;
-        mocks.selectOcrPagesForSupersession.mockImplementation(async ({pages}: {pages: unknown[]}) => ({
-            pages: pages.slice(0, 1),
-            warnings: [],
-            diagnostics: [],
-        }));
-        mocks.prepareOcrCanonicalRotationPdf
-            .mockImplementationOnce(async () => canonicalPath1)
-            .mockImplementationOnce(async () => {
-                canonicalBatch1ExistsWhenBatch2Starts = existsSync(canonicalPath1);
-                return canonicalPath2;
-            });
-
-        const result = await runOcrJob(
-            createJob({
-                pages: {
-                    kind: 'range',
-                    firstPage: requirePageNumber(1),
-                    lastPage: requirePageNumber(5001),
-                    languages: ['eng'],
-                },
-            }),
-        );
-
-        expect(result.success).toBe(true);
-        expect(canonicalBatch1ExistsWhenBatch2Starts).toBe(false);
-        expect(existsSync(canonicalPath2)).toBe(false);
-
-        // On unproven native termination, the active batch's canonical PDF stays retained.
-        const retainedCanonical = join(tempDir, 'batch-unproven-canonical.pdf');
-        await writeFile(retainedCanonical, '%PDF-1.7\nrot-unproven\n%%EOF\n');
-        mocks.prepareOcrCanonicalRotationPdf.mockResolvedValueOnce(retainedCanonical);
-        mocks.renderOcrPageToPpm.mockRejectedValueOnce(
-            markUnprovenNativeTermination(new Error('pdftoppm timed out'), 'pdftoppm child still alive'),
-        );
-
-        await expect(
-            runOcrJob(
-                createJob({
-                    pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-                }),
-            ),
-        ).rejects.toThrow('pdftoppm timed out');
-        expect(existsSync(retainedCanonical)).toBe(true);
     });
 });

@@ -1,7 +1,7 @@
 /**
  * The source raster facts desktop and browser share, one row per painted
- * image as `pdfimages -list` reports it. Mask rows carry their parent image's
- * object number.
+ * image as I1 (`inspect-scan-cleanup-pdf`) reports it. Mask rows carry their
+ * parent image's object number.
  */
 import {isScanCleanupCompactLayeredRaster, type IDetectedPageRaster, type ISourceDpiDetectionResult} from '@evb/scan-cleanup/core/types';
 
@@ -113,7 +113,7 @@ export function reduceScanCleanupRasterRows(rows: Iterable<IScanCleanupRasterRow
             // A PDF mask can be finer than the lower-DPI tonal image it selects.
             // Retaining the binary source grid must retain that finer grid, not
             // accidentally adopt the background's resolution merely because
-            // pdfimages spells the mask as mask/smask/stencil instead of image.
+            // the inventory spells the mask as mask/smask/stencil instead of image.
             if (largestBilevelRaster.dpi > raster.dpi) {
                 raster.dpi = largestBilevelRaster.dpi;
                 raster.width = largestBilevelRaster.width;
@@ -144,6 +144,22 @@ function withDerivedPageDpi(result: IPageRasterDetectionResult): IPageRasterDete
         documentDpi: documentDpi > 0 ? documentDpi : result.documentDpi,
         rasterByPage: result.rasterByPage,
     };
+}
+
+export function selectScanCleanupPageRasterFacts(
+    result: IPageRasterDetectionResult,
+    predicate: (pageNumber: number) => boolean,
+): IPageRasterDetectionResult {
+    const rasterByPage = new Map<number, IDetectedPageRaster>();
+    for (const [pageNumber, raster] of result.rasterByPage) {
+        if (predicate(pageNumber)) {
+            rasterByPage.set(pageNumber, raster);
+        }
+    }
+    return withDerivedPageDpi({
+        documentDpi: null,
+        rasterByPage,
+    });
 }
 
 export function toScanCleanupPageRasterSource(

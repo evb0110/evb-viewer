@@ -2,8 +2,15 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {assertWasmArtifactsCurrent, findPrebuiltWasmFilesToFetch} from '@scripts/ensure-wasm-artifacts.mjs';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, TESSERACT_ENGINE_REVISION, WASM_ARTIFACTS} from '@scripts/wasm-artifacts.mjs';
+import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
+import {assertWasmArtifactsCurrent, findPrebuiltWasmFilesToFetch, findWasmArtifactsToBuild} from '@scripts/ensure-wasm-artifacts.mjs';
+import {
+    BROWSER_WASM_PUBLIC_PATHS,
+    getPrebuiltWasmPublicPaths,
+    PREBUILT_WASM_FILES,
+    TESSERACT_ENGINE_REVISION,
+    WASM_ARTIFACTS,
+} from '@scripts/wasm-artifacts.mjs';
 
 const {fakeBytes} = vi.hoisted(() => ({fakeBytes: (label: string) => `fake bytes of ${label}`}));
 
@@ -62,5 +69,26 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
         expect(findPrebuiltWasmFilesToFetch(root).map((file) => file.revisionedPublicRelativePath)).toEqual([revisionedEnginePath]);
         expect(() => assertWasmArtifactsCurrent(root)).toThrow(`not the pinned download: ${revisionedEnginePath}.`);
+    });
+
+    it('stages desktop-only host WASM outside public/wasm and keeps it out of browser/web checks', () => {
+        const hostArtifact = WASM_ARTIFACTS.find((artifact) => artifact.id === 'pdf-image-combine-host');
+        expect(hostArtifact?.desktopOnly).toBe(true);
+        expect(hostArtifact?.publicRelativePath).toBe('resources/wasm/evb-pdf-image-combine-host.wasm');
+        expect(hostArtifact?.publicRelativePath.startsWith('public/')).toBe(false);
+        expect(BROWSER_WASM_PUBLIC_PATHS.some((entry) => entry.includes('evb-pdf-image-combine-host.wasm'))).toBe(false);
+        expect(BROWSER_WASM_PUBLIC_PATHS.every((entry) => entry.startsWith('public/wasm/'))).toBe(true);
+
+        const root = createCurrentRoot();
+        rmSync(path.join(root, hostArtifact!.publicRelativePath));
+        expect(findWasmArtifactsToBuild(root, {browserOnly: true})).toEqual([]);
+        expect(() => assertWasmArtifactsCurrent(root)).not.toThrow();
+    });
+
+    it('pins both prebuilt DjVuLibre engine asset URLs to DJVU_ENGINE_REVISION', () => {
+        const djvuWasm = PREBUILT_WASM_FILES.find((file) => file.publicRelativePath === 'public/wasm/evb-djvulibre.wasm');
+        const djvuModule = PREBUILT_WASM_FILES.find((file) => file.publicRelativePath === 'public/wasm/evb-djvulibre.mjs');
+        expect(djvuWasm?.url).toContain(`evb-djvulibre-${DJVU_ENGINE_REVISION}.wasm`);
+        expect(djvuModule?.url).toContain(`evb-djvulibre-${DJVU_ENGINE_REVISION}.mjs`);
     });
 });

@@ -1,0 +1,68 @@
+export {
+    getScanCleanupEngineIdentity,
+    probeScanCleanupRasterPixelCount,
+    releaseScanCleanupEngineLeaseWorkers,
+    runScanCleanupEngineCall,
+    shutdownScanCleanupEngineClient,
+    withScanCleanupEngineSession,
+    type IScanCleanupEngineCallOptions,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+export {
+    assertScanCleanupEngineLinearMemoryWithinBound,
+    estimateScanCleanupEnginePageResidentBytes,
+    predictScanCleanupEngineLinearMemoryBytes,
+    resolveScanCleanupConversionLeaseResidentBytes,
+    resolveScanCleanupEngineLayeredRenderResources,
+    resolveScanCleanupEngineMemoryBoundedConcurrency,
+    resolveScanCleanupEngineOcrPreprocessResources,
+    SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES,
+    SCAN_CLEANUP_ENGINE_LINEAR_BYTES_PER_PIXEL_AUXILIARY,
+    SCAN_CLEANUP_ENGINE_LINEAR_BYTES_PER_PIXEL_LAYERED_FINAL,
+    SCAN_CLEANUP_ENGINE_LINEAR_BYTES_PER_PIXEL_SINGLE_PLANE,
+    SCAN_CLEANUP_ENGINE_MAX_LINEAR_MEMORY_BYTES,
+    SCAN_CLEANUP_ENGINE_MAX_THREADS,
+    SCAN_CLEANUP_FINAL_LAYERED_BASE_RESIDENT_BYTES,
+    SCAN_CLEANUP_FINAL_LAYERED_BYTES_PER_PIXEL,
+    SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES,
+    SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
+export {
+    getScanCleanupEngineIdentitySync,
+    isScanCleanupEngineAvailableSync,
+    resolveScanCleanupEngineModuleDescriptor,
+    resolveScanCleanupSingleWasmPath,
+    resolveScanCleanupThreadsWasmPath,
+    SCAN_CLEANUP_ENGINE_RUNNER_REVISION,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
+export {
+    estimateScanCleanupManifestPerPageResidentBytes,
+    resolveScanCleanupManifestMaxInFlight,
+    runScanCleanupEngineManifest,
+    type IRunScanCleanupEngineManifestOptions,
+} from '@electron/features/scan-cleanup/engine/runScanCleanupEngineManifest';
+export {
+    getScanCleanupPublicationJournalPath,
+    recoverAndSweepAbandonedScanCleanupScratchDirs,
+    recoverScanCleanupPublicationJournalsInDir,
+    ScanCleanupEnginePublicationTransaction,
+    type IStagedDestinationFile,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEnginePublication';
+export {
+    isScanCleanupEngineError,
+    ScanCleanupEngineError,
+    type IScanCleanupEngineAttachment,
+    type IScanCleanupEngineIdentity,
+    type IScanCleanupEngineMemoryHint,
+    type IScanCleanupEngineOutputDestination,
+    type IScanCleanupEngineOutputResult,
+    type IScanCleanupEngineProgress,
+    type IScanCleanupEngineRequest,
+    type IScanCleanupEngineResult,
+    type IScanCleanupEngineTimings,
+    type IScanCleanupEngineWrittenPlane,
+    type TScanCleanupEngineAttachmentRole,
+    type TScanCleanupEngineErrorCode,
+    type TScanCleanupEngineOperation,
+    type TScanCleanupEngineOutputEncoding,
+    type TScanCleanupEngineVariant,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';

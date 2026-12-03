@@ -11,8 +11,7 @@ import {GlobalFonts, createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts} from 'pdf-lib';
 import type {ElementHandle, Page} from 'puppeteer-core';
 import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
@@ -1248,13 +1247,8 @@ if (process.versions.electron && process.type === 'browser') {
         await waitForTextLayerWord(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
-        const tools = getPdfNativeToolPaths();
-        const bbox = execFileSync(tools.pdftotext, ['-bbox', sourcePath, '-'], {
+        const bbox = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-bbox', sourcePath, '-'], {
             encoding: 'utf8',
-            env: {
-                ...process.env,
-                ...buildPopplerEnv(tools),
-            },
         });
         const boxes = Array.from(bbox.matchAll(/<word ([^>]+)>(.*?)<\/word>/gu));
         expect(boxes.map((match) => match[2])).toEqual(SCANNED_TEXT.split(' '));

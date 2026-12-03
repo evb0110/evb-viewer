@@ -13,8 +13,9 @@ use std::{
 
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
-    resolve_inherited_box, resolve_page_rotation, resolve_page_user_unit, resolve_page_view,
-    ByteSource, NativeErrorCode, PageTreeResolver, PdfObjectSource, PdfRect, Result, SourcePdf,
+    resolve_inherited_box, resolve_page_rotation_with_ancestors, resolve_page_user_unit,
+    resolve_page_view, resolve_poppler_page_rotation, ByteSource, NativeErrorCode,
+    PageTreeResolver, PdfObjectSource, PdfRect, Result, SourcePdf,
     MAX_DECOMPRESSED_PDF_STREAM_BYTES,
 };
 
@@ -58,6 +59,7 @@ pub(crate) struct PageSizeEntry {
     width_inches: f64,
     height_inches: f64,
     rotation: i64,
+    poppler_rotation: Option<i64>,
     user_unit: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     media_x_points: Option<f64>,
@@ -175,7 +177,13 @@ fn collect_xobjects(
         else {
             continue;
         };
-        match stream.dict.get(b"Subtype").and_then(Object::as_name).ok() {
+        let subtype = stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|value| document.resolved(value).ok())
+            .and_then(|value| value.as_name().ok());
+        match subtype {
             Some(b"Image") => {
                 let width = stream.dict.get(b"Width").and_then(Object::as_i64).ok();
                 let height = stream.dict.get(b"Height").and_then(Object::as_i64).ok();
@@ -222,18 +230,6 @@ fn covers_page(matrix: Matrix, page_view: PdfRect) -> bool {
     let max_y = matrix.f + matrix.b.max(0.0) + matrix.d.max(0.0);
     max_x.min(page_view.x2) - min_x.max(page_view.x1) >= page_view.width() * 0.98
         && max_y.min(page_view.y2) - min_y.max(page_view.y1) >= page_view.height() * 0.98
-}
-
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
-pub(crate) fn decode_page_content_with_inline_images(
-    document: &Document,
-    page_id: ObjectId,
-    max_decompressed_bytes: usize,
-) -> Result<(
-    Content<Vec<Operation>>,
-    Vec<crate::content_parse::TInlineImageFacts>,
-)> {
-    decode_page_content_read(document, page_id, max_decompressed_bytes, borrowed_stream)
 }
 
 /// A stream whose document holds its bytes.
@@ -544,7 +540,7 @@ fn scan_operations_for_dominant_image<'d>(
     Ok(())
 }
 
-fn dominant_full_page_image_with_limit<'d>(
+pub(crate) fn dominant_full_page_image_with_limit<'d>(
     document: &'d Document,
     page_id: ObjectId,
     page_view: PdfRect,
@@ -601,19 +597,21 @@ pub(crate) fn dominant_full_page_image(
 pub(crate) fn collect_page_sizes(document: &Document) -> Result<PageSizesOutput> {
     let page_resolver = PageTreeResolver::new(document)?;
     let mut pages = Vec::new();
-    page_resolver.for_each_page_id(document, |page_id| {
+    page_resolver.for_each_page_id_with_ancestors_and_count(document, |page_id, ancestors| {
         let page_number = u32::try_from(pages.len())
             .ok()
             .and_then(|number| number.checked_add(1))
             .ok_or("Page-size page number overflow")?;
         let page_view = resolve_page_view(document, page_id)?;
-        let rotation = resolve_page_rotation(document, page_id)?;
+        let rotation = resolve_page_rotation_with_ancestors(document, page_id, Some(ancestors))?;
+        let poppler_rotation = resolve_poppler_page_rotation(document, page_id, Some(ancestors));
         let dominant_image = dominant_full_page_image(document, page_id, page_view)?;
         pages.push(page_size_entry(
             document,
             page_number,
             page_id,
             rotation,
+            poppler_rotation,
             page_view,
             dominant_image,
         )?);
@@ -628,6 +626,7 @@ pub(crate) fn page_size_entry(
     page_number: u32,
     page_id: ObjectId,
     rotation: i64,
+    poppler_rotation: Option<i64>,
     page_view: PdfRect,
     dominant_image: Option<FullPageImage>,
 ) -> Result<PageSizeEntry> {
@@ -644,6 +643,7 @@ pub(crate) fn page_size_entry(
         width_inches: page_view.width() / 72.0,
         height_inches: page_view.height() / 72.0,
         rotation,
+        poppler_rotation,
         user_unit: resolve_page_user_unit(document, page_id)?,
         media_x_points: Some(media_box.x1),
         media_y_points: Some(media_box.y1),
@@ -672,10 +672,21 @@ pub(crate) fn write_page_sizes_sidecar(
         output_path,
         PAGE_SIZES_SIDECAR_CHUNK_BYTES,
         DominantImageAnalysis::Unavailable,
-        |page_number, page_id| {
+        |page_number, page_id, ancestors| {
             let page_view = resolve_page_view(document, page_id)?;
-            let rotation = resolve_page_rotation(document, page_id)?;
-            page_size_entry(document, page_number, page_id, rotation, page_view, None)
+            let rotation =
+                resolve_page_rotation_with_ancestors(document, page_id, Some(ancestors))?;
+            let poppler_rotation =
+                resolve_poppler_page_rotation(document, page_id, Some(ancestors));
+            page_size_entry(
+                document,
+                page_number,
+                page_id,
+                rotation,
+                poppler_rotation,
+                page_view,
+                None,
+            )
         },
     )
 }
@@ -694,9 +705,10 @@ fn write_page_sizes_sidecar_source<S: ByteSource>(
         output_path,
         PAGE_SIZES_SIDECAR_CHUNK_BYTES,
         DominantImageAnalysis::Performed,
-        |page_number, page_id| {
+        |page_number, page_id, ancestors| {
             let page_view = resolve_page_view(source, page_id)?;
-            let rotation = resolve_page_rotation(source, page_id)?;
+            let rotation = resolve_page_rotation_with_ancestors(source, page_id, Some(ancestors))?;
+            let poppler_rotation = resolve_poppler_page_rotation(source, page_id, Some(ancestors));
             let dominant_image = dominant_full_page_image_with_limit(
                 document,
                 page_id,
@@ -709,6 +721,7 @@ fn write_page_sizes_sidecar_source<S: ByteSource>(
                 page_number,
                 page_id,
                 rotation,
+                poppler_rotation,
                 page_view,
                 dominant_image,
             )
@@ -729,10 +742,21 @@ fn write_page_sizes_sidecar_with_chunk_limit(
         output_path,
         chunk_limit,
         DominantImageAnalysis::Skipped,
-        |page_number, page_id| {
+        |page_number, page_id, ancestors| {
             let page_view = resolve_page_view(document, page_id)?;
-            let rotation = resolve_page_rotation(document, page_id)?;
-            page_size_entry(document, page_number, page_id, rotation, page_view, None)
+            let rotation =
+                resolve_page_rotation_with_ancestors(document, page_id, Some(ancestors))?;
+            let poppler_rotation =
+                resolve_poppler_page_rotation(document, page_id, Some(ancestors));
+            page_size_entry(
+                document,
+                page_number,
+                page_id,
+                rotation,
+                poppler_rotation,
+                page_view,
+                None,
+            )
         },
     )
 }
@@ -746,7 +770,7 @@ fn write_page_sizes_from_resolver<F>(
     mut make_entry: F,
 ) -> Result<()>
 where
-    F: FnMut(u32, ObjectId) -> Result<PageSizeEntry>,
+    F: FnMut(u32, ObjectId, &[ObjectId]) -> Result<PageSizeEntry>,
 {
     let declared_page_count = u64::from(page_resolver.page_count());
     if declared_page_count == 0 {
@@ -763,13 +787,16 @@ where
         dominant_image_analysis,
     )?;
     let mut page_number = 0_u32;
-    let reachable_page_count = page_resolver.for_each_page_id_with_count(document, |page_id| {
-        page_number = page_number
-            .checked_add(1)
-            .ok_or("Page-size page number overflow")?;
-        let entry = make_entry(page_number, page_id)?;
-        writer.push(page_number, entry)
-    })?;
+    let reachable_page_count = page_resolver.for_each_page_id_with_ancestors_and_count(
+        document,
+        |page_id, ancestors| {
+            page_number = page_number
+                .checked_add(1)
+                .ok_or("Page-size page number overflow")?;
+            let entry = make_entry(page_number, page_id, ancestors)?;
+            writer.push(page_number, entry)
+        },
+    )?;
     writer.finish(reachable_page_count)
 }
 
@@ -849,7 +876,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(bytes: S, len: u64) -> Res
                 ));
             }
             let page_view = resolve_page_view(&document, page_id)?;
-            let rotation = resolve_page_rotation(&document, page_id)?;
+            let rotation = resolve_page_rotation_with_ancestors(&document, page_id, None)?;
             let user_unit = resolve_page_user_unit(&document, page_id)?;
             pages.push(ExactPageGeometryEntry {
                 page_number,
@@ -923,7 +950,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
     let mut next_chunk_index = 0_u64;
     let mut page_number = 0_u32;
     let reachable_page_count = page_resolver
-        .for_each_page_id_with_count(&source, |page_id| {
+        .for_each_page_id_with_ancestors_and_count(&source, |page_id, ancestors| {
             page_number = page_number
                 .checked_add(1)
                 .ok_or("Page-size page number overflow")?;
@@ -936,7 +963,8 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
                 ));
             }
             let page_view = resolve_page_view(&source, page_id)?;
-            let rotation = resolve_page_rotation(&source, page_id)?;
+            let rotation = resolve_page_rotation_with_ancestors(&source, page_id, Some(ancestors))?;
+            let poppler_rotation = resolve_poppler_page_rotation(&source, page_id, Some(ancestors));
             let dominant_image = if metadata_only {
                 None
             } else {
@@ -953,6 +981,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
                 page_number,
                 page_id,
                 rotation,
+                poppler_rotation,
                 page_view,
                 dominant_image,
             )?;
@@ -1372,12 +1401,23 @@ pub(crate) mod tests {
             .set("Rotate", 270);
 
         let page_view = resolve_page_view(&document, page_id).unwrap();
-        let rotation = resolve_page_rotation(&document, page_id).unwrap();
-        let output = page_size_entry(&document, 1, page_id, rotation, page_view, None).unwrap();
+        let rotation = resolve_page_rotation_with_ancestors(&document, page_id, None).unwrap();
+        let poppler_rotation = resolve_poppler_page_rotation(&document, page_id, None);
+        let output = page_size_entry(
+            &document,
+            1,
+            page_id,
+            rotation,
+            poppler_rotation,
+            page_view,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(output.width_points, 200.0);
         assert_eq!(output.height_points, 100.0);
         assert_eq!(output.rotation, 270);
+        assert_eq!(output.poppler_rotation, Some(270));
         assert_eq!(output.dominant_image.map(|image| image.width_px), None);
     }
 
@@ -1724,7 +1764,7 @@ pub(crate) mod tests {
             &output_path,
             1_024,
             DominantImageAnalysis::Skipped,
-            |_, _| {
+            |_, _, _| {
                 entries += 1;
                 Err::<PageSizeEntry, _>("stop after the first streamed page".into())
             },

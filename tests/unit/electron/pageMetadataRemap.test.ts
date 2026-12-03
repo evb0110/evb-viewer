@@ -1,5 +1,3 @@
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
-
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {linkSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
@@ -14,7 +12,6 @@ import {requirePageIndex} from '@contracts/pageNumbers';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 
 const mocks = vi.hoisted(() => ({
-    getPdfNativeToolPaths: vi.fn(() => ({qpdf: '/mock/qpdf'})),
     runNativeToolCommand: vi.fn(),
 }));
 
@@ -24,10 +21,6 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', args, options),
-}));
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal) => ({
-    ...(await importOriginal<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: () => mocks.getPdfNativeToolPaths(),
 }));
 
 const bookmark = (title: string, pageIndex: number | null, items: IPdfBookmarkEntry[] = []): IPdfBookmarkEntry => ({

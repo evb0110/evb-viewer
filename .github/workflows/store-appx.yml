@@ -54,7 +54,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           rust-targets: ${{ matrix.arch == 'arm64' && 'wasm32-unknown-unknown wasm32-wasip1-threads aarch64-pc-windows-msvc' || 'wasm32-unknown-unknown wasm32-wasip1-threads' }}
 
-      - name: Fetch pinned native tools
+      - name: Fetch pinned runtime data
         shell: bash
         run: node --import tsx scripts/fetchRuntimeBinaries.ts --target win32-${{ matrix.arch }}
 

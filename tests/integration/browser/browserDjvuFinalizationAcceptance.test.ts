@@ -130,6 +130,8 @@ beforeAll(async () => {
         }
     `,
     );
+    const fallbackStageClientModule = join(temporaryDirectory, 'fallback-tiff-stage-client.ts');
+    await writeFile(fallbackStageClientModule, 'export async function openBrowserTiffStageClient() { return null; }\n');
     boundedBundlePath = join(temporaryDirectory, 'bounded-browser-export.js');
     await build({
         bundle: true,
@@ -139,7 +141,10 @@ beforeAll(async () => {
         platform: 'browser',
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-        alias: {'@pdf-core/tiffEncoding': boundedTiffModule},
+        alias: {
+            '@pdf-core/tiffEncoding': boundedTiffModule,
+            '@app/platform/browser-api/browserTiffExportWorkerClient': fallbackStageClientModule,
+        },
     });
     const workerPath = join(temporaryDirectory, 'browserPdfCombine.worker.ts');
     await build({
@@ -153,7 +158,7 @@ beforeAll(async () => {
     });
     combineWorkerBytes = await readFile(workerPath);
     const saveWorkers = new Map<string, Buffer>();
-    for (const name of ['browserDjvuEngine.worker', 'browserQpdfEngine.worker', 'browserPageOps.worker']) {
+    for (const name of ['browserDjvuEngine.worker', 'browserQpdfEngine.worker', 'browserPageOps.worker', 'browserTiffExport.worker']) {
         const path = join(temporaryDirectory, `${name}.js`);
         await build({
             bundle: true,
@@ -178,7 +183,7 @@ beforeAll(async () => {
             response.end(worker);
             return;
         }
-        if (/^\/wasm\/(?:evb-djvulibre\.(?:mjs|wasm)|evb-qpdf\.(?:mjs|wasm)|evb-pdf-page-ops\.wasm)$/u.test(pathname)) {
+        if (/^\/wasm\/(?:evb-djvulibre\.(?:mjs|wasm)|evb-qpdf\.(?:mjs|wasm)|evb-pdf-page-ops\.wasm|evb-raster-io\.wasm)$/u.test(pathname)) {
             void readFile(resolve(process.cwd(), 'public', pathname.slice(1))).then(
                 (bytes) => {
                     response.writeHead(200, {'content-type': pathname.endsWith('.mjs') ? 'text/javascript' : 'application/wasm'});
@@ -827,6 +832,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                             frames: Array<{
                                 width: number;
                                 height: number;
+                                compression: number;
                             }>;
                         } | null;
                     },
@@ -836,22 +842,25 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                     [sourceKind, pageCount],
                 );
 
-            // Seventy 512 x 512 DjVu pages decode to 70 MiB of RGBA.
+            // Seventy 512 x 512 DjVu pages decode to 70 MiB of RGBA and compress via Deflate.
             const djvu = await runExport('djvu', 70);
             expect(djvu).toMatchObject({success: true});
-            expect(djvu.saved!.byteLength).toBeGreaterThan(70 * 1024 * 1024);
+            expect(djvu.saved!.byteLength).toBeGreaterThan(0);
+            expect(djvu.saved!.byteLength).toBeLessThan(70 * 1024 * 1024);
             expect(djvu.saved!.frames).toHaveLength(70);
-            expect(djvu.saved!.frames.every((frame) => frame.width === 512 && frame.height === 512)).toBe(true);
+            expect(djvu.saved!.frames.every((frame) => frame.width === 512 && frame.height === 512 && frame.compression === 8)).toBe(true);
 
-            // Ten Letter pages at 300 DPI decode to 321 MiB of RGBA.
+            // Ten Letter pages at 300 DPI decode to 321 MiB of RGBA and compress via Deflate.
             const download = page.waitForEvent('download');
             const pdf = await runExport('pdf', 10);
             expect(pdf).toMatchObject({success: true});
             const downloaded = await readDownloadBytes(await download);
             expect((await download).suggestedFilename()).toBe('browser-letter-image-export.tif');
-            expect(downloaded.byteLength).toBeGreaterThan(64 * 1024 * 1024);
+            expect(downloaded.byteLength).toBeGreaterThan(0);
+            expect(downloaded.byteLength).toBeLessThan(64 * 1024 * 1024);
             const frames = UTIF.decode(downloaded);
             expect(frames).toHaveLength(10);
+            expect(frames.every((frame) => firstNumber(frame.t259) === 8)).toBe(true);
             expect(frames.map((frame) => [firstNumber(frame.t256), firstNumber(frame.t257)])).toEqual(
                 Array.from({length: 10}, () => [2550, 3300]),
             );

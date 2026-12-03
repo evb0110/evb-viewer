@@ -217,29 +217,34 @@ describe('Windows PE dependency helpers', () => {
         createPeFile(join(sourceDirectory, 'vcruntime140.dll'), 'x64', ['KERNEL32.dll'], 1451);
         createPeFile(join(sourceDirectory, 'vcruntime140_1.dll'), 'x64', ['VCRUNTIME140.dll'], 1451);
         createPeFile(join(sourceDirectory, 'concrt140.dll'), 'x64', [], 1451);
-        const popplerBin = createTestTemporaryDirectorySync('evb-pe-poppler-');
-        createPeFile(join(popplerBin, 'pdftotext.exe'), 'x64', ['KERNEL32.dll', 'MSVCP140.dll'], 1451);
-        const qpdfBin = createTestTemporaryDirectorySync('evb-pe-qpdf-');
-        createPeFile(join(qpdfBin, 'qpdf.exe'), 'x64', ['VCRUNTIME140.dll'], 1444);
-        createPeFile(join(qpdfBin, 'vcruntime140.dll'), 'x64', [], 1444);
+        const launcherBin = createTestTemporaryDirectorySync('evb-pe-launcher-');
+        createPeFile(join(launcherBin, 'evb-windows-job-launcher.exe'), 'x64', ['KERNEL32.dll', 'MSVCP140.dll'], 1451);
+        const helperBin = createTestTemporaryDirectorySync('evb-pe-helper-');
+        createPeFile(join(helperBin, 'helper.exe'), 'x64', ['VCRUNTIME140.dll'], 1444);
+        createPeFile(join(helperBin, 'vcruntime140.dll'), 'x64', [], 1444);
 
         bundleWindowsMsvcRuntime({
-            directories: [popplerBin, qpdfBin],
+            directories: [launcherBin, helperBin],
             sourceDirectories: {x64: sourceDirectory},
         });
 
-        expect(readdirSync(popplerBin).sort()).toEqual(['msvcp140.dll', 'pdftotext.exe', 'vcruntime140.dll', 'vcruntime140_1.dll']);
+        expect(readdirSync(launcherBin).sort()).toEqual([
+            'evb-windows-job-launcher.exe',
+            'msvcp140.dll',
+            'vcruntime140.dll',
+            'vcruntime140_1.dll',
+        ]);
         expect(
             bundleWindowsMsvcRuntime({
-                directories: [qpdfBin],
+                directories: [helperBin],
                 sourceDirectories: {},
             }),
         ).toEqual([]);
-        expect(readdirSync(qpdfBin).sort()).toEqual(['qpdf.exe', 'vcruntime140.dll']);
+        expect(readdirSync(helperBin).sort()).toEqual(['helper.exe', 'vcruntime140.dll']);
         expect(
             verifyWindowsPeDependencies({
                 allowedMachines: ['x64'],
-                files: readdirSync(popplerBin).map((name) => join(popplerBin, name)),
+                files: readdirSync(launcherBin).map((name) => join(launcherBin, name)),
                 systemDllPattern: /^kernel32\.dll$/iu,
             }),
         ).toEqual([]);

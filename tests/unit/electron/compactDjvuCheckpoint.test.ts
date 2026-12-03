@@ -1,12 +1,14 @@
+import {existsSync} from 'node:fs';
 import {appendFile, cp, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {loadOrBuildCompactDjvuPage, openCompactDjvuCheckpointJob} from '@electron/features/djvu/main/compactDjvuCheckpoint';
 import {assertDjvuSourceIdentity} from '@electron/features/djvu/main/djvuArtifactManifest';
+import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
-const runDjvuEngine = vi.hoisted(() =>
-    vi.fn(async () => ({
+const mocks = vi.hoisted(() => ({
+    runDjvuEngine: vi.fn(async (_request?: unknown, _options?: unknown): Promise<unknown> => ({
         pageCount: 2,
         sourceDpi: 72,
         isIndirect: true,
@@ -27,8 +29,19 @@ const runDjvuEngine = vi.hoisted(() =>
             },
         ],
     })),
-);
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine}));
+    runPdfImageCombineHostInWorker: vi.fn(),
+    tryResolvePdfImageCombineHostWasmPath: vi.fn(),
+}));
+const runDjvuEngine = mocks.runDjvuEngine;
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
+    return {
+        ...actual,
+        runPdfImageCombineHostInWorker: mocks.runPdfImageCombineHostInWorker,
+        tryResolvePdfImageCombineHostWasmPath: mocks.tryResolvePdfImageCombineHostWasmPath,
+    };
+});
 
 describe('compact DjVu checkpoints', () => {
     let tempDir = '';
@@ -205,5 +218,240 @@ describe('compact DjVu checkpoints', () => {
 
         expect(job.manifest.ranges[0]).toMatchObject({status: 'failed'});
         await job.cleanup?.();
+    });
+
+    it('S4: retains the checkpoint consumer on unproven termination so a retry cannot delete the directory until exit proof resolves', async () => {
+        const {mainJobBroker} = await import('@electron/resources/jobBroker');
+        const {buildCompactDjvuAwarePdfFromDjvu} = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
+
+        tempDir = await mkdtemp(join(tmpdir(), 'compact-checkpoint-s4-test-'));
+        const sourcePath = join(tempDir, 'source.djvu');
+        const exportTemp1 = join(tempDir, 'export-1');
+        const exportTemp2 = join(tempDir, 'export-2');
+        const output1 = join(tempDir, 'out-1.pdf');
+        const output2 = join(tempDir, 'out-2.pdf');
+        await Promise.all([
+            writeFile(sourcePath, Buffer.from('AT&TFORM\x00\x00\x00\x04DJVU', 'latin1')),
+            mkdir(exportTemp1, {recursive: true}),
+            mkdir(exportTemp2, {recursive: true}),
+        ]);
+
+        const previousCapacity = mainJobBroker.getSnapshot().capacity;
+        mainJobBroker.reconfigureCapacity({
+            cpuTokens: 4,
+            estimatedResidentBytes: 4 * 1024 ** 3,
+            nativeProcesses: 4,
+            ioWeight: 8,
+        });
+
+        const workerExit = Promise.withResolvers<boolean>();
+        let checkpointDir = '';
+        let sentinelPath = '';
+        let renderAttempts = 0;
+
+        mocks.tryResolvePdfImageCombineHostWasmPath.mockReturnValue('/wasm/evb-pdf-image-combine-host.wasm');
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {outputPath: string}) => {
+            await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
+            return {
+                outputPath: options.outputPath,
+                bytesWritten: 15,
+                pageCount: 1,
+                workerCount: 1,
+                wasmLinearMemoryBytes: 0,
+            };
+        });
+        runDjvuEngine.mockImplementation(async (request: unknown, options?: unknown) => {
+            const req = request as {type?: string; outputPath?: string};
+            const opts = options as {onTerminationProof?: (proof: Promise<boolean>) => void} | undefined;
+            if (req.type === 'getPageStructures') {
+                return [
+                    {
+                        pageNumber: 1,
+                        pageBytes: 100,
+                        info: {width: 100, height: 100, dpi: 300},
+                        hasMask: false,
+                        maskBytes: null,
+                        background: null,
+                        foreground: null,
+                    },
+                ];
+            }
+            if (req.type === 'renderPageToFile' && req.outputPath) {
+                renderAttempts += 1;
+                if (renderAttempts === 1) {
+                    checkpointDir = dirname(dirname(req.outputPath));
+                    sentinelPath = req.outputPath;
+                    await writeFile(sentinelPath, 'live-worker-in-progress');
+                    opts?.onTerminationProof?.(workerExit.promise);
+                    throw markUnprovenNativeTermination(new Error('djvu worker stuck'), 'djvu worker termination not confirmed');
+                }
+                await writeFile(req.outputPath, Buffer.from('P6\n2 2\n255\n0123456789ab', 'binary'));
+                return {width: 2, height: 2, present: true};
+            }
+            throw new Error(`Unexpected DjVu request: ${String(req.type)}`);
+        });
+
+        try {
+            // Attempt 1 fails with an unproven termination error while the first worker is still alive.
+            const firstError = await buildCompactDjvuAwarePdfFromDjvu({
+                jobId: 'compact-s4-attempt-1',
+                djvuPath: sourcePath,
+                outputPath: output1,
+                tempDir: exportTemp1,
+                pageCount: 1,
+                sourceDpi: 300,
+                pageSizes: [{width: 100, height: 100, dpi: 300}],
+                pages: [1],
+                qualityPreset: 'balanced',
+            }).then(
+                () => {
+                    throw new Error('Expected attempt 1 to reject with unproven termination');
+                },
+                (error: unknown) => error,
+            );
+            expect(getUnprovenNativeTerminationDetail(firstError)).toBeDefined();
+            expect(checkpointDir).not.toBe('');
+            expect(existsSync(checkpointDir)).toBe(true);
+            expect(existsSync(sentinelPath)).toBe(true);
+
+            // Attempt 2 retries the exact same source/pages/preset and succeeds,
+            // but MUST NOT delete the checkpoint directory while worker 1's exit is unproven.
+            const retryResult = await buildCompactDjvuAwarePdfFromDjvu({
+                jobId: 'compact-s4-attempt-2',
+                djvuPath: sourcePath,
+                outputPath: output2,
+                tempDir: exportTemp2,
+                pageCount: 1,
+                sourceDpi: 300,
+                pageSizes: [{width: 100, height: 100, dpi: 300}],
+                pages: [1],
+                qualityPreset: 'balanced',
+            });
+            expect(retryResult.success).toBe(true);
+            expect(existsSync(checkpointDir)).toBe(true);
+            expect(existsSync(sentinelPath)).toBe(true);
+
+            // Once worker 1's exit proof resolves true, the retained consumer releases cleanly and removes the directory.
+            workerExit.resolve(true);
+            await vi.waitFor(() => expect(existsSync(checkpointDir)).toBe(false));
+            await vi.waitFor(() => expect(mainJobBroker.getSnapshot().active).toBe(0));
+        } finally {
+            workerExit.resolve(true);
+            await vi.waitFor(() => expect(mainJobBroker.getSnapshot().active).toBe(0));
+            mainJobBroker.reconfigureCapacity(previousCapacity);
+        }
+    });
+
+    it('releases the checkpoint consumer when the exit proof fulfills before compact export reaches finally', async () => {
+        const {mainJobBroker} = await import('@electron/resources/jobBroker');
+        const {buildCompactDjvuAwarePdfFromDjvu} = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
+
+        tempDir = await mkdtemp(join(tmpdir(), 'compact-checkpoint-s4-unwind-'));
+        const sourcePath = join(tempDir, 'source.djvu');
+        const exportTemp1 = join(tempDir, 'export-1');
+        const exportTemp2 = join(tempDir, 'export-2');
+        const output1 = join(tempDir, 'out-1.pdf');
+        const output2 = join(tempDir, 'out-2.pdf');
+        await Promise.all([
+            writeFile(sourcePath, Buffer.from('AT&TFORM\x00\x00\x00\x04DJVU', 'latin1')),
+            mkdir(exportTemp1, {recursive: true}),
+            mkdir(exportTemp2, {recursive: true}),
+        ]);
+
+        const previousCapacity = mainJobBroker.getSnapshot().capacity;
+        mainJobBroker.reconfigureCapacity({
+            cpuTokens: 4,
+            estimatedResidentBytes: 4 * 1024 ** 3,
+            nativeProcesses: 4,
+            ioWeight: 8,
+        });
+
+        let checkpointDir = '';
+        let renderAttempts = 0;
+
+        mocks.tryResolvePdfImageCombineHostWasmPath.mockReturnValue('/wasm/evb-pdf-image-combine-host.wasm');
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {outputPath: string}) => {
+            await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
+            return {
+                outputPath: options.outputPath,
+                bytesWritten: 15,
+                pageCount: 1,
+                workerCount: 1,
+                wasmLinearMemoryBytes: 0,
+            };
+        });
+        runDjvuEngine.mockImplementation(async (request: unknown, options?: unknown) => {
+            const req = request as {type?: string; outputPath?: string};
+            const opts = options as {onTerminationProof?: (proof: Promise<boolean>) => void} | undefined;
+            if (req.type === 'getPageStructures') {
+                return [
+                    {
+                        pageNumber: 1,
+                        pageBytes: 100,
+                        info: {width: 100, height: 100, dpi: 300},
+                        hasMask: false,
+                        maskBytes: null,
+                        background: null,
+                        foreground: null,
+                    },
+                ];
+            }
+            if (req.type === 'renderPageToFile' && req.outputPath) {
+                renderAttempts += 1;
+                if (renderAttempts === 1) {
+                    checkpointDir = dirname(dirname(req.outputPath));
+                    const settledProof = Promise.resolve(true);
+                    opts?.onTerminationProof?.(settledProof);
+                    await settledProof;
+                    throw markUnprovenNativeTermination(
+                        new Error('djvu worker exited during unwind'),
+                        'djvu worker termination not confirmed',
+                    );
+                }
+                await writeFile(req.outputPath, Buffer.from('P6\n2 2\n255\n0123456789ab', 'binary'));
+                return {width: 2, height: 2, present: true};
+            }
+            throw new Error(`Unexpected DjVu request: ${String(req.type)}`);
+        });
+
+        try {
+            const firstError = await buildCompactDjvuAwarePdfFromDjvu({
+                jobId: 'compact-s4-unwind-1',
+                djvuPath: sourcePath,
+                outputPath: output1,
+                tempDir: exportTemp1,
+                pageCount: 1,
+                sourceDpi: 300,
+                pageSizes: [{width: 100, height: 100, dpi: 300}],
+                pages: [1],
+                qualityPreset: 'balanced',
+            }).then(
+                () => {
+                    throw new Error('Expected attempt 1 to reject with unproven termination');
+                },
+                (error: unknown) => error,
+            );
+            expect(getUnprovenNativeTerminationDetail(firstError)).toBeDefined();
+            expect(checkpointDir).not.toBe('');
+
+            // Because attempt 1's proof fulfilled during unwinding, its consumer was released in finally;
+            // attempt 2 succeeds and immediately deletes the checkpoint directory.
+            const retryResult = await buildCompactDjvuAwarePdfFromDjvu({
+                jobId: 'compact-s4-unwind-2',
+                djvuPath: sourcePath,
+                outputPath: output2,
+                tempDir: exportTemp2,
+                pageCount: 1,
+                sourceDpi: 300,
+                pageSizes: [{width: 100, height: 100, dpi: 300}],
+                pages: [1],
+                qualityPreset: 'balanced',
+            });
+            expect(retryResult.success).toBe(true);
+            expect(existsSync(checkpointDir)).toBe(false);
+        } finally {
+            await vi.waitFor(() => expect(mainJobBroker.getSnapshot().active).toBe(0));
+            mainJobBroker.reconfigureCapacity(previousCapacity);
+        }
     });
 });

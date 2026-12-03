@@ -503,6 +503,206 @@ fn browser_geometry_preserves_signed_bytes_across_successive_revisions() {
 }
 
 #[test]
+fn resolve_poppler_page_rotation_matches_poppler_26_02_semantics_across_all_nine_cases_and_edge_cases()
+{
+    let build_nested_page =
+        |grandparent: Option<Object>, parent: Option<Object>, leaf: Option<Object>| {
+            let mut doc = Document::with_version("1.7");
+            let root_id = doc.new_object_id();
+            let mid_id = doc.new_object_id();
+            let mut page = dictionary! {
+                "Type" => "Page",
+                "Parent" => mid_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            };
+            if let Some(rot) = leaf {
+                page.set("Rotate", rot);
+            }
+            let page_id = doc.add_object(page);
+            let mut mid = dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            };
+            if let Some(rot) = parent {
+                mid.set("Rotate", rot);
+            }
+            doc.set_object(mid_id, mid);
+            let mut root = dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(mid_id)],
+                "Count" => 1,
+            };
+            if let Some(rot) = grandparent {
+                root.set("Rotate", rot);
+            }
+            doc.set_object(root_id, root);
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => root_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            (doc, page_id)
+        };
+
+    // 5 mismatching cases from W05 ledger + 4 agreeing controls.
+    type RotationCase = (
+        &'static str,
+        Option<Object>,
+        Option<Object>,
+        Option<Object>,
+        i64,
+        Option<i64>,
+    );
+    let mismatch_and_control_cases: Vec<RotationCase> = vec![
+        // 1. Direct Real 90
+        ("direct Real 90", None, None, Some(Object::Real(90.0)), 90, Some(0)),
+        // 2. Direct Real 0 over inherited int 90
+        ("direct Real 0 over int 90", None, Some(Object::Integer(90)), Some(Object::Real(0.0)), 0, Some(90)),
+        // 3. Inherited Real -90 below int 90
+        ("inherited Real -90 below int 90", Some(Object::Integer(90)), Some(Object::Real(-90.0)), None, 270, Some(90)),
+        // 5. Real 45 over inherited int 90
+        ("Real 45 over int 90", None, Some(Object::Integer(90)), Some(Object::Real(45.0)), 0, Some(90)),
+        // 6. Control: inherited int 90
+        ("control inherited int 90", None, Some(Object::Integer(90)), None, 90, Some(90)),
+        // 8. Control: int 0 overriding parent int 90
+        ("control int 0 over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(0)), 0, Some(0)),
+        // 9. Control: Real 0 with no inherited rotation
+        ("control Real 0 alone", None, None, Some(Object::Real(0.0)), 0, Some(0)),
+        // Negative & wrapped quarter turns
+        ("int -90", None, None, Some(Object::Integer(-90)), 270, Some(270)),
+        ("int -450", None, None, Some(Object::Integer(-450)), 270, Some(270)),
+        ("int 450", None, None, Some(Object::Integer(450)), 90, Some(90)),
+        ("int 720 over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(720)), 0, Some(0)),
+        // Non-quarter-turn int overrides inherited int 90 to 0 in both EVB and Poppler
+        ("int 45 over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(45)), 0, Some(0)),
+        ("int -45 over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(-45)), 0, Some(0)),
+        // 32-bit signed int boundary: i32::MAX+1 and i32::MIN-1 are not Poppler objInt
+        ("i32::MAX+1 over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(i64::from(i32::MAX) + 1)), 0, Some(90)),
+        ("i32::MIN-1 over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(i64::from(i32::MIN) - 1)), 0, Some(90)),
+        ("i32::MIN over int 90", None, Some(Object::Integer(90)), Some(Object::Integer(i64::from(i32::MIN))), 0, Some(0)),
+        ("i32 multiple of 90 (2147483430)", None, None, Some(Object::Integer(2_147_483_430)), 270, Some(270)),
+        ("negative i32 multiple of 90 (-2147483610)", None, None, Some(Object::Integer(-2_147_483_610)), 270, Some(270)),
+        // Non-numeric /Rotate over inherited int 90: EVB shadows to 0, Poppler ignores & keeps 90
+        ("Name /90 over int 90", None, Some(Object::Integer(90)), Some(Object::Name(b"90".to_vec())), 0, Some(90)),
+        ("String (90) over int 90", None, Some(Object::Integer(90)), Some(Object::string_literal("90")), 0, Some(90)),
+        ("Null over int 90", None, Some(Object::Integer(90)), Some(Object::Null), 90, Some(90)),
+    ];
+
+    for (label, gp, p, leaf, expected_evb, expected_poppler) in mismatch_and_control_cases {
+        let (doc, page_id) = build_nested_page(gp, p, leaf);
+        assert_eq!(
+            resolve_page_rotation(&doc, page_id).unwrap(),
+            expected_evb,
+            "EVB rotation mismatch for {label}"
+        );
+        assert_eq!(
+            resolve_poppler_page_rotation(&doc, page_id, None),
+            expected_poppler,
+            "Poppler rotation mismatch for {label}"
+        );
+        // Also verify sidecar streaming emits the exact same pair.
+        let mut bytes = Vec::new();
+        let mut doc_clone = doc;
+        doc_clone.save_to(&mut bytes).unwrap();
+        let len = bytes.len() as u64;
+        let mut sidecar = Vec::new();
+        crate::page_sizes::write_page_sizes_sidecar_to_sink(bytes.as_slice(), len, true, |chunk| {
+            sidecar.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let sidecar_text = String::from_utf8(sidecar).unwrap();
+        let chunk_line: serde_json::Value =
+            serde_json::from_str(sidecar_text.lines().nth(1).unwrap()).unwrap();
+        let entry = &chunk_line["pages"][0];
+        assert_eq!(entry["rotation"].as_i64(), Some(expected_evb), "sidecar EVB rotation for {label}");
+        assert_eq!(
+            entry["popplerRotation"].as_i64(),
+            expected_poppler,
+            "sidecar Poppler rotation for {label}"
+        );
+    }
+
+    // 4. Indirect Real 270 -> EVB 270, Poppler 0
+    {
+        let (mut doc, page_id) = build_nested_page(None, None, None);
+        let rot_id = doc.add_object(Object::Real(270.0));
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Rotate", Object::Reference(rot_id));
+        assert_eq!(resolve_page_rotation(&doc, page_id).unwrap(), 270);
+        assert_eq!(resolve_poppler_page_rotation(&doc, page_id, None), Some(0));
+    }
+
+    // 7. Control: Indirect int 270 -> EVB 270, Poppler 270
+    {
+        let (mut doc, page_id) = build_nested_page(None, None, None);
+        let rot_id = doc.add_object(Object::Integer(270));
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Rotate", Object::Reference(rot_id));
+        assert_eq!(resolve_page_rotation(&doc, page_id).unwrap(), 270);
+        assert_eq!(resolve_poppler_page_rotation(&doc, page_id, None), Some(270));
+    }
+
+    // Dangling indirect /Rotate reference -> unknown (None)
+    {
+        let (doc, page_id) =
+            build_nested_page(None, Some(Object::Integer(90)), Some(Object::Reference((999, 0))));
+        assert_eq!(resolve_poppler_page_rotation(&doc, page_id, None), None);
+    }
+
+    // Ambiguous page ancestry (same leaf page referenced under two /Pages nodes) -> unknown (None)
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_id = doc.new_object_id();
+        let left_id = doc.new_object_id();
+        let right_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => left_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        });
+        doc.set_object(
+            left_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+                "Rotate" => 90,
+            },
+        );
+        doc.set_object(
+            right_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+                "Rotate" => 270,
+            },
+        );
+        doc.set_object(
+            root_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(left_id), Object::Reference(right_id)],
+                "Count" => 2,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => root_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        assert_eq!(resolve_poppler_page_rotation(&doc, page_id, None), None);
+    }
+}
+
+#[test]
 fn incremental_rotation_refreshes_changing_id_for_classic_and_xref_stream_and_preserves_noop() {
     let source_id0 = vec![0x00, 0x12, 0x34, 0x80, 0xff, 0x55];
     let source_id1 = vec![0x99; 16];

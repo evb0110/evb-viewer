@@ -63,6 +63,10 @@ export const OPERATION_CODES = {
     removeCropFile: 43,
     repairPageTreeFile: 44,
     classifyPageImages: 45,
+    inspectScanCleanupPdfFile: 46,
+    extractMrcLayerFile: 47,
+    renderScanCleanupRasterFile: 48,
+    extractMrcDecodedFile: 49,
 } as const;
 
 export const REQUEST_HEADER = {

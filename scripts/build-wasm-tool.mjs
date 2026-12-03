@@ -22,9 +22,23 @@ one per registered Rust target.
 Use --dry-run to resolve and print the build plans without invoking Cargo.`;
 
 export function createWasmToolBuildPlan({artifact, env = process.env, outputDir = undefined, projectRoot: root}) {
+    const featureArgs = artifact.cargoFeatures?.length ? ['--features', artifact.cargoFeatures.join(',')] : [];
+    const targetDirArgs = artifact.cargoTargetDir ? ['--target-dir', artifact.cargoTargetDir] : [];
     return {
         builtFileName: artifact.builtFileName,
-        cargoArgs: ['build', '--manifest-path', artifact.manifestPath, '--release', '--locked', '--target', artifact.rustTarget, '--lib'],
+        cargoArgs: [
+            'build',
+            '--manifest-path',
+            artifact.manifestPath,
+            '--release',
+            '--locked',
+            '--target',
+            artifact.rustTarget,
+            '--lib',
+            ...featureArgs,
+            ...targetDirArgs,
+        ],
+        ...(artifact.cargoTargetDir ? {cargoTargetDir: artifact.cargoTargetDir} : {}),
         destinationPath: outputDir
             ? path.join(outputDir, path.basename(artifact.publicRelativePath))
             : path.join(root, artifact.publicRelativePath),
@@ -99,10 +113,12 @@ export async function buildWasmArtifact(artifact, {outputDir} = {}) {
         outputDir,
         projectRoot,
     });
-    const cargoTargetDirectory = resolveCargoTargetDirectory({
-        manifestPath: plan.manifestPath,
-        projectRoot,
-    });
+    const cargoTargetDirectory = artifact.cargoTargetDir
+        ? path.resolve(projectRoot, artifact.cargoTargetDir)
+        : resolveCargoTargetDirectory({
+              manifestPath: plan.manifestPath,
+              projectRoot,
+          });
     const sourcePath = getCargoArtifactPath({
         fileName: plan.builtFileName,
         rustTarget: plan.rustTarget,

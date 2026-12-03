@@ -1,13 +1,25 @@
 import {createWriteStream, type WriteStream} from 'fs';
 import {readFile, rm} from 'fs/promises';
 import {once} from 'node:events';
+import {dirname} from 'node:path';
 import {finished} from 'node:stream/promises';
+import {fileURLToPath} from 'node:url';
 import UTIF, {type IUtifFrame} from 'utif';
 import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
 import type {ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
 import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {tryCombinePagesWithNativeTiffCombiner} from '@electron/features/image-export/main/tryCombinePagesWithNativeTiffCombiner';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
+import {createLogger} from '@electron/utils/createLogger';
+import {getErrorMessage} from '@electron/utils/error';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import {
+    PdfImageCombineHostNativeError,
+    runPdfImageCombineHostTiffInWorker,
+    tryResolvePdfImageCombineHostWasmPath,
+} from '@node-runtime/pdfImageCombineHostWasmRunner';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const logger = createLogger('combinePagesIntoMultiPageTiffLocal');
 
 interface ITiffPageRgba {
     width: number;
@@ -293,6 +305,59 @@ async function writeChunkToStream(stream: WriteStream, chunk: Uint8Array, stream
     await Promise.race([drain, streamCompletion]);
 }
 
+function isStagingAlreadyExistsError(error: unknown): boolean {
+    if (error instanceof PdfImageCombineHostNativeError) {
+        return error.errnoCode === 'EEXIST' || error.message.includes('EEXIST');
+    }
+    if (error && typeof error === 'object' && 'code' in error && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+        return true;
+    }
+    return getErrorMessage(error).includes('EEXIST');
+}
+
+async function tryCombinePagesWithHostWasmTiffCombiner(
+    pagePaths: string[],
+    outputPath: string,
+    tempOutputPath: string,
+    signal: AbortSignal | undefined,
+    defaultDpi: number,
+) {
+    const wasmPath = tryResolvePdfImageCombineHostWasmPath({
+        currentDir: __dirname,
+        isPackaged: __dirname.includes('app.asar'),
+    });
+    if (!wasmPath) {
+        return false;
+    }
+    try {
+        await runPdfImageCombineHostTiffInWorker({
+            wasmPath,
+            inputPaths: pagePaths,
+            outputPath,
+            stagedOutputPath: tempOutputPath,
+            dpi: defaultDpi,
+            ...(signal ? {signal} : {}),
+        });
+        return true;
+    } catch (error) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        if (signal?.aborted) {
+            throw abortErrorFromSignal(signal);
+        }
+        if (isAbortError(error) || (error instanceof PdfImageCombineHostNativeError && error.cancelled)) {
+            throw error;
+        }
+        // S4: Never fall back or unlink when the supplied staged temp path already exists.
+        if (isStagingAlreadyExistsError(error)) {
+            throw error;
+        }
+        logger.debug(`Host WASM TIFF combine failed, falling back to UTIF writer: ${getErrorMessage(error)}`);
+        return false;
+    }
+}
+
 export async function combinePagesIntoMultiPageTiffLocal(
     pagePaths: string[],
     outputPath: string,
@@ -302,25 +367,12 @@ export async function combinePagesIntoMultiPageTiffLocal(
     const defaultDpi = options instanceof AbortSignal ? 72 : (options.defaultDpi ?? 72);
     const deleteSourcePages = !(options instanceof AbortSignal) && options.deleteSourcePages === true;
     const tempPath = options instanceof AbortSignal ? undefined : options.tempPath;
-    const cancelGroup = options instanceof AbortSignal ? undefined : options.cancelGroup;
-    const combineThreads = options instanceof AbortSignal ? undefined : options.combineThreads;
     const tempOutputPath = tempPath ?? makeSiblingTempPath(outputPath);
     if (pagePaths.length === 0) {
         throw new Error('No pages available for TIFF export');
     }
     throwIfAborted(signal);
-    if (
-        await tryCombinePagesWithNativeTiffCombiner(
-            pagePaths,
-            outputPath,
-            tempOutputPath,
-            signal,
-            defaultDpi,
-            undefined,
-            combineThreads,
-            cancelGroup,
-        )
-    ) {
+    if (await tryCombinePagesWithHostWasmTiffCombiner(pagePaths, outputPath, tempOutputPath, signal, defaultDpi)) {
         if (deleteSourcePages) {
             await removeSourcePages(pagePaths);
         }
@@ -331,9 +383,14 @@ export async function combinePagesIntoMultiPageTiffLocal(
     const pages = await readTiffPageDescriptors(pagePaths, signal, defaultDpi);
     throwIfAborted(signal);
     const {firstDataOffset, header} = encodeMultiPageTiffHeader(pages, UTIF);
-    const stream = createWriteStream(tempOutputPath, {flags: 'w'});
+    // S4: Open exclusively ('wx') and track strict ownership so EEXIST never overwrites or unlinks a pre-existing file.
+    const stream = createWriteStream(tempOutputPath, {flags: 'wx'});
     const streamCompletion = finished(stream);
     void streamCompletion.catch(() => undefined);
+    let createdTempFile = false;
+    stream.once('open', () => {
+        createdTempFile = true;
+    });
     const streamOpened = once(stream, 'open');
     void streamOpened.catch(() => undefined);
     const abortStream = signal ? () => stream.destroy(abortErrorFromSignal(signal)) : null;
@@ -381,7 +438,7 @@ export async function combinePagesIntoMultiPageTiffLocal(
         if (abortStream) {
             signal?.removeEventListener('abort', abortStream);
         }
-        if (!replacedOutput) {
+        if (createdTempFile && !replacedOutput) {
             await rm(tempOutputPath, {force: true}).catch(() => undefined);
         }
     }

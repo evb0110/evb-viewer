@@ -13,8 +13,8 @@ import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativ
 import {createPdfjsNodeDocumentOptions, extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);
 
@@ -291,7 +291,7 @@ describe('OCR text layers the page tool writes', () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-astral-readers-'));
         const pageOps = resolveNativePageOpsPath();
         expect(pageOps).not.toBeNull();
-        const pdftotext = process.env.EVB_PDFTOTEXT_PATH ?? getPdfNativeToolPaths().pdftotext;
+        const pdftotext = resolveExternalPdfOracle('pdftotext');
 
         const astralPages: {layer: IOcrStructuredPageLayer; rotate?: number}[] = [
             {layer: lineLayer([{text: 'A🙂Z', direction: 'ltr'}], 'ltr')},
@@ -399,59 +399,57 @@ describe('OCR text layers the page tool writes', () => {
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText && !page.hiddenText && page.uncertain === null)).toBe(true);
 
-        // Verify Poppler pdftotext default, -raw, and -bbox with zero stderr warnings.
-        if (pdftotext) {
-            for (let pageNumber = 1; pageNumber <= astralPages.length; pageNumber += 1) {
-                const defaultOut = await runPdftotextPage(pdftotext, output, pageNumber);
-                expect(defaultOut.stderr).toBe('');
-                const rawOut = await runPdftotextPage(pdftotext, output, pageNumber, ['-raw']);
-                expect(rawOut.stderr).toBe('');
-                const normalizedDefault = defaultOut.stdout.replace(/\s+/gu, ' ').trim();
-                const normalizedRaw = rawOut.stdout.replace(/\s+/gu, ' ').trim();
-                // Poppler reverses BMP Hebrew characters inside /ActualText (wrapping them in
-                // RLE/PDF) assuming visual-order PDFs; PDF.js and the native OCR reader verify
-                // exact logical order for page 6, while Poppler verifies zero warnings and no U+FFFD.
-                if (pageNumber !== 6) {
-                    expect(normalizedDefault).toBe(expected[pageNumber - 1]);
-                    expect(normalizedRaw).toBe(expected[pageNumber - 1]);
-                } else {
-                    expect(normalizedDefault).not.toContain('\uFFFD');
-                    expect(normalizedDefault).toContain('😀');
-                    expect(normalizedRaw).not.toContain('\uFFFD');
-                    expect(normalizedRaw).toContain('😀');
-                }
+        // Verify external Poppler pdftotext default, -raw, and -bbox with zero stderr warnings.
+        for (let pageNumber = 1; pageNumber <= astralPages.length; pageNumber += 1) {
+            const defaultOut = await runPdftotextPage(pdftotext, output, pageNumber);
+            expect(defaultOut.stderr).toBe('');
+            const rawOut = await runPdftotextPage(pdftotext, output, pageNumber, ['-raw']);
+            expect(rawOut.stderr).toBe('');
+            const normalizedDefault = defaultOut.stdout.replace(/\s+/gu, ' ').trim();
+            const normalizedRaw = rawOut.stdout.replace(/\s+/gu, ' ').trim();
+            // Poppler reverses BMP Hebrew characters inside /ActualText (wrapping them in
+            // RLE/PDF) assuming visual-order PDFs; PDF.js and the native OCR reader verify
+            // exact logical order for page 6, while Poppler verifies zero warnings and no U+FFFD.
+            if (pageNumber !== 6) {
+                expect(normalizedDefault).toBe(expected[pageNumber - 1]);
+                expect(normalizedRaw).toBe(expected[pageNumber - 1]);
+            } else {
+                expect(normalizedDefault).not.toContain('\uFFFD');
+                expect(normalizedDefault).toContain('😀');
+                expect(normalizedRaw).not.toContain('\uFFFD');
+                expect(normalizedRaw).toContain('😀');
             }
+        }
 
-            // Verify exact Poppler word boxes on LTR, mirrored RTL, pure Phoenician, and adjacent BMP+astral pages.
-            const expectedTopPt = (120 * 72) / 300;
-            const expectedBottomPt = (200 * 72) / 300;
-            const ltrLeftPt = (100 * 72) / 300;
-            const rtlLeftPt = ((2450 - 320 + 40) * 72) / 300;
+        // Verify exact Poppler word boxes on LTR, mirrored RTL, pure Phoenician, and adjacent BMP+astral pages.
+        const expectedTopPt = (120 * 72) / 300;
+        const expectedBottomPt = (200 * 72) / 300;
+        const ltrLeftPt = (100 * 72) / 300;
+        const rtlLeftPt = ((2450 - 320 + 40) * 72) / 300;
 
-            const assertSingleWordBox = async (pageNumber: number, wordText: string, leftPt: number) => {
-                const bboxOut = await runPdftotextPage(pdftotext, output, pageNumber, ['-bbox']);
-                expect(bboxOut.stderr).toBe('');
-                const words = parsePopplerBboxWords(bboxOut.stdout);
-                expect(words).toHaveLength(1);
-                expect(words[0]!.text).toBe(wordText);
-                expect(Math.abs(words[0]!.xMin - leftPt)).toBeLessThan(1.0);
-                expect(Math.abs(words[0]!.xMax - (leftPt + wordWidthPt))).toBeLessThan(1.0);
-                expect(Math.abs(words[0]!.yMin - expectedTopPt)).toBeLessThan(1.0);
-                expect(Math.abs(words[0]!.yMax - expectedBottomPt)).toBeLessThan(1.0);
-            };
-            await assertSingleWordBox(1, 'A🙂Z', ltrLeftPt);
-            await assertSingleWordBox(2, 'A\u{10900}🙂Z', rtlLeftPt);
-            await assertSingleWordBox(3, '\u{10900}\u{10901}🙂', rtlLeftPt);
+        const assertSingleWordBox = async (pageNumber: number, wordText: string, leftPt: number) => {
+            const bboxOut = await runPdftotextPage(pdftotext, output, pageNumber, ['-bbox']);
+            expect(bboxOut.stderr).toBe('');
+            const words = parsePopplerBboxWords(bboxOut.stdout);
+            expect(words).toHaveLength(1);
+            expect(words[0]!.text).toBe(wordText);
+            expect(Math.abs(words[0]!.xMin - leftPt)).toBeLessThan(1.0);
+            expect(Math.abs(words[0]!.xMax - (leftPt + wordWidthPt))).toBeLessThan(1.0);
+            expect(Math.abs(words[0]!.yMin - expectedTopPt)).toBeLessThan(1.0);
+            expect(Math.abs(words[0]!.yMax - expectedBottomPt)).toBeLessThan(1.0);
+        };
+        await assertSingleWordBox(1, 'A🙂Z', ltrLeftPt);
+        await assertSingleWordBox(2, 'A\u{10900}🙂Z', rtlLeftPt);
+        await assertSingleWordBox(3, '\u{10900}\u{10901}🙂', rtlLeftPt);
 
-            const mixedBboxOut = await runPdftotextPage(pdftotext, output, 4, ['-bbox']);
-            expect(mixedBboxOut.stderr).toBe('');
-            const mixedWords = parsePopplerBboxWords(mixedBboxOut.stdout);
-            expect(mixedWords.map((word) => word.text)).toEqual(['Plain', 'A🙂Z', 'Tail']);
-            for (let index = 0; index < mixedWords.length; index += 1) {
-                const expectedLeft = ((100 + index * 320) * 72) / 300;
-                expect(Math.abs(mixedWords[index]!.xMin - expectedLeft)).toBeLessThan(1.0);
-                expect(Math.abs(mixedWords[index]!.xMax - (expectedLeft + wordWidthPt))).toBeLessThan(1.0);
-            }
+        const mixedBboxOut = await runPdftotextPage(pdftotext, output, 4, ['-bbox']);
+        expect(mixedBboxOut.stderr).toBe('');
+        const mixedWords = parsePopplerBboxWords(mixedBboxOut.stdout);
+        expect(mixedWords.map((word) => word.text)).toEqual(['Plain', 'A🙂Z', 'Tail']);
+        for (let index = 0; index < mixedWords.length; index += 1) {
+            const expectedLeft = ((100 + index * 320) * 72) / 300;
+            expect(Math.abs(mixedWords[index]!.xMin - expectedLeft)).toBeLessThan(1.0);
+            expect(Math.abs(mixedWords[index]!.xMax - (expectedLeft + wordWidthPt))).toBeLessThan(1.0);
         }
     });
 
@@ -459,7 +457,7 @@ describe('OCR text layers the page tool writes', () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-astral-incremental-'));
         const pageOps = resolveNativePageOpsPath();
         expect(pageOps).not.toBeNull();
-        const pdftotext = process.env.EVB_PDFTOTEXT_PATH ?? getPdfNativeToolPaths().pdftotext;
+        const pdftotext = resolveExternalPdfOracle('pdftotext');
 
         const basePath = join(tempRoot, 'base.pdf');
         const run1Path = join(tempRoot, 'run1.pdf');
@@ -499,15 +497,13 @@ describe('OCR text layers the page tool writes', () => {
 
         const expectedRun2 = ['A🙂Z', 'Z🙂A', 'A\u{10900}🙂Z'];
         expect((await extractTextWithPdfjs(run2Path)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expectedRun2);
-        if (pdftotext) {
-            for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
-                const defaultOut = await runPdftotextPage(pdftotext, run2Path, pageNumber);
-                expect(defaultOut.stderr).toBe('');
-                expect(defaultOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun2[pageNumber - 1]);
-                const rawOut = await runPdftotextPage(pdftotext, run2Path, pageNumber, ['-raw']);
-                expect(rawOut.stderr).toBe('');
-                expect(rawOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun2[pageNumber - 1]);
-            }
+        for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
+            const defaultOut = await runPdftotextPage(pdftotext, run2Path, pageNumber);
+            expect(defaultOut.stderr).toBe('');
+            expect(defaultOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun2[pageNumber - 1]);
+            const rawOut = await runPdftotextPage(pdftotext, run2Path, pageNumber, ['-raw']);
+            expect(rawOut.stderr).toBe('');
+            expect(rawOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun2[pageNumber - 1]);
         }
 
         // Third independent append: replace page 1 with BMP-only text -> stale EVBOcr_astral alias removed,
@@ -525,12 +521,10 @@ describe('OCR text layers the page tool writes', () => {
 
         const expectedRun3 = ['Plain', 'Z🙂A', 'A\u{10900}🙂Z'];
         expect((await extractTextWithPdfjs(run3Path)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expectedRun3);
-        if (pdftotext) {
-            for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
-                const defaultOut = await runPdftotextPage(pdftotext, run3Path, pageNumber);
-                expect(defaultOut.stderr).toBe('');
-                expect(defaultOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun3[pageNumber - 1]);
-            }
+        for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {
+            const defaultOut = await runPdftotextPage(pdftotext, run3Path, pageNumber);
+            expect(defaultOut.stderr).toBe('');
+            expect(defaultOut.stdout.replace(/\s+/gu, ' ').trim()).toBe(expectedRun3[pageNumber - 1]);
         }
 
         const pagesFile = join(tempRoot, 'run3-pages.txt');

@@ -15,7 +15,7 @@ import {
 import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {clickAnnotationTool, setAnnotationColor, selectAllFocusedAnnotationText} from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {
@@ -2565,7 +2565,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
             'the closed arrowhead stays filled in the reopened editor',
         ).toBe(true);
 
-        const {pdftoppm} = getPdfNativeToolPaths();
+        const pdftoppm = resolveExternalPdfOracle('pdftoppm');
         await runDesktopQpdfWasm(['--check', outputPath], {commandLabel: 'qpdf(e2e-draw-arrow-check)'});
         const qdfPath = join(outputDirectory, 'arrow.qdf.pdf');
         await runDesktopQpdfWasm(['--qdf', '--object-streams=disable', outputPath, qdfPath], {commandLabel: 'qpdf(e2e-draw-arrow-qdf)'});

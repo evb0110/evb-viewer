@@ -1,6 +1,8 @@
 import {createHash, randomUUID} from 'node:crypto';
+import {existsSync, readFileSync} from 'node:fs';
 import {mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {uniqBy} from 'es-toolkit/array';
 import * as v from 'valibot';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
@@ -18,6 +20,7 @@ import {
     encodeOcrStructuredPageLayer,
     OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
 } from '@contracts/ocrStructuredPageLayer';
+import type {TPdfRasterAnnotationMode, TPdfRasterChannels, TPdfRasterIntent} from '@contracts/pdfRasterJob';
 import {EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
 import {
     canReadEarlyPrintForSelection,
@@ -26,16 +29,23 @@ import {
 } from '@ocr-core/multilingualFusion';
 import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
-import {getNativeToolBuildIdentity, getRuntimeToolArchiveIdentity} from '@electron/native-tools/runNativeToolCommand';
+import {config} from '@electron/config';
+import {OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION} from '@electron/features/ocr/pipeline/popplerStage';
+import {getScanCleanupEngineIdentitySync, type IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
 
 /** Version 6: the page's structured layer replaced Tesseract's page PDF and its word fitting. */
 const CHECKPOINT_VERSION = 6;
 const OCR_JOB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+const OCR_RASTER_BACKEND_SCHEMA = v.literal('pdf-raster-host');
+
 const checkpointSchema = v.object({
     version: v.literal(CHECKPOINT_VERSION),
     /** The SHA-256 of the page's serialized layer, the file the writer reads. */
     layerSha256: v.pipe(v.string(), v.regex(/^[\da-f]{64}$/u)),
+    /** Which raster backend actually produced the pixels for this checkpointed page. */
+    rasterBackend: v.optional(OCR_RASTER_BACKEND_SCHEMA),
     page: v.object({
         pageNumber: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
         diagnostics: v.array(OCR_DIAGNOSTIC_SCHEMA),
@@ -149,16 +159,102 @@ export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options
     });
 }
 
+export type TOcrRasterBackend = 'pdf-raster-host';
+
+export interface IOcrRasterRecipeIdentity {
+    backend: TOcrRasterBackend;
+    policyVersion: number;
+    paintOptions: {
+        intent: TPdfRasterIntent;
+        annotations: TPdfRasterAnnotationMode;
+        channels: TPdfRasterChannels;
+    };
+    pdfjsVersion: string | null;
+    pdfjsAssetDigest: string | null;
+}
+
+const PDFJS_ASSET_DIGEST_PATTERN = /^[\da-f]{64}$/u;
+
+interface IBundledPdfjsAssetIdentity {
+    pdfjsVersion: string | null;
+    pdfjsAssetDigest: string | null;
+}
+
+let cachedPdfjsAssetIdentity: IBundledPdfjsAssetIdentity | null = null;
+
+function readBundledPdfjsAssetIdentity(): IBundledPdfjsAssetIdentity {
+    if (cachedPdfjsAssetIdentity !== null) {
+        return cachedPdfjsAssetIdentity;
+    }
+    const moduleDir = dirname(fileURLToPath(import.meta.url));
+    const candidates = [
+        join(config.renderer.staticRoot, 'pdf'),
+        join(moduleDir, '..', '..', 'public', 'pdf'),
+        join(moduleDir, '..', '..', '..', '..', 'public', 'pdf'),
+        join(process.cwd(), 'public', 'pdf'),
+    ];
+    for (const candidate of candidates) {
+        const assetsManifestPath = join(candidate, 'assets.json');
+        if (!existsSync(assetsManifestPath)) {
+            continue;
+        }
+        try {
+            const manifest = JSON.parse(readFileSync(assetsManifestPath, 'utf8')) as unknown;
+            const ids = typeof manifest === 'string' ? [manifest] : Array.isArray(manifest) ? manifest : [];
+            const firstId = typeof ids[0] === 'string' && PDFJS_ASSET_DIGEST_PATTERN.test(ids[0]) ? ids[0] : null;
+            const versionPath = join(candidate, '.pdfjs-version');
+            const version = existsSync(versionPath) ? readFileSync(versionPath, 'utf8').trim() || null : null;
+            if (firstId !== null || version !== null) {
+                cachedPdfjsAssetIdentity = {
+                    pdfjsVersion: version,
+                    pdfjsAssetDigest: firstId,
+                };
+                return cachedPdfjsAssetIdentity;
+            }
+        } catch {
+            // Try the next candidate directory.
+        }
+    }
+    cachedPdfjsAssetIdentity = {
+        pdfjsVersion: null,
+        pdfjsAssetDigest: null,
+    };
+    return cachedPdfjsAssetIdentity;
+}
+
+/**
+ * Resolves the pinned PDF.js/worker asset digest, paint options, and raster
+ * policy version included in OCR checkpoint recipes so checkpoints from
+ * different PDF.js runtime assets or paint modes are never silently reused
+ * across one another.
+ */
+export function resolveOcrRasterRecipeIdentity(): IOcrRasterRecipeIdentity {
+    const pdfjs = readBundledPdfjsAssetIdentity();
+    return {
+        backend: 'pdf-raster-host',
+        policyVersion: OCR_RASTER_POLICY_VERSION,
+        paintOptions: {
+            intent: OCR_RASTER_PAINT_OPTIONS.intent,
+            annotations: OCR_RASTER_PAINT_OPTIONS.annotations,
+            channels: OCR_RASTER_PAINT_OPTIONS.channels,
+        },
+        pdfjsVersion: pdfjs.pdfjsVersion,
+        pdfjsAssetDigest: pdfjs.pdfjsAssetDigest,
+    };
+}
+
 /**
  * One checkpoint directory per job identity: the same document revision,
- * pages, options, engine, tools and the models each page's passes mount. A
- * changed recipe or model digest starts over.
+ * pages, options, engine, tools, raster policy/assets, and the models each
+ * page's passes mount. A changed recipe or model digest starts over.
  */
 export function createOcrCheckpointFingerprint(job: {
     sourcePdfPath: string;
     documentRevision: Pick<IDocumentRevisionInfo, 'token'>;
     pages: TOcrSearchablePdfPages;
     options: IOcrSearchablePdfOptions;
+    raster?: IOcrRasterRecipeIdentity;
+    scanCleanup?: IScanCleanupEngineIdentity | null;
 }) {
     return createHash('sha256')
         .update(
@@ -168,12 +264,12 @@ export function createOcrCheckpointFingerprint(job: {
                 pages: job.pages,
                 options: job.options,
                 recipe: {
-                    version: 7,
+                    version: 10,
                     engine: BROWSER_OCR_ENGINE_REVISION,
-                    scanCleanup: getNativeToolBuildIdentity('evb-scan-cleanup'),
+                    scanCleanup: job.scanCleanup !== undefined ? job.scanCleanup : getScanCleanupEngineIdentitySync(),
                     pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),
-                    poppler: getRuntimeToolArchiveIdentity('poppler'),
                     qpdf: BROWSER_QPDF_ENGINE_WASM_SHA256,
+                    raster: job.raster ?? resolveOcrRasterRecipeIdentity(),
                     plan: describeOcrRecipePlan(job.pages, job.options),
                 },
             }),
@@ -253,7 +349,11 @@ function sha256(bytes: Uint8Array) {
  * page's serialized layer first, then the record naming its digest, each
  * renamed into place.
  */
-export async function persistOcrPageCheckpoint(checkpointDir: string, page: IOcrRecognizedPage) {
+export async function persistOcrPageCheckpoint(
+    checkpointDir: string,
+    page: IOcrRecognizedPage,
+    options?: {rasterBackend?: TOcrRasterBackend},
+) {
     const paths = checkpointPaths(checkpointDir, page.pageNumber);
     const suffix = `.${process.pid}.${randomUUID()}.tmp`;
     const layer = encodeOcrStructuredPageLayer(page.layer);
@@ -264,6 +364,7 @@ export async function persistOcrPageCheckpoint(checkpointDir: string, page: IOcr
             JSON.stringify({
                 version: CHECKPOINT_VERSION,
                 layerSha256: sha256(layer),
+                ...(options?.rasterBackend === undefined ? {} : {rasterBackend: options.rasterBackend}),
                 page: {pageNumber: page.pageNumber, diagnostics: page.diagnostics},
             }),
         );
@@ -298,6 +399,7 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
         }
         return {
             layerPath: paths.layer,
+            rasterBackend: parsed.output.rasterBackend,
             page: {...parsed.output.page, layer} satisfies IOcrRecognizedPage,
         };
     } catch {
@@ -318,10 +420,15 @@ export async function listOcrPageCheckpointPages(checkpointDir: string) {
 }
 
 /**
- * The page an earlier run recognized, when its record and layer are intact
- * and it was not read from a fallback; otherwise none, and the page is read again.
+ * The page an earlier run recognized, when its record and layer are intact,
+ * it was not read from a fallback, and (when specified) it was rendered by
+ * `expectedRasterBackend`; otherwise none, and the page is read again.
  */
-export async function restoreOcrPageCheckpoint(checkpointDir: string, pageNumber: number): Promise<IOcrRecognizedPage | null> {
+export async function restoreOcrPageCheckpoint(
+    checkpointDir: string,
+    pageNumber: number,
+    expectedRasterBackend?: TOcrRasterBackend,
+): Promise<IOcrRecognizedPage | null> {
     const checkpoint = await readCheckpoint(checkpointDir, pageNumber);
     if (!checkpoint) {
         const paths = checkpointPaths(checkpointDir, pageNumber);
@@ -329,6 +436,9 @@ export async function restoreOcrPageCheckpoint(checkpointDir: string, pageNumber
         return null;
     }
     if (checkpoint.page.diagnostics.some((diagnostic) => DEGRADED_DIAGNOSTIC_CODES.has(diagnostic.code))) {
+        return null;
+    }
+    if (expectedRasterBackend !== undefined && checkpoint.rasterBackend !== expectedRasterBackend) {
         return null;
     }
     return checkpoint.page;

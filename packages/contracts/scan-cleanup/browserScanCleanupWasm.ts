@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import {
     SCAN_CLEANUP_WASM_ATTACHMENT_ANALYSIS,
     SCAN_CLEANUP_WASM_ATTACHMENT_DETAIL_BASE_CLEANED,
@@ -7,10 +8,13 @@ import {
     SCAN_CLEANUP_WASM_ATTACHMENT_INPUT,
     SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION,
     SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND,
+    SCAN_CLEANUP_WASM_MAX_INK_PRIOR_SAMPLES,
     SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES,
     SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE,
     SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS,
+    SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
     SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
+    SCAN_CLEANUP_WASM_OP_SAMPLE_INK,
     SCAN_CLEANUP_WASM_OUTPUT_HEADER_BYTES,
     SCAN_CLEANUP_WASM_PLANE_ENCODING_PBM,
     SCAN_CLEANUP_WASM_PLANE_ENCODING_PGM,
@@ -47,14 +51,20 @@ import {
     type INativeScanCleanupPageArtifactMetadataV3,
     type TNativeScanCleanupOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import {NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {
     AnalysisJob,
     DetailRenderGeometry,
+    DocumentInkSample,
     ReconciliationCandidate,
+    ResolvedDocumentInkPrior,
     SubPageStage,
     WasmAnalyzePageRequestV2,
     WasmPlanAnalysisRequestV3,
+    WasmReduceInkPriorRequestV3,
+    WasmRenderInkConsistencyV3,
     WasmRenderPageRequestV2,
+    WasmSampleInkRequestV3,
 } from '@contracts/scan-cleanup/nativeWire.generated';
 
 /**
@@ -225,6 +235,29 @@ export type TScanCleanupWasmPlanAnalysisResult =
           pages: IScanCleanupWasmPageResult[];
       };
 
+export type TScanCleanupWasmDocumentInkSample = DocumentInkSample;
+export type TScanCleanupWasmDocumentInkPrior = ResolvedDocumentInkPrior;
+export type TScanCleanupWasmRenderInkConsistency = WasmRenderInkConsistencyV3;
+
+/** Samples one producer MRC page for document-wide ink calibration. */
+export interface IScanCleanupWasmSampleInkRequest {
+    page: Omit<WasmSampleInkRequestV3, 'trustedForegroundJbig2'>;
+    trustedMrc: IScanCleanupWasmTrustedMrcLayers;
+}
+
+/** One sampled producer MRC page, or null when ineligible, incomplete, or carrying no body text. */
+export interface IScanCleanupWasmSampleInkResult {
+    sample: DocumentInkSample | null;
+}
+
+/** Reduces page ink samples into a document-level ink prior. */
+export type TScanCleanupWasmReduceInkPriorRequest = WasmReduceInkPriorRequestV3;
+
+/** Resolved document-level ink prior returned by reduction. */
+export interface IScanCleanupWasmReduceInkPriorResult {
+    documentInkPrior: ResolvedDocumentInkPrior;
+}
+
 const PLANE_ROLES = new Map<number, TScanCleanupWasmPlaneRole>([
     [SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE, 'composite'],
     [SCAN_CLEANUP_WASM_PLANE_ROLE_BILEVEL, 'bilevel'],
@@ -345,6 +378,7 @@ function renderPage(request: Omit<IScanCleanupWasmRenderPageRequest, 'planes'>):
         ...(plane?.source === 'input' ? {analysisIsInput: true} : {}),
         ...(request.trustedMrc?.selectionEncoding === 'jbig2' ? {trustedForegroundJbig2: true} : {}),
         ...(request.detail === undefined ? {} : {detailRenderPlan: request.detail.geometry}),
+        ...(request.page.inkConsistency === undefined ? {} : {inkConsistency: request.page.inkConsistency}),
     };
 }
 
@@ -375,6 +409,24 @@ export function encodeScanCleanupWasmAnalyzeRequest(request: IScanCleanupWasmAna
 
 export function encodeScanCleanupWasmPlanAnalysisRequest(request: TScanCleanupWasmPlanAnalysisRequest) {
     return encodeFrame(SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS, SCAN_CLEANUP_WASM_PLANES_RAW, request);
+}
+
+export function encodeScanCleanupWasmSampleInkRequest(request: IScanCleanupWasmSampleInkRequest) {
+    const payload: WasmSampleInkRequestV3 = {
+        ...request.page,
+        ...(request.trustedMrc.selectionEncoding === 'jbig2' ? {trustedForegroundJbig2: true} : {}),
+    };
+    return encodeFrame(SCAN_CLEANUP_WASM_OP_SAMPLE_INK, SCAN_CLEANUP_WASM_PLANES_RAW, payload, [
+        [SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, request.trustedMrc.selection],
+        [SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_MRC_BACKGROUND, request.trustedMrc.background],
+    ]);
+}
+
+export function encodeScanCleanupWasmReduceInkPriorRequest(request: TScanCleanupWasmReduceInkPriorRequest) {
+    if (request.samples.length > SCAN_CLEANUP_WASM_MAX_INK_PRIOR_SAMPLES) {
+        throw new RangeError('Scan-cleanup ink prior sample list exceeds its admission ceiling');
+    }
+    return encodeFrame(SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR, SCAN_CLEANUP_WASM_PLANES_RAW, request);
 }
 
 class FrameReader {
@@ -567,4 +619,41 @@ export function decodeScanCleanupWasmPlanAnalysisResult(output: Uint8Array): TSc
         kind: 'finished',
         pages: pages.map(decodePage),
     };
+}
+
+const inkUnitFraction = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));
+const inkPositiveInteger = v.pipe(v.number(), v.finite(), v.integer(), v.minValue(1));
+const documentInkSampleSchema = v.strictObject({
+    metrics: v.strictObject({
+        inkFraction: inkUnitFraction,
+        erosionSurvival: inkUnitFraction,
+    }),
+    width: inkPositiveInteger,
+    height: inkPositiveInteger,
+});
+
+export function decodeScanCleanupWasmSampleInkResult(output: Uint8Array): IScanCleanupWasmSampleInkResult {
+    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    if (pageMetadataJson !== '' || outputs.length !== 0) {
+        throw new InvalidScanCleanupWasmResultError('an ink sample carries no page or outputs');
+    }
+    const sample = decodeDetails(
+        detailsJson,
+        'sample',
+        (value) => value === null || v.safeParse(documentInkSampleSchema, value, {abortEarly: true}).success,
+    ) as DocumentInkSample | null;
+    return {sample};
+}
+
+export function decodeScanCleanupWasmReduceInkPriorResult(output: Uint8Array): IScanCleanupWasmReduceInkPriorResult {
+    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    if (pageMetadataJson !== '' || outputs.length !== 0) {
+        throw new InvalidScanCleanupWasmResultError('an ink prior reduction carries no page or outputs');
+    }
+    const documentInkPrior = decodeDetails(
+        detailsJson,
+        'documentInkPrior',
+        (value) => v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, value, {abortEarly: true}).success,
+    ) as ResolvedDocumentInkPrior;
+    return {documentInkPrior};
 }

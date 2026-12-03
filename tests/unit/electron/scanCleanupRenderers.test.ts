@@ -1,10 +1,6 @@
 import {beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {spawn} from 'node:child_process';
-import {once} from 'node:events';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import type {IRunNativeToolCommandOptions} from '@electron/native-tools/runNativeToolCommand';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import type * as FsPromises from 'node:fs/promises';
 import {decode} from 'fast-png';
 import type * as RasterLayerDimensions from '@evb/scan-cleanup/core/rasterLayerDimensions';
@@ -216,207 +212,489 @@ describe('createScanCleanupRenderers', () => {
     });
 });
 
-// Filesystem assertions cover the native adapter boundary, shared by OCR and
-// scan cleanup. The marked failure substitutes proof, not an unkillable child.
-describe('Poppler output ownership at the native proof boundary', () => {
-    const fs = vi.importActual<typeof FsPromises>('node:fs/promises');
-    const paths = {pdftoppmBinary: '/bin/pdftoppm'};
+describe('scanCleanupHostRaster (P2-10)', () => {
+    const actualFsPromise = vi.importActual<typeof FsPromises>('node:fs/promises');
+    const actualDimsPromise = vi.importActual<typeof RasterLayerDimensions>('@evb/scan-cleanup/core/rasterLayerDimensions');
 
     beforeEach(async () => {
+        const actualFs = await actualFsPromise;
+        const actualDims = await actualDimsPromise;
         vi.clearAllMocks();
-        mocks.rm.mockImplementation((await fs).rm);
-        mocks.stat.mockImplementation((await fs).stat);
-    });
-
-    it.each(['png', 'ppm'] as const)('retains marked %s bytes without affirmative proof', async (format) => {
-        const actual = await fs;
-        const dir = await actual.mkdtemp(join(tmpdir(), 'poppler-ownership-'));
-        const output = join(dir, `page.${format}`);
-        const failure = markUnprovenNativeTermination(new Error('render timeout'), 'tree unproven');
-        const {renderPdfPageToPng, renderPdfPageToPpm} = await import('@electron/features/ocr/pipeline/popplerStage');
-        const render = format === 'png' ? renderPdfPageToPng : renderPdfPageToPpm;
-        try {
-            for (const outcome of ['absent', 'false', 'rejected']) {
-                await actual.writeFile(output, 'partial raster bytes');
-                if (format === 'png') {
-                    await actual.writeFile(join(dir, 'page.ppm'), 'partial Poppler PPM bytes');
-                }
-                const proof =
-                    outcome === 'absent'
-                        ? undefined
-                        : outcome === 'false'
-                          ? Promise.resolve(false)
-                          : Promise.reject(new Error('proof unavailable'));
-                mocks.runCommand.mockImplementation(async (_command: string, _args: string[], options: IRunNativeToolCommandOptions) => {
-                    if (proof) {
-                        options.onTerminationProof?.(proof);
-                    }
-                    // Attach a rejection observer even on the original revision.
-                    await proof?.catch(() => undefined);
-                    throw failure;
-                });
-                await expect(render(paths, vi.fn(), 1, join(dir, 'source.pdf'), output, 300)).rejects.toBe(failure);
-                expect(await actual.readFile(output, 'utf8')).toBe('partial raster bytes');
-                if (format === 'png') {
-                    expect(await actual.readFile(join(dir, 'page.ppm'), 'utf8')).toBe('partial Poppler PPM bytes');
-                }
-            }
-        } finally {
-            await actual.rm(dir, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-
-    it.each(['png', 'ppm'] as const)('removes ordinary failed %s bytes', async (format) => {
-        const actual = await fs;
-        const dir = await actual.mkdtemp(join(tmpdir(), 'poppler-ordinary-'));
-        const output = join(dir, `page.${format}`);
-        const failure = new Error('ordinary render failure');
-        const {renderPdfPageToPng, renderPdfPageToPpm} = await import('@electron/features/ocr/pipeline/popplerStage');
-        try {
-            await actual.writeFile(output, 'partial raster');
-            if (format === 'png') {
-                await actual.writeFile(join(dir, 'page.ppm'), 'partial Poppler PPM bytes');
-            }
-            mocks.runCommand.mockRejectedValue(failure);
-            await expect(
-                (format === 'png' ? renderPdfPageToPng : renderPdfPageToPpm)(paths, vi.fn(), 1, join(dir, 'source.pdf'), output, 300),
-            ).rejects.toBe(failure);
-            await expect(actual.stat(output)).rejects.toMatchObject({code: 'ENOENT'});
-            if (format === 'png') {
-                await expect(actual.stat(join(dir, 'page.ppm'))).rejects.toMatchObject({code: 'ENOENT'});
-            }
-        } finally {
-            await actual.rm(dir, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-
-    it('keeps an empty native marker out of OCR normalization fallback', async () => {
-        const actual = await fs;
-        const dir = await actual.mkdtemp(join(tmpdir(), 'poppler-empty-marker-'));
-        const failure = markUnprovenNativeTermination(new Error('render timeout'), '');
-        mocks.runCommand.mockRejectedValue(failure);
-        const {renderOcrPageToPpm} = await import('@electron/features/ocr/pipeline/popplerStage');
-        try {
-            await expect(
-                renderOcrPageToPpm([paths, vi.fn(), 1, join(dir, 'source.pdf'), join(dir, 'page.ppm'), 300], async () => {
-                    throw new Error('must not reach fallback');
-                }),
-            ).rejects.toBe(failure);
-        } finally {
-            await actual.rm(dir, {
-                recursive: true,
-                force: true,
-            });
-        }
-    });
-
-    it('keeps a writing child output linked until eventual affirmative exit proof', async () => {
-        const actual = await fs;
-        const dir = await actual.mkdtemp(join(tmpdir(), 'poppler-writing-child-'));
-        const source = join(dir, 'source.pdf');
-        const sourceBytes = await actual.readFile(join(process.cwd(), 'tests/fixtures/release/packaged-core-ocr-smoke.pdf'));
-        const output = join(dir, 'page.png');
-        const ppm = join(dir, 'page.ppm');
-        await actual.writeFile(output, 'owned PNG bytes');
-        await actual.writeFile(source, sourceBytes);
-        // IPC acknowledgements order the observations; no sleep or retry.
-        const child = spawn(
-            process.execPath,
-            [
-                '-e',
-                `
-            const fs = require('node:fs');
-            const input = fs.openSync(process.argv[2], 'r');
-            const fd = fs.openSync(process.argv[1], 'w');
-            fs.writeSync(fd, 'first');
-            process.send('ready');
-            process.on('message', message => {
-                if (message === 'write') {
-                    fs.writeSync(fd, '-continued');
-                    const bytes = Buffer.alloc(12);
-                    fs.readSync(input, bytes, 0, bytes.length, 0);
-                    process.send({event: 'written', source: bytes.toString()});
-                }
-                if (message === 'exit') { fs.closeSync(input); fs.closeSync(fd); process.exit(0); }
-            });
-        `,
-                ppm,
-                source,
-            ],
-            {stdio: ['ignore', 'ignore', 'pipe', 'ipc']},
+        mocks.rm.mockImplementation((...args: Parameters<typeof actualFs.rm>) => actualFs.rm(...args));
+        mocks.stat.mockImplementation((...args: Parameters<typeof actualFs.stat>) => actualFs.stat(...args));
+        mocks.readPpmDimensions.mockImplementation((...args: Parameters<typeof actualDims.readPpmDimensions>) =>
+            actualDims.readPpmDimensions(...args),
         );
-        const ready = once(child, 'message');
-        const closed = once(child, 'close');
+        mocks.writePngFromPpm.mockImplementation((...args: Parameters<typeof actualDims.writePngFromPpm>) =>
+            actualDims.writePngFromPpm(...args),
+        );
+    });
+
+    it('routes Op 47 exact renders directly without opening pdfRasterHost and falls back to pdfRasterHost display/no-annotations/pdf-default/3ch on non-exact', async () => {
+        const actualFs = await actualFsPromise;
+        const {renderScanCleanupHostPage} = await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+        const dir = await actualFs.mkdtemp(join(tmpdir(), 'p210-host-routing-'));
+        const sourcePdfPath = join(dir, 'source.pdf');
+        await actualFs.writeFile(sourcePdfPath, '%PDF-1.7\n');
         onTestFinished(async () => {
-            if (child.exitCode === null) {
-                child.kill('SIGKILL');
-            }
-            await closed;
+            await actualFs.rm(dir, {recursive: true, force: true});
         });
-        const proof = Promise.withResolvers<boolean>();
-        const removed = Promise.withResolvers<undefined>();
-        const ppmRemoved = Promise.withResolvers<undefined>();
-        mocks.rm.mockImplementation(async (path: string, options: Parameters<typeof actual.rm>[1]) => {
-            await actual.rm(path, options);
-            if (path === output) {
-                removed.resolve(undefined);
-            }
-            if (path === ppm) {
-                ppmRemoved.resolve(undefined);
-            }
+
+        const ppm20x10 = Buffer.concat([Buffer.from('P6\n20 10\n255\n', 'ascii'), Buffer.alloc(20 * 10 * 3, 0xcc)]);
+        const hostOpenCalls: unknown[] = [];
+        const hostRenderCalls: Array<Record<string, unknown>> = [];
+
+        const makeOpenRasterJob = () =>
+            vi.fn(async (opts: unknown) => {
+                hostOpenCalls.push(opts);
+                const stagedPpm = join(dir, `host-staged-${String(hostOpenCalls.length)}.ppm`);
+                return {
+                    jobId: 'job-1',
+                    limits: {maxPixels: 160_000_000, maxDimensionPx: 32_768},
+                    probePage: vi.fn(),
+                    renderPage: vi.fn(async (req: Record<string, unknown>) => {
+                        hostRenderCalls.push(req);
+                        await actualFs.writeFile(stagedPpm, ppm20x10);
+                        return {
+                            page: req.page as number,
+                            width: 20,
+                            height: 10,
+                            channels: 3 as const,
+                            outputPath: stagedPpm,
+                            format: 'ppm' as const,
+                        };
+                    }),
+                    close: vi.fn(async (closeOpts?: {keepStagedOutputs?: boolean}) => ({
+                        terminationProven: true,
+                        closeDurationMs: 1,
+                        scratchRemoved: !closeOpts?.keepStagedOutputs,
+                        stagedDir: dir,
+                    })),
+                    cleanupStagedOutputs: vi.fn(async () => undefined),
+                };
+            });
+
+        const pageGeometry = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 20,
+            heightPoints: 10,
+            rotation: 0,
+            userUnit: 1,
+        };
+
+        // 1. Op 47 returns compatibility === 'exact' -> pdfRasterHost is NOT opened.
+        const exactOut = join(dir, 'exact.ppm');
+        const openExact = makeOpenRasterJob();
+        const exactResult = await renderScanCleanupHostPage(
+            {
+                sourcePdfPath,
+                pageNumber: 1,
+                outputPath: exactOut,
+                format: 'ppm',
+                physicalDpi: 72,
+                pageGeometry,
+                whiteRgb: [255, 255, 255],
+                annotations: 'exclude',
+                log: () => undefined,
+            },
+            {
+                pageOpsWasmPath: '/wasm/evb-pdf-page-ops.wasm',
+                openRasterJob: openExact as never,
+                runCommand: vi.fn(async (_cmd: string, args: string[]) => {
+                    const outIdx = args.indexOf('--output');
+                    if (outIdx >= 0) {
+                        await actualFs.writeFile(args[outIdx + 1]!, ppm20x10);
+                    }
+                    return {
+                        exitCode: 0,
+                        stderr: '',
+                        stdout: JSON.stringify({
+                            version: 1,
+                            status: 'rendered',
+                            compatibility: 'exact',
+                            format: 'ppm',
+                            width: 20,
+                            height: 10,
+                            byteLength: ppm20x10.byteLength,
+                        }),
+                    };
+                }) as never,
+            },
+        );
+        expect(exactResult.backend).toBe('exact-scan');
+        expect(exactResult.width).toBe(20);
+        expect(exactResult.height).toBe(10);
+        expect(openExact).not.toHaveBeenCalled();
+
+        // 2. Op 47 returns compatibility !== 'exact' -> falls back to pdfRasterHost with display / disable / pdf-default / 3ch.
+        const fallbackOut = join(dir, 'fallback.png');
+        const openFallback = makeOpenRasterJob();
+        const fallbackResult = await renderScanCleanupHostPage(
+            {
+                sourcePdfPath,
+                pageNumber: 1,
+                outputPath: fallbackOut,
+                format: 'png',
+                physicalDpi: 72,
+                pageGeometry,
+                whiteRgb: [255, 255, 255],
+                annotations: 'exclude',
+                log: () => undefined,
+            },
+            {
+                pageOpsWasmPath: '/wasm/evb-pdf-page-ops.wasm',
+                openRasterJob: openFallback as never,
+                runCommand: vi.fn(async (_cmd: string, args: string[]) => {
+                    if (args[0] === 'inspect-scan-cleanup-images') {
+                        return {exitCode: 0, stderr: '', stdout: JSON.stringify({version: 1, pages: []})};
+                    }
+                    return {
+                        exitCode: 0,
+                        stderr: '',
+                        stdout: JSON.stringify({
+                            version: 1,
+                            status: 'fallback',
+                            compatibility: 'unsupported',
+                            reason: 'vector-content',
+                        }),
+                    };
+                }) as never,
+            },
+        );
+        expect(fallbackResult.backend).toBe('host');
+        expect(fallbackResult.width).toBe(20);
+        expect(fallbackResult.height).toBe(10);
+        expect(openFallback).toHaveBeenCalledTimes(1);
+        expect(hostRenderCalls).toHaveLength(1);
+        expect(hostRenderCalls[0]).toMatchObject({
+            intent: 'display',
+            annotations: 'disable',
+            layerPolicy: 'pdf-default',
+            channels: 3,
+            dpi: 72,
+            userUnit: 1,
+            rotation: 0,
         });
-        const failure = markUnprovenNativeTermination(new Error('bounded proof wait ended'), 'child exit not yet proved');
-        const {renderPdfPageToPng} = await import('@electron/features/ocr/pipeline/popplerStage');
-        try {
-            await Promise.race([
-                ready,
-                closed.then(() => {
-                    throw new Error('writing child exited before ready');
-                }),
+        const decodedPng = decode(await actualFs.readFile(fallbackOut));
+        expect(decodedPng.width).toBe(20);
+        expect(decodedPng.height).toBe(10);
+    });
+
+    it('resolves fractional CropBox, partial intersection, non-unit UserUnit, off-crop MediaBox derived view, and single-offset ROI edge checks', async () => {
+        const actualFs = await actualFsPromise;
+        const {composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry} =
+            await import('@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy');
+        const {renderScanCleanupHostPage} = await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+
+        // 1. Non-unit UserUnit=2, physical DPI 72 passed ONCE (never doubled to 144).
+        const userUnitPlan = resolveScanCleanupHostPageGeometry(
+            {
+                pageNumber: 1,
+                xPoints: 0,
+                yPoints: 0,
+                widthPoints: 100,
+                heightPoints: 50,
+                rotation: 0,
+                userUnit: 2,
+            },
+            72,
+        );
+        expect(userUnitPlan.physicalDpi).toBe(72);
+        expect(userUnitPlan.userUnit).toBe(2);
+        expect(userUnitPlan.expectedWidthPx).toBe(200);
+        expect(userUnitPlan.expectedHeightPx).toBe(100);
+
+        // 2. Fractional CropBox strictly inside MediaBox stays on 'cropbox' grid.
+        const fractionalPlan = resolveScanCleanupHostPageGeometry(
+            {
+                pageNumber: 1,
+                mediaXPoints: 0,
+                mediaYPoints: 0,
+                mediaWidthPoints: 200,
+                mediaHeightPoints: 100,
+                xPoints: 10.3,
+                yPoints: 10.7,
+                widthPoints: 100.4,
+                heightPoints: 50.2,
+                rotation: 0,
+                userUnit: 1,
+            },
+            72,
+        );
+        expect(fractionalPlan.grid).toBe('cropbox');
+        expect(fractionalPlan.box).toEqual({xPoints: 10.3, yPoints: 10.7, widthPoints: 100.4, heightPoints: 50.2});
+
+        // 3. Partial CropBox intersection clips against MediaBox, and disjoint CropBox falls back to MediaBox.
+        const partialPlan = resolveScanCleanupHostPageGeometry(
+            {
+                pageNumber: 1,
+                mediaXPoints: 0,
+                mediaYPoints: 0,
+                mediaWidthPoints: 200,
+                mediaHeightPoints: 100,
+                xPoints: -20,
+                yPoints: 10,
+                widthPoints: 120,
+                heightPoints: 80,
+                rotation: 0,
+                userUnit: 1,
+            },
+            72,
+        );
+        expect(partialPlan.grid).toBe('mediabox-slice');
+        expect(partialPlan.slice).toEqual({x: 0, y: 10, width: 100, height: 80});
+
+        const disjointPlan = resolveScanCleanupHostPageGeometry(
+            {
+                pageNumber: 1,
+                mediaXPoints: 0,
+                mediaYPoints: 0,
+                mediaWidthPoints: 200,
+                mediaHeightPoints: 100,
+                xPoints: 300,
+                yPoints: 300,
+                widthPoints: 50,
+                heightPoints: 50,
+                rotation: 0,
+                userUnit: 1,
+            },
+            72,
+        );
+        expect(disjointPlan.grid).toBe('mediabox');
+        expect(disjointPlan.expectedWidthPx).toBe(200);
+        expect(disjointPlan.expectedHeightPx).toBe(100);
+
+        // 4. Detail ROI adds base slice offset ONCE and rejects out-of-bounds edges.
+        const composed = composeScanCleanupHostRasterRoi(partialPlan, {x: 12, y: 8, width: 24, height: 16});
+        expect(composed).toEqual({
+            region: {x: 12, y: 18, width: 24, height: 16},
+            expectedWidthPx: 24,
+            expectedHeightPx: 16,
+        });
+        expect(() => composeScanCleanupHostRasterRoi(partialPlan, {x: -1, y: 0, width: 10, height: 10})).toThrow(RangeError);
+        expect(() => composeScanCleanupHostRasterRoi(partialPlan, {x: 95, y: 0, width: 10, height: 10})).toThrow(RangeError);
+        expect(() => composeScanCleanupHostRasterRoi(partialPlan, {x: 0, y: 75, width: 10, height: 10})).toThrow(RangeError);
+
+        // 5. Off-crop MediaBox triggers createPdfDerivedView({kind: 'remove-crop'}) and disposes it cleanly.
+        const dir = await actualFs.mkdtemp(join(tmpdir(), 'p210-off-crop-'));
+        const sourcePdfPath = join(dir, 'source.pdf');
+        const derivedPdfPath = join(dir, 'derived.pdf');
+        await actualFs.writeFile(sourcePdfPath, '%PDF-1.7\n');
+        await actualFs.writeFile(derivedPdfPath, '%PDF-1.7\n');
+        onTestFinished(async () => {
+            await actualFs.rm(dir, {recursive: true, force: true});
+        });
+
+        const disposeDerived = vi.fn(async () => undefined);
+        const createDerivedView = vi.fn(async () => ({
+            path: derivedPdfPath,
+            dispose: disposeDerived,
+        }));
+        const openedPaths: string[] = [];
+        const renderedRegions: unknown[] = [];
+        const ppm20x10 = Buffer.concat([Buffer.from('P6\n20 10\n255\n', 'ascii'), Buffer.alloc(20 * 10 * 3, 0xaa)]);
+
+        await renderScanCleanupHostPage(
+            {
+                sourcePdfPath,
+                pageNumber: 1,
+                outputPath: join(dir, 'offcrop-roi.ppm'),
+                format: 'ppm',
+                physicalDpi: 72,
+                renderBox: 'mediabox',
+                roi: {x: 0, y: 0, width: 20, height: 10},
+                pageGeometry: {
+                    pageNumber: 1,
+                    xPoints: 40,
+                    yPoints: 30,
+                    widthPoints: 100,
+                    heightPoints: 50,
+                    mediaXPoints: 0,
+                    mediaYPoints: 0,
+                    mediaWidthPoints: 200,
+                    mediaHeightPoints: 100,
+                    cropXPoints: 40,
+                    cropYPoints: 30,
+                    cropWidthPoints: 100,
+                    cropHeightPoints: 50,
+                    rotation: 0,
+                    userUnit: 1,
+                },
+                whiteRgb: [255, 255, 255],
+                annotations: 'exclude',
+                log: () => undefined,
+            },
+            {
+                pageOpsWasmPath: null,
+                createDerivedView: createDerivedView as never,
+                openRasterJob: vi.fn(async (opts: {sourcePath: string}) => {
+                    openedPaths.push(opts.sourcePath);
+                    const staged = join(dir, 'staged-offcrop.ppm');
+                    return {
+                        jobId: 'job-offcrop',
+                        limits: {maxPixels: 160_000_000, maxDimensionPx: 32_768},
+                        probePage: vi.fn(),
+                        renderPage: vi.fn(async (req: {region?: unknown}) => {
+                            renderedRegions.push(req.region);
+                            await actualFs.writeFile(staged, ppm20x10);
+                            return {page: 1, width: 20, height: 10, channels: 3 as const, outputPath: staged, format: 'ppm' as const};
+                        }),
+                        close: vi.fn(async (closeOpts?: {keepStagedOutputs?: boolean}) => ({
+                            terminationProven: true,
+                            closeDurationMs: 1,
+                            scratchRemoved: !closeOpts?.keepStagedOutputs,
+                            stagedDir: dir,
+                        })),
+                        cleanupStagedOutputs: vi.fn(async () => undefined),
+                    };
+                }) as never,
+            },
+        );
+
+        expect(createDerivedView).toHaveBeenCalledWith(expect.objectContaining({kind: 'remove-crop', sourcePath: sourcePdfPath}));
+        expect(openedPaths).toEqual([derivedPdfPath]);
+        expect(renderedRegions).toEqual([{x: 0, y: 0, width: 20, height: 10}]);
+        expect(disposeDerived).toHaveBeenCalledTimes(1);
+    });
+
+    it('declines unprovable page grids with UNPROVABLE_PAGE_GRID, hashes real producer assets, and preserves K1 unproven termination at open/render/close', async () => {
+        const actualFs = await actualFsPromise;
+        const {probeScanCleanupHostPageGeometry, renderScanCleanupHostPage, resolveScanCleanupHostRasterProducerIdentity} =
+            await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const {PdfRasterHostError} = await import('@electron/pdf/pdfRasterHost');
+
+        // 1. Producer identity uses real 64-hex content digests and never references pdftoppm.
+        const identity = await resolveScanCleanupHostRasterProducerIdentity();
+        expect(identity.recipeVersion).toBe(2);
+        expect(identity.policyVersion).toBe(2);
+        expect(identity.pdfjsVersion).toMatch(/^\d+\.\d+/);
+        expect(identity.pdfjsAssetDigest).toMatch(/^[0-9a-f]{64}$/);
+        expect(identity.rasterHostBundleDigest).toMatch(/^[0-9a-f]{64}$/);
+        expect(identity.pageOpsWasmSha256).toMatch(/^[0-9a-f]{64}$/);
+        expect(JSON.stringify(identity)).not.toContain('pdftoppm');
+
+        // 2. Unprovable grid from probePage declines with typed UNPROVABLE_PAGE_GRID.
+        await expect(
+            probeScanCleanupHostPageGeometry(
+                {sourcePdfPath: '/source.pdf', pageNumber: 1},
+                {
+                    openRasterJob: vi.fn(async () => ({
+                        jobId: 'probe-bad',
+                        limits: {maxPixels: 160_000_000, maxDimensionPx: 32_768},
+                        probePage: vi.fn(async () => ({
+                            page: 1,
+                            pageCount: 1,
+                            mediaBox: [0, 0, 0, 0] as [number, number, number, number],
+                            cropBox: [0, 0, 0, 0] as [number, number, number, number],
+                            rotation: 0 as const,
+                            userUnit: 1,
+                        })),
+                        renderPage: vi.fn(),
+                        close: vi.fn(async () => undefined),
+                    })) as never,
+                },
+            ),
+        ).rejects.toMatchObject({code: 'UNPROVABLE_PAGE_GRID'});
+
+        // 3. K1 abort at open and render with TERMINATION_UNPROVEN propagates unproven termination and keeps output intact.
+        const dir = await actualFs.mkdtemp(join(tmpdir(), 'p210-k1-abort-'));
+        const sourcePdfPath = join(dir, 'source.pdf');
+        const outputPath = join(dir, 'existing-output.ppm');
+        await actualFs.writeFile(sourcePdfPath, '%PDF-1.7\n');
+        await actualFs.writeFile(outputPath, 'sentinel');
+        onTestFinished(async () => {
+            await actualFs.rm(dir, {recursive: true, force: true});
+        });
+
+        const unprovenOpenErr = new PdfRasterHostError('open', 'TERMINATION_UNPROVEN', 'host open teardown unproven');
+        const openFailure = await renderScanCleanupHostPage(
+            {
+                sourcePdfPath,
+                pageNumber: 1,
+                outputPath,
+                format: 'ppm',
+                physicalDpi: 72,
+                pageGeometry: {pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 10, heightPoints: 10, rotation: 0, userUnit: 1},
+                whiteRgb: [255, 255, 255],
+                annotations: 'exclude',
+                log: () => undefined,
+            },
+            {
+                pageOpsWasmPath: null,
+                openRasterJob: vi.fn(async () => {
+                    throw unprovenOpenErr;
+                }) as never,
+            },
+        ).catch((error: unknown) => error);
+        expect(getUnprovenNativeTerminationDetail(openFailure)).toBeDefined();
+        expect(await actualFs.readFile(outputPath, 'utf8')).toBe('sentinel');
+
+        const unprovenRenderErr = new PdfRasterHostError('render', 'TERMINATION_UNPROVEN', 'tile download teardown unproven');
+        const renderFailure = await renderScanCleanupHostPage(
+            {
+                sourcePdfPath,
+                pageNumber: 1,
+                outputPath,
+                format: 'ppm',
+                physicalDpi: 72,
+                pageGeometry: {pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 10, heightPoints: 10, rotation: 0, userUnit: 1},
+                whiteRgb: [255, 255, 255],
+                annotations: 'exclude',
+                log: () => undefined,
+            },
+            {
+                pageOpsWasmPath: null,
+                openRasterJob: vi.fn(async () => ({
+                    jobId: 'k1-render',
+                    limits: {maxPixels: 160_000_000, maxDimensionPx: 32_768},
+                    probePage: vi.fn(),
+                    renderPage: vi.fn(async () => {
+                        throw new Error('aborted during tile download');
+                    }),
+                    close: vi.fn(async () => {
+                        throw unprovenRenderErr;
+                    }),
+                })) as never,
+            },
+        ).catch((error: unknown) => error);
+        expect(getUnprovenNativeTerminationDetail(renderFailure)).toBeDefined();
+        expect(await actualFs.readFile(outputPath, 'utf8')).toBe('sentinel');
+    });
+
+    it('resolves and hashes the exact pdf-raster bundle beside the main bundle even when process.cwd() has no dist-electron/ (S5)', async () => {
+        const actualFs = await actualFsPromise;
+        const {resolveDefaultRasterHostBundleDir, resolveScanCleanupHostRasterProducerIdentity} =
+            await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+
+        const emptyCwd = await actualFs.mkdtemp(join(tmpdir(), 'p210-s5-empty-cwd-'));
+        const fakeBundleRoot = await actualFs.mkdtemp(join(tmpdir(), 'p210-s5-bundle-root-'));
+        const besideRasterDir = join(fakeBundleRoot, 'pdf-raster');
+        await actualFs.mkdir(besideRasterDir, {recursive: true});
+        await Promise.all([
+            actualFs.writeFile(join(besideRasterDir, 'entry.js'), '// bundled entry\n'),
+            actualFs.writeFile(join(besideRasterDir, 'sink.worker.js'), '// bundled worker\n'),
+            actualFs.writeFile(join(besideRasterDir, 'preload.cjs'), '// bundled preload\n'),
+            actualFs.writeFile(join(besideRasterDir, 'index.html'), '<!doctype html>'),
+        ]);
+        const originalCwd = process.cwd();
+        onTestFinished(async () => {
+            process.chdir(originalCwd);
+            await Promise.all([
+                actualFs.rm(emptyCwd, {recursive: true, force: true}),
+                actualFs.rm(fakeBundleRoot, {recursive: true, force: true}),
             ]);
-            mocks.runCommand.mockImplementation(async (_command: string, _args: string[], options: IRunNativeToolCommandOptions) => {
-                options.onTerminationProof?.(proof.promise);
-                throw failure;
-            });
-            await expect(renderPdfPageToPng(paths, vi.fn(), 1, source, output, 300)).rejects.toBe(failure);
-            expect(await actual.readFile(output, 'utf8')).toBe('owned PNG bytes');
-            expect(await actual.readFile(ppm, 'utf8')).toBe('first');
-            const written = once(child, 'message');
-            child.send('write');
-            const [message] = await written;
-            expect(message).toEqual({
-                event: 'written',
-                source: sourceBytes.subarray(0, 12).toString(),
-            });
-            expect(await actual.readFile(output, 'utf8')).toBe('owned PNG bytes');
-            expect(await actual.readFile(ppm, 'utf8')).toBe('first-continued');
-            expect(await actual.readFile(source)).toEqual(sourceBytes);
-            child.send('exit');
-            expect(await closed).toEqual([0, null]);
-            // A close/exit alone is not the adapter's process-tree proof.
-            expect(await actual.readFile(output, 'utf8')).toBe('owned PNG bytes');
-            expect(await actual.readFile(ppm, 'utf8')).toBe('first-continued');
-            proof.resolve(true);
-            await Promise.all([removed.promise, ppmRemoved.promise]);
-            await expect(actual.stat(output)).rejects.toMatchObject({code: 'ENOENT'});
-            await expect(actual.stat(ppm)).rejects.toMatchObject({code: 'ENOENT'});
-            expect(await actual.readFile(source)).toEqual(sourceBytes);
-        } finally {
-            if (child.exitCode === null) {
-                child.kill('SIGKILL');
-            }
-            await closed;
-            proof.resolve(false);
-            await actual.rm(dir, {
-                recursive: true,
-                force: true,
-            });
-        }
+        });
+
+        // 1. Installed/packaged bundle layout: pdf-raster/ directly beside main bundle entry (same primary lookup as pdfRasterHost.ts).
+        expect(resolveDefaultRasterHostBundleDir(fakeBundleRoot, emptyCwd)).toBe(besideRasterDir);
+
+        // 2. Real producer identity resolves a non-null 64-hex rasterHostBundleDigest when cwd has no dist-electron/.
+        process.chdir(emptyCwd);
+        const identityFromEmptyCwd = await resolveScanCleanupHostRasterProducerIdentity();
+        expect(identityFromEmptyCwd.rasterHostBundleDigest).toMatch(/^[0-9a-f]{64}$/);
+        expect(identityFromEmptyCwd.pdfjsAssetDigest).toMatch(/^[0-9a-f]{64}$/);
     });
 });

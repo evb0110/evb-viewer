@@ -28,6 +28,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {tsImport} from 'tsx/esm/api';
+import {resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
 import {createScanCleanupDiagnosticsManifestScope} from './scan-cleanup-diagnostics-manifest.mjs';
 import {loadGrayscaleImage} from './load-grayscale-image.mjs';
 import {composePreviewTransition, measurePreviewPresentationStability} from './scan-cleanup-preview-presentation.mjs';
@@ -229,7 +230,8 @@ function resolveTool(binaryName, crateName, environmentName) {
         environmentName === undefined ? undefined : process.env[environmentName],
     );
     if (!path) {
-        throw new Error(`Required tool is unavailable: ${binaryName}`);
+        const hint = environmentName ? ` Set ${environmentName} or install ${binaryName} on PATH.` : '';
+        throw new Error(`Required tool is unavailable: ${binaryName}.${hint}`);
     }
     return path;
 }
@@ -991,8 +993,8 @@ async function main() {
     }
     await mkdir(args.out, {recursive: true});
     const tools = {
-        pdfimages: resolveTool('pdfimages', 'poppler'),
-        pdftoppm: resolveTool('pdftoppm', 'poppler'),
+        pdfimages: resolveExternalPdfOracle('pdfimages'),
+        pdftoppm: resolveExternalPdfOracle('pdftoppm'),
         scanCleanup: resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH'),
     };
     const suppliedFinal = process.argv.includes('--final-pdf');
@@ -1040,9 +1042,7 @@ async function main() {
         const renderers = createScanCleanupRenderers(runCommand);
         const sourceRasterDetails = await detectSourceDpiDetails(
             args.source,
-            tools.pdfimages,
             () => undefined,
-            undefined,
             undefined,
             args.pages,
             undefined,

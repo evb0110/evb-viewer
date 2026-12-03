@@ -7,17 +7,17 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {minifyPdfjsWorker} from './copy-pdfjs-assets.mjs';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
-const archiveName = 'pdfjs-dist-6.3.317-0b4dd364.tgz';
+const archiveName = 'pdfjs-dist-6.3.321-5a5d644d.tgz';
 const dependencyKey = `file:vendor/pdfjs-dist/${archiveName}`;
 const expectedPackage = {
     name: 'pdfjs-dist',
-    version: '6.3.317',
+    version: '6.3.321',
 };
 const expectedFork = {
     repository: 'https://github.com/evb0110/pdf.js.git',
-    branch: 'evb-1734-wide-xref-offsets',
-    commit: '0b4dd364e07b4370cf5e53b6e57a3b0816afb0cb',
-    tree: '5a047db1e92a13b5f7cb7dad13e69c2d076eba76',
+    branch: 'evb-p2-03-extraction-string-cache',
+    commit: '5a5d644d5e54ed1f87e7596dd5abe268e0e8976a',
+    tree: '4aeb0d15e8637acb1886413156a3ccee4d7c735d',
     sourceBaseCommit: '5e0ac85d697d41a2232045033962b3437b7e2ad1',
     sourceBaseTree: '9dbb438c9a4bce5a958ca8b37d305b79b5b74c6a',
     upstreamTag: 'v6.3.289',
@@ -38,6 +38,7 @@ const forkMarkerFiles = [
     'src/core/chunked_stream.js',
     'src/core/document.js',
     'src/core/evaluator.js',
+    'src/core/fonts.js',
     'src/core/worker.js',
     'src/core/xref.js',
     'src/display/api.js',
@@ -67,6 +68,7 @@ const runtimeMarkerSources = {
         'webpack://pdf.js/./src/core/chunked_stream.js',
         'webpack://pdf.js/./src/core/document.js',
         'webpack://pdf.js/./src/core/evaluator.js',
+        'webpack://pdf.js/./src/core/fonts.js',
         'webpack://pdf.js/./src/core/xref.js',
         'webpack://pdf.js/./src/core/worker.js',
     ],

@@ -56,21 +56,45 @@ if (startupData.kind === 'qpdf') {
 } else {
     const runner = createPdfPageOpsWasmRunner(startupData.wasmModule);
 
-    port.on('message', ({id, args, stagedOutputPath}: {id: number; args: string[]; stagedOutputPath?: string}) => {
-        try {
-            const data = executeDesktopPageOpsCommand(runner, args, stagedOutputPath === undefined ? undefined : {stagedOutputPath});
-            port.postMessage({
-                id,
-                ok: true,
-                data,
-            });
-        } catch (error) {
-            port.postMessage({
-                id,
-                ok: false,
-                error: getErrorMessage(error),
-                ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
-            });
-        }
-    });
+    port.on(
+        'message',
+        ({
+            id,
+            args,
+            stagedOutputPath,
+            stagedOutputPaths,
+        }: {
+            id: number;
+            args: string[];
+            stagedOutputPath?: string;
+            stagedOutputPaths?: string[];
+        }) => {
+            try {
+                const hostOptions =
+                    stagedOutputPath === undefined && stagedOutputPaths === undefined
+                        ? undefined
+                        : {
+                              ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
+                              ...(stagedOutputPaths === undefined ? {} : {stagedOutputPaths}),
+                          };
+                const data = executeDesktopPageOpsCommand(runner, args, hostOptions);
+                const linearMemoryBytes = Math.max(runner.memoryBytes(), runner.peakMemoryBytes?.() ?? 0);
+                port.postMessage({
+                    id,
+                    ok: true,
+                    data,
+                    linearMemoryBytes,
+                });
+            } catch (error) {
+                const linearMemoryBytes = Math.max(runner.memoryBytes(), runner.peakMemoryBytes?.() ?? 0);
+                port.postMessage({
+                    id,
+                    ok: false,
+                    error: getErrorMessage(error),
+                    linearMemoryBytes,
+                    ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
+                });
+            }
+        },
+    );
 }

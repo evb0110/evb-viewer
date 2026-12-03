@@ -17,17 +17,3 @@ export function groupContiguousPages(pages: readonly number[]) {
     }
     return ranges;
 }
-
-export function splitPdfTextOutput(output: string, expectedCount?: number) {
-    let pages = output.split('\f');
-    if (typeof expectedCount === 'number' && expectedCount > 0) {
-        if (pages.length < expectedCount) {
-            pages = pages.concat(Array.from({length: expectedCount - pages.length}, () => ''));
-        } else if (pages.length > expectedCount) {
-            pages = pages.slice(0, expectedCount);
-        }
-    } else if (pages.length > 1 && pages.at(-1)?.trim() === '') {
-        pages = pages.slice(0, -1);
-    }
-    return pages;
-}

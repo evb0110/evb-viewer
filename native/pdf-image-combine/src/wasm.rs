@@ -25,11 +25,11 @@ const PAGE_KIND_LAYERED_COLOR: u32 = 4;
 const PAGE_KIND_BLACK_AND_WHITE: u32 = 5;
 const PAGE_KIND_IMAGE_JPEG_WITH_FLATE_FALLBACK: u32 = 6;
 // WASM32 Rust's allocation layout uses a signed pointer-sized length.
-const MAX_REQUEST_BYTES: usize = i32::MAX as usize;
+pub(crate) const MAX_REQUEST_BYTES: usize = i32::MAX as usize;
 
 thread_local! {
-    static REQUEST_ALLOCATION: WasmRequestAllocation = const { WasmRequestAllocation::new(MAX_REQUEST_BYTES) };
-    static LAST_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static REQUEST_ALLOCATION: WasmRequestAllocation = const { WasmRequestAllocation::new(MAX_REQUEST_BYTES) };
+    pub(crate) static LAST_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static LAST_ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -93,7 +93,7 @@ pub unsafe extern "C" fn evb_pdf_image_combine_build_pdf(
     }
 }
 
-fn set_error_envelope(envelope: NativeErrorEnvelope) {
+pub(crate) fn set_error_envelope(envelope: NativeErrorEnvelope) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = envelope.to_json().into_bytes());
 }
 #[no_mangle]
@@ -116,7 +116,7 @@ pub extern "C" fn evb_pdf_image_combine_error_len() -> usize {
     LAST_ERROR.with(|slot| slot.borrow().len())
 }
 
-fn clear_last_result() {
+pub(crate) fn clear_last_result() {
     LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
     LAST_ERROR.with(|slot| slot.borrow_mut().clear());
 }

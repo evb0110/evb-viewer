@@ -9,6 +9,13 @@ import {parseBoundedEnvInt} from '@contracts/resourcePolicies';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {readPnmSize} from '@ocr-core/ppmRaster';
 import type {TOcrEngineImageInput} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import {
+    getScanCleanupEngineIdentitySync,
+    resolveScanCleanupEngineOcrPreprocessResources,
+    SCAN_CLEANUP_ENGINE_MAX_THREADS,
+    SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES,
+    SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL,
+} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import type {IJobResourceVector} from '@electron/resources/jobBroker';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {runtimeConfig} from '@electron/runtimeConfig';
@@ -36,13 +43,10 @@ export const OCR_LANE_WASM_HEAP_BYTES_PER_PIXEL = 12;
  * returning the grown heap to the OS without interrupting active OCR.
  */
 export const OCR_ENGINE_WASM_HEAP_RECYCLE_BYTES = 512 * MIB;
-/** Base native process overhead for one `evb-scan-cleanup` OCR preprocessing invocation. */
-export const OCR_PREPROCESS_BASE_RESIDENT_BYTES = 32 * MIB;
+/** Base resident overhead for one Wasm scan-cleanup OCR preprocessing invocation. */
+export const OCR_PREPROCESS_BASE_RESIDENT_BYTES = SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES;
 /** Decoded working raster bytes per pixel for OCR preprocessing modes. */
-export const OCR_PREPROCESS_BYTES_PER_PIXEL: Readonly<Record<TOcrScanCleanupMode, number>> = {
-    clean: 40,
-    'polarity-only': 16,
-};
+export const OCR_PREPROCESS_BYTES_PER_PIXEL: Readonly<Record<TOcrScanCleanupMode, number>> = SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL;
 
 export interface IOcrRuntimePolicy {
     globalPageSlots: number;
@@ -102,24 +106,31 @@ export function getOcrRuntimePolicy() {
 }
 
 /**
- * Pages one desktop OCR job recognizes at once, and the Rayon threads each
- * page's native cleanup may use. Multi-page jobs keep `cleanupThreads = 1` so
- * preprocessing never cuts Tesseract recognition lanes (and `mainJobBroker`
- * bounds concurrent native cleanup processes); single-lane jobs give the one
- * in-flight page all broker CPU tokens when full cleanup (`'clean'`) runs.
+ * Pages one desktop OCR job recognizes at once, and the worker threads each
+ * page's Wasm cleanup may use. Multi-lane jobs keep `cleanupThreads = 1`
+ * (Host A) so preprocessing never cuts Tesseract recognition lanes; single-lane
+ * clean jobs grant up to `min(cpuTokens, 4)` threads for Rayon Host B.
  */
 export function resolveOcrPageConcurrency(input: {
     globalPageSlots: number;
     cpuTokens: number;
     maxPageConcurrency: number;
-    hasScanCleanupBinary: boolean;
+    hasScanCleanupEngine?: boolean;
     preprocessingMode: IOcrSearchablePdfOptions['preprocessingMode'];
 }): IOcrPageConcurrency {
     const globalPageSlots = Math.max(1, Math.floor(input.globalPageSlots));
     const cpuTokens = Math.max(1, Math.floor(input.cpuTokens));
     const maxPageConcurrency = Math.max(1, Math.floor(input.maxPageConcurrency));
     const lanes = Math.max(1, Math.min(globalPageSlots, cpuTokens, maxPageConcurrency));
-    const cleanupThreads = lanes === 1 && input.hasScanCleanupBinary && input.preprocessingMode === 'clean' ? cpuTokens : 1;
+    const hasThreadedEngine =
+        input.hasScanCleanupEngine !== undefined
+            ? input.hasScanCleanupEngine
+            : (() => {
+                  const identity = getScanCleanupEngineIdentitySync();
+                  return identity !== null && identity.modules.threads !== null;
+              })();
+    const cleanupThreads =
+        lanes === 1 && hasThreadedEngine && input.preprocessingMode === 'clean' ? Math.min(cpuTokens, SCAN_CLEANUP_ENGINE_MAX_THREADS) : 1;
     return {
         lanes,
         cleanupThreads,
@@ -127,9 +138,9 @@ export function resolveOcrPageConcurrency(input: {
 }
 
 /**
- * Broker resources for one native `evb-scan-cleanup` OCR preprocessing run:
- * its granted Rayon threads plus decoded working raster memory, clamped to the
- * broker's capacity so a large page still runs alone.
+ * Broker resources for one Wasm scan-cleanup OCR preprocessing run:
+ * zero native process slots, I/O weight 1, granted worker threads, and decoded
+ * working raster memory clamped to broker capacity.
  */
 export function resolveOcrPreprocessResources(input: {
     pixelCount: number;
@@ -137,15 +148,7 @@ export function resolveOcrPreprocessResources(input: {
     cleanupThreads: number;
     capacity: Readonly<IJobResourceVector>;
 }): IJobResourceVector {
-    const requestedThreads = Number.isFinite(input.cleanupThreads) ? Math.max(1, Math.floor(input.cleanupThreads)) : 1;
-    const pixelCount = Number.isFinite(input.pixelCount) ? Math.max(0, input.pixelCount) : 0;
-    const estimatedBytes = Math.ceil(OCR_PREPROCESS_BASE_RESIDENT_BYTES + pixelCount * OCR_PREPROCESS_BYTES_PER_PIXEL[input.mode]);
-    return {
-        cpuTokens: Math.min(input.capacity.cpuTokens, requestedThreads),
-        estimatedResidentBytes: Math.min(input.capacity.estimatedResidentBytes, estimatedBytes),
-        nativeProcesses: Math.min(1, input.capacity.nativeProcesses),
-        ioWeight: Math.min(1, input.capacity.ioWeight),
-    };
+    return resolveScanCleanupEngineOcrPreprocessResources(input);
 }
 
 function readRasterPixelCount(image: TOcrEngineImageInput) {

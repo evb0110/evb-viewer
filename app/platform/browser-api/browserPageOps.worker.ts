@@ -23,6 +23,7 @@ import {
 import {
     createMemorySink,
     createSyncBlobSource,
+    inspectScanCleanupPdfFile,
     PDF_PAGE_OPS_WASM_PATH,
     runPageStructureEdit,
     runPrintAppearances,
@@ -163,10 +164,21 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest) {
     }
     switch (request.type) {
         case 'readPageSizes':
+        case 'readPageCropStatuses':
         case 'appendAdmission':
         case 'ocrTextVisibility':
         case 'classifyPageImages':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload);
         case 'inspectScanCleanupPdf':
+            if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {
+                return inspectScanCleanupPdfFile({
+                    ...(request.payload.source === undefined ? {} : {source: request.payload.source}),
+                    pages: request.payload.pages,
+                    ...(request.payload.pageRange === undefined ? {} : {pageRange: request.payload.pageRange}),
+                    ...(request.payload.sessionId === undefined ? {} : {sessionId: request.payload.sessionId}),
+                    ...(request.payload.closeSession === undefined ? {} : {closeSession: request.payload.closeSession}),
+                });
+            }
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload);
         case 'pageStructure':
             return handlePageStructureRequest(request);

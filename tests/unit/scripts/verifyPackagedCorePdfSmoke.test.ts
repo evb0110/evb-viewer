@@ -1,9 +1,21 @@
 import {spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {delimiter, join, resolve} from 'node:path';
 import {describe, expect, it} from 'vitest';
-import {assertNoPackagedRendererFailures} from '@scripts/release/assertNoPackagedRendererFailures';
+import {
+    assertNoPackagedRendererFailures,
+    assertNoRetiredNativeToolRequests,
+    stripRetiredNativeToolEnv,
+} from '@scripts/release/assertNoPackagedRendererFailures';
+
+function writeFakeExecutable(dir: string, filename: string) {
+    const filePath = join(dir, filename);
+    writeFileSync(filePath, '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') {
+        chmodSync(filePath, 0o755);
+    }
+}
 
 describe('packaged core PDF smoke renderer failure policy', () => {
     it('accepts a renderer journey with no errors', () => {
@@ -17,6 +29,74 @@ describe('packaged core PDF smoke renderer failure policy', () => {
                 '[packaged-renderer:pageerror] Error: render crashed',
             ]),
         ).toThrow(/reported 2 error\(s\).*failed to load workspace.*render crashed/su);
+    });
+
+    it('strips retired native tool env vars and PATH directories while shadowing shared POSIX bins', () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-strip-retired-env-test-'));
+        try {
+            const cleanBin = join(root, 'clean-bin');
+            const popplerOnlyBin = join(root, 'poppler-only-bin');
+            const sharedPosixBin = join(root, 'shared-posix-bin');
+            const shadowRoot = join(root, 'shadow-root');
+            mkdirSync(cleanBin, {recursive: true});
+            mkdirSync(popplerOnlyBin, {recursive: true});
+            mkdirSync(sharedPosixBin, {recursive: true});
+
+            writeFakeExecutable(cleanBin, 'custom-tool');
+            writeFakeExecutable(popplerOnlyBin, 'pdftotext');
+            writeFakeExecutable(popplerOnlyBin, 'evb-pdf-image-combine');
+            writeFakeExecutable(sharedPosixBin, 'sh');
+            writeFakeExecutable(sharedPosixBin, 'pdftoppm');
+            writeFakeExecutable(sharedPosixBin, 'evb-scan-cleanup');
+
+            const cleaned = stripRetiredNativeToolEnv(
+                {
+                    EVB_PDFTOPPM_PATH: '/opt/homebrew/bin/pdftoppm',
+                    EVB_PDFTOTEXT_PATH: '/opt/homebrew/bin/pdftotext',
+                    EVB_PDFINFO_PATH: '/opt/homebrew/bin/pdfinfo',
+                    EVB_PDFIMAGES_PATH: '/opt/homebrew/bin/pdfimages',
+                    EVB_SCAN_CLEANUP_PATH: '/tmp/evb-scan-cleanup',
+                    EVB_NATIVE_TOOL_ALLOW_PACKAGED_DIAGNOSTIC_PATHS: '1',
+                    PDFTOTEXT_PATH: '/usr/bin/pdftotext',
+                    PATH: [cleanBin, popplerOnlyBin, sharedPosixBin].join(delimiter),
+                },
+                {shadowDirRoot: shadowRoot},
+            );
+
+            expect(cleaned.EVB_PDFTOPPM_PATH).toBeUndefined();
+            expect(cleaned.EVB_PDFTOTEXT_PATH).toBeUndefined();
+            expect(cleaned.EVB_PDFINFO_PATH).toBeUndefined();
+            expect(cleaned.EVB_PDFIMAGES_PATH).toBeUndefined();
+            expect(cleaned.EVB_SCAN_CLEANUP_PATH).toBeUndefined();
+            expect(cleaned.EVB_NATIVE_TOOL_ALLOW_PACKAGED_DIAGNOSTIC_PATHS).toBeUndefined();
+            expect(cleaned.PDFTOTEXT_PATH).toBeUndefined();
+
+            const pathEntries = (cleaned.PATH ?? '').split(delimiter).filter(Boolean);
+            expect(pathEntries).toContain(cleanBin);
+            expect(pathEntries).not.toContain(popplerOnlyBin);
+            expect(pathEntries).not.toContain(sharedPosixBin);
+            if (process.platform !== 'win32') {
+                const shadowedDir = pathEntries.find((entry) => entry.startsWith(shadowRoot));
+                expect(shadowedDir).toBeDefined();
+                expect(existsSync(join(shadowedDir!, 'sh'))).toBe(true);
+                expect(existsSync(join(shadowedDir!, 'pdftoppm'))).toBe(false);
+                expect(existsSync(join(shadowedDir!, 'evb-scan-cleanup'))).toBe(false);
+            }
+        } finally {
+            rmSync(root, {recursive: true, force: true});
+        }
+    });
+
+    it('rejects product logs referencing retired native tools while allowing shipped WASM modules', () => {
+        expect(() =>
+            assertNoRetiredNativeToolRequests([
+                'loaded evb-scan-cleanup.wasm and evb-scan-cleanup-threads.wasm',
+                'loaded evb-pdf-image-combine-host.wasm',
+            ]),
+        ).not.toThrow();
+        expect(() => assertNoRetiredNativeToolRequests(['spawn pdftoppm ENOENT'])).toThrow(/retired native tool/u);
+        expect(() => assertNoRetiredNativeToolRequests(['exec evb-scan-cleanup --manifest foo.json'])).toThrow(/retired native tool/u);
+        expect(() => assertNoRetiredNativeToolRequests(['spawn pdftotext.exe failed'])).toThrow(/retired native tool/u);
     });
 });
 
@@ -33,7 +113,7 @@ describe.skipIf(process.platform === 'darwin')('packaged smoke fixture cleanup',
                 import {registerHooks, syncBuiltinESMExports} from 'node:module';
                 // The absent payload never enters a renderer journey. Keep this
                 // filesystem regression independent of that unused helper graph.
-                const helpers = 'capturePackagedCorePdfFailureArtifacts assertOcrPdfSemanticOutput getActiveWorkspaceWorkingCopyPath readDocumentBytes runOcrSearchablePdf rotatePages openAnnotationsTab openPdfInApp saveViaWindowHandle waitForPdfLoaded waitForViewerInteractive createCanonicalTextBoxWithPointer installPageEvaluationShims getWorkspaceToolbarSnapshot readPdfAnnotationSummary readPdfCatalogWithPdfjs waitForFunctionInPage waitForRendererReady';
+                const helpers = 'capturePackagedCorePdfFailureArtifacts assertOcrPdfSemanticOutput getActiveWorkspaceWorkingCopyPath readDocumentBytes runOcrSearchablePdf rotatePages clickVisibleToolbarButton openAnnotationsTab openPdfInApp saveViaWindowHandle waitForPdfLoaded waitForViewerInteractive createCanonicalTextBoxWithPointer installPageEvaluationShims getWorkspaceToolbarSnapshot readPdfAnnotationSummary readPdfCatalogWithPdfjs waitForFunctionInPage waitForRendererReady';
                 const stub = 'data:text/javascript,' + encodeURIComponent(helpers.split(' ').map(name => 'export const ' + name + '=async()=>{};').join(''));
                 registerHooks({resolve(specifier, context, next) {
                     return specifier.startsWith('@tests/e2e/electron/helpers/')

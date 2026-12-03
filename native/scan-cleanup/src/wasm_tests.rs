@@ -1214,6 +1214,8 @@ fn generated() -> String {
         ("OP_RENDER_PAGE", OP_RENDER_PAGE as usize),
         ("OP_ANALYZE_PAGE", OP_ANALYZE_PAGE as usize),
         ("OP_PLAN_ANALYSIS", OP_PLAN_ANALYSIS as usize),
+        ("OP_SAMPLE_INK", OP_SAMPLE_INK as usize),
+        ("OP_REDUCE_INK_PRIOR", OP_REDUCE_INK_PRIOR as usize),
         ("PLANES_RAW", PLANES_RAW as usize),
         ("PLANES_ENCODED", PLANES_ENCODED as usize),
         ("ATTACHMENT_INPUT", ATTACHMENT_INPUT as usize),
@@ -1271,6 +1273,7 @@ fn generated() -> String {
         ("MAX_REQUEST_BYTES", MAX_REQUEST_BYTES),
         ("MAX_OUTPUT_BYTES", MAX_OUTPUT_BYTES),
         ("MAX_DETAIL_METADATA_BYTES", MAX_DETAIL_METADATA_BYTES),
+        ("MAX_INK_PRIOR_SAMPLES", MAX_INK_PRIOR_SAMPLES),
         ("SUB_PAGE_STAGE_DECODE", SUB_PAGE_STAGE_DECODE as usize),
         (
             "SUB_PAGE_STAGE_BACKGROUND",
@@ -1434,4 +1437,505 @@ fn encode_result_preserves_wire_format_and_enforces_too_large_limits() {
         let native = err.downcast_ref::<NativeError>().expect("a native error");
         assert_eq!(native.code, NativeErrorCode::TooLarge);
     }
+}
+
+struct InkCalibrationFixtureImages {
+    thin_raw: Vec<u8>,
+    thin_mask: Vec<u8>,
+    thin_mask_jbig2: Vec<u8>,
+    median_raw: Vec<u8>,
+    median_mask: Vec<u8>,
+    background: Vec<u8>,
+}
+
+/// Builds the 12-page ink calibration fixture (1 thin page 4x20 glyphs + 11
+/// median pages 5x16 glyphs, 120x100 gray + 60x50 background).
+fn ink_calibration_fixture_images() -> InkCalibrationFixtureImages {
+    let build = |glyph_width: usize, glyph_height: usize| -> (GrayImage, GrayImage) {
+        let mut raw = GrayImage::new(120, 100, 250);
+        let mut mask = GrayImage::new(120, 100, 255);
+        for row in 0usize..4 {
+            for col in 0usize..6 {
+                let left = 5 + col * 18;
+                let top = 5 + row * 23;
+                for y in top - 1..=top + glyph_height {
+                    for x in left - 1..=left + glyph_width {
+                        raw.set(x, y, 180);
+                    }
+                }
+                for y in top..top + glyph_height {
+                    for x in left..left + glyph_width {
+                        raw.set(x, y, 32);
+                        mask.set(x, y, 0);
+                    }
+                }
+            }
+        }
+        (raw, mask)
+    };
+    let (thin_raw, thin_mask) = build(4, 20);
+    let (median_raw, median_mask) = build(5, 16);
+    let background = GrayImage::new(60, 50, 250);
+    let stride = thin_mask.width().div_ceil(8);
+    let mut jbig2_rows = vec![0u8; stride * thin_mask.height()];
+    for y in 0..thin_mask.height() {
+        for x in 0..thin_mask.width() {
+            if thin_mask.get(x, y) < 128 {
+                jbig2_rows[y * stride + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    let thin_mask_jbig2 = jbig2_codec::encode_pdf_generic(jbig2_codec::Bilevel {
+        width: thin_mask.width() as u32,
+        height: thin_mask.height() as u32,
+        rows: &jbig2_rows,
+    })
+    .unwrap();
+    InkCalibrationFixtureImages {
+        thin_raw: encode_gray(&thin_raw).unwrap(),
+        thin_mask: encode_gray(&thin_mask).unwrap(),
+        thin_mask_jbig2,
+        median_raw: encode_gray(&median_raw).unwrap(),
+        median_mask: encode_gray(&median_mask).unwrap(),
+        background: encode_gray(&background).unwrap(),
+    }
+}
+
+#[test]
+fn ink_calibration_ops_and_render_match_native_12_page_mrc_manifest() {
+    let InkCalibrationFixtureImages {
+        thin_raw,
+        thin_mask,
+        thin_mask_jbig2,
+        median_raw,
+        median_mask,
+        background,
+    } = ink_calibration_fixture_images();
+    let scratch = Scratch::new("ink-calibration-wasm");
+    let thin_raw_path = scratch.write("thin.png", &thin_raw);
+    let thin_mask_path = scratch.write("thin-mask.png", &thin_mask);
+    let median_raw_path = scratch.write("median.png", &median_raw);
+    let median_mask_path = scratch.write("median-mask.png", &median_mask);
+    let bg_path = scratch.write("bg.png", &background);
+
+    let page_options = options(serde_json::json!({
+        "dpi": 150,
+        "sourceDpi": 150,
+        "sourceHasBilevelLayer": true,
+        "despeckle": true,
+        "pageAlignment": "top-center",
+        "sourceBackgroundDpi": 75,
+        "outputMode": "bw",
+        "layout": "force-single",
+        "normalizeIllumination": false,
+        "cropContent": true,
+        "matchPageSize": false,
+        "margins": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+        "automaticContentBoxes": {
+            "full": {
+                "xNormalized": 0.04,
+                "yNormalized": 0.04,
+                "widthNormalized": 0.90,
+                "heightNormalized": 0.92,
+                "rotationDegrees": 0
+            }
+        }
+    }));
+    let manifest_pages = (0..12)
+        .map(|index| {
+            let thin = index == 0;
+            serde_json::json!({
+                "inputPath": if thin { &thin_raw_path } else { &median_raw_path },
+                "trustedForegroundMaskPath": if thin { &thin_mask_path } else { &median_mask_path },
+                "trustedMrcBackgroundPath": &bg_path,
+                "sourcePageIndex": index,
+                "pageMetadataPath": scratch.path(&format!("p{index}.json")),
+                "options": page_options,
+                "outputs": [{
+                    "outputPath": scratch.path(&format!("o{index}.png")),
+                    "metadataPath": scratch.path(&format!("o{index}.json")),
+                    "bilevelOutputPath": scratch.path(&format!("o{index}.pbm")),
+                }],
+            })
+        })
+        .collect::<Vec<_>>();
+    run_manifest(
+        &scratch,
+        serde_json::json!({
+            "version": 3,
+            "operation": "render",
+            "renderMode": "final",
+            "canvasScope": "document",
+            "pages": manifest_pages,
+        }),
+    );
+
+    // Sample all 12 pages with OP_SAMPLE_INK (op 4), exercising JBIG2 on page 0 too.
+    let sample_page = |index: usize, selection: &[u8], jbig2: bool| -> serde_json::Value {
+        let mut req = serde_json::json!({
+            "sourcePageIndex": index,
+            "outputMode": "bw",
+            "sourceHasBilevelLayer": true,
+            "thickness": 0,
+            "maxPixels": crate::DEFAULT_MAX_PIXELS,
+            "maxDimensionPx": crate::DEFAULT_MAX_DIMENSION,
+        });
+        if jbig2 {
+            req["trustedForegroundJbig2"] = serde_json::Value::Bool(true);
+        }
+        let result = run(&frame(
+            OP_SAMPLE_INK,
+            PLANES_RAW,
+            &req,
+            &[
+                (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, selection),
+                (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+            ],
+        ));
+        assert!(result.page.is_empty());
+        assert!(result.outputs.is_empty());
+        let details: serde_json::Value = serde_json::from_slice(&result.details).unwrap();
+        details["sample"].clone()
+    };
+
+    let thin_sample = sample_page(0, &thin_mask, false);
+    let thin_sample_jbig2 = sample_page(0, &thin_mask_jbig2, true);
+    assert_eq!(
+        thin_sample, thin_sample_jbig2,
+        "JBIG2 and PNG selections must yield identical ink samples"
+    );
+    let mut samples = vec![thin_sample.clone()];
+    for index in 1..12 {
+        samples.push(sample_page(index, &median_mask, false));
+    }
+
+    // Reduce with OP_REDUCE_INK_PRIOR (op 5).
+    let reduced = run(&frame(
+        OP_REDUCE_INK_PRIOR,
+        PLANES_RAW,
+        &serde_json::json!({ "samples": samples }),
+        &[],
+    ));
+    assert!(reduced.page.is_empty());
+    assert!(reduced.outputs.is_empty());
+    let reduced_details: serde_json::Value = serde_json::from_slice(&reduced.details).unwrap();
+    let prior = &reduced_details["documentInkPrior"];
+    assert_eq!(prior["status"], "calibrated");
+    assert_eq!(prior["sampleCount"], 12);
+    assert!((prior["survivalMedian"].as_f64().unwrap() - 0.525).abs() < 1e-12);
+
+    // Render page 0 with inkConsistency (op 1).
+    let render_with_ink = run(&frame(
+        OP_RENDER_PAGE,
+        PLANES_ENCODED,
+        &serde_json::json!({
+            "options": page_options,
+            "sourcePageIndex": 0,
+            "canvasScope": "document",
+            "renderMode": "final",
+            "outputs": [{"bilevel": true}],
+            "inkConsistency": {
+                "documentInkPrior": prior,
+                "sourceSample": thin_sample,
+            },
+        }),
+        &[
+            (ATTACHMENT_INPUT, &thin_raw),
+            (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+            (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+        ],
+    ));
+    let expected_pbm = fs::read(scratch.path("o0.pbm")).unwrap();
+    let expected_meta = fs::read(scratch.path("o0.json")).unwrap();
+    let rendered_output = &render_with_ink.outputs[0];
+    let rendered_pbm = rendered_output.plane(PLANE_ROLE_BILEVEL).unwrap();
+    assert_eq!(rendered_pbm.encoding, PLANE_ENCODING_PBM);
+    assert_eq!(rendered_pbm.data, expected_pbm);
+    assert_eq!(rendered_output.metadata, expected_meta);
+
+    let metadata: serde_json::Value = serde_json::from_slice(&rendered_output.metadata).unwrap();
+    let diag = &metadata["inkConsistencyDiagnostics"];
+    assert_eq!(diag["priorSampleCount"], 12);
+    assert!((diag["priorSurvivalMedian"].as_f64().unwrap() - 0.525).abs() < 1e-12);
+    assert!((diag["survivalBefore"].as_f64().unwrap() - 0.45).abs() < 1e-12);
+    assert!((diag["survivalAfter"].as_f64().unwrap() - 0.52875).abs() < 1e-12);
+    assert_eq!(diag["addedInkPixels"], 480);
+    assert_eq!(diag["applied"], true);
+
+    // Old-client backward compatibility: omitting inkConsistency equals status=none.
+    let render_omitted = run(&frame(
+        OP_RENDER_PAGE,
+        PLANES_ENCODED,
+        &serde_json::json!({
+            "options": page_options,
+            "sourcePageIndex": 0,
+            "canvasScope": "document",
+            "renderMode": "final",
+            "outputs": [{"bilevel": true}],
+        }),
+        &[
+            (ATTACHMENT_INPUT, &thin_raw),
+            (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+            (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+        ],
+    ));
+    let render_none = run(&frame(
+        OP_RENDER_PAGE,
+        PLANES_ENCODED,
+        &serde_json::json!({
+            "options": page_options,
+            "sourcePageIndex": 0,
+            "canvasScope": "document",
+            "renderMode": "final",
+            "outputs": [{"bilevel": true}],
+            "inkConsistency": {
+                "documentInkPrior": {"status": "none"},
+                "sourceSample": null,
+            },
+        }),
+        &[
+            (ATTACHMENT_INPUT, &thin_raw),
+            (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+            (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+        ],
+    ));
+    assert_eq!(
+        render_omitted.outputs[0]
+            .plane(PLANE_ROLE_BILEVEL)
+            .unwrap()
+            .data,
+        render_none.outputs[0]
+            .plane(PLANE_ROLE_BILEVEL)
+            .unwrap()
+            .data
+    );
+    assert_ne!(
+        render_omitted.outputs[0]
+            .plane(PLANE_ROLE_BILEVEL)
+            .unwrap()
+            .data,
+        expected_pbm
+    );
+    let omitted_meta: serde_json::Value =
+        serde_json::from_slice(&render_omitted.outputs[0].metadata).unwrap();
+    assert!(omitted_meta.get("inkConsistencyDiagnostics").is_none());
+}
+
+#[test]
+fn sample_ink_and_reduce_ink_prior_validate_eligibility_and_reject_malformed_requests() {
+    let InkCalibrationFixtureImages {
+        thin_raw,
+        thin_mask,
+        background,
+        ..
+    } = ink_calibration_fixture_images();
+    let full_res_bg = encode_gray(&GrayImage::new(120, 100, 250)).unwrap();
+    let blank_mask = encode_gray(&GrayImage::new(120, 100, 255)).unwrap();
+
+    let base_sample_req = |overrides: serde_json::Value| {
+        let mut req = serde_json::json!({
+            "sourcePageIndex": 0,
+            "outputMode": "bw",
+            "sourceHasBilevelLayer": true,
+            "thickness": 0,
+            "maxPixels": crate::DEFAULT_MAX_PIXELS,
+            "maxDimensionPx": crate::DEFAULT_MAX_DIMENSION,
+        });
+        for (key, value) in overrides.as_object().unwrap() {
+            req[key] = value.clone();
+        }
+        req
+    };
+
+    // Ineligible outputMode / sourceHasBilevelLayer / thickness -> null sample.
+    for overrides in [
+        serde_json::json!({"outputMode": "grayscale"}),
+        serde_json::json!({"sourceHasBilevelLayer": false}),
+        serde_json::json!({"thickness": 1}),
+    ] {
+        let res = run(&frame(
+            OP_SAMPLE_INK,
+            PLANES_RAW,
+            &base_sample_req(overrides),
+            &[
+                (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+                (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+            ],
+        ));
+        let details: serde_json::Value = serde_json::from_slice(&res.details).unwrap();
+        assert_eq!(details, serde_json::json!({"sample": null}));
+    }
+
+    // Incomplete selection (background_width * 2 > selection_width) -> null sample.
+    let incomplete = run(&frame(
+        OP_SAMPLE_INK,
+        PLANES_RAW,
+        &base_sample_req(serde_json::json!({})),
+        &[
+            (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+            (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &full_res_bg),
+        ],
+    ));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&incomplete.details).unwrap(),
+        serde_json::json!({"sample": null})
+    );
+
+    // Blank selection -> null sample.
+    let blank = run(&frame(
+        OP_SAMPLE_INK,
+        PLANES_RAW,
+        &base_sample_req(serde_json::json!({})),
+        &[
+            (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &blank_mask),
+            (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+        ],
+    ));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&blank.details).unwrap(),
+        serde_json::json!({"sample": null})
+    );
+
+    // Fewer than 12 eligible samples -> {"status": "none"}.
+    let too_few = run(&frame(
+        OP_REDUCE_INK_PRIOR,
+        PLANES_RAW,
+        &serde_json::json!({
+            "samples": vec![serde_json::json!({
+                "metrics": {"inkFraction": 0.16, "erosionSurvival": 0.5},
+                "width": 120,
+                "height": 100
+            }); 11]
+        }),
+        &[],
+    ));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&too_few.details).unwrap(),
+        serde_json::json!({"documentInkPrior": {"status": "none"}})
+    );
+
+    // Attachment & plane-encoding gates on op 4 and op 5.
+    assert_eq!(
+        error_of(&frame(
+            OP_SAMPLE_INK,
+            PLANES_RAW,
+            &base_sample_req(serde_json::json!({})),
+            &[(ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask)],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        error_of(&frame(
+            OP_SAMPLE_INK,
+            PLANES_RAW,
+            &base_sample_req(serde_json::json!({})),
+            &[
+                (ATTACHMENT_INPUT, &thin_raw),
+                (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+                (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+            ],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        error_of(&frame(
+            OP_SAMPLE_INK,
+            PLANES_ENCODED,
+            &base_sample_req(serde_json::json!({})),
+            &[
+                (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+                (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+            ],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+    // Guardrail ceilings on op 4.
+    assert_eq!(
+        error_of(&frame(
+            OP_SAMPLE_INK,
+            PLANES_RAW,
+            &base_sample_req(serde_json::json!({"maxPixels": 0})),
+            &[
+                (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+                (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+            ],
+        ))
+        .code,
+        NativeErrorCode::TooLarge
+    );
+    assert_eq!(
+        error_of(&frame(
+            OP_SAMPLE_INK,
+            PLANES_RAW,
+            &base_sample_req(serde_json::json!({"maxDimensionPx": 32})),
+            &[
+                (ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, &thin_mask),
+                (ATTACHMENT_TRUSTED_MRC_BACKGROUND, &background),
+            ],
+        ))
+        .code,
+        NativeErrorCode::TooLarge
+    );
+
+    // Op 5 rejects attachments, encoded planes, and out-of-range samples.
+    assert_eq!(
+        error_of(&frame(
+            OP_REDUCE_INK_PRIOR,
+            PLANES_RAW,
+            &serde_json::json!({"samples": []}),
+            &[(ATTACHMENT_INPUT, &thin_raw)],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        error_of(&frame(
+            OP_REDUCE_INK_PRIOR,
+            PLANES_ENCODED,
+            &serde_json::json!({"samples": []}),
+            &[],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        error_of(&frame(
+            OP_REDUCE_INK_PRIOR,
+            PLANES_RAW,
+            &serde_json::json!({
+                "samples": [{"metrics": {"inkFraction": 1.5, "erosionSurvival": 0.5}, "width": 120, "height": 100}]
+            }),
+            &[],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Op 1 rejects invalid inkConsistency prior or sample.
+    let mut bad_render = preview_request(options(serde_json::json!({"matchPageSize": false})));
+    bad_render["inkConsistency"] = serde_json::json!({
+        "documentInkPrior": {
+            "status": "calibrated",
+            "sampleCount": 3,
+            "survivalP10": 0.4,
+            "survivalMedian": 0.5,
+            "survivalP90": 0.6,
+            "referenceWidth": 120,
+            "referenceHeight": 100
+        },
+        "sourceSample": null
+    });
+    assert_eq!(
+        error_of(&frame(
+            OP_RENDER_PAGE,
+            PLANES_ENCODED,
+            &bad_render,
+            &[(ATTACHMENT_INPUT, &thin_raw)],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
 }

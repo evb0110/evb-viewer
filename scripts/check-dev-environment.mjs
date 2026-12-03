@@ -207,41 +207,24 @@ console.log(executablePath);
         status: hasWasmTarget ? 'ok' : 'missing',
     });
 
-    if (hostTag) {
-        const nativeResourcePaths = [
-            [
-                'pdfinfo',
-                join(projectRoot, 'resources', 'poppler', hostTag, 'bin', process.platform === 'win32' ? 'pdfinfo.exe' : 'pdfinfo'),
-            ],
-            [
-                'pdftoppm',
-                join(projectRoot, 'resources', 'poppler', hostTag, 'bin', process.platform === 'win32' ? 'pdftoppm.exe' : 'pdftoppm'),
-            ],
-            [
-                'pdftotext',
-                join(projectRoot, 'resources', 'poppler', hostTag, 'bin', process.platform === 'win32' ? 'pdftotext.exe' : 'pdftotext'),
-            ],
-        ];
-        const missingNativeResources = nativeResourcePaths.filter(([, path]) => !existsSync(path)).map(([label]) => label);
-        addCheck({
-            detail: missingNativeResources.length === 0 ? hostTag : `${hostTag}: missing ${missingNativeResources.join(', ')}`,
-            name: 'Bundled native document tools',
-            remedy: 'Run pnpm run fetch:runtime-binaries for this host target.',
-            required: true,
-            status: missingNativeResources.length === 0 ? 'ok' : 'missing',
-        });
-    }
+    const missingSystemPoppler = ['pdfinfo', 'pdftoppm', 'pdftotext'].filter((command) => !commandPath(command));
+    addCheck({
+        detail:
+            missingSystemPoppler.length === 0
+                ? 'available (needed for oracle tests only)'
+                : `missing ${missingSystemPoppler.join(', ')} (needed for oracle tests only)`,
+        name: 'System Poppler tools (needed for oracle tests only)',
+        remedy:
+            process.platform === 'darwin'
+                ? 'Run brew install poppler if you need to run oracle tests locally.'
+                : process.platform === 'linux'
+                  ? 'Install poppler-utils (or run bash scripts/setup-linux-dev-host.sh) if you need to run oracle tests locally.'
+                  : 'Install external Poppler tools on PATH or set EVB_PDF*_PATH if you need to run oracle tests locally.',
+        required: false,
+        status: missingSystemPoppler.length === 0 ? 'ok' : 'warn',
+    });
 
     if (process.platform === 'linux') {
-        const missingSystemTools = ['pdfinfo', 'pdftoppm', 'pdftotext', 'patchelf'].filter((command) => !commandPath(command));
-        addCheck({
-            detail: missingSystemTools.length === 0 ? 'apt native tools available' : `missing ${missingSystemTools.join(', ')}`,
-            name: 'Linux native-tool bundling prerequisites',
-            remedy: 'Run bash scripts/setup-linux-dev-host.sh or install the packages listed in docs/contributing/headless-vps-setup.md.',
-            required: true,
-            status: missingSystemTools.length === 0 ? 'ok' : 'missing',
-        });
-
         const fpmResult = run('fpm', ['--version'], {timeout: 10_000});
         addCheck({
             detail: fpmResult.ok ? fpmResult.stdout : fpmResult.stderr || fpmResult.error,

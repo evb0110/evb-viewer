@@ -1,10 +1,11 @@
 import {rm} from 'fs/promises';
 import {join} from 'path';
 import type {IPdfPageSize} from '@electron/pdf/pdfPageSizes';
-import type {
-    IRetainedDocument,
-    IRetainedRawRaster,
-    IScanCleanupRasterDependencies,
+import {
+    SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE,
+    type IRetainedDocument,
+    type IRetainedRawRaster,
+    type IScanCleanupRasterDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewShared';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {
@@ -16,6 +17,7 @@ import {
     resolveScanCleanupRasterRenderLimits as resolveRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/rasterValidation';
+import {getScanCleanupHostRendererExtensions} from '@evb/scan-cleanup/core/types';
 import {encodePngFromPpm, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
@@ -181,6 +183,8 @@ export interface IScanCleanupRetainedReadOperation {
 
 export function createScanCleanupRasterKey(document: IRetainedDocument, pageNumber: number, dpi: number, view?: TScanCleanupRasterView) {
     return JSON.stringify([
+        SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE,
+        document.rasterRecipeDigest ?? null,
         document.sourcePdfPath,
         document.documentRevision,
         document.sourceStatIdentity,
@@ -369,18 +373,41 @@ export async function renderUnretainedRawRaster(
     if (pageNumber > totalPages) {
         throw new Error('Scan cleanup preview page is out of range');
     }
-    const usePpm = format === 'ppm' && dependencies.renderPagePpm !== undefined;
+    const usePpm = format === 'ppm' && (dependencies.renderScanPage !== undefined || dependencies.renderPagePpm !== undefined);
     const scratchPath = await retention.rasterScratchPath(document, pageNumber, dpi, usePpm ? 'ppm' : 'png');
-    const render = usePpm ? dependencies.renderPagePpm! : dependencies.renderPage;
+    const render = usePpm ? (dependencies.renderPagePpm ?? dependencies.renderPage) : dependencies.renderPage;
+    const structuredRenderer = dependencies.renderScanPage ?? getScanCleanupHostRendererExtensions(render)?.renderStructured;
+    if (structuredRenderer !== undefined) {
+        const limits = resolveRasterRenderLimits(pageSize, dpi);
+        await structuredRenderer({
+            sourcePdfPath: document.sourcePdfPath,
+            sourceRevision: document.documentRevision,
+            pageNumber,
+            outputPath: scratchPath,
+            format: usePpm ? 'ppm' : 'png',
+            physicalDpi: dpi,
+            renderBox: pageSize?.renderBox === 'mediabox' ? 'mediabox' : 'cropbox',
+            ...(pageSize === undefined ? {} : {pageGeometry: pageSize}),
+            limits,
+            limitPreset:
+                limits.expectedWidthPx * limits.expectedHeightPx <= 4_000_000 ? 'scanCleanupBasePreview' : 'scanCleanupConversionTonal',
+            whiteRgb: [255, 255, 255],
+            annotations: 'exclude',
+            signal,
+            log: logScanCleanupMessage,
+        });
+        return {
+            scratchPath,
+            totalPages,
+        };
+    }
     const plan = resolveScanCleanupPopplerPageRender(pageSize, dpi);
     const popplerSourcePdfPath =
         pageSize !== undefined && dependencies.runCommand !== undefined && dependencies.getQpdfBinary !== undefined
             ? await prepareScanCleanupPopplerRotationPdf({
                   sourcePdfPath: document.sourcePdfPath,
                   scratchDir: await document.dir,
-                  pages: [{pageNumber, rotation: pageSize.rotation}],
-                  pdftoppmBinary: dependencies.getPdftoppmBinary(),
-                  ...(dependencies.getPdfinfoBinary === undefined ? {} : {pdfinfoBinary: dependencies.getPdfinfoBinary()}),
+                  pages: [{pageNumber, rotation: pageSize.rotation, popplerRotation: pageSize.popplerRotation}],
                   qpdfBinary: dependencies.getQpdfBinary(),
                   runCommand: dependencies.runCommand,
                   signal,

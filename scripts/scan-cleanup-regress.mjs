@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import {getCliErrorMessage} from './lib/cli-error.mjs';
+import {resolveExternalPdfOracle} from './externalPdfOracle.mjs';
 import {spawn} from 'node:child_process';
 import {access, mkdir, readFile, readdir, stat, writeFile} from 'node:fs/promises';
 import {constants as fsConstants} from 'node:fs';
@@ -490,7 +491,7 @@ async function renderHeaderPages({cleaned, env, outputRoot, source}) {
         throw new Error('Rome header conversion summary has no sourcePageToOutputPages mapping');
     }
     await mkdir(outputRoot, {recursive: true});
-    const pdftoppm = env.EVB_PDFTOPPM_PATH ?? 'pdftoppm';
+    const pdftoppm = resolveExternalPdfOracle('pdftoppm', {env});
     for (const sourcePage of headerPages) {
         const outputPages = Array.isArray(mapping)
             ? mapping.find((record) => record.sourcePage === sourcePage)?.outputPages
@@ -537,11 +538,11 @@ async function runStep(results, label, action) {
     }
 }
 
-async function collectLevel3StreamHashes(pdfPath, outputRoot) {
+async function collectLevel3StreamHashes(pdfPath, outputRoot, env = process.env) {
     const streamRoot = join(outputRoot, 'level-3-streams');
     await mkdir(streamRoot, {recursive: true});
     const prefix = join(streamRoot, 'stream');
-    await runChecked(process.env.EVB_PDFIMAGES_PATH ?? 'pdfimages', ['-all', pdfPath, prefix]);
+    await runChecked(resolveExternalPdfOracle('pdfimages', {env}), ['-all', pdfPath, prefix], {env});
     const names = (await readdir(streamRoot)).filter((name) => name.startsWith('stream-')).sort();
     const records = await Promise.all(
         names.map(async (name) => {
@@ -678,10 +679,12 @@ async function main() {
             const appHashes = await collectLevel3StreamHashes(
                 configuredPath(uniformityEntry.appOutput, env, 'uniformity app output'),
                 join(args.workDir, 'uniformity', 'app'),
+                env,
             );
             const cliHashes = await collectLevel3StreamHashes(
                 configuredPath(uniformityEntry.cliOutput, env, 'uniformity CLI output'),
                 join(args.workDir, 'uniformity', 'cli'),
+                env,
             );
             if (JSON.stringify(appHashes) !== JSON.stringify(cliHashes)) {
                 throw new Error('Uniformity app and CLI Level-3 stream hashes differ');

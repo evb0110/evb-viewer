@@ -21,6 +21,7 @@ export type TScanCleanupLog = (level: 'debug' | 'warn' | 'error', message: strin
 
 export const SCAN_CLEANUP_ASSEMBLER_BACKENDS = [
     'native-pdf-image-combine',
+    'host-wasm-pdf-image-combine',
     'native-pdf-page-ops',
     'cli-wasm-pdf-image-combine',
     'cli-fallback-img2pdf-qpdf',
@@ -42,6 +43,12 @@ export interface IPdfPageSize {
     widthPoints: number;
     heightPoints: number;
     rotation: number;
+    /**
+     * Effective quarter-turn `/Rotate` Poppler 26.02.0 computes from integer
+     * `/Rotate` entries along the `/Kids` chain, `null` when Poppler's
+     * interpretation is statically unknown, or `undefined` for legacy/mock producers.
+     */
+    popplerRotation?: 0 | 90 | 180 | 270 | null;
     /** PDF page UserUnit; omitted by legacy geometry producers. */
     userUnit?: number;
     /**
@@ -131,6 +138,8 @@ export interface IScanCleanupPageRasterSource {
     compactLayeredPageCount?: number;
     /** True once every document page has had a raster fact lookup. */
     compactLayeredPageCountComplete?: boolean;
+    /** Typed D23 encrypted-input outcome when inventory could not inspect the PDF directly. */
+    encryptedOutcome?: TPdfEncryptedAccessOutcome;
     /** Record a bounded raster observation when the accessor itself is not the observer. */
     recordPageRaster?: (pageNumber: number, raster: IDetectedPageRaster | undefined) => void;
     getPageRaster: (pageNumber: number) => Promise<IDetectedPageRaster | undefined> | IDetectedPageRaster | undefined;
@@ -171,11 +180,61 @@ export interface IScanCleanupResultStore<TRecord> {
  */
 export interface IScanCleanupDetectionResultStore extends IScanCleanupResultStore<IScanCleanupDetectionResult> {}
 
+export type TPdfEncryptedAccessOutcome =
+    | {
+          readonly kind: 'plain';
+      }
+    | {
+          readonly kind: 'decrypted';
+          readonly encryptionRevision: number | null;
+      }
+    | {
+          readonly kind: 'needs-password';
+          readonly code: 'needs-password';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'too-large';
+          readonly code: 'too-large';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'truncated';
+          readonly code: 'corrupt-xref' | 'io';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'unsupported-filter';
+          readonly code: 'unsupported-filter';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'canceled';
+          readonly code: 'CANCELED';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'source-replaced';
+          readonly code: 'SOURCE_REPLACED';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'budget-exceeded';
+          readonly code: 'MEMORY_BUDGET_EXCEEDED' | 'STAGING_DISK_BUDGET';
+          readonly message: string;
+      }
+    | {
+          readonly kind: 'failed';
+          readonly code: string;
+          readonly message: string;
+      };
+
 export interface ISourceDpiDetectionResult {
     detected: boolean;
     documentDpi: number | null;
     compactLayeredPageCount?: number;
     compactLayeredPageCountComplete?: boolean;
+    encryptedOutcome?: TPdfEncryptedAccessOutcome;
     recordPageRaster?: (pageNumber: number, raster: IDetectedPageRaster | undefined) => void;
     getPageRaster: (pageNumber: number) => Promise<IDetectedPageRaster | undefined> | IDetectedPageRaster | undefined;
 }
@@ -302,6 +361,7 @@ export function detectSourceDpiFromPageSizes(pageSizes: readonly IPdfPageSize[])
     return {
         detected: true,
         documentDpi: documentDpi > 0 ? documentDpi : null,
+        compactLayeredPageCountComplete: false,
         getPageRaster: (pageNumber) => rasterByPage.get(pageNumber),
     };
 }
@@ -373,14 +433,65 @@ export type TScanCleanupGetPageSizeChunks = (pdfPath: string, options: IReadPdfP
 
 export type TScanCleanupDetectSourceDpi = (
     pdfPath: string,
-    pdfimagesBinary: string | undefined,
     log: TScanCleanupLog,
-    commandEnv?: NodeJS.ProcessEnv,
     signal?: AbortSignal,
     pageNumbers?: readonly number[],
     onProgress?: (completedPages: number, totalPages: number) => void,
     runCommand?: TScanCleanupRunCommand,
+    options?: {
+        pdfPageOpsBinary?: string | null;
+    },
 ) => Promise<IScanCleanupPageRasterSource>;
+
+export const SCAN_CLEANUP_HOST_RASTER_SENTINEL = 'host-raster:scan-cleanup' as const;
+export const SCAN_CLEANUP_RASTER_RECIPE_VERSION = 2 as const;
+export const SCAN_CLEANUP_RASTER_POLICY_VERSION = 2 as const;
+
+export interface IScanCleanupSourceWitness {
+    readonly dev: string;
+    readonly ino: string;
+    readonly size: string;
+    readonly mtimeNs: string;
+}
+
+export interface IScanCleanupRasterBox {
+    readonly xPoints: number;
+    readonly yPoints: number;
+    readonly widthPoints: number;
+    readonly heightPoints: number;
+}
+
+export interface IScanCleanupRasterRoi {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+}
+
+export type TScanCleanupQuarterRotation = 0 | 90 | 180 | 270;
+export type TScanCleanupRasterBackend = 'exact-scan' | 'host';
+export type TScanCleanupRasterGrid = 'cropbox' | 'mediabox' | 'mediabox-slice';
+/** Maximum cumulative P6 bytes retained in a single host raster batch (1 GiB). */
+export const SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES = 1024 * 1024 * 1024;
+
+export interface IScanCleanupRasterPaintPolicy {
+    readonly intent: 'display' | 'print';
+    readonly annotations: 'disable' | 'enable' | 'enable-forms' | 'enable-storage';
+    readonly layerPolicy: 'intent-usage' | 'pdf-default';
+    readonly channels: 1 | 3;
+    readonly whiteRgb: readonly [255, 255, 255];
+}
+
+export interface IScanCleanupRasterProducerIdentity {
+    readonly recipeVersion: number;
+    readonly policyVersion: number;
+    readonly rasterProtocolVersion: number;
+    readonly pdfjsVersion: string | null;
+    readonly pdfjsAssetDigest: string | null;
+    readonly rasterHostBundleDigest: string | null;
+    readonly pageOpsWasmSha256: string | null;
+    readonly paintPolicy: IScanCleanupRasterPaintPolicy;
+}
 
 export interface IScanCleanupRasterRenderLimits {
     expectedWidthPx: number;
@@ -389,6 +500,69 @@ export interface IScanCleanupRasterRenderLimits {
     maxDimensionPx: number;
     scaleToFitPx?: number;
 }
+
+export type TScanCleanupRasterLimitPreset = 'scanCleanupBasePreview' | 'scanCleanupConversionTonal' | 'scanCleanupConversionBw';
+
+export interface IScanCleanupRasterRenderRequest {
+    sourcePdfPath: string;
+    sourceRevision?: string | undefined;
+    sourceWitness?: IScanCleanupSourceWitness | undefined;
+    assertRevisionCurrent?: (() => Promise<void>) | undefined;
+    pageNumber: number;
+    outputPath: string;
+    format: 'ppm' | 'png';
+    /** Canonical physical DPI; never pre-multiplied by PDF `/UserUnit`. */
+    physicalDpi: number;
+    /** Unscaled PDF user-space box (derived from `CropBox ∩ MediaBox`, or `MediaBox`). */
+    box?: IScanCleanupRasterBox | undefined;
+    renderBox?: 'cropbox' | 'mediabox' | undefined;
+    grid?: TScanCleanupRasterGrid | undefined;
+    rotation?: TScanCleanupQuarterRotation | undefined;
+    userUnit?: number | undefined;
+    /** Optional integer top-left device pixel ROI relative to the selected box. */
+    roi?: IScanCleanupRasterRoi | undefined;
+    pageGeometry?: IPdfPageSize | undefined;
+    limits?: IScanCleanupRasterRenderLimits | undefined;
+    limitPreset?: TScanCleanupRasterLimitPreset | undefined;
+    whiteRgb?: readonly [255, 255, 255] | undefined;
+    annotations?: 'exclude' | 'include' | undefined;
+    deadlineMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+    log: TScanCleanupLog;
+    onTerminationProof?: ((proof: Promise<boolean>) => void) | undefined;
+}
+
+export interface IScanCleanupRasterRenderResult {
+    width: number;
+    height: number;
+    backend: TScanCleanupRasterBackend;
+    grid: TScanCleanupRasterGrid;
+    box: IScanCleanupRasterBox;
+    rotation: TScanCleanupQuarterRotation;
+    userUnit: number;
+    physicalDpi: number;
+    roi?: IScanCleanupRasterRoi | undefined;
+    engineIdentity?: string | undefined;
+}
+
+export interface IScanCleanupRasterPageProbeResult {
+    pageNumber: number;
+    box: IScanCleanupRasterBox;
+    rotation: TScanCleanupQuarterRotation;
+    userUnit: number;
+}
+
+export type TScanCleanupRenderPageStructured = (request: IScanCleanupRasterRenderRequest) => Promise<IScanCleanupRasterRenderResult>;
+
+export type TScanCleanupProbePageGeometry = (input: {
+    sourcePdfPath: string;
+    sourceRevision?: string | undefined;
+    sourceWitness?: IScanCleanupSourceWitness | undefined;
+    pageNumber: number;
+    deadlineMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+    log?: TScanCleanupLog | undefined;
+}) => Promise<IScanCleanupRasterPageProbeResult>;
 
 export type TScanCleanupRenderPage = (
     paths: Pick<IScanCleanupWorkerPaths, 'pdftoppmBinary'>,
@@ -411,6 +585,38 @@ export type TScanCleanupRenderPage = (
     onTerminationProof?: (proof: Promise<boolean>) => void,
 ) => Promise<void>;
 
+export type TScanCleanupResolveExpectedRasterBackend = (input: {
+    sourcePdfPath: string;
+    pageNumber: number;
+    physicalDpi: number;
+    pageGeometry: IPdfPageSize | undefined;
+    limits: IScanCleanupRasterRenderLimits;
+    limitPreset?: TScanCleanupRasterLimitPreset | undefined;
+    signal?: AbortSignal | undefined;
+}) => Promise<TScanCleanupRasterBackend | null> | TScanCleanupRasterBackend | null;
+
+export interface IScanCleanupHostRendererExtensions {
+    readonly renderStructured?: TScanCleanupRenderPageStructured;
+    readonly probePageGeometry?: TScanCleanupProbePageGeometry;
+    readonly resolveExpectedRasterBackend?: TScanCleanupResolveExpectedRasterBackend;
+}
+
+const scanCleanupHostRendererExtensions = new WeakMap<TScanCleanupRenderPage, IScanCleanupHostRendererExtensions>();
+
+export function attachScanCleanupHostRendererExtensions<TFn extends TScanCleanupRenderPage>(
+    renderer: TFn,
+    extensions: IScanCleanupHostRendererExtensions,
+): TFn {
+    scanCleanupHostRendererExtensions.set(renderer, extensions);
+    return renderer;
+}
+
+export function getScanCleanupHostRendererExtensions(
+    renderer: TScanCleanupRenderPage | undefined,
+): IScanCleanupHostRendererExtensions | undefined {
+    return renderer === undefined ? undefined : scanCleanupHostRendererExtensions.get(renderer);
+}
+
 /**
  * The sidecar adapter is a transport: it reports the decoded native frame and
  * nothing else. Stage naming, percentage, ETA, and weighted bands belong to the
@@ -419,8 +625,15 @@ export type TScanCleanupRenderPage = (
  */
 export type TScanCleanupSidecarProgress = (nativeProgress: TNativeScanCleanupProgressV3) => void | Promise<void>;
 
+export interface IScanCleanupExecutedEngineModule {
+    variant: 'single' | 'threads';
+    moduleSha256: string;
+}
+
 export type TScanCleanupSidecarResult = {
     documentInkPrior?: TNativeScanCleanupDocumentInkPriorV3;
+    /** Wasm engine module variant(s) and SHA-256 digest(s) actually executed during this manifest run. */
+    executedEngineModules?: readonly IScanCleanupExecutedEngineModule[];
 };
 
 export type TScanCleanupRunSidecar = (
@@ -434,6 +647,8 @@ export type TScanCleanupRunSidecar = (
         allowedPathRoot: string;
         /** Broker-admitted thread cap forwarded into the native sidecar's Rayon pools. */
         maxThreads?: number;
+        /** Resident memory reserved by overlapping raster producers sharing the same conversion lease. */
+        reservedProducerResidentBytes?: number;
         /**
          * Receives a promise that settles after deferred publication recovery
          * completes. Callers owning the manifest scratch must retain it until
@@ -453,11 +668,32 @@ export type TScanCleanupExtractMrcLayers = (input: {
     backgroundOutputPath: string;
     foregroundOutputPath: string;
     selectionMaskOutputPath: string;
-    pdfimagesBinary: string | undefined;
+    pdfPageOpsBinary?: string | null;
     runCommand: TScanCleanupRunCommand;
     log: TScanCleanupLog;
     signal?: AbortSignal;
 }) => Promise<IPdfMrcLayers | null>;
+
+export type TScanCleanupCombineImagesToPdf = (input: {
+    inputPaths: readonly string[];
+    outputPath: string;
+    dpi: number;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    commandLabel: string;
+}) => Promise<void>;
+
+export type TScanCleanupCombineCompactManifest = (input: {
+    wasmPath: string;
+    manifestPath: string;
+    outputPath: string;
+    outputPageCount: number;
+    maxOutputBytes: number;
+    signal: AbortSignal;
+    timeoutMs: number;
+    onProgress: (processed: number, total: number) => void;
+    log: TScanCleanupLog;
+}) => Promise<void>;
 
 export type TScanCleanupExtractMrcLayersBatch = (input: {
     pdfPath: string;
@@ -467,10 +703,9 @@ export type TScanCleanupExtractMrcLayersBatch = (input: {
         pageNumber: number;
         selectionMaskOutputPath: string;
     }>;
-    pdfimagesBinary: string | undefined;
-    qpdfBinary: string;
+    pdfPageOpsBinary?: string | null;
     pdfImageCombineBinary: string;
-    pdftoppmBinary: string;
+    combineImagesToPdf?: TScanCleanupCombineImagesToPdf;
     runCommand: TScanCleanupRunCommand;
     log: TScanCleanupLog;
     rasterConcurrency: number;
@@ -481,11 +716,13 @@ export type TScanCleanupExtractMrcLayersBatch = (input: {
 export interface IScanCleanupWorkerPaths {
     qpdfBinary: string;
     pdftoppmBinary: string;
-    pdfinfoBinary?: string;
-    pdfimagesBinary?: string;
     scanCleanupBinary: string;
+    /** Optional threaded Wasm module path selectable alongside `scanCleanupBinary` for single-page Rayon execution. */
+    scanCleanupThreadsBinary?: string;
     pdfImageCombineBinary: string;
     pdfPageOpsBinary?: string;
+    /** Active raster producer mode; desktop uses `'host'`, CLI callers may inject `'poppler'`. */
+    rasterBackend?: 'host' | 'poppler';
     /**
      * Whether the selected assembler accepts provenance stamps in its manifest
      * envelope. When `false`, the pipeline falls back to the legacy manifest
@@ -526,6 +763,10 @@ export interface IScanCleanupProvenanceInputs {
 
 export interface IRunScanCleanupPipelineRequest {
     sourcePdfPath: string;
+    /** Optional pinned source revision identifier bound into raster requests and checkpoints. */
+    sourceRevision?: string;
+    /** Optional pre-captured source file witness bound into raster requests. */
+    sourceWitness?: IScanCleanupSourceWitness;
     outputPdfPath: string;
     options: IScanCleanupOptions;
     /**
@@ -564,11 +805,21 @@ export interface IRunScanCleanupPipelineDependencies {
     detectSourceDpi: TScanCleanupDetectSourceDpi;
     renderPage: TScanCleanupRenderPage;
     renderPagePpm: TScanCleanupRenderPage;
+    /** Structured host raster entry point (Op 47 exact kernel -> pdfRasterHost). */
+    renderScanPage?: TScanCleanupRenderPageStructured;
+    /** Bounded PDF.js page geometry probe for incomplete metadata pages. */
+    probeScanPageGeometry?: TScanCleanupProbePageGeometry;
+    /** Optional per-plane expected raster backend route resolver for checkpoint resume checks. */
+    resolveExpectedRasterBackend?: TScanCleanupResolveExpectedRasterBackend;
+    /** Resolves real content digests for the active raster producer (PDF.js assets, protocol, policy, page-ops Wasm). */
+    resolveRasterProducerIdentity?: () => Promise<IScanCleanupRasterProducerIdentity | null> | IScanCleanupRasterProducerIdentity | null;
     runSidecar: TScanCleanupRunSidecar;
     runCommand: TScanCleanupRunCommand;
     getAvailableScratchBytes: (directory: string) => Promise<number | null>;
     extractMrcLayers?: TScanCleanupExtractMrcLayers;
     extractMrcLayersBatch?: TScanCleanupExtractMrcLayersBatch;
+    combineImagesToPdf?: TScanCleanupCombineImagesToPdf;
+    combineCompactManifest?: TScanCleanupCombineCompactManifest;
     requirePublishedRaster?: TScanCleanupRequirePublishedRaster;
     hashNativeBinary?: (path: string) => Promise<string>;
     streamingHandoff?: IScanCleanupStreamingHandoffLimits;

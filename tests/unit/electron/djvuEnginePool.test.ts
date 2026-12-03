@@ -1,5 +1,9 @@
 import {EventEmitter} from 'node:events';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import esbuild from 'esbuild';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 
@@ -17,6 +21,14 @@ interface IFakeWorkerControl {
 const workerControls = vi.hoisted(() => ({
     spawned: [] as IFakeWorkerControl[],
     autoExitOnTerminate: true,
+    hostProfile: {
+        logicalCpus: 2,
+        totalRamBytes: 4 * 1024 * 1024 * 1024,
+        safeMode: false,
+        detectedTier: 'low' as 'low' | 'medium' | 'high',
+        performanceMode: 'auto' as const,
+        tier: 'low' as 'low' | 'medium' | 'high',
+    },
 }));
 
 class FakeWorker extends EventEmitter {
@@ -75,14 +87,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 });
 
 vi.mock('@electron/resources/hostResourceProfile', () => ({
-    getHostResourceProfileSnapshot: () => ({
-        logicalCpus: 2,
-        totalRamBytes: 4 * 1024 * 1024 * 1024,
-        safeMode: false,
-        detectedTier: 'low',
-        performanceMode: 'auto',
-        tier: 'low',
-    }),
+    getHostResourceProfileSnapshot: () => ({...workerControls.hostProfile}),
 }));
 
 describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0b)', () => {
@@ -90,6 +95,14 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         vi.resetModules();
         workerControls.spawned.length = 0;
         workerControls.autoExitOnTerminate = true;
+        workerControls.hostProfile = {
+            logicalCpus: 2,
+            totalRamBytes: 4 * 1024 * 1024 * 1024,
+            safeMode: false,
+            detectedTier: 'low',
+            performanceMode: 'auto',
+            tier: 'low',
+        };
     });
 
     afterEach(async () => {
@@ -484,5 +497,294 @@ describe('djvuEnginePool termination settlement and broker admission (P0-2 / G-0
         expect(resolveDjvuEnginePoolSize({tier: 'medium', logicalCpus: 6, totalRamBytes: 16 * GIB})).toBe(2);
         expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 8, totalRamBytes: 16 * GIB})).toBe(3);
         expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 12, totalRamBytes: 32 * GIB})).toBe(4);
+    });
+
+    it('retires a worker whose reply reports heapBytes above 256 MiB, awaits its exit event, and spawns a fresh worker next', async () => {
+        workerControls.autoExitOnTerminate = false;
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
+
+        const {runDjvuEngine} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const firstRequest = runDjvuEngine({
+            type: 'renderPageToFile',
+            djvuPath: '/tmp/huge.djvu',
+            pageNumber: 1,
+            outputPath: '/tmp/huge.ppm',
+            options: {format: 'ppm'},
+        });
+        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(1));
+        const firstWorker = workerControls.spawned[0]!;
+        const firstPosted = firstWorker.posted[0] as {id: number};
+
+        let firstSettled = false;
+        void firstRequest.then(
+            () => {
+                firstSettled = true;
+            },
+            () => {
+                firstSettled = true;
+            },
+        );
+
+        // Reply reports linear heap > 256 MiB (e.g., 478.4 MiB measured for 10,000x8,001).
+        firstWorker.replyOk(firstPosted.id, {width: 10_000, height: 8_001, present: true}, 478 * 1024 * 1024);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(firstWorker.terminateCalled).toBe(true);
+        // Even if terminate() resolves before the exit event fires, the caller waits for exit.
+        firstWorker.terminateDeferred.resolve(0);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(firstSettled).toBe(false);
+
+        firstWorker.emitExit(0);
+        await expect(firstRequest).resolves.toEqual({width: 10_000, height: 8_001, present: true});
+
+        // Next request must receive a newly spawned worker.
+        const secondRequest = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/next.djvu'});
+        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(2));
+        const secondWorker = workerControls.spawned[1]!;
+        const secondPosted = secondWorker.posted[0] as {id: number};
+        secondWorker.replyOk(secondPosted.id, false, 16 * 1024 * 1024);
+        await expect(secondRequest).resolves.toBe(false);
+    });
+
+    it('sizes K7 render leaf charges from cached page info and serializes pages above 512 MiB on a multi-worker pool', async () => {
+        const GIB = 1024 ** 3;
+        workerControls.hostProfile = {
+            logicalCpus: 8,
+            totalRamBytes: 16 * GIB,
+            safeMode: false,
+            detectedTier: 'high',
+            performanceMode: 'auto',
+            tier: 'high',
+        };
+        const {estimateDjvuRenderResidentBytes} = await import('@contracts/djvuEngine');
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        const {JobBroker} = jobBrokerModule;
+        const testBroker = new JobBroker({
+            cpuTokens: 4,
+            estimatedResidentBytes: 4 * GIB,
+            nativeProcesses: 4,
+            ioWeight: 8,
+        });
+        const acquireSpy = vi.spyOn(testBroker, 'acquire');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(testBroker);
+
+        const {runDjvuEngine} = await import('@electron/features/djvu/main/djvuEnginePool');
+
+        // Populate cached page info for two 10,000x8,001 pages (80.01 MP -> ~592 MiB > 512 MiB).
+        const sizesReq = runDjvuEngine({type: 'getPageSizes', djvuPath: '/tmp/huge-book.djvu'});
+        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(1));
+        const worker1 = workerControls.spawned[0]!;
+        const sizesPosted = worker1.posted[0] as {id: number};
+        worker1.replyOk(sizesPosted.id, [
+            {width: 10_000, height: 8_001, dpi: 300},
+            {width: 10_000, height: 8_001, dpi: 300},
+        ]);
+        await expect(sizesReq).resolves.toHaveLength(2);
+
+        const expectedHugeCharge = estimateDjvuRenderResidentBytes(10_000 * 8_001);
+        expect(expectedHugeCharge).toBeGreaterThan(512 * 1024 * 1024);
+
+        // Start two concurrent >512 MiB renders on a 3-worker pool: only the first must enter a worker.
+        const render1 = runDjvuEngine({
+            type: 'renderPageToFile',
+            djvuPath: '/tmp/huge-book.djvu',
+            pageNumber: 1,
+            outputPath: '/tmp/p1.ppm',
+            options: {format: 'ppm'},
+        });
+        const render2 = runDjvuEngine({
+            type: 'renderPageToFile',
+            djvuPath: '/tmp/huge-book.djvu',
+            pageNumber: 2,
+            outputPath: '/tmp/p2.ppm',
+            options: {format: 'ppm'},
+        });
+
+        await vi.waitFor(() => expect(worker1.posted).toHaveLength(2));
+        await Promise.resolve();
+        await Promise.resolve();
+        // Second >512 MiB render must NOT spawn a second worker concurrently.
+        expect(workerControls.spawned).toHaveLength(1);
+        expect(acquireSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                admissionClass: 'leaf',
+                resources: expect.objectContaining({
+                    estimatedResidentBytes: expectedHugeCharge,
+                    nativeProcesses: 0,
+                }),
+            }),
+        );
+
+        // Finish render1 above 256 MiB high water so worker1 retires and exits before render2 starts.
+        const render1Posted = worker1.posted[1] as {id: number};
+        worker1.replyOk(render1Posted.id, {width: 10_000, height: 8_001, present: true}, 478 * 1024 * 1024);
+        worker1.terminateDeferred.resolve(0);
+        await expect(render1).resolves.toEqual({width: 10_000, height: 8_001, present: true});
+
+        // Now render2 acquires a fresh worker and completes.
+        await vi.waitFor(() => expect(workerControls.spawned).toHaveLength(2));
+        const worker2 = workerControls.spawned[1]!;
+        const render2Posted = worker2.posted[0] as {id: number};
+        worker2.replyOk(render2Posted.id, {width: 10_000, height: 8_001, present: true}, 478 * 1024 * 1024);
+        worker2.terminateDeferred.resolve(0);
+        await expect(render2).resolves.toEqual({width: 10_000, height: 8_001, present: true});
+        expect(testBroker.getSnapshot().active).toBe(0);
+    });
+});
+
+describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => {
+    let harnessDir = '';
+    let workerBundlePath = '';
+    const hugeDjvuPath = resolve('tests/fixtures/djvu/sources/huge-page.djvu');
+
+    beforeAll(async () => {
+        harnessDir = await mkdtemp(join(tmpdir(), 'djvu-pool-s2-real-worker-'));
+        workerBundlePath = join(harnessDir, 'djvu-engine-worker.mjs');
+        await esbuild.build({
+            entryPoints: [resolve('electron/features/djvu/main/djvuEngineWorker.ts')],
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            tsconfig: resolve('tsconfig.base.json'),
+            outfile: workerBundlePath,
+        });
+    });
+
+    afterAll(async () => {
+        if (harnessDir) {
+            await rm(harnessDir, {recursive: true, force: true});
+        }
+    });
+
+    it('rejects a successful >256 MiB render reply with an unproven marker when high-water terminate() fails, holding lease and >512 MiB slot until real exit', async () => {
+        const GIB = 1024 ** 3;
+        workerControls.hostProfile = {
+            logicalCpus: 8,
+            totalRamBytes: 16 * GIB,
+            safeMode: false,
+            detectedTier: 'high',
+            performanceMode: 'auto',
+            tier: 'high',
+        };
+        vi.resetModules();
+        const actualWorkerThreads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+        const RealWorker = actualWorkerThreads.Worker;
+        let spawnedRealWorkers = 0;
+        class TrackedRealWorker extends RealWorker {
+            public constructor(filename: string | URL, options?: ConstructorParameters<typeof RealWorker>[1]) {
+                super(filename, options);
+                spawnedRealWorkers += 1;
+            }
+        }
+        vi.doMock('node:worker_threads', () => ({
+            ...actualWorkerThreads,
+            Worker: TrackedRealWorker,
+        }));
+        vi.doMock('@electron/utils/workerTask', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@electron/utils/workerTask')>();
+            return {
+                ...actual,
+                resolveUnpackedWorkerPath: () => workerBundlePath,
+            };
+        });
+
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        const {JobBroker} = jobBrokerModule;
+        const testBroker = new JobBroker({
+            cpuTokens: 4,
+            estimatedResidentBytes: 4 * GIB,
+            nativeProcesses: 4,
+            ioWeight: 8,
+        });
+        const brokerSpy = vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(testBroker);
+        const realPool = await import('@electron/features/djvu/main/djvuEnginePool');
+
+        const originalTerminate = RealWorker.prototype.terminate;
+        let capturedWorker: InstanceType<typeof RealWorker> | null = null;
+        let failTerminateOnce = true;
+        const terminateSpy = vi.spyOn(RealWorker.prototype, 'terminate').mockImplementation(function (
+            this: InstanceType<typeof RealWorker>,
+        ) {
+            if (failTerminateOnce) {
+                failTerminateOnce = false;
+                capturedWorker = this;
+                return Promise.reject(new Error('injected high-water Worker.terminate() failure'));
+            }
+            return originalTerminate.call(this);
+        });
+
+        try {
+            // Render full 10,000x8,001 page: >512 MiB K7 charge (serialized) and >256 MiB linear heap reply (high-water retirement).
+            const firstOutput = join(harnessDir, 's2-page-1.ppm');
+            const proofs: Array<Promise<boolean>> = [];
+            const firstError = await realPool
+                .runDjvuEngine(
+                    {
+                        type: 'renderPageToFile',
+                        djvuPath: hugeDjvuPath,
+                        pageNumber: 1,
+                        outputPath: firstOutput,
+                        options: {format: 'ppm'},
+                    },
+                    {
+                        sourcePageSize: {width: 10_000, height: 8_001},
+                        onTerminationProof: (proof) => proofs.push(proof),
+                    },
+                )
+                .then(
+                    () => {
+                        throw new Error('Expected high-water retirement failure to reject');
+                    },
+                    (error: unknown) => error,
+                );
+
+            expect(getUnprovenNativeTerminationDetail(firstError)).toBeDefined();
+            expect(capturedWorker).not.toBeNull();
+            expect(proofs).toHaveLength(1);
+            expect(spawnedRealWorkers).toBe(1);
+            // Broker lease stays occupied while the retired worker is still alive.
+            expect(testBroker.getSnapshot().active).toBe(1);
+
+            // A second >512 MiB render must wait behind the retained large-render serialization slot
+            // even though the 3-worker pool and 4-GiB broker both have spare capacity.
+            const secondOutput = join(harnessDir, 's2-page-2.ppm');
+            let secondSettled = false;
+            const secondRender = realPool
+                .runDjvuEngine(
+                    {
+                        type: 'renderPageToFile',
+                        djvuPath: hugeDjvuPath,
+                        pageNumber: 1,
+                        outputPath: secondOutput,
+                        options: {format: 'ppm'},
+                    },
+                    {sourcePageSize: {width: 10_000, height: 8_001}},
+                )
+                .finally(() => {
+                    secondSettled = true;
+                });
+
+            await new Promise((resolveTimer) => setTimeout(resolveTimer, 50));
+            expect(secondSettled).toBe(false);
+            expect(spawnedRealWorkers).toBe(1);
+
+            // Once the first worker actually exits, both its lease and the large-render slot release
+            // and the queued >512 MiB render completes on a fresh worker.
+            await originalTerminate.call(capturedWorker!);
+            await expect(proofs[0]).resolves.toBe(true);
+            const secondResult = await secondRender;
+            expect(secondResult).toEqual({width: 10_000, height: 8_001, present: true});
+            expect(spawnedRealWorkers).toBe(2);
+            await vi.waitFor(() => expect(testBroker.getSnapshot().active).toBe(0));
+        } finally {
+            realPool.shutdownDjvuEnginePool();
+            terminateSpy.mockRestore();
+            brokerSpy.mockRestore();
+            vi.doUnmock('node:worker_threads');
+            vi.doUnmock('@electron/utils/workerTask');
+        }
     });
 });

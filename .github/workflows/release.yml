@@ -223,7 +223,13 @@ jobs:
         run: node scripts/upload-sentry-sourcemaps.mjs dist-electron
 
       - name: Pack shared build
-        run: tar -cf release-shared-build.tar nuxt-output/public dist-electron public/wasm .tmp/wasm-build-ids.json
+        shell: bash
+        run: |
+          paths=(nuxt-output/public dist-electron public/wasm .tmp/wasm-build-ids.json)
+          if node -e "import('./scripts/wasm-artifacts.mjs').then((m) => process.exit(Array.isArray(m.WASM_ARTIFACTS) && m.WASM_ARTIFACTS.some((a) => a.desktopOnly) ? 0 : 1)).catch(() => process.exit(1))"; then
+            paths+=(resources/wasm)
+          fi
+          tar -cf release-shared-build.tar "${paths[@]}"
 
       - name: Upload shared build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -277,7 +283,7 @@ jobs:
           rust-targets: ${{ matrix.platform == 'win' && matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || '' }}
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
 
-      - name: Fetch pinned native tools
+      - name: Fetch pinned runtime data
         shell: bash
         run: |
           case "$EVB_RELEASE_TARGET_PLATFORM" in

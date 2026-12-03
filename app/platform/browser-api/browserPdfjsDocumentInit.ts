@@ -10,6 +10,7 @@ type TPdfjsDocumentInit = Parameters<TPdfjsLib['getDocument']>[0];
 
 interface ICreateBrowserPdfjsDocumentInitOptions {
     onRangeReadFailure?: (error: Error) => void;
+    stopAtErrors?: boolean;
 }
 
 async function getPdfjsLib() {
@@ -17,10 +18,11 @@ async function getPdfjsLib() {
     return pdfjsLib;
 }
 
-function createPdfjsDocumentInit(pdfjsLib: TPdfjsLib, data: Uint8Array) {
+function createPdfjsDocumentInit(pdfjsLib: TPdfjsLib, data: Uint8Array, stopAtErrors?: boolean) {
     const init = {
         data: toUint8Array(data),
         ...createPdfjsDocumentOptions(pdfjsLib),
+        ...(stopAtErrors === undefined ? {} : {stopAtErrors}),
     } satisfies TPdfjsDocumentInit;
     return init;
 }
@@ -129,7 +131,7 @@ async function createPdfjsDocumentInitFromBrowserDocument(
         if (initialData.byteLength !== initialLength) {
             throw new Error(`Browser PDF source returned ${initialData.byteLength} bytes for initial ${initialLength} byte range`);
         }
-        return createPdfjsDocumentInit(pdfjsLib, initialData);
+        return createPdfjsDocumentInit(pdfjsLib, initialData, options.stopAtErrors);
     }
 
     const tailStart = Math.max(initialLength, size - PDFJS_RANGE_CHUNK_SIZE);
@@ -216,6 +218,7 @@ async function createPdfjsDocumentInitFromBrowserDocument(
         disableAutoFetch: true,
         disableStream: true,
         ...createPdfjsDocumentOptions(pdfjsLib),
+        ...(options.stopAtErrors === undefined ? {} : {stopAtErrors: options.stopAtErrors}),
     } satisfies TPdfjsDocumentInit;
     return init;
 }

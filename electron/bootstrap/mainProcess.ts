@@ -865,8 +865,8 @@ void runInitSequence({
         return sweepStalePdfAnnotationParseArtifacts();
     },
     sweepStaleScanCleanupScratchDirs: async () => {
-        const {sweepStaleScanCleanupScratchDirs} = await import('@evb/scan-cleanup/core/scratchCleanup');
-        return sweepStaleScanCleanupScratchDirs(getAppTempDir(), {log: (level, message) => logger[level](message)});
+        const {recoverAndSweepAbandonedScanCleanupScratchDirs} = await import('@electron/features/scan-cleanup/public/scanCleanupEngine');
+        return recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), {log: (level, message) => logger[level](message)});
     },
     sweepStaleOcrTempArtifacts: async () => {
         const {sweepStaleOcrTempArtifacts} = await import('@electron/features/documents/public');

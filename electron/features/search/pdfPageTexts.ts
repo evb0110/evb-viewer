@@ -1,15 +1,16 @@
-import {stat} from 'node:fs/promises';
-import {dirname} from 'path';
+import {existsSync} from 'node:fs';
+import {mkdtemp, open, rm, stat, type FileHandle} from 'node:fs/promises';
+import {dirname, join} from 'path';
 import {range} from 'es-toolkit/math';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {hasRightToLeftSearchText, normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
+import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
 import {fileURLToPath} from 'url';
-import {groupContiguousPages} from '@electron/pdf/pdfTextPageBatching';
 import {openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import {isStaleRevisionError} from '@contracts/documentMutationErrors';
+import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
@@ -20,246 +21,499 @@ import {streamItems} from '@electron/features/search/streamItems';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 import type {IPageText} from '@electron/features/search/pageText';
 import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
-import type {IPdfPageRange} from '@electron/features/search/pdfjsPageTexts';
+import {
+    isPureEvbOcrVisibility,
+    readPdfjsPageText,
+    resolvePdfjsPageCropStatus,
+    type TPdfjsPageCropStatus,
+    type TPdfjsPageTextResult,
+} from '@pdf-core/pdfjsPageText';
+import type {IPdfPageRange, IPdfjsOcrProbeBatch, TExtractPdfjsPageTextPurpose} from '@electron/features/search/pdfjsPageTexts';
 import * as v from 'valibot';
 
 const PDF_TEXT_WORKER_FILENAME = WORKER_BUNDLES_BY_ID['pdf-text'].fileName;
-const POPPLER_TEXT_PAGE_WINDOW_SIZE = 256;
+// Visibility scheduling stays on 256-page windows (4 windows = 1,024 pages per
+// WASM load), independent of the 32-page PDF.js text-worker lifetime.
+const VISIBILITY_PAGE_WINDOW_SIZE = 256;
 // One native visibility load inspects the pages of this many windows. Loading
 // a large scan takes most of a second and up to twice its size in memory, and
 // the report of 1,024 densely recognized pages stays within its byte limit.
 const VISIBILITY_WINDOWS_PER_LOAD = 4;
-// One pdfinfo reads the page boxes of this many contiguous windows. Each run
-// opens the whole PDF, a third of a second for a 760 MB report, and the boxes
-// of 2,048 pages stay under a megabyte of output.
-const PAGE_BOX_WINDOWS_PER_READ = 8;
+const PDFJS_WORKER_MAX_PAGES = 32;
+const PDFJS_WORKER_RESOURCE_LIMITS = {
+    maxOldGenerationSizeMb: 48,
+    maxYoungGenerationSizeMb: 8,
+} as const;
+const PDF_TEXT_STREAM_MAX_BUFFERED_BYTES = 32 * 1024 * 1024;
+const WINDOW_STAGE_MAX_MEMORY_BYTES = 16 * 1024 * 1024;
+// Measured worst-case incremental RSS in Electron main across book256, mixed512
+// (catalog + visible-search), and densepage100k is 159.69 MiB (mixed512 catalog);
+// 159.69 * 1.10 = 175.66 MiB -> 176 MiB.
+const PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES = 176 * 1024 * 1024;
+const EVB_BYPASS_SENTINEL_ERROR = 'EVB_OCR_BYPASS_NOT_ADMITTED';
 const log = createLogger('search-page-text');
 
 const PDF_TEXT_WORKER_PAGE_MESSAGE_SCHEMA = v.object({
     type: v.literal('page'),
     page: v.object({
-        pageNumber: v.number(),
+        pageNumber: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
         text: v.string(),
+        overBudget: v.optional(v.literal(true)),
     }),
 });
 
-// pdftotext wraps independently positioned right-to-left spans in bidi
-// embedding and isolate controls. They are layout hints, never searchable text,
-// and they split OCR words so queries and indexing miss them.
+const PDF_TEXT_WORKER_RESULT_SCHEMA = v.optional(
+    v.object({
+        batchLimitReached: v.boolean(),
+        nextPage: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+    }),
+);
 
-// Poppler reads predefined CJK CMaps only from its compile-time data
-// directory, which the macOS runtime bundle lacks. It reports that per font.
-const MISSING_POPPLER_DATA = /Missing language pack/u;
+const PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA = v.object({
+    entries: v.array(
+        v.tuple([
+            v.number(),
+            v.union([
+                v.object({
+                    status: v.literal('available'),
+                    text: v.string(),
+                }),
+                v.object({
+                    status: v.literal('unavailable'),
+                    reason: v.union([
+                        v.literal('extraction-failed'),
+                        v.literal('unsupported-actual-text'),
+                        v.literal('output-budget-exceeded'),
+                    ]),
+                    message: v.string(),
+                }),
+            ]),
+        ]),
+    ),
+    warnings: v.array(v.string()),
+});
 
 type TStreamPdfPageTextsOptions = IPdfPageRange & {
     signal?: AbortSignal | undefined;
     /** Leaves out text a page's CropBox hides, as the viewer does. */
     visiblePageOnly?: boolean;
+    /** Explicit projection purpose (`'catalog'` or `'visible-search'`). Defaults from `visiblePageOnly`. */
+    purpose?: TExtractPdfjsPageTextPurpose | undefined;
+    /** Optional single-page UTF-8 byte ceiling enforced inside the PDF.js worker before posting. */
+    maxPageBytes?: number | undefined;
+    /** Optional aggregate catalog text-length ceiling checked during window staging to stop remaining worker batches early. */
+    maxTotalTextLength?: number | undefined;
 };
 
-/** A page area for pdftotext, in points from the top left of the rotated MediaBox. */
-interface IPopplerTextArea {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
+interface IPageTextWindow {
+    readonly firstPage: number;
+    readonly lastPage: number;
+    readonly pages?: readonly number[] | undefined;
 }
 
-const PDFINFO_PAGE_BOX = /^Page\s+(\d+)\s+(MediaBox|CropBox):\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$/gmu;
-const PDFINFO_PAGE_ROTATION = /^Page\s+(\d+)\s+rot:\s+(-?\d+)\s*$/gmu;
-
-function popplerTextArea(media: number[], crop: number[], rotation: number): IPopplerTextArea {
-    const [mx0 = 0, my0 = 0, mx1 = 0, my1 = 0] = media;
-    const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = crop;
-    const [x, y, width, height] =
-        rotation === 90
-            ? [y0 - my0, x0 - mx0, y1 - y0, x1 - x0]
-            : rotation === 180
-              ? [mx1 - x1, y0 - my0, x1 - x0, y1 - y0]
-              : rotation === 270
-                ? [my1 - y1, mx1 - x1, y1 - y0, x1 - x0]
-                : [x0 - mx0, my1 - y1, x1 - x0, y1 - y0];
-    return {
-        x: Math.round(x),
-        y: Math.round(y),
-        width: Math.max(1, Math.round(width)),
-        height: Math.max(1, Math.round(height)),
-    };
-}
-
-/**
- * The visible area of every page in the window whose CropBox hides part of
- * its MediaBox. pdftotext reads a whole MediaBox and ignores the CropBox, so
- * its text would include words the viewer never shows. pdfinfo reports the
- * CropBox already clipped to the MediaBox, inherited ones included.
- */
-async function readCroppedPageAreas(pdfPath: string, window: Required<IPdfPageRange>, signal?: AbortSignal) {
-    const paths = getPdfNativeToolPaths();
-    const env = buildPopplerEnv(paths);
-    const result = await runNativeToolCommand(
-        paths.pdfinfo,
-        ['-box', '-f', String(window.firstPage), '-l', String(window.lastPage), pdfPath],
-        {
-            ...(env === undefined ? {} : {env}),
-            ...(signal === undefined ? {} : {signal}),
-            commandLabel: 'pdfinfo(page boxes)',
-            maxStdoutBytes: 4 * 1024 * 1024,
-        },
-    );
-    const mediaBoxes = new Map<number, number[]>();
-    const cropBoxes = new Map<number, number[]>();
-    for (const [, page, box, ...values] of result.stdout.matchAll(PDFINFO_PAGE_BOX)) {
-        (box === 'CropBox' ? cropBoxes : mediaBoxes).set(
-            Number(page),
-            values.map((value) => Number(value.replace(',', '.'))),
-        );
+function cropStatusFromPageSize(page: IPdfPageSize): TPdfjsPageCropStatus {
+    if (
+        page.mediaXPoints === undefined ||
+        page.mediaYPoints === undefined ||
+        page.mediaWidthPoints === undefined ||
+        page.mediaHeightPoints === undefined
+    ) {
+        return 'unknown';
     }
-    const areas = new Map<number, IPopplerTextArea>();
-    for (const [, page, rotation] of result.stdout.matchAll(PDFINFO_PAGE_ROTATION)) {
-        const media = mediaBoxes.get(Number(page));
-        const crop = cropBoxes.get(Number(page));
-        if (media && crop && crop.some((value, index) => Math.abs(value - (media[index] ?? value)) >= 0.5)) {
-            areas.set(Number(page), popplerTextArea(media, crop, ((Number(rotation) % 360) + 360) % 360));
+    const hasAnyCropField =
+        page.cropXPoints !== undefined ||
+        page.cropYPoints !== undefined ||
+        page.cropWidthPoints !== undefined ||
+        page.cropHeightPoints !== undefined;
+    const hasAllCropFields =
+        page.cropXPoints !== undefined &&
+        page.cropYPoints !== undefined &&
+        page.cropWidthPoints !== undefined &&
+        page.cropHeightPoints !== undefined;
+    if (hasAnyCropField && !hasAllCropFields) {
+        return 'unknown';
+    }
+    return resolvePdfjsPageCropStatus(
+        {
+            x: page.mediaXPoints,
+            y: page.mediaYPoints,
+            width: page.mediaWidthPoints,
+            height: page.mediaHeightPoints,
+        },
+        hasAllCropFields
+            ? {
+                  x: page.cropXPoints!,
+                  y: page.cropYPoints!,
+                  width: page.cropWidthPoints!,
+                  height: page.cropHeightPoints!,
+              }
+            : null,
+    );
+}
+
+function resolvePdfTextWorkerPath() {
+    const baseDir = dirname(fileURLToPath(import.meta.url));
+    const primary = resolveUnpackedWorkerPath(baseDir, PDF_TEXT_WORKER_FILENAME);
+    if (existsSync(primary) || baseDir.includes('app.asar')) {
+        return primary;
+    }
+    const devBundle = join(process.cwd(), 'dist-electron', PDF_TEXT_WORKER_FILENAME);
+    return existsSync(devBundle) ? devBundle : primary;
+}
+
+function isMissingWorkerScriptError(error: unknown) {
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+        const code = (error as {code?: unknown}).code;
+        if (code === 'ERR_MODULE_NOT_FOUND' || code === 'ENOENT') {
+            return true;
         }
     }
-    return areas;
+    return /Cannot find module|ENOENT/u.test(getErrorMessage(error));
 }
 
-/**
- * Reads the requested pages with one pdftotext process. Returns null when
- * Poppler could not map a font for lack of its CJK data, so the text is
- * incomplete. pdftotext ends every page, empty or not, with a form feed.
- * `contentOrder` reads with `-raw`, in content stream order.
- */
-async function readPopplerPageTexts(
-    pdfPath: string,
-    range: IPdfPageRange,
-    signal?: AbortSignal,
-    contentOrder = false,
-    area?: IPopplerTextArea,
-) {
-    const paths = getPdfNativeToolPaths();
-    const env = buildPopplerEnv(paths);
-    const pages: IPageText[] = [];
-    let pageNumber = (range.firstPage ?? 1) - 1;
-    let pending = '';
-    const result = await runNativeToolCommand(
-        paths.pdftotext,
-        [
-            ...(contentOrder ? ['-raw'] : []),
-            ...(area === undefined
-                ? []
-                : ['-x', String(area.x), '-y', String(area.y), '-W', String(area.width), '-H', String(area.height)]),
-            ...(range.firstPage === undefined ? [] : ['-f', String(range.firstPage)]),
-            ...(range.lastPage === undefined ? [] : ['-l', String(range.lastPage)]),
-            pdfPath,
-            '-',
-        ],
-        {
-            ...(env === undefined ? {} : {env}),
-            ...(signal === undefined ? {} : {signal}),
-            commandLabel: 'pdftotext(page text)',
-            maxStdoutBytes: 64 * 1024,
-            rejectOnStdoutTruncation: false,
-            onStdout(chunk) {
-                pending += chunk;
-                for (let end = pending.indexOf('\f'); end >= 0; end = pending.indexOf('\f')) {
-                    pageNumber += 1;
-                    pages.push({
-                        pageNumber,
-                        text: normalizeExtractedPageText(pending.slice(0, end)),
-                    });
-                    pending = pending.slice(end + 1);
+function isBoundedTestInProcessFallbackAllowed(totalRequestedPages: number | undefined) {
+    const isTestRuntime = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+    return isTestRuntime && totalRequestedPages !== undefined && totalRequestedPages >= 1 && totalRequestedPages <= PDFJS_WORKER_MAX_PAGES;
+}
+
+function measurePageTextBytes(page: IPageText): number {
+    let bytes = Buffer.byteLength(page.text, 'utf8');
+    if (page.layout) {
+        for (const region of page.layout.regions) {
+            for (const column of region.columns) {
+                for (const paragraph of column) {
+                    bytes += Buffer.byteLength(paragraph, 'utf8');
                 }
-            },
-        },
-    );
-    return MISSING_POPPLER_DATA.test(result.stderr) ? null : pages;
+            }
+        }
+    }
+    return bytes;
 }
 
-/** Reads a range with one pdftotext per run of pages that share a visible area. */
-async function readVisiblePopplerPageTexts(
-    pdfPath: string,
-    range: Required<IPdfPageRange>,
-    areas: ReadonlyMap<number, IPopplerTextArea>,
-    signal?: AbortSignal,
-    contentOrder = false,
-) {
-    if (areas.size === 0) {
-        return readPopplerPageTexts(pdfPath, range, signal, contentOrder);
-    }
-    const areaKey = (pageNumber: number) => JSON.stringify(areas.get(pageNumber) ?? null);
-    const pages: IPageText[] = [];
-    for (let firstPage = range.firstPage; firstPage <= range.lastPage;) {
-        let lastPage = firstPage;
-        while (lastPage < range.lastPage && areaKey(lastPage + 1) === areaKey(firstPage)) {
-            lastPage += 1;
-        }
-        const run = await readPopplerPageTexts(
-            pdfPath,
-            {
-                firstPage,
-                lastPage,
-            },
-            signal,
-            contentOrder,
-            areas.get(firstPage),
-        );
-        if (run === null) {
-            return null;
-        }
-        pages.push(...run);
-        if (run.length < lastPage - firstPage + 1) {
-            break;
-        }
-        firstPage = lastPage + 1;
-    }
-    return pages;
+interface IStreamPdfjsPageTextsOptions {
+    purpose: TExtractPdfjsPageTextPurpose;
+    pageNumbers?: readonly number[] | undefined;
+    maxPageBytes?: number | undefined;
+    maxBatchBytes?: number | undefined;
+    /** Optional queue ceiling before starting another worker. Defaults to 32 MiB. */
+    maxBufferedBytes?: number | undefined;
+    /** Optional source witness validator run before and after each worker batch before publishing. */
+    assertSource?: (() => Promise<void>) | undefined;
 }
 
 /**
- * Streams the requested pages with PDF.js in a worker thread. Its bundled
- * CMaps and standard fonts read non-embedded fonts the same on every platform,
- * but it converts every embedded font, so it is many times slower than
- * pdftotext on OCR layers that embed a font per page.
+ * Streams the requested pages through the shared `readPdfjsPageText` owner in
+ * isolated worker threads, partitioning by at most 32 requested pages per
+ * worker with bounded V8 heap limits (48 MiB old / 8 MiB young). A worker OOM
+ * propagates as an extraction failure and never turns into empty text. When a
+ * worker hits its batch transport cap after emitting at least one page, a fresh
+ * worker resumes at `nextPage`. Both worker launch and staged-page admission
+ * enforce the queue budget (32 MiB by default), with direct single-item
+ * handoff if an individually permitted page exceeds the queue cap.
  */
-function streamPdfjsPageTexts(pdfPath: string, range: IPdfPageRange, signal?: AbortSignal) {
+export function streamPdfjsPageTexts(
+    pdfPath: string,
+    rangeInput: IPdfPageRange,
+    signal: AbortSignal | undefined,
+    options: IStreamPdfjsPageTextsOptions,
+) {
+    const visiblePageOnly = options.purpose === 'visible-search';
+    const minAllowedPage = rangeInput.firstPage ?? 1;
+    const maxAllowedPage = rangeInput.lastPage ?? Number.POSITIVE_INFINITY;
+    const normalizedSparsePages =
+        options.pageNumbers && options.pageNumbers.length > 0
+            ? Array.from(
+                  new Set(
+                      options.pageNumbers.filter(
+                          (pageNumber) => Number.isInteger(pageNumber) && pageNumber >= minAllowedPage && pageNumber <= maxAllowedPage,
+                      ),
+                  ),
+              ).sort((left, right) => left - right)
+            : undefined;
+    const totalRequestedPages =
+        normalizedSparsePages !== undefined
+            ? normalizedSparsePages.length
+            : rangeInput.lastPage !== undefined
+              ? Math.max(0, rangeInput.lastPage - minAllowedPage + 1)
+              : undefined;
+    const workerMaxBatchBytes = options.maxBatchBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES;
     return streamItems<IPageText>(
-        (emit, workerSignal) =>
-            mainJobBroker.run(
-                {
-                    ownerId: 'pdf-text',
-                    kind: 'pdf-text',
-                    priority: 'background',
-                    resources: {
-                        cpuTokens: 1,
-                        estimatedResidentBytes: 256 * 1024 * 1024,
-                        nativeProcesses: 0,
-                        ioWeight: 1,
-                    },
-                    signal: workerSignal,
-                },
-                () =>
-                    runResultWorkerTask({
-                        workerPath: resolveUnpackedWorkerPath(dirname(fileURLToPath(import.meta.url)), PDF_TEXT_WORKER_FILENAME),
-                        workerData: {
-                            pdfPath,
-                            firstPage: range.firstPage,
-                            lastPage: range.lastPage,
+        async (emit, workerSignal, waitForDrain) => {
+            if (normalizedSparsePages !== undefined && normalizedSparsePages.length === 0) {
+                return;
+            }
+            if (totalRequestedPages === 0) {
+                return;
+            }
+            const workerPath = resolvePdfTextWorkerPath();
+            const isPackaged = dirname(fileURLToPath(import.meta.url)).includes('app.asar');
+            let emittedAny = false;
+            let lastPageNumber = 0;
+            let currentFirstPage = minAllowedPage;
+            let remainingPages = normalizedSparsePages;
+            const admitStagedPages = async (stagedPages: Array<IPageText | undefined>) => {
+                for (let index = 0; index < stagedPages.length; index += 1) {
+                    const staged = stagedPages[index]!;
+                    stagedPages[index] = undefined;
+                    await waitForDrain(measurePageTextBytes(staged));
+                    workerSignal.throwIfAborted();
+                    emittedAny = true;
+                    emit(staged);
+                }
+            };
+
+            while (true) {
+                await waitForDrain();
+                workerSignal.throwIfAborted();
+
+                let slicePageNumbers: number[] | undefined;
+                let sliceFirstPage: number;
+                let sliceLastPage: number;
+                let sliceExpectedCount: number;
+                if (remainingPages !== undefined) {
+                    if (remainingPages.length === 0) {
+                        break;
+                    }
+                    slicePageNumbers = remainingPages.slice(0, PDFJS_WORKER_MAX_PAGES);
+                    sliceFirstPage = slicePageNumbers[0]!;
+                    sliceLastPage = slicePageNumbers.at(-1)!;
+                    sliceExpectedCount = slicePageNumbers.length;
+                } else {
+                    if (rangeInput.lastPage !== undefined && currentFirstPage > rangeInput.lastPage) {
+                        break;
+                    }
+                    sliceFirstPage = currentFirstPage;
+                    sliceLastPage =
+                        rangeInput.lastPage === undefined
+                            ? sliceFirstPage + PDFJS_WORKER_MAX_PAGES - 1
+                            : Math.min(rangeInput.lastPage, sliceFirstPage + PDFJS_WORKER_MAX_PAGES - 1);
+                    sliceExpectedCount = sliceLastPage - sliceFirstPage + 1;
+                }
+                const sliceAllowedPages = slicePageNumbers !== undefined ? new Set(slicePageNumbers) : null;
+
+                let batchEmitted = 0;
+                let sawOverBudget = false;
+                let batchResult: {batchLimitReached: boolean; nextPage?: number | undefined} | undefined;
+                let batchStagedPages: Array<IPageText | undefined> = [];
+
+                try {
+                    const batchOutcome = await mainJobBroker.run(
+                        {
+                            ownerId: 'pdf-text',
+                            kind: 'pdf-text',
+                            priority: 'background',
+                            resources: {
+                                cpuTokens: 1,
+                                estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,
+                                nativeProcesses: 0,
+                                ioWeight: 1,
+                            },
+                            signal: workerSignal,
                         },
-                        invalidPayloadMessage: 'PDF text worker returned an invalid payload',
-                        createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
-                        onProgressMessage(message) {
-                            const parsed = v.safeParse(PDF_TEXT_WORKER_PAGE_MESSAGE_SCHEMA, message);
-                            if (parsed.success) {
-                                emit(parsed.output.page);
+                        async () => {
+                            if (options.assertSource) {
+                                await options.assertSource();
                             }
-                            return parsed.success;
+                            const stagedPages: Array<IPageText | undefined> = [];
+                            let batchLastPage = lastPageNumber;
+                            const rawResult = await runResultWorkerTask({
+                                workerPath,
+                                workerData: {
+                                    pdfPath,
+                                    firstPage: sliceFirstPage,
+                                    lastPage: sliceLastPage,
+                                    visiblePageOnly,
+                                    purpose: options.purpose,
+                                    ...(slicePageNumbers !== undefined ? {pageNumbers: slicePageNumbers} : {}),
+                                    ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
+                                    maxBatchBytes: workerMaxBatchBytes,
+                                },
+                                resourceLimits: PDFJS_WORKER_RESOURCE_LIMITS,
+                                invalidPayloadMessage: 'PDF text worker returned an invalid payload',
+                                createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
+                                onProgressMessage(message) {
+                                    const parsed = v.safeParse(PDF_TEXT_WORKER_PAGE_MESSAGE_SCHEMA, message);
+                                    if (!parsed.success) {
+                                        return false;
+                                    }
+                                    const page = parsed.output.page;
+                                    const inBounds =
+                                        page.pageNumber > batchLastPage &&
+                                        page.pageNumber >= sliceFirstPage &&
+                                        page.pageNumber <= sliceLastPage &&
+                                        (sliceAllowedPages === null || sliceAllowedPages.has(page.pageNumber));
+                                    if (!inBounds) {
+                                        return false;
+                                    }
+                                    batchLastPage = page.pageNumber;
+                                    batchEmitted += 1;
+                                    if (page.overBudget === true) {
+                                        sawOverBudget = true;
+                                    }
+                                    stagedPages.push({
+                                        pageNumber: page.pageNumber,
+                                        text: page.text,
+                                        ...(page.overBudget === true ? {overBudget: true as const} : {}),
+                                    });
+                                    return true;
+                                },
+                                signal: workerSignal,
+                            });
+                            const parsedResult = v.safeParse(PDF_TEXT_WORKER_RESULT_SCHEMA, rawResult);
+                            if (!parsedResult.success) {
+                                throw new Error('PDF text worker returned an invalid payload');
+                            }
+                            if (options.assertSource) {
+                                await options.assertSource();
+                            }
+                            lastPageNumber = batchLastPage;
+                            return {
+                                result: parsedResult.output,
+                                stagedPages,
+                            };
                         },
-                        signal: workerSignal,
-                    }),
-            ),
+                    );
+                    batchResult = batchOutcome.result;
+                    batchStagedPages = batchOutcome.stagedPages;
+                } catch (error) {
+                    if (
+                        !emittedAny &&
+                        !workerSignal.aborted &&
+                        !isPackaged &&
+                        !existsSync(workerPath) &&
+                        isMissingWorkerScriptError(error) &&
+                        isBoundedTestInProcessFallbackAllowed(totalRequestedPages)
+                    ) {
+                        const {extractPdfjsPageTexts} = await import('@electron/features/search/pdfjsPageTexts');
+                        let fallbackFirstPage = sliceFirstPage;
+                        let fallbackPages = remainingPages;
+                        while (true) {
+                            await waitForDrain();
+                            workerSignal.throwIfAborted();
+                            const fallbackOutcome = await mainJobBroker.run(
+                                {
+                                    ownerId: 'pdf-text',
+                                    kind: 'pdf-text',
+                                    priority: 'background',
+                                    resources: {
+                                        cpuTokens: 1,
+                                        estimatedResidentBytes: PDF_TEXT_WORKER_ESTIMATED_RESIDENT_BYTES,
+                                        nativeProcesses: 0,
+                                        ioWeight: 1,
+                                    },
+                                    signal: workerSignal,
+                                },
+                                async () => {
+                                    if (options.assertSource) {
+                                        await options.assertSource();
+                                    }
+                                    let fallbackEmitted = 0;
+                                    let fallbackOverBudget = false;
+                                    const stagedFallback: Array<IPageText | undefined> = [];
+                                    const extractResult = await extractPdfjsPageTexts(
+                                        pdfPath,
+                                        {
+                                            firstPage: fallbackFirstPage,
+                                            ...(rangeInput.lastPage === undefined ? {} : {lastPage: rangeInput.lastPage}),
+                                        },
+                                        (page) => {
+                                            lastPageNumber = page.pageNumber;
+                                            fallbackEmitted += 1;
+                                            if (page.overBudget === true) {
+                                                fallbackOverBudget = true;
+                                            }
+                                            stagedFallback.push(page);
+                                        },
+                                        workerSignal,
+                                        {
+                                            visiblePageOnly,
+                                            purpose: options.purpose,
+                                            ...(fallbackPages !== undefined && fallbackPages.length > 0
+                                                ? {pageNumbers: fallbackPages}
+                                                : {}),
+                                            ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
+                                            maxBatchBytes: workerMaxBatchBytes,
+                                        },
+                                    );
+                                    if (options.assertSource) {
+                                        await options.assertSource();
+                                    }
+                                    return {
+                                        extractResult,
+                                        stagedFallback,
+                                        fallbackEmitted,
+                                        fallbackOverBudget,
+                                    };
+                                },
+                            );
+                            await admitStagedPages(fallbackOutcome.stagedFallback);
+                            if (fallbackOutcome.fallbackOverBudget || !fallbackOutcome.extractResult.batchLimitReached) {
+                                break;
+                            }
+                            const nextPage = fallbackOutcome.extractResult.nextPage;
+                            if (fallbackOutcome.fallbackEmitted === 0 || nextPage === undefined || nextPage <= lastPageNumber) {
+                                break;
+                            }
+                            fallbackFirstPage = nextPage;
+                            if (fallbackPages !== undefined) {
+                                fallbackPages = fallbackPages.filter((pageNumber) => pageNumber >= nextPage);
+                                if (fallbackPages.length === 0) {
+                                    break;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    throw error;
+                }
+
+                await admitStagedPages(batchStagedPages);
+
+                if (sawOverBudget) {
+                    break;
+                }
+                if (batchResult?.batchLimitReached === true) {
+                    const nextPage = batchResult.nextPage;
+                    if (
+                        batchEmitted === 0 ||
+                        nextPage === undefined ||
+                        nextPage <= lastPageNumber ||
+                        nextPage < sliceFirstPage ||
+                        nextPage > sliceLastPage ||
+                        (sliceAllowedPages !== null && !sliceAllowedPages.has(nextPage))
+                    ) {
+                        throw new Error('PDF text worker returned an invalid continuation page');
+                    }
+                    currentFirstPage = nextPage;
+                    if (remainingPages !== undefined) {
+                        remainingPages = remainingPages.filter((pageNumber) => pageNumber >= nextPage);
+                        if (remainingPages.length === 0) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if (batchEmitted < sliceExpectedCount) {
+                    break;
+                }
+                if (remainingPages !== undefined) {
+                    remainingPages = remainingPages.slice(slicePageNumbers!.length);
+                    if (remainingPages.length === 0) {
+                        break;
+                    }
+                } else {
+                    if (rangeInput.lastPage !== undefined && sliceLastPage >= rangeInput.lastPage) {
+                        break;
+                    }
+                    currentFirstPage = sliceLastPage + 1;
+                }
+            }
+        },
         signal,
+        {
+            maxBufferedBytes: options.maxBufferedBytes ?? PDF_TEXT_STREAM_MAX_BUFFERED_BYTES,
+            measureItemBytes: measurePageTextBytes,
+        },
     );
 }
 
@@ -272,160 +526,257 @@ function resolvePageOpsBinary() {
 }
 
 /**
- * The window's pages whose only text is EVB's own OCR layer, read from the
- * lines its writer decoded, in the order the recognizer wrote them: column by
- * column, one recognized line per line. On a skewed scan each OCR line has a
- * rotated baseline that Poppler's layout analysis breaks into short, often
- * reversed fragments, so these pages need no pdftotext at all. Decoded lines
- * carry no glyph positions to clip, so a cropped page is left to Poppler.
+ * Routes pure-EVB OCR bypass admission and single-page budget enforcement
+ * through the shared `readPdfjsPageText` owner without launching a PDF.js
+ * worker for admitted pages. Returns `null` when the shared owner declines the
+ * bypass (for example, a cropped or unknown-crop visible-search page) so the
+ * page stays in the PDF.js worker list.
  */
-function readDecodedOcrLayers(
-    window: Required<IPdfPageRange>,
-    inspection: TOcrPdfTextVisibilityAnalysis,
-    areas: ReadonlyMap<number, IPopplerTextArea>,
-) {
-    const pages = new Map<number, IPageText>();
-    for (const pageNumber of range(window.firstPage, window.lastPage + 1)) {
-        const page = inspection.visibility.get(pageNumber);
-        if (page?.evbOcrLayer && page.evbOcrLines !== null && !page.paintedText && !areas.has(pageNumber)) {
-            pages.set(pageNumber, {
-                pageNumber,
-                text: normalizeExtractedPageText(page.evbOcrLines.map((line) => line.text).join('\n')),
-                layout: readOcrLayerLayout(page.evbOcrLines),
-            });
-        }
-    }
-    return pages;
-}
-
-/**
- * Rereads the pages whose only text is another tool's invisible OCR layer, or
- * EVB's on a cropped page, with `-raw` in recognition order. Painted text keeps
- * the layout order: some producers omit word spaces and leave them to the gaps
- * the analysis measures.
- *
- * For search, other right-to-left pages are read as the viewer reads them:
- * Poppler moves the space inside a mixed run (`123 עולם abc`) and reads
- * annotation appearances the text layer has no range for.
- */
-async function readPdfPageTextsInReadingOrder(
-    pdfPath: string,
-    pages: IPageText[],
-    inspection: TOcrPdfTextVisibilityAnalysis,
-    areas: ReadonlyMap<number, IPopplerTextArea>,
+async function tryReadDecodedEvbPage(
+    pageNumber: number,
+    purpose: TExtractPdfjsPageTextPurpose,
+    visibility: IPdfOcrPageTextVisibility | undefined,
+    cropStatus: TPdfjsPageCropStatus | undefined,
+    maxPageBytes: number | undefined,
     signal: AbortSignal | undefined,
-    viewerPageText: boolean,
-) {
-    const foreignLayerPages = pages
-        .filter((page) => {
-            const visibility = inspection.visibility.get(page.pageNumber);
-            return (
-                page.text.length > 0 &&
-                visibility !== undefined &&
-                !visibility.paintedText &&
-                (visibility.evbOcrLayer || visibility.hiddenText)
-            );
-        })
-        .map((page) => page.pageNumber);
-    const orderedTexts = new Map<number, IPageText>();
-    for (const range of groupContiguousPages(foreignLayerPages)) {
-        for (const page of (await readVisiblePopplerPageTexts(pdfPath, range, areas, signal, true)) ?? []) {
-            orderedTexts.set(page.pageNumber, page);
-        }
+): Promise<IPageText | null> {
+    if (!isPureEvbOcrVisibility(visibility) || visibility?.evbOcrLines == null) {
+        return null;
     }
-    const viewerOrderPages = viewerPageText
-        ? pages
-              .filter((page) => {
-                  const visibility = inspection.visibility.get(page.pageNumber);
-                  return (
-                      visibility !== undefined && (!visibility.hiddenText || visibility.paintedText) && hasRightToLeftSearchText(page.text)
-                  );
-              })
-              .map((page) => page.pageNumber)
-        : [];
-    // One PDF.js pass spans the window's right-to-left pages; a pass that
-    // fails leaves them Poppler's text, so search still works.
-    const [firstPage] = viewerOrderPages;
-    const lastPage = viewerOrderPages.at(-1);
-    if (firstPage !== undefined && lastPage !== undefined) {
-        const reread = new Set(viewerOrderPages);
-        const rereadTexts: IPageText[] = [];
-        try {
-            for await (const page of streamPdfjsPageTexts(
-                pdfPath,
-                {
-                    firstPage,
-                    lastPage,
-                },
-                signal,
-            )) {
-                if (reread.has(page.pageNumber)) {
-                    rereadTexts.push(page);
-                }
-            }
-            for (const page of rereadTexts) {
-                orderedTexts.set(page.pageNumber, page);
-            }
-        } catch (error) {
-            signal?.throwIfAborted();
-            log.warn(`Right-to-left pages ${firstPage}-${lastPage} keep Poppler's text: ${getErrorMessage(error)}`);
-        }
+    const evbLayer = {
+        text: normalizeExtractedPageText(visibility.evbOcrLines.map((line) => line.text).join('\n')),
+        layout: readOcrLayerLayout(visibility.evbOcrLines),
+    };
+    let fellThroughToPdfjs = false;
+    const result = await readPdfjsPageText(
+        {
+            getTextContent() {
+                fellThroughToPdfjs = true;
+                return Promise.reject(new Error(EVB_BYPASS_SENTINEL_ERROR));
+            },
+        },
+        {
+            purpose,
+            visibility,
+            evbLayer,
+            ...(cropStatus === undefined ? {} : {cropStatus}),
+            ...(maxPageBytes === undefined ? {} : {maxOutputBytes: maxPageBytes}),
+            ...(signal === undefined ? {} : {signal}),
+        },
+    );
+    if (fellThroughToPdfjs) {
+        return null;
     }
-    return pages.map((page) => orderedTexts.get(page.pageNumber) ?? page);
-}
-
-/**
- * Reads the window's pages that have no decoded OCR layer with pdftotext, one
- * run per contiguous range. Null when Poppler lacked CJK data for any of them.
- * Stops at the first run that ends early, as the document does.
- */
-async function readRemainingPopplerPageTexts(
-    pdfPath: string,
-    window: Required<IPdfPageRange>,
-    decoded: ReadonlyMap<number, IPageText>,
-    areas: ReadonlyMap<number, IPopplerTextArea>,
-    signal?: AbortSignal,
-) {
-    const pages: IPageText[] = [];
-    for (const run of groupContiguousPages(range(window.firstPage, window.lastPage + 1).filter((page) => !decoded.has(page)))) {
-        const runPages = await readVisiblePopplerPageTexts(pdfPath, run, areas, signal);
-        if (runPages === null) {
-            return null;
-        }
-        pages.push(...runPages);
-        if (runPages.length < run.lastPage - run.firstPage + 1) {
+    if (result.status === 'unavailable') {
+        if (result.reason === 'output-budget-exceeded') {
             return {
-                pages,
-                endPage: runPages.at(-1)?.pageNumber ?? run.firstPage - 1,
+                pageNumber,
+                text: '',
+                overBudget: true,
             };
         }
+        return null;
     }
     return {
-        pages,
-        endPage: window.lastPage,
+        pageNumber,
+        text: result.text,
+        ...(result.layout === undefined ? {} : {layout: result.layout}),
     };
 }
 
+async function createPdfSourceWitness(pdfPath: string): Promise<() => Promise<void>> {
+    const source = await stat(pdfPath, {bigint: true});
+    return async () => {
+        const current = await stat(pdfPath, {bigint: true});
+        if (
+            current.dev !== source.dev ||
+            current.ino !== source.ino ||
+            current.size !== source.size ||
+            current.mtimeNs !== source.mtimeNs ||
+            current.ctimeNs !== source.ctimeNs
+        ) {
+            throw new Error('PDF source changed during text extraction');
+        }
+    };
+}
+
+async function writeFull(handle: FileHandle, buffer: Buffer) {
+    let offset = 0;
+    while (offset < buffer.byteLength) {
+        const {bytesWritten} = await handle.write(buffer, offset, buffer.byteLength - offset);
+        if (bytesWritten <= 0) {
+            throw new Error('Failed to write staged PDF page text record');
+        }
+        offset += bytesWritten;
+    }
+}
+
+async function readExact(handle: FileHandle, buffer: Buffer, position: number): Promise<number> {
+    let offset = 0;
+    while (offset < buffer.byteLength) {
+        const {bytesRead} = await handle.read(buffer, offset, buffer.byteLength - offset, position + offset);
+        if (bytesRead === 0) {
+            return offset;
+        }
+        offset += bytesRead;
+    }
+    return offset;
+}
+
+async function writeStagedPageRecord(handle: FileHandle, page: IPageText) {
+    const payload = Buffer.from(JSON.stringify(page), 'utf8');
+    const header = Buffer.allocUnsafe(4);
+    header.writeUInt32LE(payload.byteLength, 0);
+    await writeFull(handle, header);
+    await writeFull(handle, payload);
+}
+
 /**
- * Streams PDF text in reading order. Poppler windows wait for completion to
- * detect missing CJK data, then fall back to PDF.js. Poppler stops each page
- * at 50,000 small glyphs, bounding each window to a few megabytes of text.
+ * Holds one visibility window's extracted pages until every worker batch for
+ * that window passes source-witness validation, spilling to a scratch file
+ * under `getAppTempDir()` if the window exceeds its in-memory staging cap.
+ */
+function createWindowPageStager(maxMemoryBytes: number) {
+    const inMemoryPages: Array<IPageText | undefined> = [];
+    let inMemoryBytes = 0;
+    let spillDir: string | null = null;
+    let spillHandle: FileHandle | null = null;
+
+    async function ensureSpillHandle(): Promise<FileHandle> {
+        if (spillHandle !== null) {
+            return spillHandle;
+        }
+        spillDir = await mkdtemp(join(getAppTempDir(), 'evb-pdf-text-stage-'));
+        spillHandle = await open(join(spillDir, 'window.bin'), 'w+');
+        for (let index = 0; index < inMemoryPages.length; index += 1) {
+            const bufferedPage = inMemoryPages[index]!;
+            inMemoryPages[index] = undefined;
+            await writeStagedPageRecord(spillHandle, bufferedPage);
+        }
+        inMemoryPages.length = 0;
+        inMemoryBytes = 0;
+        return spillHandle;
+    }
+
+    return {
+        async push(page: IPageText) {
+            const pageBytes = measurePageTextBytes(page);
+            if (spillHandle !== null || inMemoryBytes + pageBytes > maxMemoryBytes) {
+                const handle = await ensureSpillHandle();
+                await writeStagedPageRecord(handle, page);
+                return;
+            }
+            inMemoryPages.push(page);
+            inMemoryBytes += pageBytes;
+        },
+        async *drain(signal?: AbortSignal): AsyncGenerator<IPageText> {
+            if (spillHandle === null) {
+                for (let index = 0; index < inMemoryPages.length; index += 1) {
+                    signal?.throwIfAborted();
+                    const page = inMemoryPages[index]!;
+                    inMemoryPages[index] = undefined;
+                    yield page;
+                }
+                inMemoryPages.length = 0;
+                inMemoryBytes = 0;
+                return;
+            }
+            let position = 0;
+            const header = Buffer.allocUnsafe(4);
+            while (true) {
+                signal?.throwIfAborted();
+                const headerBytes = await readExact(spillHandle, header, position);
+                if (headerBytes === 0) {
+                    break;
+                }
+                if (headerBytes < 4) {
+                    throw new Error('Truncated staged PDF page text record header');
+                }
+                position += 4;
+                const payloadLength = header.readUInt32LE(0);
+                const payload = Buffer.allocUnsafe(payloadLength);
+                const payloadBytes = await readExact(spillHandle, payload, position);
+                if (payloadBytes < payloadLength) {
+                    throw new Error('Truncated staged PDF page text record payload');
+                }
+                position += payloadLength;
+                yield JSON.parse(payload.toString('utf8')) as IPageText;
+            }
+        },
+        async dispose() {
+            inMemoryPages.length = 0;
+            inMemoryBytes = 0;
+            const handle = spillHandle;
+            spillHandle = null;
+            if (handle !== null) {
+                await handle.close().catch(() => undefined);
+            }
+            const dir = spillDir;
+            spillDir = null;
+            if (dir !== null) {
+                await rm(dir, {recursive: true, force: true}).catch(() => undefined);
+            }
+        },
+    };
+}
+
+function measureCatalogPageTextLength(page: IPageText) {
+    if (!page.text.trim()) {
+        return 0;
+    }
+    const layoutLength =
+        page.layout?.regions.reduce(
+            (regionSum, region) =>
+                regionSum +
+                region.columns.reduce(
+                    (columnSum, column) => columnSum + column.reduce((paraSum, paragraph) => paraSum + paragraph.length, 0),
+                    0,
+                ),
+            0,
+        ) ?? 0;
+    return page.text.length + layoutLength;
+}
+
+/**
+ * Streams PDF text through the shared PDF.js projections (`'catalog'` or
+ * `'visible-search'`), bypassing PDF.js only where the shared owner admits
+ * decoded pure-EVB OCR lines.
  */
 export function streamPdfPageTexts(
     pdfPath: string,
     options: TStreamPdfPageTextsOptions = {},
     onProgress?: (pageNumber: number) => void,
 ): AsyncGenerator<IPageText> {
-    const {signal, visiblePageOnly = false, ...range} = options;
+    const {signal, visiblePageOnly = false, purpose, maxPageBytes, maxTotalTextLength, ...pageRange} = options;
+    const effectivePurpose: TExtractPdfjsPageTextPurpose = purpose ?? (visiblePageOnly ? 'visible-search' : 'catalog');
     const cancellation = new AbortController();
     const iterator = (async function* () {
         try {
-            yield* streamPdfPageTextRanges(
+            const effectiveSignal = signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal;
+            effectiveSignal.throwIfAborted();
+            const assertSource = await createPdfSourceWitness(pdfPath);
+            const lastPage = pageRange.lastPage ?? (await getPdfPageCount(pdfPath, {signal: effectiveSignal}));
+            if (pageRange.lastPage === undefined) {
+                effectiveSignal.throwIfAborted();
+                await assertSource();
+            }
+            const firstPage = Math.max(1, pageRange.firstPage ?? 1);
+            const windows: IPageTextWindow[] = [];
+            for (const windowStart of range(firstPage, lastPage + 1, VISIBILITY_PAGE_WINDOW_SIZE)) {
+                windows.push({
+                    firstPage: windowStart,
+                    lastPage: Math.min(windowStart + VISIBILITY_PAGE_WINDOW_SIZE - 1, lastPage),
+                });
+            }
+            yield* streamPdfPageTextWindows(
                 pdfPath,
-                [range],
-                signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal,
+                windows,
+                effectiveSignal,
                 onProgress,
-                visiblePageOnly,
+                effectivePurpose,
+                maxPageBytes,
+                assertSource,
+                maxTotalTextLength,
             );
         } catch (error) {
             if (getUnprovenNativeTerminationDetail(error) !== undefined || !cancellation.signal.aborted || signal?.aborted) {
@@ -442,47 +793,48 @@ export function streamPdfPageTexts(
     return iterator;
 }
 
-async function* streamPdfPageTextRanges(
+async function* streamPdfPageTextWindows(
     pdfPath: string,
-    ranges: Iterable<IPdfPageRange>,
+    windows: readonly IPageTextWindow[],
     signal?: AbortSignal,
     onProgress?: (pageNumber: number) => void,
-    visiblePageOnly = false,
+    purpose: TExtractPdfjsPageTextPurpose = 'catalog',
+    maxPageBytes?: number,
+    pinnedAssertSource?: () => Promise<void>,
+    maxTotalTextLength?: number,
 ): AsyncGenerator<IPageText> {
+    const visiblePageOnly = purpose === 'visible-search';
     signal?.throwIfAborted();
-    const source = await stat(pdfPath, {bigint: true});
-    const assertSource = async () => {
-        const current = await stat(pdfPath, {bigint: true});
-        if (
-            current.dev !== source.dev ||
-            current.ino !== source.ino ||
-            current.size !== source.size ||
-            current.mtimeNs !== source.mtimeNs ||
-            current.ctimeNs !== source.ctimeNs
-        ) {
-            throw new Error('PDF source changed during text extraction');
+    if (windows.length === 0) {
+        return;
+    }
+    let maxReportedProgressPage = 0;
+    const reportProgress = (pageNumber: number) => {
+        if (pageNumber > maxReportedProgressPage) {
+            maxReportedProgressPage = pageNumber;
+            onProgress?.(pageNumber);
         }
     };
-    const windows: Array<Required<IPdfPageRange>> = [];
-    for (const pageRange of ranges) {
-        const lastPage = pageRange.lastPage ?? (await getPdfPageCount(pdfPath, signal === undefined ? {} : {signal}));
-        for (const firstPage of range(pageRange.firstPage ?? 1, lastPage + 1, POPPLER_TEXT_PAGE_WINDOW_SIZE)) {
-            windows.push({
-                firstPage,
-                lastPage: Math.min(firstPage + POPPLER_TEXT_PAGE_WINDOW_SIZE - 1, lastPage),
-            });
+    let stagedTotalTextLength = 0;
+    const exceedsTotalTextBudget = (page: IPageText) => {
+        if (maxTotalTextLength === undefined) {
+            return false;
         }
-    }
+        stagedTotalTextLength += measureCatalogPageTextLength(page);
+        return stagedTotalTextLength > maxTotalTextLength;
+    };
+    const assertSource = pinnedAssertSource ?? (await createPdfSourceWitness(pdfPath));
     let inspection: TOcrPdfTextVisibilityAnalysis = {
         status: 'available',
         visibility: new Map(),
     };
     let inspectedWindows = 0;
-    let measuredWindows = 0;
-    let measuredAreas = new Map<number, IPopplerTextArea>();
+    let pageSizeStore: IPdfPageSizeStore | null = null;
+    let pageSizeStoreFailed = false;
+    const pdfPageOpsBinary = resolvePageOpsBinary();
     const visibilitySession = openPdfPageTextVisibilitySession({
         pdfPath,
-        pdfPageOpsBinary: resolvePageOpsBinary(),
+        pdfPageOpsBinary,
         tempDir: getAppTempDir(),
         withEvbOcrText: true,
         reuseSession: windows.length > VISIBILITY_WINDOWS_PER_LOAD,
@@ -491,71 +843,185 @@ async function* streamPdfPageTextRanges(
         for (const [index, window] of windows.entries()) {
             signal?.throwIfAborted();
             await assertSource();
-            // Starting a window reports its first page, so progress moves while
-            // the visibility pass reads a group of windows ahead of pdftotext.
-            onProgress?.(window.firstPage);
+            // Starting a window reports its first page so progress advances while
+            // grouped visibility inspection runs ahead of text extraction.
+            reportProgress(window.firstPage);
             if (index >= inspectedWindows) {
-                // One bounded load inspects every page of this window and the next
-                // ones before pdftotext reads any of them, so pages whose text is
-                // EVB's decoded OCR layer skip Poppler. Each window call finishes
-                // and releases its worker before pdftotext runs so visibility work
-                // never holds a native-command or worker slot across Poppler calls,
-                // while multi-window builds reuse one parsed source index in WASM.
                 inspectedWindows = index + VISIBILITY_WINDOWS_PER_LOAD;
                 inspection = await visibilitySession.inspectPages(
-                    windows.slice(index, inspectedWindows).flatMap((later) => range(later.firstPage, later.lastPage + 1)),
+                    windows
+                        .slice(index, inspectedWindows)
+                        .flatMap((later) => (later.pages ? [...later.pages] : range(later.firstPage, later.lastPage + 1))),
                     signal,
                 );
                 if (inspection.status === 'degraded') {
-                    log.warn(`OCR layers keep the layout reading order: ${inspection.message}`);
-                    // A document that cannot be read fails every later load the same
-                    // way; later windows keep the layout reading order without asking
-                    // again.
+                    log.warn(`OCR visibility unavailable; reading pages through PDF.js: ${inspection.message}`);
                     if (inspection.reason !== 'native-tool-failed') {
                         inspectedWindows = windows.length;
                         void visibilitySession.close().catch(() => undefined);
                     }
                 }
             }
-            if (visiblePageOnly && index >= measuredWindows) {
-                measuredWindows = index + 1;
-                while (
-                    measuredWindows < Math.min(windows.length, index + PAGE_BOX_WINDOWS_PER_READ) &&
-                    windows[measuredWindows]?.firstPage === (windows[measuredWindows - 1]?.lastPage ?? 0) + 1
-                ) {
-                    measuredWindows += 1;
+            const windowPages = window.pages ? [...window.pages] : range(window.firstPage, window.lastPage + 1);
+            const evbCandidatePages = windowPages.filter((pageNumber) => {
+                const visibility = inspection.visibility.get(pageNumber);
+                return isPureEvbOcrVisibility(visibility) && visibility?.evbOcrLines != null;
+            });
+            // Visible-search geometry is only needed to classify pure-EVB OCR
+            // bypass candidates; PDF.js handles CropBox clipping directly for all
+            // non-bypassed pages.
+            const cropStatuses = new Map<number, TPdfjsPageCropStatus>();
+            if (visiblePageOnly && evbCandidatePages.length > 0) {
+                if (!pageSizeStoreFailed && pdfPageOpsBinary !== undefined) {
+                    pageSizeStore ??= createPdfPageSizeStore(pdfPath, {
+                        pdfPageOpsBinary,
+                        tempDir: getAppTempDir(),
+                        nativeMetadataOnly: true,
+                        ...(signal === undefined ? {} : {signal}),
+                        log: (level, message) => (level === 'error' ? log.warn(message) : log[level](message)),
+                    });
+                    try {
+                        for (const pageNumber of evbCandidatePages) {
+                            signal?.throwIfAborted();
+                            if (pageSizeStore.pageCount !== null && pageNumber > pageSizeStore.pageCount) {
+                                cropStatuses.set(pageNumber, 'unknown');
+                                continue;
+                            }
+                            const pageSize = await pageSizeStore.getPage(pageNumber);
+                            cropStatuses.set(pageNumber, cropStatusFromPageSize(pageSize));
+                        }
+                    } catch (error) {
+                        if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+                            throw error;
+                        }
+                        pageSizeStoreFailed = true;
+                        cropStatuses.clear();
+                        log.warn(`Visible-page crop geometry unavailable for EVB OCR bypass; using PDF.js: ${getErrorMessage(error)}`);
+                        await pageSizeStore.close().catch(() => undefined);
+                        pageSizeStore = null;
+                    }
                 }
-                measuredAreas = await readCroppedPageAreas(
-                    pdfPath,
-                    {
-                        firstPage: window.firstPage,
-                        lastPage: windows[measuredWindows - 1]?.lastPage ?? window.lastPage,
-                    },
+            }
+
+            const decoded = new Map<number, IPageText>();
+            let firstDecodedOverBudgetPage: number | null = null;
+            for (const pageNumber of evbCandidatePages) {
+                signal?.throwIfAborted();
+                const cropStatus: TPdfjsPageCropStatus | undefined = visiblePageOnly
+                    ? (cropStatuses.get(pageNumber) ?? 'unknown')
+                    : undefined;
+                const decodedPage = await tryReadDecodedEvbPage(
+                    pageNumber,
+                    purpose,
+                    inspection.visibility.get(pageNumber),
+                    cropStatus,
+                    maxPageBytes,
                     signal,
                 );
+                if (decodedPage !== null) {
+                    decoded.set(pageNumber, decodedPage);
+                    if (decodedPage.overBudget === true && firstDecodedOverBudgetPage === null) {
+                        firstDecodedOverBudgetPage = pageNumber;
+                    }
+                }
             }
-            const areas = new Map([...measuredAreas].filter(([page]) => page >= window.firstPage && page <= window.lastPage));
-            const decoded = readDecodedOcrLayers(window, inspection, areas);
-            const poppler = await readRemainingPopplerPageTexts(pdfPath, window, decoded, areas, signal);
-            if (poppler === null) {
+
+            const decodedPages = [...decoded.values()]
+                .filter((page) => firstDecodedOverBudgetPage === null || page.pageNumber <= firstDecodedOverBudgetPage)
+                .sort((left, right) => left.pageNumber - right.pageNumber);
+            const undecodedPages = windowPages.filter(
+                (pageNumber) =>
+                    !decoded.has(pageNumber) && (firstDecodedOverBudgetPage === null || pageNumber < firstDecodedOverBudgetPage),
+            );
+
+            if (undecodedPages.length === 0) {
                 await assertSource();
-                yield* streamPdfjsPageTexts(pdfPath, window, signal);
+                for (const page of decodedPages) {
+                    signal?.throwIfAborted();
+                    reportProgress(page.pageNumber);
+                    const crossedTotalBudget = exceedsTotalTextBudget(page);
+                    yield page;
+                    if (page.overBudget === true || crossedTotalBudget) {
+                        return;
+                    }
+                }
                 continue;
             }
-            const orderedPages = await readPdfPageTextsInReadingOrder(pdfPath, poppler.pages, inspection, areas, signal, visiblePageOnly);
-            const pages = [...orderedPages, ...decoded.values()]
-                .filter((page) => page.pageNumber <= poppler.endPage)
-                .sort((left, right) => left.pageNumber - right.pageNumber);
-            await assertSource();
-            for (const page of pages) {
+
+            const stager = createWindowPageStager(WINDOW_STAGE_MAX_MEMORY_BYTES);
+            try {
+                const useSparsePageNumbers = window.pages !== undefined || decoded.size > 0 || firstDecodedOverBudgetPage !== null;
+                let decodedIndex = 0;
+                let emittedFromPdfjs = 0;
+                let stoppedOverBudget = false;
+                for await (const page of streamPdfjsPageTexts(
+                    pdfPath,
+                    {
+                        firstPage: undecodedPages[0]!,
+                        lastPage: undecodedPages.at(-1)!,
+                    },
+                    signal,
+                    {
+                        purpose,
+                        ...(useSparsePageNumbers ? {pageNumbers: undecodedPages} : {}),
+                        ...(maxPageBytes === undefined ? {} : {maxPageBytes}),
+                        assertSource,
+                    },
+                )) {
+                    while (decodedIndex < decodedPages.length && decodedPages[decodedIndex]!.pageNumber < page.pageNumber) {
+                        signal?.throwIfAborted();
+                        const decodedPage = decodedPages[decodedIndex]!;
+                        decodedIndex += 1;
+                        await stager.push(decodedPage);
+                        reportProgress(decodedPage.pageNumber);
+                        if (decodedPage.overBudget === true || exceedsTotalTextBudget(decodedPage)) {
+                            stoppedOverBudget = true;
+                            break;
+                        }
+                    }
+                    if (stoppedOverBudget) {
+                        break;
+                    }
+                    signal?.throwIfAborted();
+                    await stager.push(page);
+                    reportProgress(page.pageNumber);
+                    emittedFromPdfjs += 1;
+                    if (page.overBudget === true || exceedsTotalTextBudget(page)) {
+                        stoppedOverBudget = true;
+                        break;
+                    }
+                }
+                if (!stoppedOverBudget) {
+                    while (decodedIndex < decodedPages.length) {
+                        signal?.throwIfAborted();
+                        const decodedPage = decodedPages[decodedIndex]!;
+                        decodedIndex += 1;
+                        await stager.push(decodedPage);
+                        reportProgress(decodedPage.pageNumber);
+                        if (decodedPage.overBudget === true || exceedsTotalTextBudget(decodedPage)) {
+                            stoppedOverBudget = true;
+                            break;
+                        }
+                    }
+                }
                 signal?.throwIfAborted();
-                yield page;
-            }
-            if (poppler.endPage < window.lastPage) {
-                return;
+                await assertSource();
+                for await (const stagedPage of stager.drain(signal)) {
+                    signal?.throwIfAborted();
+                    yield stagedPage;
+                    if (stagedPage.overBudget === true) {
+                        return;
+                    }
+                }
+                if (stoppedOverBudget || emittedFromPdfjs < undecodedPages.length) {
+                    return;
+                }
+            } finally {
+                await stager.dispose();
             }
         }
     } finally {
+        await pageSizeStore?.close().catch(() => undefined);
         // Release any worker-cached visibility session asynchronously so a
         // completed or canceled search never stalls behind an unrelated
         // long-running page operation on the worker that held the session.
@@ -563,25 +1029,116 @@ async function* streamPdfPageTextRanges(
     }
 }
 
-/** Reads the text of the requested pages, one pass per contiguous range. */
+/** Reads the text of the requested pages in ascending order, partitioned into bounded windows. */
 export async function readPdfPageTexts(
     pdfPath: string,
     pageNumbers: readonly number[],
     signal?: AbortSignal,
-    options: {visiblePageOnly?: boolean} = {},
+    options: {
+        visiblePageOnly?: boolean;
+        purpose?: TExtractPdfjsPageTextPurpose;
+        maxPageBytes?: number;
+    } = {},
 ): Promise<IPageText[]> {
     const texts: IPageText[] = [];
-    if (pageNumbers.length === 0) {
+    const sortedUniquePages = Array.from(new Set(pageNumbers.filter((page) => Number.isInteger(page) && page >= 1))).sort(
+        (left, right) => left - right,
+    );
+    if (sortedUniquePages.length === 0) {
         return texts;
     }
-    for await (const page of streamPdfPageTextRanges(
-        pdfPath,
-        groupContiguousPages([...pageNumbers]),
-        signal,
-        undefined,
-        options.visiblePageOnly ?? false,
-    )) {
+    const effectivePurpose: TExtractPdfjsPageTextPurpose = options.purpose ?? (options.visiblePageOnly ? 'visible-search' : 'catalog');
+    const windows: IPageTextWindow[] = [];
+    for (let offset = 0; offset < sortedUniquePages.length; offset += VISIBILITY_PAGE_WINDOW_SIZE) {
+        const slice = sortedUniquePages.slice(offset, offset + VISIBILITY_PAGE_WINDOW_SIZE);
+        windows.push({
+            firstPage: slice[0]!,
+            lastPage: slice.at(-1)!,
+            pages: slice,
+        });
+    }
+    for await (const page of streamPdfPageTextWindows(pdfPath, windows, signal, undefined, effectivePurpose, options.maxPageBytes)) {
         texts.push(page);
     }
     return texts;
+}
+
+function isPropagatedOcrProbeError(error: unknown, signal: AbortSignal) {
+    return signal.aborted || isAbortError(error) || isStaleRevisionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined;
+}
+
+/**
+ * Probes OCR-supersession text across caller-batched contiguous page windows
+ * inside the `pdf-text` worker thread (`op: 'probe-ocr-batch'`), keeping PDF.js
+ * CPU work off the Electron main event loop and enforcing parent-side
+ * cancellation and per-batch deadlines by terminating the worker on cancel or
+ * timeout. Fails closed per batch on probe/timeout errors without conflating
+ * them with empty pages, and propagates abort, stale-revision, and
+ * unproven-termination errors.
+ */
+export async function probePdfjsOcrPageBatches(input: {
+    pdfPath: string;
+    batches: readonly IPdfjsOcrProbeBatch[];
+    timeoutMs: number;
+    maxOutputBytes: number;
+    signal: AbortSignal;
+    onWarning: (message: string) => void;
+    workerPath?: string | undefined;
+}): Promise<Map<number, TPdfjsPageTextResult>> {
+    const probeResults = new Map<number, TPdfjsPageTextResult>();
+    if (input.batches.length === 0) {
+        return probeResults;
+    }
+
+    const workerPath = input.workerPath ?? resolveUnpackedWorkerPath(dirname(fileURLToPath(import.meta.url)), PDF_TEXT_WORKER_FILENAME);
+    const failClosed = (firstPage: number, lastPage: number, reason: string) => {
+        for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
+            probeResults.set(pageNumber, {
+                status: 'unavailable',
+                reason: 'extraction-failed',
+                message: reason,
+            });
+        }
+        input.onWarning(`Existing-text probe failed for pages ${firstPage}-${lastPage}; they were left untouched: ${reason}`);
+    };
+
+    for (const batch of input.batches) {
+        if (input.signal.aborted) {
+            throw abortErrorFromSignal(input.signal);
+        }
+        try {
+            const batchOutput = await runResultWorkerTask({
+                workerPath,
+                workerData: {
+                    op: 'probe-ocr-batch',
+                    pdfPath: input.pdfPath,
+                    firstPage: batch.firstPage,
+                    lastPage: batch.lastPage,
+                    maxOutputBytes: input.maxOutputBytes,
+                },
+                timeoutMs: input.timeoutMs,
+                signal: input.signal,
+                invalidPayloadMessage: 'PDF text worker returned an invalid OCR probe payload',
+                invalidResultMessage: 'PDF text worker returned an invalid OCR probe result',
+                createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
+                decodeResult(data) {
+                    const parsed = v.safeParse(PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA, data);
+                    return parsed.success ? parsed.output : null;
+                },
+            });
+            for (const warning of batchOutput.warnings) {
+                input.onWarning(warning);
+            }
+            for (const [pageNumber, result] of batchOutput.entries) {
+                probeResults.set(pageNumber, result);
+            }
+        } catch (err) {
+            if (isPropagatedOcrProbeError(err, input.signal)) {
+                throw err;
+            }
+            failClosed(batch.firstPage, batch.lastPage, getErrorMessage(err));
+        }
+    }
+
+    return probeResults;
 }

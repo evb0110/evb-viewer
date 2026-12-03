@@ -41,9 +41,15 @@ async function readTextPages(
     const pages: IDocumentTextCatalogPage[] = [];
     for await (const page of streamPdfPageTexts(pdfPath, {
         ...range,
+        purpose: 'catalog',
+        maxPageBytes: maxTextLength * 4,
+        maxTotalTextLength: maxTextLength,
         signal,
     })) {
         pageCount += 1;
+        if (page.overBudget === true) {
+            throw new RangeError(`Document text exceeds ${maxTextLength} characters; export it in page windows`);
+        }
         if (!page.text.trim()) {
             continue;
         }

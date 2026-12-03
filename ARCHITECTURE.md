@@ -1,8 +1,9 @@
 # Architecture
 
 EVB Viewer is one Nuxt codebase rendered by two shells, an Electron desktop app
-and a browser workspace. Rust sidecars and WebAssembly engines do the heavy
-document work. This page is the map. The decisions behind it are in
+and a browser workspace. WebAssembly engines (compiled from the Rust crates in
+`native/` plus qpdf, DjVuLibre, and Tesseract) do the heavy document work on
+both desktop and browser. This page is the map. The decisions behind it are in
 [docs/architecture/adr](docs/architecture/adr).
 
 ```
@@ -16,17 +17,18 @@ document work. This page is the map. The decisions behind it are in
 │ Electron main (electron/)                                │
 │   Feature services, job queues, resource governors,      │
 │   document store, settings, updates.                     │
-│   ├─ spawns native sidecars (kernel-bound supervisor)    │
+│   ├─ runs Wasm engines in Node worker threads            │
+│   ├─ renders PDF pages via isolated PDF.js raster host   │
 │   ├─ hosts OCR engines in one Electron utility process   │
 │   └─ hosts the MCP server (two listeners)                │
 └───────────────┬──────────────────────────────────────────┘
-                │ argv + stdin/stdout protocol
+                │ worker messages + host file streaming
 ┌───────────────▼──────────────────────────────────────────┐
-│ Native (native/, Rust)                                   │
+│ Engines (native/, Rust -> WebAssembly)                   │
 │   scan-cleanup · pdf-page-ops · pdf-image-combine ·      │
 │   pdf-search · jbig2-codec · evb-raster-io ·             │
 │   scan-primitives · evb-native-support                   │
-│   plus third-party: poppler                               │
+│   plus WebAssembly: qpdf · DjVuLibre · Tesseract         │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -117,42 +119,39 @@ range-load abort fix, so document replacement can await teardown.
 
 ## Native crates
 
-Electron spawns the runnable crates as CLI sidecars and exchanges JSON
-envelopes; library crates supply their shared codecs, types and support code.
-A cross-platform native supervisor (`evb-windows-job-launcher`) binds child
-lifetime and memory limits to the kernel—using Job Objects on Windows and POSIX
-process groups with parent-death watching (`kqueue` on macOS,
-`PR_SET_PDEATHSIG` / subreaper on Linux)—and also provides `--exchange-paths`
-atomic file replacement on macOS/Linux so native sidecars cannot outlive the
-app or bypass memory caps. The binaries ship with the app they were built with, so there is no version negotiation: every binary carries a build ID
-(a hash of the sources it links, from `scripts/native-build-id.mjs`), and a
-development build refuses a binary whose ID differs from its own. The scan-cleanup, pdf-page-ops, pdf-image-combine and pdf-search crates build to
-WebAssembly; `pdf-search` (`evb-pdf-search.wasm`), `pdf-page-ops`
-(`evb-pdf-page-ops.wasm`), and `qpdf` (`evb-qpdf.wasm`) run as WASM modules in
-both desktop worker threads (streaming host files by position via Node `fs`
-under virtual paths so multi-GiB PDFs never buffer whole files in memory) and
-browser Web Workers. For PDFs containing a single stream larger than 2 GiB
-(which exceeds wasm32 `std::string` limits in `evb-qpdf.wasm`), desktop Save
-verification routes cleanly to `evb-pdf-page-ops.wasm`'s 64-bit streaming
-structural check, while whole-file optimize, repair, and conformance-repair
-operations fail closed with a typed `too-large` error without writing truncated
-output.
+The runnable crates (`scan-cleanup`, `pdf-page-ops`, `pdf-image-combine`, and
+`pdf-search`) compile to WebAssembly and ship in `public/wasm/` (plus the
+streaming desktop host image combiner `resources/wasm/evb-pdf-image-combine-host.wasm`);
+library crates supply their shared codecs, types and support code. On desktop,
+`evb-pdf-search.wasm`, `evb-pdf-page-ops.wasm`, `evb-qpdf.wasm`,
+`evb-scan-cleanup.wasm` / `evb-scan-cleanup-threads.wasm`, and
+`evb-pdf-image-combine-host.wasm` run inside Node worker threads (streaming
+host files by position via Node `fs` so multi-GiB PDFs never buffer whole files
+in memory), while the browser runs the same modules in Web Workers. A
+cross-platform native supervisor (`evb-windows-job-launcher`) remains for
+surviving native helpers (such as the platform print dialog helper) and
+provides `--exchange-paths` atomic file replacement on macOS/Linux. For PDFs
+containing a single stream larger than 2 GiB (which exceeds wasm32
+`std::string` limits in `evb-qpdf.wasm`), desktop Save verification routes
+cleanly to `evb-pdf-page-ops.wasm`'s 64-bit streaming structural check, while
+whole-file optimize, repair, and conformance-repair operations fail closed with
+a typed `too-large` error without writing truncated output.
 
-| Crate | Owns |
-| --- | --- |
-| `scan-cleanup` | The cleanup engine, its CLI and its browser WASM build: analysis, routing, binarization, dewarp, mixed raster content, manifest protocol |
-| `pdf-page-ops` | Streaming page structure, incremental edits, catalogs and print layout; annotation read and write, decryption, geometry, text shaping |
-| `pdf-image-combine` | Image pages to PDF, across bilevel, JBIG2, JPEG, JPEG 2000, and TIFF paths |
-| `jbig2-codec` | Lossless JBIG2 generic-region encode and decode, in the layout PDF readers expect |
-| `scan-primitives` | Deterministic image and geometry types shared by the imaging crates |
-| `pdf-search` | The unified WASM search engine (`evb-pdf-search.wasm`): builds each document's text index and matches literal, whole-word and regex queries against it on both desktop and browser |
-| `evb-raster-io` | PNG encode and decode with explicit decode limits and DPI metadata |
-| `evb-native-support` | Shared CLI entry, error envelopes, and bounded readers |
-| `protocol-fixtures` | Golden JSON fixtures both the Rust and TS decoders read |
+| Crate                | Owns                                                                                                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scan-cleanup`       | The cleanup engine (`evb-scan-cleanup.wasm` and `evb-scan-cleanup-threads.wasm`, plus dev-only CLI oracle): analysis, routing, binarization, dewarp, mixed raster content, manifest protocol |
+| `pdf-page-ops`       | Streaming page structure, incremental edits, catalogs, embedded raster inspection, and print layout; annotation read and write, decryption, geometry, text shaping                           |
+| `pdf-image-combine`  | Image pages to PDF and TIFF (`evb-pdf-image-combine.wasm` and `evb-pdf-image-combine-host.wasm`), across bilevel, JBIG2, JPEG, JPEG 2000, and TIFF paths                                     |
+| `jbig2-codec`        | Lossless JBIG2 generic-region encode and decode, in the layout PDF readers expect                                                                                                            |
+| `scan-primitives`    | Deterministic image and geometry types shared by the imaging crates                                                                                                                          |
+| `pdf-search`         | The unified WASM search engine (`evb-pdf-search.wasm`): builds each document's text index and matches literal, whole-word and regex queries against it on both desktop and browser           |
+| `evb-raster-io`      | PNG encode and decode with explicit decode limits and DPI metadata                                                                                                                           |
+| `evb-native-support` | Shared CLI entry, error envelopes, and bounded readers                                                                                                                                       |
+| `protocol-fixtures`  | Golden JSON fixtures both the Rust and TS decoders read                                                                                                                                      |
 
-The scan-cleanup sandbox boundary is deliberate: the sidecar receives its
-allowed path root in argv rather than in the manifest it is processing, so a manifest cannot widen
-its own access.
+The scan-cleanup sandbox boundary is deliberate: the manifest runner validates
+every input and output path against its canonical allowed path root supplied by
+the caller rather than trusting paths declared inside the manifest.
 
 ## Scan cleanup
 
@@ -171,41 +170,47 @@ and final cleanup take that plane's DPI
 from one function of the page alone: 150 DPI, never finer than the page's own
 scan, and low enough for the raster to fit the cap every reader of it applies.
 
-Poppler renders every page raster as PPM. Its PNG writer is fixed at maximum
-compression, which costs a smooth scanned page tens of seconds, so a caller
-that needs PNG gets the same pixels encoded by the app at the fastest level. What the engine is built for, and what it refuses, is written
-down in [what scans work](docs/user/what-scans-work.md).
+Desktop renders PDF pages for Scan Cleanup through the exact-scan kernel in
+`evb-pdf-page-ops.wasm` when a page is a single raster image and through the
+isolated hidden-renderer PDF.js raster host (`electron/pdf/pdfRasterHost.ts`)
+otherwise, writing bounded P6 PPM rasters directly to scratch. What the engine
+is built for, and what it refuses, is written down in
+[what scans work](docs/user/what-scans-work.md).
 
-Desktop runs scan cleanup natively; the browser runs the same Rust engine as
-`public/wasm/evb-scan-cleanup.wasm`, loaded by
-`app/platform/browser-api/browserScanCleanupWasm.ts` in a worker.
+Both desktop and browser run the same Rust scan-cleanup engine as
+`public/wasm/evb-scan-cleanup.wasm` (plus `public/wasm/evb-scan-cleanup-threads.wasm`
+for Rayon multi-threaded execution on single-page jobs): desktop loads it in
+supervised Node worker threads (`electron/features/scan-cleanup/engine/`), and
+the browser loads it via `app/platform/browser-api/browserScanCleanupWasm.ts`.
 `engine/document_analysis.rs` owns the document analysis sequence, layout
 reconciliation, ink prior and alternate MediaBox analysis. Hosts supply the
 rasters the sequence requests. Exact JSON analysis text crosses the boundary,
 including signed zero. `engine/page_workflow.rs` owns page rendering and output
-planes; native and WASM sinks publish the same engine output.
+planes; desktop and browser sinks publish the same engine output.
 
 The renderer's detection session owns one map of page records; classifications,
 recommendations and progress derive from it. Its preview session publishes one
 frame value containing the result, presentation identity and cache key. Rust
 protocol types generate `packages/contracts/scan-cleanup/nativeWire.generated.ts`;
-`nativeProtocolV3.ts` validates native JSON at the boundary. See the
+`nativeProtocolV3.ts` validates engine JSON at the boundary. See the
 [package README](packages/scan-cleanup/README.md).
 
 ## OCR
 
 Desktop and browser use the same pinned Tesseract and Leptonica WebAssembly
 engine and the shared job in `packages/ocr-core`. Hosts supply raster, engine
-pool and text-layer writer ports. Desktop renders with Poppler, preprocesses
-with native scan cleanup, and runs its OCR engine workers inside a single
-Electron utility process (`ocr-engine-host`) rather than in main or renderer
-threads—starting with the first lane and exiting when the last lane ends to
-return WebAssembly heaps to the OS. The browser uses PDF.js, scan-cleanup WASM,
-and Web Workers. Recognition reads Tesseract's hOCR into a structured page
-layer, and `pdf-page-ops` draws it into the PDF in Tesseract's own glyphless
-font ([ADR 0011](docs/architecture/adr/0011-structured-ocr-text-layer.md)).
-Search, text export and the assistant read that layer; the search index is a
-revision-bound cache.
+pool and text-layer writer ports. Desktop renders pages through the isolated
+hidden-renderer PDF.js raster host (`pdfRasterHost.ts`), preprocesses with the
+Wasm scan-cleanup engine (`evb-scan-cleanup.wasm` / `evb-scan-cleanup-threads.wasm`),
+and runs its OCR engine workers inside a single Electron utility process
+(`ocr-engine-host`) rather than in main or renderer threads—starting with the
+first lane and exiting when the last lane ends to return WebAssembly heaps to
+the OS. The browser uses PDF.js, the same scan-cleanup WASM engine, and Web
+Workers. Recognition reads Tesseract's hOCR into a structured page layer, and
+`pdf-page-ops` draws it into the PDF in Tesseract's own glyphless font
+([ADR 0011](docs/architecture/adr/0011-structured-ocr-text-layer.md)). Search,
+text export and the assistant read that layer via PDF.js and `pdf-page-ops`;
+the search index is a revision-bound cache.
 
 `packages/contracts/ocrLanguages.ts` owns each language's script, reading
 direction and model source, the model digests and the

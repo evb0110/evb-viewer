@@ -411,6 +411,7 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
     BROWSER_DOCUMENT_CHUNK_SIZE: 4 * 1024 * 1024,
     browserDocumentStore: browserDocumentStoreMock,
 }));
+vi.mock('pdfjs-dist', () => pdfjsModule);
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => pdfjsModule);
 
 describe('createBrowserSearchCapability', () => {
@@ -1255,7 +1256,7 @@ describe('createBrowserSearchCapability', () => {
 
         const database = requireFakeIndexedDbFactory().getDatabase('evb-browser-search-cache-v2');
         const record = requirePersistedRecord(database?.getStoreRecords('document-text').get('/tmp/sparse.pdf'));
-        expect(record.version).toBe(12);
+        expect(record.version).toBe(14);
         expect(record.pageCount).toBe(3);
         expect(record.indexBytes).toBeInstanceOf(Uint8Array);
         const indexBytes = record.indexBytes as Uint8Array;
@@ -1635,7 +1636,7 @@ describe('createBrowserSearchCapability', () => {
 
         const database = requireFakeIndexedDbFactory().getDatabase('evb-browser-search-cache-v2');
         const record = requirePersistedRecord(database?.getStoreRecords('document-text').get('/tmp/warm.pdf'));
-        expect(record.version).toBe(12);
+        expect(record.version).toBe(14);
         expect(record.pageCount).toBe(2);
         expect(record.indexBytes).toBeInstanceOf(Uint8Array);
         expect(testTextDecoder.decode((record.indexBytes as Uint8Array).subarray(0, 8))).toBe('EVBSIDX4');
@@ -1672,13 +1673,10 @@ describe('createBrowserSearchCapability', () => {
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const initial = createBrowserSearchCapability();
+        const {capability} = createBrowserSearchCapability();
         if (mode === 'cached') {
-            await initial.capability.warmIndex('/tmp/test.pdf');
+            await capability.warmIndex('/tmp/test.pdf');
         }
-        // In cached mode, hydrate from the persisted index so page geometry is uninspected
-        // and cancellation exercises attachGeometryToIndexedResults.
-        const capability = mode === 'cached' ? createBrowserSearchCapability().capability : initial.capability;
         holdPageRead = true;
         const runPromise = capability.run('/tmp/test.pdf', 'foo', {requestId: requireRequestId('cancel-me')});
 
@@ -2092,7 +2090,7 @@ describe('createBrowserSearchCapability', () => {
 
         // Case 2: Metadata row already belongs to a newer revision -> touch must not downgrade it.
         const newerMeta = {
-            version: 12,
+            version: 14,
             pdfPath: '/tmp/meta-guard.pdf',
             documentRevision: 'drt1:browser:newer-rev',
             textBytes: 99,
@@ -2146,6 +2144,391 @@ describe('createBrowserSearchCapability', () => {
         // Next search must re-open PDF.js (proving memory cache was not repopulated either).
         await capability.run('/tmp/reset-during-cold.pdf', 'needle');
         expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(2);
+    });
+
+    it('invalidates persisted v13 IndexedDB records for unchanged bytes, rebuilds fresh text, and reuses v14 on reopen', async () => {
+        const pdfPath = '/tmp/migrate-v13-to-v14.pdf';
+        const documentRevision = 'drt1:browser:content-token-1';
+        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
+        const getPage = vi.fn(async () => ({
+            view: searchPageView,
+            getTextContent: vi.fn(async () => makeTextContent('FRESH_V14_TOKEN visible text')),
+            cleanup: vi.fn(async () => {}),
+        }));
+        pdfjsModule.getDocument.mockReturnValue({
+            promise: Promise.resolve({
+                numPages: 1,
+                getPage,
+                loadingTask: {destroy: vi.fn(async () => {})},
+            }),
+        });
+
+        // Build real EVBSIDX4 bytes containing only a legacy v13 token.
+        const {encodePdfSearchPagesPayload} = await import('@contracts/searchIndexWire');
+        const legacyIndex = (await defaultTestWasmWorkerRequest('index', {
+            documentRevision,
+            pageCount: 1,
+            pagesBuffer: encodePdfSearchPagesPayload([{pageNumber: 1, text: 'STALE_V13_ONLY_TOKEN'}]),
+        }).promise) as {indexBytes: Uint8Array};
+
+        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        // Initialize schema v2 DB and seed v13 data + metadata records for unchanged bytes.
+        await createBrowserSearchCapability().clearSearchCaches();
+        const database = requireFakeIndexedDbFactory().getDatabase('evb-browser-search-cache-v2')!;
+        database.getStoreRecords('document-text').set(pdfPath, {
+            version: 13,
+            pdfPath,
+            fileSize: 3,
+            contentSignature: 'content-token-1',
+            documentRevision,
+            pageCount: 1,
+            indexBytes: legacyIndex.indexBytes,
+            textBytes: legacyIndex.indexBytes.byteLength,
+        });
+        database.getStoreRecords('document-meta').set(pdfPath, {
+            version: 13,
+            pdfPath,
+            documentRevision,
+            textBytes: legacyIndex.indexBytes.byteLength,
+            lastAccessedAt: 1,
+        });
+
+        // 1. Querying the old-only token must miss the stale v13 record, re-extract fresh text, and return no match.
+        const firstSession = createBrowserSearchCapability();
+        const staleQuery = await firstSession.capability.run(pdfPath, 'STALE_V13_ONLY_TOKEN');
+        expect(staleQuery).toEqual({results: [], truncated: false});
+        expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(1);
+
+        // 2. Fresh v14 record is persisted to IndexedDB (DB schema stays at version 2).
+        await vi.waitFor(() => {
+            const persisted = requirePersistedRecord(database.getStoreRecords('document-text').get(pdfPath));
+            expect(persisted.version).toBe(14);
+        });
+        const persistedMeta = requirePersistedRecord(database.getStoreRecords('document-meta').get(pdfPath));
+        expect(persistedMeta.version).toBe(14);
+
+        // 3. Reopening with a brand-new capability instance reuses the persisted v14 index:
+        //    a no-hit query never opens PDF.js at all, and a hit query serves from the v14 worker `search` op without rebuilding.
+        const originalGetDocument = pdfjsModule.getDocument.getMockImplementation();
+        pdfjsModule.getDocument.mockImplementation(() => {
+            throw new Error('PDF source should not be reopened for a warm v14 no-hit query');
+        });
+        const reopened = createBrowserSearchCapability();
+        await expect(reopened.capability.run(pdfPath, 'ABSENT_AFTER_MIGRATION')).resolves.toEqual({
+            results: [],
+            truncated: false,
+        });
+
+        pdfjsModule.getDocument.mockImplementation(
+            originalGetDocument ??
+                (() => ({
+                    promise: Promise.resolve({
+                        numPages: 1,
+                        getPage,
+                        loadingTask: {destroy: vi.fn(async () => {})},
+                    }),
+                })),
+        );
+        browserSearchWorkerClientMock.createBrowserSearchWorkerRequest.mockClear();
+        const freshHit = await reopened.capability.run(pdfPath, 'FRESH_V14_TOKEN');
+        expect(freshHit.results).toHaveLength(1);
+        expect(freshHit.results[0]).toMatchObject({
+            pageNumber: 1,
+            startOffset: 0,
+            endOffset: 'FRESH_V14_TOKEN'.length,
+        });
+        expect(browserSearchWorkerClientMock.createBrowserSearchWorkerRequest.mock.calls.map(([op]) => op)).toEqual(['search']);
+    });
+
+    it('never requests getOperatorList during warmIndex and only requests it for matched pages during cold search', async () => {
+        const operatorListPages: number[] = [];
+        const getPage = vi.fn(async (pageNumber: number) => ({
+            view: [0, 0, 200, 200],
+            getTextContent: vi.fn(async () => makeTextContent(pageNumber === 3 ? 'target' : `filler ${pageNumber}`)),
+            getOperatorList: vi.fn(async () => {
+                operatorListPages.push(pageNumber);
+                return {
+                    fnArray: [
+                        pdfjsModule.OPS.beginText,
+                        pdfjsModule.OPS.setFont,
+                        pdfjsModule.OPS.setTextMatrix,
+                        pdfjsModule.OPS.showText,
+                        pdfjsModule.OPS.endText,
+                    ],
+                    argsArray: [
+                        [],
+                        ['f1', 10],
+                        [new Float32Array([1, 0, 0, 1, 10, 50])],
+                        [Array.from('target', (unicode) => ({unicode, width: 600}))],
+                        [],
+                    ],
+                };
+            }),
+            cleanup: vi.fn(async () => {}),
+        }));
+        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
+        pdfjsModule.getDocument.mockReturnValue({
+            promise: Promise.resolve({
+                numPages: 5,
+                getPage,
+                cleanup: vi.fn(async () => {}),
+                loadingTask: {destroy: vi.fn(async () => {})},
+            }),
+        });
+
+        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const {capability: warmCap} = createBrowserSearchCapability();
+        await expect(warmCap.warmIndex('/tmp/warm-no-ops.pdf')).resolves.toBe(true);
+        expect(operatorListPages).toEqual([]);
+
+        const {capability: coldCap} = createBrowserSearchCapability();
+        const coldResult = await coldCap.run('/tmp/cold-selective-ops.pdf', 'target');
+        expect(coldResult.results).toHaveLength(1);
+        expect(coldResult.results[0]?.pageNumber).toBe(3);
+        expect(coldResult.results[0]?.words?.[0]?.text).toBe('target');
+        expect(operatorListPages).toEqual([3]);
+    });
+
+    it.each(['selectable', 'pure-evb-ocr'] as const)(
+        'S1: preserves earlier prefix hits and reports incomplete coverage when a >8 MiB dense page hits the shared page budget (%s)',
+        async (extractionPath) => {
+            const {SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES} = await import('@contracts/search');
+            const pdfPath = `browser://documents/test/over-budget-${extractionPath}.pdf`;
+            const lineBody = '0123456789abcdef'.repeat(8_500);
+            const oversizedEvbLines = Array.from({length: 64}, (_, index) => ({
+                text: `evb-cap-line-${String(index).padStart(3, '0')}-${lineBody}`,
+                words: [],
+            }));
+            expect(oversizedEvbLines.reduce((sum, line) => sum + line.text.length + 1, 0)).toBeGreaterThan(
+                SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES,
+            );
+            const expectedCoverage = {
+                pageCount: 3,
+                pagesScanned: 1,
+                pagesWritten: 1,
+                truncated: true,
+                missingTextPageSample: [],
+            };
+            const fetchedPdfPages: number[] = [];
+
+            if (extractionPath === 'pure-evb-ocr') {
+                Reflect.set(
+                    browserDocumentStoreMock,
+                    'readableBlob',
+                    vi.fn(async () => new Blob([Uint8Array.of(1)])),
+                );
+                vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+                    runBrowserPageOpsWorkerRequest: vi.fn(async (type: string, payload: {pages?: number[]}) => {
+                        if (type === 'readPageCropStatuses') {
+                            return {
+                                pages: (payload.pages ?? []).map((pageNumber) => ({
+                                    pageNumber,
+                                    cropStatus: 'uncropped',
+                                })),
+                            };
+                        }
+                        return {
+                            pages: [
+                                {
+                                    pageNumber: 1,
+                                    paintedText: false,
+                                    evbOcrLayer: true,
+                                    evbOcrLines: [{text: 'prefix needle on page one', words: []}],
+                                },
+                                {
+                                    pageNumber: 2,
+                                    paintedText: false,
+                                    evbOcrLayer: true,
+                                    evbOcrLines: oversizedEvbLines,
+                                },
+                                {
+                                    pageNumber: 3,
+                                    paintedText: false,
+                                    evbOcrLayer: true,
+                                    evbOcrLines: [{text: 'needle after over budget page', words: []}],
+                                },
+                            ],
+                        };
+                    }),
+                }));
+            }
+
+            const getPage = vi.fn(async (pageNumber: number) => {
+                fetchedPdfPages.push(pageNumber);
+                if (pageNumber === 1) {
+                    return {
+                        view: searchPageView,
+                        getTextContent: async () => makeTextContent('prefix needle on page one'),
+                        cleanup: vi.fn(),
+                    };
+                }
+                if (pageNumber === 2) {
+                    return {
+                        view: searchPageView,
+                        streamTextContent: () =>
+                            new ReadableStream({
+                                start(controller) {
+                                    // Stream 5 chunks of 2 MiB -> crosses 8 MiB on chunk 5.
+                                    for (let chunk = 0; chunk < 5; chunk += 1) {
+                                        controller.enqueue({
+                                            styles: {},
+                                            lang: null,
+                                            items: [
+                                                {
+                                                    str: 'x'.repeat(2 * 1024 * 1024),
+                                                    dir: 'ltr',
+                                                    transform: [10, 0, 0, 10, 20, 100],
+                                                    width: 50,
+                                                    height: 10,
+                                                    fontName: 'f1',
+                                                    hasEOL: false,
+                                                },
+                                            ],
+                                        });
+                                    }
+                                    controller.close();
+                                },
+                            }),
+                        getTextContent: async () => makeTextContent(''),
+                        cleanup: vi.fn(),
+                    };
+                }
+                return {
+                    view: searchPageView,
+                    getTextContent: async () => makeTextContent('needle after over budget page'),
+                    cleanup: vi.fn(),
+                };
+            });
+
+            browserDocumentStoreMock.stat.mockResolvedValue({size: 16});
+            browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array(16).fill(1));
+            pdfjsModule.getDocument.mockReturnValue({
+                promise: Promise.resolve({
+                    numPages: 3,
+                    getPage,
+                    cleanup: vi.fn(async () => {}),
+                    loadingTask: {destroy: vi.fn(async () => {})},
+                }),
+            });
+
+            try {
+                const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+                const {capability} = createBrowserSearchCapability();
+                const progressUpdates: Array<{processed: number; total: number; coverage?: unknown}> = [];
+                capability.onProgress((progress) => {
+                    progressUpdates.push({
+                        processed: progress.processed,
+                        total: progress.total,
+                        ...(progress.coverage === undefined ? {} : {coverage: progress.coverage}),
+                    });
+                });
+
+                const coldResponse = await capability.run(pdfPath, 'needle', {requestId: requireRequestId(`req-${extractionPath}`)});
+                expect(coldResponse.truncated).toBe(false);
+                expect(coldResponse.coverage).toEqual(expectedCoverage);
+                expect(coldResponse.results).toHaveLength(1);
+                expect(coldResponse.results[0]).toMatchObject({
+                    pageNumber: 1,
+                    startOffset: 'prefix '.length,
+                    endOffset: 'prefix needle'.length,
+                    excerpt: {
+                        before: 'prefix ',
+                        match: 'needle',
+                        after: ' on page one',
+                        prefix: false,
+                        suffix: false,
+                    },
+                });
+                expect(progressUpdates.at(-1)).toEqual({
+                    processed: 1,
+                    total: 3,
+                    coverage: expectedCoverage,
+                });
+                if (extractionPath === 'selectable') {
+                    expect(fetchedPdfPages).toEqual([1, 2]);
+                } else {
+                    expect(fetchedPdfPages).toEqual([]);
+                }
+
+                // Follow-up warm query serves from the cached truncated index without reopening PDF.js and keeps incomplete coverage.
+                pdfjsModule.getDocument.mockImplementation(() => {
+                    throw new Error('Cached truncated index should answer no-hit query without reopening PDF.js');
+                });
+                const warmNoHit = await capability.run(pdfPath, 'absent-token');
+                expect(warmNoHit).toEqual({
+                    results: [],
+                    truncated: false,
+                    coverage: expectedCoverage,
+                });
+            } finally {
+                vi.doUnmock('@app/platform/browser-api/browserPageOpsWorkerClient');
+                Reflect.deleteProperty(browserDocumentStoreMock, 'readableBlob');
+            }
+        },
+    );
+
+    it('S3: rejects createBrowserSearchCapability().run() cleanly instead of hanging when a post-open range read fails during extraction', async () => {
+        const pdfPath = 'browser://documents/test/post-open-range-failure.pdf';
+        const docSize = 3 * 1024 * 1024;
+        let capturedRange: {requestDataRange?: (begin: number, end: number) => void} | undefined;
+        const destroy = vi.fn(async () => {});
+        const extractionStarted = Promise.withResolvers<void>();
+
+        browserDocumentStoreMock.stat.mockResolvedValue({size: docSize});
+        browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, _offset: number, length: number) =>
+            new Uint8Array(length).fill(1),
+        );
+
+        const OriginalRangeTransport = pdfjsModule.PDFDataRangeTransport;
+        pdfjsModule.PDFDataRangeTransport = class MockRangeTransport {
+            public constructor() {}
+            public onDataRange() {}
+            public abort() {}
+            public requestDataRange(_begin: number, _end: number) {}
+        } as unknown as typeof pdfjsModule.PDFDataRangeTransport;
+
+        pdfjsModule.getDocument.mockImplementation((init: {range?: {requestDataRange?: (begin: number, end: number) => void}}) => {
+            capturedRange = init.range;
+            return {
+                destroy,
+                promise: Promise.resolve({
+                    numPages: 1,
+                    cleanup: vi.fn(async () => {}),
+                    loadingTask: {destroy},
+                    getPage: async () => ({
+                        view: searchPageView,
+                        cleanup: vi.fn(),
+                        streamTextContent: () =>
+                            new ReadableStream({
+                                pull() {
+                                    extractionStarted.resolve();
+                                    return new Promise<never>(() => {});
+                                },
+                            }),
+                        getTextContent: () => new Promise<never>(() => {}),
+                    }),
+                }),
+            };
+        });
+
+        try {
+            const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+            const {capability} = createBrowserSearchCapability();
+            const pendingSearch = capability.run(pdfPath, 'needle');
+
+            await extractionStarted.promise;
+            expect(capturedRange).toBeDefined();
+            // Simulate revision drift before a post-open content-range read.
+            browserDocumentStoreMock.getContentSignature.mockResolvedValue('content-token-drifted');
+            capturedRange!.requestDataRange?.(1024 * 1024, 1024 * 1024 + 16);
+
+            await expect(pendingSearch).rejects.toThrow(/Browser PDF source changed/u);
+            expect(destroy).toHaveBeenCalled();
+        } finally {
+            pdfjsModule.PDFDataRangeTransport = OriginalRangeTransport;
+        }
     });
 
     it('remembers box-less RTL pages across warm queries without reopening the PDF', async () => {

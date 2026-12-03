@@ -72,7 +72,7 @@ pub(crate) struct ImagePage {
     pub(crate) payload: ImagePayload,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl ImagePage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         let stream_bytes = match &self.payload {
@@ -123,7 +123,7 @@ pub struct LayeredPdfImage {
     pub payload: LayeredImagePayload,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl LayeredPdfImage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         match &self.payload {
@@ -141,7 +141,7 @@ pub struct LayeredPdfPage {
     pub foreground_color: Option<[u8; 3]>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl LayeredPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.background
@@ -151,14 +151,14 @@ impl LayeredPdfPage {
 }
 
 pub struct SoftMaskStream {
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
-    decode_params: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) data: Vec<u8>,
+    pub(crate) decode_params: String,
 }
 
 impl SoftMaskStream {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.data.capacity().max(self.data.len()) as u64
     }
@@ -186,7 +186,7 @@ pub struct SoftLayeredPdfPage {
     pub foreground_color: Option<[u8; 3]>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl SoftLayeredPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.background
@@ -206,7 +206,7 @@ pub struct AffineMaskedLayeredPdfPage {
     pub foreground_matrix: [f64; 6],
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl AffineMaskedLayeredPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.background
@@ -221,7 +221,7 @@ pub struct MaskPdfPage {
     pub foreground_mask: BilevelStream,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 impl MaskPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.foreground_mask.payload_bytes()
@@ -233,13 +233,13 @@ impl MaskPdfPage {
 /// preparation can run off the writer's thread and the writer only serializes
 /// bytes.
 pub struct BilevelStream {
-    width: u32,
-    height: u32,
-    payload: BilevelPayload,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) payload: BilevelPayload,
 }
 
 impl BilevelStream {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.payload.capacity_bytes()
     }
@@ -321,6 +321,33 @@ pub(crate) fn build_mask_pdf_page(page: &MaskPdfPage) -> Result<Vec<u8>> {
     writer.finish()
 }
 
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+pub(crate) trait SparseZeroFillWrite: IoWrite {
+    fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()>;
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+impl<W: SparseZeroFillWrite> SparseZeroFillWrite for std::io::BufWriter<W> {
+    fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()> {
+        self.flush()?;
+        self.get_mut().write_zero_gap(len)
+    }
+}
+
 pub(crate) fn write_pdf_to_writer<W: IoWrite>(
     writer: W,
     provenance_stamp_hex: Option<&str>,
@@ -329,6 +356,24 @@ pub(crate) fn write_pdf_to_writer<W: IoWrite>(
     let mut writer = PdfWriter::new_deferred(writer, provenance_stamp_hex)?;
     write_pages(&mut writer)?;
     writer.finish()
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+pub(crate) fn write_pdf_to_writer_counted<W: IoWrite>(
+    writer: W,
+    provenance_stamp_hex: Option<&str>,
+    write_pages: impl FnOnce(&mut PdfWriter<W>) -> Result<()>,
+) -> Result<(W, u64)> {
+    let mut writer = PdfWriter::new_deferred(writer, provenance_stamp_hex)?;
+    write_pages(&mut writer)?;
+    writer.finish_with_bytes_written()
 }
 
 pub(crate) struct PdfWriter<W: IoWrite> {
@@ -344,7 +389,7 @@ pub(crate) struct PdfWriter<W: IoWrite> {
 }
 
 impl<W: IoWrite> PdfWriter<W> {
-    fn new_deferred(inner: W, provenance_stamp_hex: Option<&str>) -> Result<Self> {
+    pub(crate) fn new_deferred(inner: W, provenance_stamp_hex: Option<&str>) -> Result<Self> {
         if let Some(stamp) = provenance_stamp_hex {
             validate_provenance_stamp_hex(stamp)?;
         }
@@ -735,7 +780,12 @@ impl<W: IoWrite> PdfWriter<W> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<W> {
+    fn finish(self) -> Result<W> {
+        let (inner, _) = self.finish_with_bytes_written()?;
+        Ok(inner)
+    }
+
+    pub(crate) fn finish_with_bytes_written(mut self) -> Result<(W, u64)> {
         self.ensure_header_written(self.uses_jpx)?;
         let mut kids = String::new();
         for page_object in &self.page_objects {
@@ -945,7 +995,7 @@ impl<W: IoWrite> PdfWriter<W> {
         }
         self.flush()?;
 
-        Ok(self.inner)
+        Ok((self.inner, self.bytes_written))
     }
 
     fn push_image_object(
@@ -1209,6 +1259,48 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 }
 
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+impl<W: SparseZeroFillWrite> PdfWriter<W> {
+    /// Emits a valid indirect stream object whose `filler_len` payload bytes are
+    /// zero-filled via the sink's sparse gap primitive. Keeps `bytes_written`
+    /// exact and enforces `MAX_SAFE_PDF_OFFSET` without materializing gigabytes
+    /// in memory or disk blocks.
+    pub(crate) fn add_sparse_filler_stream(&mut self, filler_len: u64) -> Result<()> {
+        if filler_len == 0 {
+            return Ok(());
+        }
+        self.ensure_header_written(false)?;
+        let filler_object = self.next_object;
+        let header = format!("{filler_object} 0 obj\n<< /Length {filler_len} >>\nstream\n");
+        let footer = b"\nendstream\nendobj\n";
+        ensure_safe_pdf_offset(self.bytes_written)?;
+        let end_offset = self
+            .bytes_written
+            .checked_add(header.len() as u64)
+            .and_then(|value| value.checked_add(filler_len))
+            .and_then(|value| value.checked_add(footer.len() as u64))
+            .ok_or_else(|| pdf_offset_limit_error(None))?;
+        ensure_safe_pdf_offset(end_offset)?;
+        self.next_object += 1;
+        self.record_object_offset(filler_object);
+        self.write_all(header.as_bytes())?;
+        self.inner.write_zero_gap(filler_len)?;
+        self.bytes_written = self
+            .bytes_written
+            .checked_add(filler_len)
+            .ok_or_else(|| pdf_offset_limit_error(None))?;
+        self.write_all(footer)?;
+        Ok(())
+    }
+}
+
 fn validate_provenance_stamp_hex(stamp: &str) -> Result<()> {
     if stamp.is_empty()
         || !stamp.len().is_multiple_of(2)
@@ -1397,7 +1489,7 @@ fn deflate_bytes(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum BilevelPayload {
+pub(crate) enum BilevelPayload {
     /// A JBIG2 stream copied from an existing PDF image. Its PDF sample
     /// polarity is already authored for that image dictionary.
     PdfJbig2 {
@@ -1420,7 +1512,7 @@ impl BilevelPayload {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
     fn capacity_bytes(&self) -> u64 {
         match self {
             Self::PdfJbig2 { data, .. }
@@ -1665,6 +1757,10 @@ impl<'a> From<&'a LayeredImagePayload> for ColorImagePayloadRef<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod external_tool {
+        include!("../../test-support/external_tool.rs");
+    }
+
     use super::*;
 
     #[test]
@@ -1850,31 +1946,11 @@ mod tests {
     fn bundled_poppler_composites_binary_smask_with_selected_foreground_polarity() {
         use std::{
             fs,
-            path::PathBuf,
             process::Command,
             time::{SystemTime, UNIX_EPOCH},
         };
 
-        let tag = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "darwin-arm64",
-            ("linux", "x86_64") => "linux-x64",
-            ("windows", "x86_64") => "win32-x64",
-            _ => return,
-        };
-        let executable = if std::env::consts::OS == "windows" {
-            "pdftoppm.exe"
-        } else {
-            "pdftoppm"
-        };
-        let pdftoppm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../resources/poppler")
-            .join(tag)
-            .join("bin")
-            .join(executable);
-        if !pdftoppm.is_file() {
-            eprintln!("bundled pdftoppm is unavailable for this host");
-            return;
-        }
+        let pdftoppm = external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm");
 
         const WIDTH: u32 = 8;
         const HEIGHT: u32 = 8;
@@ -1983,31 +2059,11 @@ mod tests {
     fn bundled_poppler_composites_soft_alpha_with_the_expected_polarity() {
         use std::{
             fs,
-            path::PathBuf,
             process::Command,
             time::{SystemTime, UNIX_EPOCH},
         };
 
-        let tag = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "darwin-arm64",
-            ("linux", "x86_64") => "linux-x64",
-            ("windows", "x86_64") => "win32-x64",
-            _ => return,
-        };
-        let executable = if std::env::consts::OS == "windows" {
-            "pdftoppm.exe"
-        } else {
-            "pdftoppm"
-        };
-        let pdftoppm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../resources/poppler")
-            .join(tag)
-            .join("bin")
-            .join(executable);
-        if !pdftoppm.is_file() {
-            eprintln!("bundled pdftoppm is unavailable for this host");
-            return;
-        }
+        let pdftoppm = external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm");
 
         const WIDTH: u32 = 40;
         const HEIGHT: u32 = 10;
@@ -2501,15 +2557,11 @@ mod tests {
     fn bundled_poppler_renders_all_image_mask_filters_identically() {
         use std::{
             fs,
-            path::PathBuf,
             process::Command,
             time::{SystemTime, UNIX_EPOCH},
         };
 
-        let Some(pdftoppm) = bundled_pdftoppm_path() else {
-            eprintln!("bundled pdftoppm is unavailable for this host");
-            return;
-        };
+        let pdftoppm = external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm");
         let mask = PbmP4Image {
             width: 13,
             height: 7,
@@ -2584,26 +2636,6 @@ mod tests {
         assert_eq!(renders[0], renders[2]);
 
         fs::remove_dir_all(directory).unwrap();
-
-        fn bundled_pdftoppm_path() -> Option<PathBuf> {
-            let tag = match (std::env::consts::OS, std::env::consts::ARCH) {
-                ("macos", "aarch64") => "darwin-arm64",
-                ("linux", "x86_64") => "linux-x64",
-                ("windows", "x86_64") => "win32-x64",
-                _ => return None,
-            };
-            let executable = if std::env::consts::OS == "windows" {
-                "pdftoppm.exe"
-            } else {
-                "pdftoppm"
-            };
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../resources/poppler")
-                .join(tag)
-                .join("bin")
-                .join(executable);
-            path.is_file().then_some(path)
-        }
     }
 
     #[test]

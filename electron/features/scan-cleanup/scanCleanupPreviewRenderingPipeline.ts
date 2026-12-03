@@ -14,7 +14,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
 import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
 import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {scaleScanCleanupDpiForPoppler} from '@evb/scan-cleanup/core/types';
+import {getScanCleanupHostRendererExtensions, scaleScanCleanupDpiForPoppler, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import type {
     IRawPreview,
     IBasePreviewAnalysis,
@@ -112,6 +112,7 @@ export async function runDetailPreview(
     dependencies: IScanCleanupRenderingDependencies,
     rasterMaxPixels?: number,
     userUnit?: number,
+    pageSize?: IPdfPageSize,
 ): Promise<TScanCleanupPreviewWireResult> {
     const fileSystem = dependencies.fileSystem;
     if (!fileSystem) {
@@ -132,6 +133,7 @@ export async function runDetailPreview(
         sourceDpiCandidate,
         sourceRasterDetected,
         ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
+        ...(pageSize === undefined ? {} : {pageSize}),
     });
     if (plan.kind === 'base-suffices') {
         return {
@@ -176,6 +178,10 @@ export async function runDetailPreview(
         );
         logRasterHandoff(logScanCleanupMessage, 'detail tile', handoff);
         const inputPath = join(scratch, `detail-source-${half}.${handoff.format}`);
+        const usesStructuredHost =
+            dependencies.renderScanPage !== undefined ||
+            getScanCleanupHostRendererExtensions(handoff.format === 'ppm' ? dependencies.renderPagePpm : dependencies.renderPage)
+                ?.renderStructured !== undefined;
         const renderedSource = await renderRasterToDisk(
             request.sourcePdfPath,
             request.pageNumber,
@@ -186,7 +192,7 @@ export async function runDetailPreview(
                 fileSystem: {open: fileSystem.open},
             },
             logScanCleanupMessage,
-            scaleScanCleanupDpiForPoppler(plan.renderDpi, userUnit),
+            usesStructuredHost ? plan.renderDpi : scaleScanCleanupDpiForPoppler(plan.renderDpi, userUnit),
             plan.maxSourcePixels,
             sourceCrop,
             handoff.format,
@@ -199,7 +205,23 @@ export async function runDetailPreview(
             'raster',
             'preview',
             baseRaw.view,
+            usesStructuredHost
+                ? {
+                      ...(pageSize === undefined ? {} : {pageGeometry: pageSize}),
+                      sourceRevision: request.documentRevision,
+                      limitPreset:
+                          request.detail.outputMode === 'bw' || request.detail.outputMode === 'mixed'
+                              ? 'scanCleanupConversionBw'
+                              : 'scanCleanupConversionTonal',
+                  }
+                : undefined,
         );
+        if (usesStructuredHost && (renderedSource.width !== sourceCrop.width || renderedSource.height !== sourceCrop.height)) {
+            throw new Error(
+                `Scan cleanup detail source crop extent ${String(renderedSource.width)}x${String(renderedSource.height)} ` +
+                    `does not match requested ROI ${String(sourceCrop.width)}x${String(sourceCrop.height)}`,
+            );
+        }
         sourceCrop.width = renderedSource.width;
         sourceCrop.height = renderedSource.height;
         const baseMetadataPath = analysis.baseMetadataPaths[half];

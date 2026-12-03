@@ -8,14 +8,21 @@ import type {IOcrPdfPageRequest} from '@electron/features/ocr/pipeline/types';
 
 const probe = vi.hoisted(() => {
     const state = {
-        invocations: [] as string[][],
-        invocationOptions: [] as Array<Record<string, unknown> | undefined>,
+        workerTaskCalls: [] as Array<Record<string, unknown>>,
+        getDocumentCalls: [] as Array<Record<string, unknown>>,
+        getPageCalls: [] as number[],
+        getTextContentCalls: [] as Array<{pageNumber: number; options: Record<string, unknown> | undefined}>,
+        cleanupCalls: [] as number[],
+        destroyCount: 0,
+        numPages: 2_000,
         textByPage: new Map<number, string>(),
+        unsupportedActualTextPages: new Set<number>(),
+        failOpen: null as string | null,
+        failPages: new Map<number, string>(),
         visibilityByPage: new Map<number, Record<string, unknown>>(),
         visibilityFailure: null as string | null,
-        fail: false,
     };
-    const runPdftotext = async (_command: string, args: string[], options?: Record<string, unknown>) => {
+    const runNativeToolCommand = async (_command: string, args: string[]) => {
         if (args[0] === 'ocr-text-visibility') {
             if (state.visibilityFailure !== null) {
                 throw new Error(state.visibilityFailure);
@@ -45,30 +52,105 @@ const probe = vi.hoisted(() => {
                 exitCode: 0,
             };
         }
-        state.invocations.push(args);
-        state.invocationOptions.push(options);
-        if (state.fail) {
-            return Promise.reject(new Error('pdftotext exploded'));
-        }
-        const firstPage = Number(args[args.indexOf('-f') + 1]);
-        const lastPage = Number(args[args.indexOf('-l') + 1]);
-        const pages: string[] = [];
-        for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
-            pages.push(state.textByPage.get(pageNumber) ?? '');
-        }
-        return Promise.resolve({
-            stdout: `${pages.join('\f')}\f`,
-            stderr: '',
-            exitCode: 0,
-        });
+        throw new Error(`Unexpected native tool invocation: ${args.join(' ')}`);
+    };
+    const getDocument = (params: Record<string, unknown>) => {
+        state.getDocumentCalls.push(params);
+        const promise =
+            state.failOpen !== null
+                ? Promise.reject(new Error(state.failOpen))
+                : Promise.resolve({
+                      numPages: state.numPages,
+                      getPage: async (pageNumber: number) => {
+                          state.getPageCalls.push(pageNumber);
+                          const pageFailure = state.failPages.get(pageNumber);
+                          if (pageFailure !== undefined) {
+                              throw new Error(pageFailure);
+                          }
+                          return {
+                              getTextContent: async (options?: Record<string, unknown>) => {
+                                  state.getTextContentCalls.push({pageNumber, options});
+                                  if (state.unsupportedActualTextPages.has(pageNumber)) {
+                                      return {
+                                          items: [],
+                                          styles: {},
+                                          lang: null,
+                                          hasUnsupportedActualText: true,
+                                      };
+                                  }
+                                  const text = state.textByPage.get(pageNumber) ?? '';
+                                  return {
+                                      items: text.length > 0 ? [{str: text, dir: 'ltr', hasEOL: false}] : [],
+                                      styles: {},
+                                      lang: null,
+                                  };
+                              },
+                              cleanup: () => {
+                                  state.cleanupCalls.push(pageNumber);
+                              },
+                          };
+                      },
+                  });
+        return {
+            promise,
+            destroy: async () => {
+                state.destroyCount += 1;
+            },
+        };
     };
     return {
         state,
-        runPdftotext,
+        runNativeToolCommand,
+        getDocument,
     };
 });
 
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: probe.runPdftotext}));
+vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: probe.runNativeToolCommand}));
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('pdfjs-dist/legacy/build/pdf.mjs')>();
+    return {
+        ...actual,
+        getDocument: probe.getDocument,
+    };
+});
+vi.mock('@electron/utils/workerTask', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/utils/workerTask')>();
+    return {
+        ...actual,
+        resolveUnpackedWorkerPath: () => '/fake/pdf-text-worker.js',
+        runResultWorkerTask: async (options: {
+            workerPath: string;
+            workerData: {
+                op?: string;
+                pdfPath: string;
+                firstPage: number;
+                lastPage: number;
+                maxOutputBytes: number;
+            };
+            timeoutMs?: number;
+            signal?: AbortSignal;
+            decodeResult?: (data: unknown) => unknown;
+        }) => {
+            probe.state.workerTaskCalls.push({
+                workerPath: options.workerPath,
+                workerData: options.workerData,
+                timeoutMs: options.timeoutMs,
+            });
+            if (options.workerData.op !== 'probe-ocr-batch') {
+                throw new Error(`Unexpected worker op: ${String(options.workerData.op)}`);
+            }
+            const {probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
+            const data = await probePdfjsOcrPageBatchInWorker({
+                pdfPath: options.workerData.pdfPath,
+                firstPage: options.workerData.firstPage,
+                lastPage: options.workerData.lastPage,
+                maxOutputBytes: options.workerData.maxOutputBytes,
+                ...(options.signal === undefined ? {} : {signal: options.signal}),
+            });
+            return options.decodeResult ? options.decodeResult(data) : data;
+        },
+    };
+});
 
 const {selectOcrPagesForSupersession} = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
 const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
@@ -99,28 +181,35 @@ function runSelection(
     pageNumbers: readonly number[],
     logs: Array<[string, string]>,
     supersessionPolicy: TOcrTextSupersessionPolicy = 'missing-only',
+    signal = new AbortController().signal,
 ) {
     return selectOcrPagesForSupersession({
         sourcePdfPath,
         pages: pageRequests(pageNumbers),
         supersessionPolicy,
-        pdftotextBinary: '/fake/pdftotext',
         pdfPageOpsBinary: '/fake/evb-pdf-page-ops',
         tempDir: tempDir!,
         log: (level, message) => {
             logs.push([level, message]);
         },
-        signal: new AbortController().signal,
+        signal,
     });
 }
 
 afterEach(async () => {
-    probe.state.invocations = [];
-    probe.state.invocationOptions = [];
+    probe.state.workerTaskCalls = [];
+    probe.state.getDocumentCalls = [];
+    probe.state.getPageCalls = [];
+    probe.state.getTextContentCalls = [];
+    probe.state.cleanupCalls = [];
+    probe.state.destroyCount = 0;
+    probe.state.numPages = 2_000;
     probe.state.textByPage = new Map();
+    probe.state.unsupportedActualTextPages = new Set();
+    probe.state.failOpen = null;
+    probe.state.failPages = new Map();
     probe.state.visibilityByPage = new Map();
     probe.state.visibilityFailure = null;
-    probe.state.fail = false;
     if (tempDir) {
         await rm(tempDir, {
             recursive: true,
@@ -230,8 +319,9 @@ describe('OCR supersession page selection', () => {
         }
     });
 
-    it('probes existing text with one process per contiguous page run', async () => {
+    it('probes existing text through range-backed PDF.js in MediaBox + ActualText mode', async () => {
         const sourcePdfPath = await createSourcePdf(6);
+        probe.state.numPages = 6;
         probe.state.textByPage = new Map([
             [1, 'chapter one'],
             [2, 'chapter two'],
@@ -240,18 +330,51 @@ describe('OCR supersession page selection', () => {
             [6, 'chapter six'],
         ]);
 
-        const contiguous = await runSelection(sourcePdfPath, [1, 2, 3, 4, 5, 6], []);
-        expect(probe.state.invocations).toHaveLength(1);
+        const contiguous = await runSelection(sourcePdfPath, [6, 1, 2, 3, 4, 5, 2], []);
+        expect(probe.state.workerTaskCalls).toEqual([
+            {
+                workerPath: '/fake/pdf-text-worker.js',
+                timeoutMs: 120_000,
+                workerData: {
+                    op: 'probe-ocr-batch',
+                    pdfPath: sourcePdfPath,
+                    firstPage: 1,
+                    lastPage: 6,
+                    maxOutputBytes: 64 * 1024 * 1024,
+                },
+            },
+        ]);
+        expect(probe.state.getDocumentCalls).toHaveLength(1);
+        expect(probe.state.getDocumentCalls[0]).toMatchObject({
+            url: sourcePdfPath,
+            disableAutoFetch: true,
+            disableStream: true,
+            rangeChunkSize: 1024 * 1024,
+            stopAtErrors: true,
+        });
+        expect(probe.state.getPageCalls).toEqual([1, 2, 3, 4, 5, 6]);
+        expect(probe.state.cleanupCalls).toEqual([1, 2, 3, 4, 5, 6]);
+        expect(probe.state.destroyCount).toBe(1);
+        expect(
+            probe.state.getTextContentCalls.every(
+                (call) =>
+                    call.options?.textBox === 'media' &&
+                    call.options?.applyActualText === true &&
+                    call.options?.includeAnnotationText === true &&
+                    call.options?.disableNormalization === true,
+            ),
+        ).toBe(true);
         expect(contiguous.pages.map((page) => page.pageNumber)).toEqual([3]);
 
-        probe.state.invocations = [];
-        const sparse = await runSelection(sourcePdfPath, [1, 2, 5, 6], []);
-        expect(probe.state.invocations).toHaveLength(2);
+        probe.state.getPageCalls = [];
+        const sparse = await runSelection(sourcePdfPath, [5, 1, 2, 6], []);
+        expect(probe.state.getPageCalls).toEqual([1, 2, 5, 6]);
         expect(sparse.pages).toEqual([]);
     });
 
-    it('batches contiguous pdftotext supersession probes at 256 pages per range', async () => {
+    it('enforces 256-page windows and 64 MiB output ceiling per window', async () => {
         const sourcePdfPath = await createSourcePdf(1);
+        probe.state.numPages = 2_000;
         for (let pageNumber = 1; pageNumber <= 1_960; pageNumber += 1) {
             probe.state.textByPage.set(pageNumber, `existing page ${pageNumber}`);
         }
@@ -262,27 +385,30 @@ describe('OCR supersession page selection', () => {
             [],
         );
 
-        expect(probe.state.invocations).toEqual([
-            ['-f', '1', '-l', '256', sourcePdfPath, '-'],
-            ['-f', '257', '-l', '512', sourcePdfPath, '-'],
-            ['-f', '513', '-l', '768', sourcePdfPath, '-'],
-            ['-f', '769', '-l', '1024', sourcePdfPath, '-'],
-            ['-f', '1025', '-l', '1280', sourcePdfPath, '-'],
-            ['-f', '1281', '-l', '1536', sourcePdfPath, '-'],
-            ['-f', '1537', '-l', '1792', sourcePdfPath, '-'],
-            ['-f', '1793', '-l', '2000', sourcePdfPath, '-'],
-        ]);
-        expect(probe.state.invocationOptions).toHaveLength(8);
-        expect(
-            probe.state.invocationOptions.every(
-                (options) => options?.maxStdoutBytes === 64 * 1024 * 1024 && options?.rejectOnStdoutTruncation === true,
-            ),
-        ).toBe(true);
+        expect(probe.state.getPageCalls).toHaveLength(2_000);
+        expect(probe.state.cleanupCalls).toHaveLength(2_000);
         expect(selection.pages.map((page) => page.pageNumber)).toEqual(Array.from({length: 40}, (_unused, index) => 1_961 + index));
+
+        // Now trigger the 64 MiB ceiling in the first 256-page window only:
+        // pages 1-256 fail closed while the second window (257-260) still succeeds.
+        probe.state.textByPage = new Map([
+            [1, 'a'.repeat(33 * 1024 * 1024)],
+            [2, 'b'.repeat(32 * 1024 * 1024)],
+            [257, 'second window text'],
+        ]);
+        const logs: Array<[string, string]> = [];
+        const overflow = await runSelection(
+            sourcePdfPath,
+            Array.from({length: 260}, (_unused, index) => index + 1),
+            logs,
+        );
+        expect(overflow.warnings.some((warning) => warning.includes('pages 1-256') && warning.includes('67108864 bytes'))).toBe(true);
+        expect(overflow.pages.map((page) => page.pageNumber)).toEqual([258, 259, 260]);
     });
 
     it('keeps the page to text mapping aligned across a batched probe', async () => {
         const sourcePdfPath = await createSourcePdf(5);
+        probe.state.numPages = 5;
         probe.state.textByPage = new Map([[2, 'only page two carries text']]);
 
         const selection = await runSelection(sourcePdfPath, [1, 2, 3, 4, 5], []);
@@ -296,14 +422,12 @@ describe('OCR supersession page selection', () => {
                 message: expect.stringContaining('native-text'),
             },
         ]);
-        // A page kept for its own text is information about the run, never a
-        // warning the renderer presents as a failed page.
         expect(selection.warnings.filter((warning) => warning.includes('Skipped page'))).toEqual([]);
     });
 
     it('reports a failed text probe instead of silently treating pages as text bearing', async () => {
         const sourcePdfPath = await createSourcePdf(3);
-        probe.state.fail = true;
+        probe.state.failOpen = 'PDF.js open failed';
         const logs: Array<[string, string]> = [];
 
         const selection = await runSelection(sourcePdfPath, [1, 2, 3], logs);
@@ -311,16 +435,34 @@ describe('OCR supersession page selection', () => {
         expect(selection.pages).toEqual([]);
         expect(selection.diagnostics).toHaveLength(3);
         expect(selection.diagnostics.every((diagnostic) => diagnostic.severity === 'warning')).toBe(true);
-        expect(logs.some(([level, message]) => level === 'warn' && message.includes('pdftotext exploded'))).toBe(true);
-        expect(selection.warnings.some((warning) => warning.includes('pdftotext exploded'))).toBe(true);
+        expect(logs.some(([level, message]) => level === 'warn' && message.includes('PDF.js open failed'))).toBe(true);
+        expect(selection.warnings.some((warning) => warning.includes('PDF.js open failed'))).toBe(true);
+    });
+
+    it('fails closed on unsupported ActualText without affecting sibling pages', async () => {
+        const sourcePdfPath = await createSourcePdf(2);
+        probe.state.numPages = 2;
+        probe.state.unsupportedActualTextPages = new Set([1]);
+        const logs: Array<[string, string]> = [];
+
+        const selection = await runSelection(sourcePdfPath, [1, 2], logs);
+
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([2]);
+        expect(selection.diagnostics).toEqual([
+            expect.objectContaining({
+                pageNumber: 1,
+                severity: 'warning',
+                code: 'OCR_EXISTING_TEXT_SKIPPED',
+            }),
+        ]);
+        expect(logs.some(([level, message]) => level === 'warn' && message.includes('pages 1-1'))).toBe(true);
     });
 
     it('lets replace-all continue when the text probe fails', async () => {
         const sourcePdfPath = await createSourcePdf(3);
-        probe.state.fail = true;
+        probe.state.failOpen = 'password required';
 
         const replaceEvb = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-evb');
-        // Without an EVB OCR layer in the page streams there is nothing to replace.
         expect(replaceEvb.pages).toEqual([]);
 
         const replaceAll = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-all');
@@ -329,7 +471,7 @@ describe('OCR supersession page selection', () => {
 
     it('preserves known native and uncertain text when extraction fails', async () => {
         const sourcePdfPath = await createSourcePdf(3);
-        probe.state.fail = true;
+        probe.state.failOpen = 'corrupt xref';
         probe.state.visibilityByPage = new Map([
             [1, {paintedText: true}],
             [2, {uncertain: 'hidden text in a Form cannot be removed'}],
@@ -343,6 +485,7 @@ describe('OCR supersession page selection', () => {
 
     it('reports degraded text visibility analysis instead of swallowing it', async () => {
         const sourcePdfPath = await createSourcePdf(1);
+        probe.state.numPages = 1;
         probe.state.textByPage = new Map([[1, 'existing text']]);
         probe.state.visibilityByPage = new Map([[1, {hiddenText: true}]]);
         probe.state.visibilityFailure = 'evb-pdf-page-ops exploded';
@@ -350,7 +493,6 @@ describe('OCR supersession page selection', () => {
 
         const selection = await runSelection(sourcePdfPath, [1], logs);
 
-        // Unread text is the document's own, never a layer OCR may replace.
         expect(selection.pages).toEqual([]);
         expect(logs.some(([level, message]) => level === 'warn' && message.includes('evb-pdf-page-ops exploded'))).toBe(true);
         expect(selection.warnings.some((warning) => warning.includes('could not be inspected'))).toBe(true);
@@ -358,6 +500,7 @@ describe('OCR supersession page selection', () => {
 
     it('keeps a page whose visible text follows a hidden layer and repairs a hidden-only page', async () => {
         const sourcePdfPath = await createSourcePdf(2);
+        probe.state.numPages = 2;
         probe.state.textByPage = new Map([
             [1, 'stale hidden note Harbor lantern signal'],
             [2, 'Qu1et rneadow'],
@@ -382,12 +525,12 @@ describe('OCR supersession page selection', () => {
                 severity: 'info',
             }),
         ]);
-        // A preserved page is information about the run, never a warning on it.
         expect(selection.warnings).toEqual([]);
     });
 
     it('skips a page the writer cannot replace instead of failing the run after recognition', async () => {
         const sourcePdfPath = await createSourcePdf(2);
+        probe.state.numPages = 2;
         probe.state.textByPage = new Map([[1, 'hidden words']]);
         probe.state.visibilityByPage = new Map([
             [
@@ -415,5 +558,15 @@ describe('OCR supersession page selection', () => {
                 message: expect.stringContaining('clipping'),
             }),
         ]);
+    });
+
+    it('propagates caller abort instead of treating it as a probe failure', async () => {
+        const sourcePdfPath = await createSourcePdf(2);
+        const controller = new AbortController();
+        controller.abort(new DOMException('canceled', 'AbortError'));
+
+        await expect(runSelection(sourcePdfPath, [1, 2], [], 'missing-only', controller.signal)).rejects.toMatchObject({
+            name: 'AbortError',
+        });
     });
 });

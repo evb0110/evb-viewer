@@ -7,7 +7,7 @@ import {getLocalReleaseCheckGateScripts, getReleaseCiEnv} from './policy.mjs';
 const SKIP_ACK_ENV_VAR = 'EVB_RELEASE_VERIFY_SKIP_ACK';
 const SKIP_LIST_ENV_VAR = 'EVB_RELEASE_VERIFY_SKIP';
 const REUSE_BUILD_RECEIPT_ENV_VAR = 'EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT';
-const STRICT_BUILD_DUPLICATE_GATES = new Set(['build:pdf-image-combine', 'build:scan-cleanup']);
+const STRICT_BUILD_DUPLICATE_GATES = new Set();
 
 /** @typedef {{command: string, args: string[]}} IReleaseCheckCommand */
 /** @typedef {{write: (chunk: string) => unknown}} IWritable */

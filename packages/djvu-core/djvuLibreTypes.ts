@@ -145,6 +145,18 @@ export interface IDjvuRenderedPage {
     bytes: Uint8Array;
 }
 
+export interface IDjvuScopedRenderedPage {
+    width: number;
+    height: number;
+    present: boolean;
+    format: TDjvuPixelFormat;
+    /**
+     * Borrowed view over the WASM linear memory (`HEAPU8`).
+     * Valid ONLY synchronously inside the `renderPageScoped` callback; must not escape.
+     */
+    bytes: Uint8Array;
+}
+
 export interface IDjvuOutlineRawItem {
     title: string;
     url: string;

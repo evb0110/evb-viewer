@@ -189,6 +189,28 @@ export function canUseBrowserPageOpsWorker() {
     return canUseBrowserWorker();
 }
 
+const inspectSessionHolders = new Map<string, Set<Worker>>();
+const inspectWorkerClients = new WeakMap<Worker, BrowserWorkerClient<IPendingBrowserWorkerRequest>>();
+
+function recordInspectSessionHolder(sessionKey: string, client: BrowserWorkerClient<IPendingBrowserWorkerRequest>, worker: Worker) {
+    let holders = inspectSessionHolders.get(sessionKey);
+    if (!holders) {
+        holders = new Set();
+        inspectSessionHolders.set(sessionKey, holders);
+    }
+    holders.add(worker);
+    inspectWorkerClients.set(worker, client);
+}
+
+function removeWorkerFromInspectSessions(worker: Worker) {
+    for (const [sessionKey, holders] of inspectSessionHolders) {
+        holders.delete(worker);
+        if (holders.size === 0) {
+            inspectSessionHolders.delete(sessionKey);
+        }
+    }
+}
+
 function createBrowserPageOpsWorkerClient() {
     return new BrowserWorkerClient<IPendingBrowserWorkerRequest>({
         idleTtlMs: BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS,
@@ -207,6 +229,7 @@ function createBrowserPageOpsWorkerClient() {
                 new BrowserPageOpsWorkerUnavailableError(event.error instanceof Error ? event.error.message : event.message),
             ),
         handleMessage: settleBrowserWorkerResult,
+        onWorkerReset: removeWorkerFromInspectSessions,
     });
 }
 
@@ -242,6 +265,7 @@ async function runAdmittedPageOperation<TResult>(
     ) => Promise<TResult>,
     affinityKey?: string,
     admissionPriority: TBrowserHeavyWorkerPriority = 'interactive',
+    preferWorker?: (worker: Worker) => boolean,
 ) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
@@ -272,7 +296,10 @@ async function runAdmittedPageOperation<TResult>(
                                 throw new BrowserWorkerResetError();
                             }
                         }),
-                    affinityKey === undefined ? {} : {affinityKey},
+                    {
+                        ...(affinityKey === undefined ? {} : {affinityKey}),
+                        ...(preferWorker === undefined ? {} : {preferWorker}),
+                    },
                 );
             } finally {
                 signal?.removeEventListener('abort', abort);
@@ -400,6 +427,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'printLayout' ||
         type === 'printAppearances' ||
         type === 'readPageSizes' ||
+        type === 'readPageCropStatuses' ||
         type === 'appendAdmission' ||
         type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
@@ -437,14 +465,119 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     return result as IBrowserPageOpsWorkerResultMap[K];
 }
 
+function closeInspectSessionHolders(
+    closeSessionKey: string,
+    payload: IBrowserPageOpsWorkerRequestMap['inspectScanCleanupPdf'],
+    options: IRunBrowserPageOpsWorkerRequestOptions,
+): Promise<IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf']> {
+    const {signal} = options;
+    if (signal?.aborted) {
+        return Promise.reject(abortErrorFromSignal(signal));
+    }
+    const holders = inspectSessionHolders.get(closeSessionKey);
+    inspectSessionHolders.delete(closeSessionKey);
+    const targetWorkers = holders ? [...holders] : [];
+    if (targetWorkers.length === 0) {
+        return Promise.resolve({pageCount: 0, pages: []});
+    }
+    // Close already-idle holders first so we do not stall behind a busy unrelated operation.
+    targetWorkers.sort((left, right) => {
+        const leftIdle = inspectWorkerClients.get(left)?.idle ? 0 : 1;
+        const rightIdle = inspectWorkerClients.get(right)?.idle ? 0 : 1;
+        return leftIdle - rightIdle;
+    });
+    return runWithBrowserWorkerAdmission(
+        {
+            category: 'page-ops',
+            priority: options.admissionPriority ?? 'interactive',
+            categoryLimit: PAGE_OPS_OWNER_CONCURRENCY,
+            signal,
+            createAbortError: () => abortErrorFromSignal(signal!),
+        },
+        async () => {
+            let firstError: unknown;
+            let hasError = false;
+            let lastResult: IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf'] = {pageCount: 0, pages: []};
+            for (const targetWorker of targetWorkers) {
+                if (signal?.aborted) {
+                    throw abortErrorFromSignal(signal);
+                }
+                const targetClient = inspectWorkerClients.get(targetWorker);
+                if (!targetClient || targetClient.getCurrentWorker() !== targetWorker) {
+                    continue;
+                }
+                const requestId = pageOpsWorkerOwner.createRequestId();
+                const abort = () => pageOpsWorkerOwner.cancel(requestId, abortErrorFromSignal(signal!));
+                signal?.addEventListener('abort', abort, {once: true});
+                try {
+                    lastResult = await pageOpsWorkerOwner.run(
+                        requestId,
+                        async (client, isAdmitted) => {
+                            await yieldToBrowser();
+                            if (signal?.aborted) {
+                                throw abortErrorFromSignal(signal);
+                            }
+                            if (!isAdmitted()) {
+                                throw new BrowserWorkerResetError();
+                            }
+                            if (client.getCurrentWorker() !== targetWorker) {
+                                return {pageCount: 0, pages: []};
+                            }
+                            if (client.affinityKey === closeSessionKey) {
+                                client.affinityKey = null;
+                            }
+                            return runBrowserPageOpsWorkerRequestWithClient(client, requestId, 'inspectScanCleanupPdf', payload, {
+                                ...options,
+                                preserveInputOwnership: !options.transferInput,
+                            });
+                        },
+                        {targetClient},
+                    );
+                } catch (error) {
+                    if (signal?.aborted) {
+                        throw error;
+                    }
+                    if (!hasError) {
+                        firstError = error;
+                        hasError = true;
+                    }
+                } finally {
+                    signal?.removeEventListener('abort', abort);
+                }
+            }
+            if (hasError) {
+                throw firstError;
+            }
+            return lastResult;
+        },
+    );
+}
+
 function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType>(
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
     options: IRunBrowserPageOpsWorkerRequestOptions,
-) {
+): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     const {signal} = options;
+    const inspectPayload =
+        type === 'inspectScanCleanupPdf' ? (payload as IBrowserPageOpsWorkerRequestMap['inspectScanCleanupPdf']) : undefined;
+    const closeSessionKey =
+        inspectPayload?.closeSession === undefined ? undefined : `scan-cleanup-inspect:${String(inspectPayload.closeSession)}`;
+    if (closeSessionKey !== undefined && inspectPayload !== undefined) {
+        return closeInspectSessionHolders(closeSessionKey, inspectPayload, options) as Promise<IBrowserPageOpsWorkerResultMap[K]>;
+    }
+    const openSessionKey = inspectPayload?.sessionId === undefined ? undefined : `scan-cleanup-inspect:${String(inspectPayload.sessionId)}`;
     const affinityKey =
-        type === 'renderScanCleanupRaster' ? (payload as IBrowserPageOpsWorkerRequestMap['renderScanCleanupRaster']).cacheKey : undefined;
+        type === 'renderScanCleanupRaster'
+            ? (payload as IBrowserPageOpsWorkerRequestMap['renderScanCleanupRaster']).cacheKey
+            : openSessionKey;
+    const preferWorker =
+        openSessionKey === undefined
+            ? undefined
+            : (worker: Worker) => {
+                  const holders = inspectSessionHolders.get(openSessionKey);
+                  return holders !== undefined && holders.has(worker);
+              };
     return runAdmittedPageOperation(
         signal,
         async (client, requestId, yieldAdmitted) => {
@@ -462,6 +595,9 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                 }
                 await yieldAdmitted();
             }
+            if (openSessionKey !== undefined) {
+                recordInspectSessionHolder(openSessionKey, client, client.getWorker());
+            }
             return runBrowserPageOpsWorkerRequestWithClient(client, requestId, type, payload, {
                 ...options,
                 preserveInputOwnership: !options.transferInput,
@@ -469,6 +605,7 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
         },
         affinityKey,
         options.admissionPriority ?? 'interactive',
+        preferWorker,
     );
 }
 

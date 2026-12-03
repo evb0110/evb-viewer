@@ -3,14 +3,7 @@ import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 
 export interface IOcrPipelinePaths {
     tessdataPath: string;
-    pdftoppmBinary: string;
-    pdfinfoBinary?: string;
-    pdftotextBinary?: string;
-    pdfimagesBinary?: string;
-    popplerDataDir?: string;
-    popplerFontConfigDir?: string;
     pdfPageOpsBinary?: string;
-    scanCleanupBinary?: string;
     tempDir: string;
 }
 

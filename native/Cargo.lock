@@ -359,6 +359,7 @@ name = "evb-raster-io"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "evb-native-support",
  "flate2",
  "png",
  "scan-primitives",

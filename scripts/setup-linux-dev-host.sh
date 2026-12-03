@@ -22,6 +22,7 @@ APT_PACKAGES=(
   pkg-config
   ruby-dev
   tesseract-ocr
+  # test oracle
   poppler-utils
   qpdf
   djvulibre-bin
@@ -91,7 +92,7 @@ node scripts/ci-install-dependencies.mjs --frozen-lockfile
 echo "Installing Playwright Chromium..."
 pnpm exec playwright install chromium
 
-echo "Fetching pinned Linux native document tools..."
+echo "Fetching pinned runtime data (tessdata)..."
 pnpm run fetch:runtime-binaries
 
 echo "Running strict dev-environment preflight..."

@@ -19,11 +19,17 @@ asarUnpack:
   - dist-electron/pdf-page-ops-worker.js
   - dist-electron/ocr-engine-host.js
   - dist-electron/ocr-engine-worker.js
-  # The OCR, DjVuLibre, PDF page-ops, and qpdf WASM engines that worker threads read by path.
+  - dist-electron/scan-cleanup-engine-worker.js
+  - dist-electron/scan-cleanup-engine-threads-controller.js
+  - dist-electron/scan-cleanup-engine-thread-worker.js
+  # The OCR, DjVuLibre, scan-cleanup (single and threaded), PDF image-combine host, PDF page-ops, and qpdf WASM engines that worker threads read by path.
   - nuxt-output/public/wasm/evb-tesseract.*
   - nuxt-output/public/wasm/evb-djvulibre.*
   - nuxt-output/public/wasm/evb-pdf-page-ops.wasm
   - nuxt-output/public/wasm/evb-qpdf.*
+  - nuxt-output/public/wasm/evb-scan-cleanup.wasm
+  - nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm
+  - resources/wasm/evb-pdf-image-combine-host.wasm
   # External Pi CLI loads EVB's MCP bridge extension directly from the filesystem.
   - scripts/evb-pi-mcp-extension.mjs
 npmRebuild: false
@@ -38,6 +44,7 @@ directories:
 files:
   - dist-electron/
   - nuxt-output/public/
+  - resources/wasm/evb-pdf-image-combine-host.wasm
   - package.json
   - scripts/evb-mcp-proxy.mjs
   - scripts/evb-pi-mcp-extension.mjs
@@ -52,9 +59,6 @@ files:
   - "!nuxt-output/public/evb-viewer-og.png"
   - "!nuxt-output/public/robots.txt"
   - "!nuxt-output/public/sitemap.xml"
-  # The threaded browser cleanup engine needs a cross-origin isolated page the
-  # desktop shell does not serve; desktop runs the native cleanup engine.
-  - "!nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm"
   - "!.devkit/**/*"
   - "!.devkit"
 
@@ -93,8 +97,8 @@ mac:
   # Native tools are staged through the generated resource manifest, then afterPack moves the
   # executable payloads under Contents/MacOS/native-tools. macOS kills Mach-O
   # launches from Contents/Resources inside .app bundles on current hosts.
-  # afterSign re-signs the moved payloads with the app identity so bundled
-  # dylibs loaded by those executables pass library validation.
+  # afterSign re-signs the moved payloads with the app identity so they pass
+  # library validation.
 
 win:
   publish:

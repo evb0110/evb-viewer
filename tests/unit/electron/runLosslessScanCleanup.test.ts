@@ -65,10 +65,9 @@ function paths(root: string): IScanCleanupWorkerPaths {
     return {
         qpdfBinary: '/qpdf',
         pdftoppmBinary: '/pdftoppm',
-        pdfimagesBinary: '/pdfimages',
         scanCleanupBinary: '/scan-cleanup',
         pdfImageCombineBinary: '/pdf-image-combine',
-        pdfPageOpsBinary: '/pdf-page-ops',
+        pdfPageOpsBinary: '/pdf-page-ops.wasm',
         provenanceStampSupport: false,
         tempDir: root,
     };
@@ -850,6 +849,7 @@ describe('runLosslessScanCleanup', () => {
             widthPoints: 306,
             heightPoints: 396,
             rotation: 90,
+            popplerRotation: 0,
             userUnit: 2,
         };
         const pageSizeStore: IPdfPageSizeStore = {
@@ -889,9 +889,6 @@ describe('runLosslessScanCleanup', () => {
                 await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
             },
             runCommand: async (command, args) => {
-                if (command.endsWith('pdfinfo')) {
-                    return {exitCode: 0, stdout: 'Page    1 rot:  0\n', stderr: ''};
-                }
                 if (command.endsWith('qpdf')) {
                     const out = args.at(-1)!;
                     await writeFile(out, '%PDF-1.7\n%%EOF\n');
@@ -914,7 +911,7 @@ describe('runLosslessScanCleanup', () => {
                 outputPdfPath: join(root, 'output.pdf'),
                 options: {...options, outputMode: 'color'},
             },
-            {...paths(root), pdfinfoBinary: '/bin/pdfinfo'},
+            paths(root),
             sourcePdfPath,
             [],
             resolveScanCleanupPageScopeLazy(undefined, 1),
@@ -958,6 +955,7 @@ describe('runLosslessScanCleanup', () => {
             widthPoints: 170,
             heightPoints: 80,
             rotation: 90,
+            popplerRotation: 0,
             mediaXPoints: 0,
             mediaYPoints: 0,
             mediaWidthPoints: 200,
@@ -987,9 +985,6 @@ describe('runLosslessScanCleanup', () => {
             renderPagePpm,
             runSidecar: vi.fn(),
             runCommand: async (command, args) => {
-                if (command.endsWith('pdfinfo')) {
-                    return {exitCode: 0, stdout: 'Page    1 rot:  0\n', stderr: ''};
-                }
                 if (command.endsWith('qpdf')) {
                     partialStagedPath = args.at(-1)!;
                     await writeFile(partialStagedPath, 'partial');
@@ -1008,7 +1003,7 @@ describe('runLosslessScanCleanup', () => {
                     outputPdfPath: join(root, 'output.pdf'),
                     options: {...options, outputMode: 'color'},
                 },
-                {...paths(root), pdfinfoBinary: '/bin/pdfinfo'},
+                paths(root),
                 sourcePdfPath,
                 [],
                 resolveScanCleanupPageScopeLazy(undefined, 1),
@@ -1032,30 +1027,23 @@ describe('runLosslessScanCleanup', () => {
         await expect(stat(partialStagedPath!)).rejects.toThrow();
     });
 
-    it('probes sparse scan-cleanup page scopes in bounded pdfinfo chunks before one qpdf rewrite', async () => {
+    it('canonicalizes sparse scan-cleanup page scopes into one qpdf rewrite from geometry without invoking pdfinfo', async () => {
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-rot-chunks-'));
         roots.push(root);
         const sourcePdfPath = join(root, 'large.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n%%EOF\n');
-        const pdfinfoCalls: string[][] = [];
         const qpdfCalls: string[][] = [];
 
         const staged = await prepareScanCleanupPopplerRotationPdf({
             sourcePdfPath,
             scratchDir: root,
             pages: [
-                {pageNumber: 5000, rotation: 90},
-                {pageNumber: 1, rotation: 90},
+                {pageNumber: 5000, rotation: 90, popplerRotation: 0},
+                {pageNumber: 1, rotation: 90, popplerRotation: 0},
             ],
             pdftoppmBinary: '/bin/pdftoppm',
-            pdfinfoBinary: '/bin/pdfinfo',
             qpdfBinary: '/bin/qpdf',
-            runCommand: async (command, args) => {
-                if (command.endsWith('pdfinfo')) {
-                    pdfinfoCalls.push([...args]);
-                    const page = args[1];
-                    return {exitCode: 0, stdout: `Page ${page} rot: 0\n`, stderr: ''};
-                }
+            runCommand: async (_command, args) => {
                 qpdfCalls.push([...args]);
                 await writeFile(args.at(-1)!, '%PDF-1.7\n%%EOF\n');
                 return {exitCode: 0, stdout: '', stderr: ''};
@@ -1065,10 +1053,6 @@ describe('runLosslessScanCleanup', () => {
         });
 
         expect(staged).toContain('canonical-rotation-');
-        expect(pdfinfoCalls).toEqual([
-            ['-f', '1', '-l', '1', sourcePdfPath],
-            ['-f', '5000', '-l', '5000', sourcePdfPath],
-        ]);
         expect(qpdfCalls).toEqual([[sourcePdfPath, '--rotate=90:1,5000', staged]]);
     });
 });

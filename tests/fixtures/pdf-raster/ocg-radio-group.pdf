@@ -1,0 +1,36 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /BaseState /ON /RBGroups [[5 0 R 6 0 R]] /AS [<< /Event /View /Category [/View] /OCGs [5 0 R 6 0 R] >>] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 20 20]  >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Resources << /Properties << /L1 5 0 R /L2 6 0 R >> >> /Contents 4 0 R  >>
+endobj
+4 0 obj
+<<  /Length 80 >>
+stream
+/OC /L1 BDC 1 0 0 rg 0 0 10 20 re f EMC /OC /L2 BDC 0 1 0 rg 10 0 10 20 re f EMC
+endstream
+endobj
+5 0 obj
+<< /Type /OCG /Name (Radio1) /Usage << /View << /ViewState /OFF >> >> >>
+endobj
+6 0 obj
+<< /Type /OCG /Name (Radio2) /Usage << /View << /ViewState /ON >> >> >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000211 00000 n 
+0000000291 00000 n 
+0000000410 00000 n 
+0000000541 00000 n 
+0000000629 00000 n 
+trailer
+<< /Root 1 0 R /Size 7 >>
+startxref
+716
+%%EOF

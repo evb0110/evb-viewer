@@ -34,6 +34,8 @@ import {addJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
 import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
 import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import {assertBrowserDjvuRasterDimensions} from '@app/platform/browser-api/assertBrowserDjvuRasterDimensions';
+import {openBrowserTiffStageClient, type IBrowserTiffStageClient} from '@app/platform/browser-api/browserTiffExportWorkerClient';
+import type {IStagedTiffPart} from '@app/platform/browser-api/browserTiffStage';
 import {isNativeLegacyDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {parseRequestId, type TRequestId} from '@contracts/shared';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
@@ -265,10 +267,16 @@ function renderPdfPageToImageBytes(
     return withRenderedPdfPageCanvas(pdfDocument, pageNumber, dpi, ({canvas}) => encodeCanvasAs(canvas, format, dpi));
 }
 
-async function collectTiffPageDescriptors(pdfDocument: Pick<IPdfDocument, 'getPage'>, pageNumbers: number[], dpi: number) {
+async function collectTiffPageDescriptors(
+    pdfDocument: Pick<IPdfDocument, 'getPage'>,
+    pageNumbers: number[],
+    dpi: number,
+    signal?: AbortSignal,
+) {
     const descriptors: IBrowserTiffPageDescriptor[] = [];
 
     for (const pageNumber of pageNumbers) {
+        signal?.throwIfAborted();
         const page = await pdfDocument.getPage(pageNumber);
         const viewport = page.getViewport({scale: 1});
         const width = Math.ceil((viewport.width * dpi) / 72);
@@ -293,6 +301,7 @@ async function collectTiffPageDescriptors(pdfDocument: Pick<IPdfDocument, 'getPa
         }
     }
 
+    signal?.throwIfAborted();
     return descriptors;
 }
 
@@ -316,7 +325,9 @@ async function writeRenderedTiff(
     renderPage: TTiffPageRenderer,
     sink: IBrowserOutputSink,
     onPageWritten?: (processed: number) => void,
+    signal?: AbortSignal,
 ) {
+    signal?.throwIfAborted();
     const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors, encoder);
     await sink.write(header);
     const paddingLength = firstDataOffset - header.length;
@@ -325,11 +336,13 @@ async function writeRenderedTiff(
     }
 
     for (let index = 0; index < pageDescriptors.length; index += 1) {
+        signal?.throwIfAborted();
         const descriptor = pageDescriptors[index];
         if (!descriptor) {
             throw new Error('Missing TIFF page descriptor');
         }
         const rendered = await renderPage(descriptor.pageNumber);
+        signal?.throwIfAborted();
         if (rendered.rgba.byteLength !== descriptor.dataLength) {
             throw new Error('Rendered TIFF page size did not match the expected descriptor size');
         }
@@ -339,6 +352,7 @@ async function writeRenderedTiff(
         await yieldToBrowser();
     }
 
+    signal?.throwIfAborted();
     return firstDataOffset + sumBy(pageDescriptors, (descriptor) => descriptor.dataLength);
 }
 
@@ -829,18 +843,30 @@ async function exportBrowserDjvuAsTiff(
     workingCopyPath: TDocumentRef,
     pageNumbers: number[] | undefined,
     requestId: TRequestId | undefined,
+    signal?: AbortSignal,
 ) {
+    signal?.throwIfAborted();
     const fileName = normalizeImageExportFileName('document.tiff', 'tiff');
     const destination = await chooseImageExportDestination(pageNumbers?.length ?? 2, pageNumbers?.[0] ?? 1, {
         suggestedName: fileName,
         pickerTypes: buildTiffSaveTypes(),
     });
+    signal?.throwIfAborted();
     if (!destination) {
         return CANCELED_IMAGE_EXPORT;
     }
     const worker = await createDjvuWorkerFromPath(workingCopyPath);
+    const onAbort = () => worker.terminate();
+    if (signal) {
+        if (signal.aborted) {
+            worker.terminate();
+            signal.throwIfAborted();
+        }
+        signal.addEventListener('abort', onAbort, {once: true});
+    }
     try {
         const sizes = await getDjvuWorkerPageSizes(worker);
+        signal?.throwIfAborted();
         const targetPages = getTargetPages({numPages: sizes.length}, pageNumbers);
         if (targetPages.length === 0) {
             return {
@@ -850,33 +876,114 @@ async function exportBrowserDjvuAsTiff(
         }
 
         const pageDescriptors = buildDjvuTiffPageDescriptors(sizes, targetPages);
-        return await withDirectoryPublication(destination, () =>
-            exportRenderedPagesAsTiff(
+        return await withDirectoryPublication(destination, () => {
+            signal?.throwIfAborted();
+            return exportRenderedPagesAsTiff(
                 pageDescriptors,
                 (pageNumber) => renderBrowserDjvuPage(worker, pageNumber),
                 destination,
                 fileName,
                 requestId,
-            ),
-        );
+                signal === undefined ? undefined : {signal},
+            );
+        });
     } finally {
+        signal?.removeEventListener('abort', onAbort);
         worker.terminate();
     }
 }
 
-async function exportRenderedPagesAsTiff(
+export interface IExportRenderedPagesAsTiffOptions {
+    signal?: AbortSignal;
+    openStageClient?: () => Promise<IBrowserTiffStageClient | null>;
+}
+
+async function publishTiffPartToDestination(
+    destination: TImageExportDestination,
+    suggestedName: string,
+    suffix: string,
+    partIndex: number,
+    claimed: Set<string>,
+    signal: AbortSignal | undefined,
+    writeToSink: (sink: IBrowserOutputSink) => Promise<number>,
+): Promise<TDocumentRef> {
+    signal?.throwIfAborted();
+    let fileName = buildOutputFileNameWithSuffix(suggestedName, suffix);
+    let handle: FileSystemFileHandle | null = null;
+    let initial: File | null = null;
+    if (destination.kind === 'file') {
+        if (destination.saveTarget.handle && partIndex > 1) {
+            throw new Error('A single chosen file cannot store multiple Classic TIFF parts');
+        }
+        // Explicit one-page selections are the only file-picker route.
+        fileName = destination.saveTarget.handle
+            ? destination.saveTarget.fileName
+            : buildOutputFileNameWithSuffix(destination.saveTarget.fileName, suffix);
+        handle = destination.saveTarget.handle;
+    } else if (destination.kind === 'directory') {
+        fileName = await claimDirectoryFileName(destination.directory, fileName, claimed);
+        handle = await destination.directory.getFileHandle(fileName, {create: true});
+        initial = await handle.getFile();
+    }
+    const target: TBrowserOutputTarget = handle
+        ? {
+              fileName,
+              handle,
+          }
+        : {
+              fileName,
+              stagingRef: await browserDocumentStore.createStoredDocument(fileName, new Uint8Array(), {
+                  mimeType: 'image/tiff',
+                  saveKind: 'generic',
+                  kind: 'output',
+                  retention: 'transient',
+                  saveHandle: null,
+              }),
+          };
+    let published = false;
+    try {
+        const sink = await openBrowserOutputSink(target, {
+            mimeType: 'image/tiff',
+            ...(signal === undefined ? {} : {signal}),
+        });
+        let fileSize: number;
+        try {
+            fileSize = await writeToSink(sink);
+        } catch (error) {
+            await sink.abort();
+            throw error;
+        }
+        await sink.close();
+        const outputRef = 'handle' in target ? await storeTiffAtHandle(target.handle, fileSize) : target.stagingRef;
+        if ('stagingRef' in target) {
+            await browserDocumentStore.touchRecentFile(outputRef);
+        }
+        published = true;
+        return outputRef;
+    } catch (error) {
+        if (destination.kind === 'directory' && handle && initial) {
+            await removeFailedDirectoryExport(destination.directory, handle, initial, error);
+        }
+        throw error;
+    } finally {
+        if (!published && 'stagingRef' in target) {
+            await browserDocumentStore.remove(target.stagingRef).catch(() => undefined);
+        }
+    }
+}
+
+export async function exportRenderedPagesAsTiff(
     pageDescriptors: IBrowserTiffPageDescriptor[],
     renderPage: TTiffPageRenderer,
     destination: TImageExportDestination,
     suggestedName: string,
     requestId: TRequestId | undefined,
+    options?: IExportRenderedPagesAsTiffOptions,
 ) {
-    const encoder = await loadUtifEncoder();
-    const groups = splitTiffPageDescriptorsForClassicLimit(pageDescriptors, encoder);
-    const suffixes = buildMultiPageTiffOutputSuffixes(groups.length);
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     const outputRefs: TDocumentRef[] = [];
     const claimed = new Set<string>();
-    let processedPages = 0;
     const emitPageProgress = (processed: number) =>
         emitBrowserImageExportProgress(requestId, 'multipage-tiff', {
             phase: 'rendering',
@@ -886,65 +993,121 @@ async function exportRenderedPagesAsTiff(
         });
     emitPageProgress(0);
 
+    const stageClient = await (options?.openStageClient
+        ? options.openStageClient()
+        : openBrowserTiffStageClient(signal === undefined ? {} : {signal}));
+
+    if (stageClient !== null) {
+        let isMultiPart = false;
+        let publishedParts = 0;
+        const publishStagedPart = async (part: IStagedTiffPart, multiPart: boolean) => {
+            const suffix = multiPart ? buildMultiPageTiffOutputSuffixes(Math.max(2, part.partIndex))[part.partIndex - 1]! : '';
+            try {
+                const outputRef = await publishTiffPartToDestination(
+                    destination,
+                    suggestedName,
+                    suffix,
+                    part.partIndex,
+                    claimed,
+                    signal,
+                    (sink) => stageClient.copyStagedPartToSink(part.fileName, sink, signal),
+                );
+                outputRefs.push(outputRef);
+                publishedParts += 1;
+            } finally {
+                await stageClient.removePart(part.fileName).catch(() => undefined);
+            }
+        };
+
+        let primaryError: unknown = null;
+        try {
+            for (let index = 0; index < pageDescriptors.length; index += 1) {
+                signal?.throwIfAborted();
+                const descriptor = pageDescriptors[index];
+                if (!descriptor) {
+                    throw new Error('Missing TIFF page descriptor');
+                }
+                const rendered = await renderPage(descriptor.pageNumber);
+                signal?.throwIfAborted();
+                if (rendered.rgba.byteLength !== descriptor.dataLength) {
+                    throw new Error('Rendered TIFF page size did not match the expected descriptor size');
+                }
+                const {completedPart} = await stageClient.appendPage({
+                    width: rendered.width,
+                    height: rendered.height,
+                    rgba: rendered.rgba,
+                    ...(descriptor.dpiX === undefined ? {} : {dpiX: descriptor.dpiX}),
+                    ...(descriptor.dpiY === undefined ? {} : {dpiY: descriptor.dpiY}),
+                });
+                if (completedPart !== null) {
+                    isMultiPart = true;
+                    await publishStagedPart(completedPart, true);
+                }
+                emitPageProgress(index + 1);
+                await yieldToBrowser();
+            }
+            signal?.throwIfAborted();
+            const {completedPart: finalPart} = await stageClient.finish();
+            if (finalPart !== null) {
+                await publishStagedPart(finalPart, isMultiPart);
+            }
+        } catch (error) {
+            primaryError = error;
+        } finally {
+            try {
+                await stageClient.dispose();
+            } catch (disposeError) {
+                if (primaryError === null) {
+                    primaryError = disposeError;
+                }
+            }
+        }
+
+        if (primaryError !== null) {
+            await releaseImageExports(outputRefs);
+            throw primaryError;
+        }
+
+        emitBrowserImageExportProgress(requestId, 'multipage-tiff', {
+            phase: 'combining',
+            processed: publishedParts,
+            total: publishedParts,
+            percent: 100,
+        });
+        return {
+            success: true as const,
+            outputPath: outputRefs[0]!,
+            outputPaths: outputRefs,
+        };
+    }
+
+    const encoder = await loadUtifEncoder();
+    const groups = splitTiffPageDescriptorsForClassicLimit(pageDescriptors, encoder);
+    const suffixes = buildMultiPageTiffOutputSuffixes(groups.length);
+    let processedPages = 0;
+
     try {
         for (const [index, group] of groups.entries()) {
-            let fileName = buildOutputFileNameWithSuffix(suggestedName, suffixes[index]!);
-            let handle: FileSystemFileHandle | null = null;
-            let initial: File | null = null;
-            if (destination.kind === 'file') {
-                // Explicit one-page selections are the only file-picker route.
-                fileName = destination.saveTarget.fileName;
-                handle = destination.saveTarget.handle;
-            } else if (destination.kind === 'directory') {
-                fileName = await claimDirectoryFileName(destination.directory, fileName, claimed);
-                handle = await destination.directory.getFileHandle(fileName, {create: true});
-                initial = await handle.getFile();
-            }
-            const target: TBrowserOutputTarget = handle
-                ? {
-                      fileName,
-                      handle,
-                  }
-                : {
-                      fileName,
-                      stagingRef: await browserDocumentStore.createStoredDocument(fileName, new Uint8Array(), {
-                          mimeType: 'image/tiff',
-                          saveKind: 'generic',
-                          kind: 'output',
-                          retention: 'transient',
-                          saveHandle: null,
-                      }),
-                  };
-            let published = false;
-            try {
-                const sink = await openBrowserOutputSink(target, {mimeType: 'image/tiff'});
-                let fileSize: number;
-                try {
-                    fileSize = await writeRenderedTiff(group, encoder, renderPage, sink, (processed) =>
-                        emitPageProgress(processedPages + processed),
-                    );
-                } catch (error) {
-                    await sink.abort();
-                    throw error;
-                }
-                await sink.close();
-                const outputRef = 'handle' in target ? await storeTiffAtHandle(target.handle, fileSize) : target.stagingRef;
-                if ('stagingRef' in target) {
-                    await browserDocumentStore.touchRecentFile(outputRef);
-                }
-                outputRefs.push(outputRef);
-                published = true;
-                processedPages += group.length;
-            } catch (error) {
-                if (destination.kind === 'directory' && handle && initial) {
-                    await removeFailedDirectoryExport(destination.directory, handle, initial, error);
-                }
-                throw error;
-            } finally {
-                if (!published && 'stagingRef' in target) {
-                    await browserDocumentStore.remove(target.stagingRef).catch(() => undefined);
-                }
-            }
+            signal?.throwIfAborted();
+            const outputRef = await publishTiffPartToDestination(
+                destination,
+                suggestedName,
+                suffixes[index]!,
+                index + 1,
+                claimed,
+                signal,
+                (sink) =>
+                    writeRenderedTiff(
+                        group,
+                        encoder,
+                        renderPage,
+                        sink,
+                        (processed) => emitPageProgress(processedPages + processed),
+                        signal,
+                    ),
+            );
+            outputRefs.push(outputRef);
+            processedPages += group.length;
         }
         emitBrowserImageExportProgress(requestId, 'multipage-tiff', {
             phase: 'combining',
@@ -1137,10 +1300,11 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                 await pdfDocument.loadingTask.destroy();
             }
         },
-        async exportPdfToMultiPageTiff(workingCopyPath, pageNumbers, requestId, sourceKind) {
+        async exportPdfToMultiPageTiff(workingCopyPath, pageNumbers, requestId, sourceKind, signal) {
             assertBrowserImageExportSource(workingCopyPath);
+            signal?.throwIfAborted();
             if (sourceKind === 'djvu') {
-                return exportBrowserDjvuAsTiff(workingCopyPath, pageNumbers, requestId);
+                return exportBrowserDjvuAsTiff(workingCopyPath, pageNumbers, requestId, signal);
             }
             const outputFileName = normalizeImageExportFileName(
                 getBrowserDocumentFileName(workingCopyPath).replace(/\.pdf$/iu, ''),
@@ -1150,6 +1314,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                 suggestedName: outputFileName,
                 pickerTypes: buildTiffSaveTypes(),
             });
+            signal?.throwIfAborted();
             if (!destination) {
                 return {
                     success: false,
@@ -1158,6 +1323,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             }
             const pdfDocument = await loadBrowserPdfjsDocument(workingCopyPath);
             try {
+                signal?.throwIfAborted();
                 const targetPages = getTargetPages(pdfDocument, pageNumbers);
 
                 if (targetPages.length === 0) {
@@ -1168,17 +1334,20 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                 }
 
                 const dpi = await browserImageExportConfig(pdfDocument, targetPages);
-                const descriptors = await collectTiffPageDescriptors(pdfDocument, targetPages, dpi);
+                signal?.throwIfAborted();
+                const descriptors = await collectTiffPageDescriptors(pdfDocument, targetPages, dpi, signal);
 
-                return await withDirectoryPublication(destination, () =>
-                    exportRenderedPagesAsTiff(
+                return await withDirectoryPublication(destination, () => {
+                    signal?.throwIfAborted();
+                    return exportRenderedPagesAsTiff(
                         descriptors,
                         (pageNumber) => renderPdfPage(pdfDocument, pageNumber, dpi),
                         destination,
                         outputFileName,
                         requestId,
-                    ),
-                );
+                        signal === undefined ? undefined : {signal},
+                    );
+                });
             } finally {
                 await pdfDocument.loadingTask.destroy();
             }

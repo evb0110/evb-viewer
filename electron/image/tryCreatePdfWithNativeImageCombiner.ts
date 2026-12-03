@@ -1,50 +1,56 @@
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createManagedScratchTempDir, removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
-import {open, readFile, rm, writeFile} from 'fs/promises';
+import {open, readFile, rm} from 'fs/promises';
 import {randomUUID} from 'crypto';
 import {dirname, extname, join} from 'path';
 import {fileURLToPath} from 'url';
-import {resolveNativeToolPath} from '@electron/native-tools/resolveNativeToolPath';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {PDF_IMAGE_COMBINE_THREADS_ENV} from '@electron/native-tools/pdfImageCombineBudget';
-import {mapJobBrokerRunTerminationProof, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
+import {
+    resolvePdfImageCombineLeaseResources,
+    resolvePdfImageCombineThreads,
+    runWithAdmittedExecutionTimeout,
+} from '@electron/native-tools/pdfImageCombineBudget';
+import {mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
 import {createNativeFallbackTestError} from '@electron/native-tools/createNativeFallbackTestError';
 import {getErrorMessage} from '@electron/utils/error';
 import {createLogger} from '@electron/utils/createLogger';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import {readJpegExifOrientation} from '@electron/image/imageDpi';
 import {includesAsciiToken} from '@electron/utils/includesAsciiToken';
 import {
     createPdfCombineOutputTooLargeError,
     isPdfCombineOutputTooLargeError,
     normalizePdfCombineOutputLimit,
-    PDF_COMBINE_FILE_BACKED_OUTPUT_MODE,
     PDF_COMBINE_MAX_OUTPUT_BYTES,
 } from '@contracts/pdfCombineOutputPolicy';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, type TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
+import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
 import {runtimeConfig} from '@electron/runtimeConfig';
-import {decodeSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
-import * as v from 'valibot';
+import {
+    DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES,
+    PdfImageCombineHostNativeError,
+    runPdfImageCombineHostInWorker,
+    tryResolvePdfImageCombineHostWasmPath,
+} from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 interface INativePdfImageCombineOptions {
     combineThreads?: number;
     maxPages?: number;
-    /** Maximum input size passed to the native decoder. */
+    /** Maximum input size passed to the decoder. */
     maxInputBytes?: number;
-    /** Maximum output size accepted from the native writer. */
+    /** Maximum output size accepted from the writer. */
     maxOutputBytes?: number;
     /** Permit a validated output path to exceed the byte-returning cap. */
     outputMode?: 'memory' | 'file-backed';
+    /** Optional provenance stamp hex embedded into the PDF trailer/metadata. */
+    provenanceStampHex?: string;
     onProgress?: (progress: TPdfImageCombineProgress) => void;
     signal?: AbortSignal;
+    /** Execution deadline in milliseconds enforced after broker admission. Defaults to 5 minutes. */
+    timeoutMs?: number;
     rotationDegrees?: readonly number[];
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
 }
-
-type TNativePdfImageCombineRetainCleanup = (proof: Promise<boolean>, childPid: number | null, outputPath: string) => void;
 
 const logger = createLogger('nativePdfImageCombine');
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -52,64 +58,29 @@ const isPackaged = __dirname.includes('app.asar');
 const SUPPORTED_NATIVE_BITMAP_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.jp2', '.bmp', '.gif', '.webp', '.tif', '.tiff']);
 const SUPPORTED_NATIVE_NETPBM_EXTENSIONS = new Set(['.pgm', '.ppm']);
 const NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS = 5 * 60 * 1000;
-const NATIVE_PDF_IMAGE_COMBINE_MAX_STDOUT_BUFFER_BYTES = 64 * 1024;
 const PDF_HEADER_SCAN_BYTES = 1024;
 const PDF_EOF_SCAN_BYTES = 1024 * 1024;
-const BYTES_PER_MEBIBYTE = 1024 * 1024;
 const JPEG_ORIENTATION_SCAN_MAX_BYTES = 4 * 1024 * 1024;
-const NATIVE_PDF_IMAGE_COMBINE_MAX_INPUT_MB = 4_096;
 const FILE_BACKED_NATIVE_PDF_IMAGE_COMBINE_MAX_OUTPUT_BYTES = Number.MAX_SAFE_INTEGER;
 const NATIVE_PDF_IMAGE_COMBINE_MAX_OUTPUT_BYTES = PDF_COMBINE_MAX_OUTPUT_BYTES;
-
-function getBinaryName() {
-    return process.platform === 'win32' ? 'evb-pdf-image-combine.exe' : 'evb-pdf-image-combine';
-}
 
 export function isNativePdfImageCombineDisabled() {
     return process.env.VITEST === 'true' && !runtimeConfig.test.nativePdfImageCombineEnabled;
 }
 
-export function resolveNativePdfImageCombinePath() {
-    return resolveNativeToolPath({
-        binaryName: getBinaryName(),
-        crateName: 'pdf-image-combine',
+export function resolveHostImageCombineWasmPath() {
+    return tryResolvePdfImageCombineHostWasmPath({
         currentDir: __dirname,
-        envOverridePath: runtimeConfig.pdfImageCombinePath,
         isPackaged,
     });
 }
 
-function canUseNativePdfImageCombine(inputPaths: string[], supportedExtensions: Set<string>) {
-    return (
-        !isNativePdfImageCombineDisabled() &&
-        inputPaths.length > 0 &&
-        inputPaths.every((path) => supportedExtensions.has(extname(path).toLowerCase())) &&
-        inputPaths.every(canRepresentPathInNativeInputsFile)
-    );
+function canUseHostImageCombine(inputPaths: string[], supportedExtensions: Set<string>) {
+    return inputPaths.length > 0 && inputPaths.every((path) => supportedExtensions.has(extname(path).toLowerCase()));
 }
 
 export function isNativePdfImageCombineBitmapPath(inputPath: string) {
     return SUPPORTED_NATIVE_BITMAP_EXTENSIONS.has(extname(inputPath).toLowerCase());
-}
-
-function parseProgressPayload(value: unknown): TPdfImageCombineProgress | null {
-    const parsed = v.safeParse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, value, {abortEarly: true});
-    return parsed.success ? parsed.output : null;
-}
-
-function canRepresentPathInNativeInputsFile(inputPath: string) {
-    return inputPath.length > 0 && inputPath.trim() === inputPath && !/[\r\n]/u.test(inputPath);
-}
-
-function createNativeInputsFileContents(inputPaths: string[]) {
-    if (!inputPaths.every(canRepresentPathInNativeInputsFile)) {
-        throw new Error('Native image combine input paths must not contain leading/trailing whitespace or line breaks');
-    }
-    return `${inputPaths.join('\n')}\n`;
-}
-
-function createNativeRotationFileContents(rotationDegrees: readonly number[]) {
-    return `${rotationDegrees.join('\n')}\n`;
 }
 
 function exifOrientationToPdfTransform(orientation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) {
@@ -246,70 +217,35 @@ async function validateNativePdfOutputFile(outputPath: string, maxOutputBytes = 
     return validateNativePdfOutput(outputPath, isNativePdfOutputPlausibleAfterSizeCheck, false, maxOutputBytes);
 }
 
-interface INativePdfImageCombineTempFiles {
-    tempDir: string;
-    inputsPath: string;
-    rotationsPath: string;
-    retainCleanupUntilTerminationProof: TNativePdfImageCombineRetainCleanup;
-}
-
-function createIdempotentCleanup(cleanup: () => Promise<void>) {
-    let cleanupPromise: Promise<void> | null = null;
-    return () => {
-        cleanupPromise ??= cleanup().catch((error) => {
-            cleanupPromise = null;
-            throw error;
-        });
-        return cleanupPromise;
-    };
-}
-
-async function withNativePdfImageCombineTempFiles<T>(
-    inputPaths: string[],
-    rotationDegrees: readonly number[] | undefined,
-    operation: (files: INativePdfImageCombineTempFiles) => Promise<T>,
-) {
-    const scratchRoot = getAppTempDir();
-    const tempDir = await createManagedScratchTempDir('pdfExport-scope-', scratchRoot);
-    const cleanupTempDir = createIdempotentCleanup(() =>
-        removeManagedScratchTempDir(tempDir, 'pdfExport-scope-', scratchRoot).then(() => undefined),
-    );
-    let retainedCleanupProof: Promise<boolean> | null = null;
-    const retainCleanupUntilTerminationProof: TNativePdfImageCombineRetainCleanup = (proof, childPid, outputPath) => {
-        if (retainedCleanupProof) {
-            return;
-        }
-        retainedCleanupProof = proof;
-        void proof.then((proven) => {
-            if (proven) {
-                void cleanupTempDir().catch((error) => {
-                    logger.warn(
-                        `Failed to cleanup native image combine scratch for child pid=${String(childPid)} output="${outputPath}": ${getErrorMessage(error)}`,
-                    );
-                });
-                return;
-            }
-            logger.warn(
-                `Retaining native image combine scratch for child pid=${String(childPid)} output="${outputPath}" until termination is proven`,
-            );
-        });
-    };
-    const files: INativePdfImageCombineTempFiles = {
-        tempDir,
-        inputsPath: join(tempDir, 'inputs.txt'),
-        rotationsPath: join(tempDir, 'rotations.txt'),
-        retainCleanupUntilTerminationProof,
-    };
-
-    try {
-        await writeFile(files.inputsPath, createNativeInputsFileContents(inputPaths), 'utf8');
-        await writeFile(files.rotationsPath, createNativeRotationFileContents(rotationDegrees ?? inputPaths.map(() => 0)), 'utf8');
-        return await operation(files);
-    } finally {
-        if (!retainedCleanupProof) {
-            await cleanupTempDir().catch(() => undefined);
-        }
+function forwardTerminationProof(options?: Pick<INativePdfImageCombineOptions, 'brokerRun' | 'onTerminationProof'>) {
+    const brokerSink = options?.brokerRun?.onTerminationProof;
+    const directSink = options?.onTerminationProof;
+    if (!brokerSink && !directSink) {
+        return undefined;
     }
+    return (proof: Promise<boolean>) => {
+        try {
+            brokerSink?.(proof);
+        } finally {
+            if (directSink && directSink !== brokerSink) {
+                directSink(proof);
+            }
+        }
+    };
+}
+
+function normalizeMaxPagesOption(value: number | undefined): number | undefined {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+        return undefined;
+    }
+    return Math.trunc(value);
+}
+
+function normalizeMaxInputBytesOption(value: number | undefined): number {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+        return DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES;
+    }
+    return value;
 }
 
 export async function tryWritePdfWithNativeImageCombiner(
@@ -317,14 +253,14 @@ export async function tryWritePdfWithNativeImageCombiner(
     outputPath: string,
     options?: INativePdfImageCombineOptions,
 ): Promise<boolean> {
-    if (!canUseNativePdfImageCombine(inputPaths, SUPPORTED_NATIVE_BITMAP_EXTENSIONS)) {
+    if (!canUseHostImageCombine(inputPaths, SUPPORTED_NATIVE_BITMAP_EXTENSIONS)) {
         return false;
     }
     const rotationDegrees = await readInputRotationDegrees(inputPaths, options?.signal);
     if (rotationDegrees === null) {
         return false;
     }
-    return writePdfWithNativeImageCombiner(inputPaths, outputPath, {
+    return writePdfWithHostWasmCombiner(inputPaths, outputPath, {
         ...options,
         rotationDegrees,
     });
@@ -415,34 +351,16 @@ export async function tryBuildOptimizedPdfWithNativeImageCombiner(
     onPageProcessed?: (pageNum: number, totalPages: number) => void,
     options: Pick<INativePdfImageCombineOptions, 'brokerRun' | 'combineThreads' | 'onTerminationProof' | 'signal'> = {},
 ): Promise<Uint8Array | null> {
-    if (!Number.isFinite(dpi) || dpi <= 0 || !canUseNativePdfImageCombine(imagePaths, SUPPORTED_NATIVE_NETPBM_EXTENSIONS)) {
+    if (!Number.isFinite(dpi) || dpi <= 0 || !canUseHostImageCombine(imagePaths, SUPPORTED_NATIVE_NETPBM_EXTENSIONS)) {
         return null;
     }
 
-    return createPdfWithNativeImageCombiner(
-        imagePaths,
-        {
-            ...(onPageProcessed ? {onProgress: (progress) => onPageProcessed(progress.processed, progress.total)} : {}),
-            ...(options.brokerRun === undefined ? {} : {brokerRun: options.brokerRun}),
-            ...(options.combineThreads === undefined ? {} : {combineThreads: options.combineThreads}),
-            ...(options.onTerminationProof === undefined ? {} : {onTerminationProof: options.onTerminationProof}),
-            ...(options.signal === undefined ? {} : {signal: options.signal}),
-        },
-        ['--dpi', String(Math.round(dpi))],
-    );
-}
-
-async function createPdfWithNativeImageCombiner(
-    inputPaths: string[],
-    options: Pick<INativePdfImageCombineOptions, 'brokerRun' | 'combineThreads' | 'onProgress' | 'onTerminationProof' | 'signal'>,
-    extraArgs: string[],
-) {
-    const binaryPath = resolveNativePdfImageCombinePath();
-    if (!binaryPath) {
+    const wasmPath = resolveHostImageCombineWasmPath();
+    if (!wasmPath) {
         const testFailure = createNativeFallbackTestError(
             runtimeConfig.test.nativePdfImageCombineEnabled,
             'Native image PDF combine',
-            'native binary path could not be resolved',
+            'host WASM path could not be resolved',
         );
         if (testFailure) {
             throw testFailure;
@@ -450,34 +368,64 @@ async function createPdfWithNativeImageCombiner(
         return null;
     }
 
-    return withNativePdfImageCombineTempFiles(
-        inputPaths,
-        undefined,
-        async ({tempDir, inputsPath, rotationsPath, retainCleanupUntilTerminationProof}) => {
-            const outputPath = join(tempDir, `${randomUUID()}.pdf`);
-            const ok = await runNativePdfImageCombine(
-                binaryPath,
-                outputPath,
-                [],
-                options,
-                [...extraArgs, '--inputs-file', inputsPath, '--rotations-file', rotationsPath],
-                retainCleanupUntilTerminationProof,
-            );
-            if (!ok) {
-                return null;
+    const scratchRoot = getAppTempDir();
+    const tempDir = await createManagedScratchTempDir('pdfExport-scope-', scratchRoot);
+    let cleanedUp = false;
+    const cleanupTempDir = async () => {
+        if (cleanedUp) {
+            return;
+        }
+        cleanedUp = true;
+        await removeManagedScratchTempDir(tempDir, 'pdfExport-scope-', scratchRoot).catch(() => undefined);
+    };
+    let latestProof: Promise<boolean> | null = null;
+    let retainScratch = false;
+    const wrappedOnTerminationProof: TTerminationProofSink = (proof) => {
+        latestProof = proof;
+        options.onTerminationProof?.(proof);
+    };
+    try {
+        const outputPath = join(tempDir, `${randomUUID()}.pdf`);
+        const ok = await runHostWasmPdfCombine(wasmPath, outputPath, {
+            inputPaths: imagePaths,
+            defaultDpi: Math.round(dpi),
+            outputMode: 'memory',
+            ...(onPageProcessed ? {onProgress: (progress) => onPageProcessed(progress.processed, progress.total)} : {}),
+            ...(options.brokerRun === undefined ? {} : {brokerRun: options.brokerRun}),
+            ...(options.combineThreads === undefined ? {} : {combineThreads: options.combineThreads}),
+            onTerminationProof: wrappedOnTerminationProof,
+            ...(options.signal === undefined ? {} : {signal: options.signal}),
+        });
+        if (!ok) {
+            return null;
+        }
+        return await readValidatedNativePdfOutput(outputPath);
+    } catch (error) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            retainScratch = true;
+            if (latestProof) {
+                void (latestProof as Promise<boolean>).then((proven) => {
+                    if (proven) {
+                        void cleanupTempDir();
+                    }
+                });
             }
-            return readValidatedNativePdfOutput(outputPath);
-        },
-    );
+        }
+        throw error;
+    } finally {
+        if (!retainScratch) {
+            await cleanupTempDir();
+        }
+    }
 }
 
-async function writePdfWithNativeImageCombiner(inputPaths: string[], outputPath: string, options?: INativePdfImageCombineOptions) {
-    const binaryPath = resolveNativePdfImageCombinePath();
-    if (!binaryPath) {
+async function writePdfWithHostWasmCombiner(inputPaths: string[], outputPath: string, options?: INativePdfImageCombineOptions) {
+    const wasmPath = resolveHostImageCombineWasmPath();
+    if (!wasmPath) {
         const testFailure = createNativeFallbackTestError(
             runtimeConfig.test.nativePdfImageCombineEnabled,
             'Native image PDF combine',
-            'native binary path could not be resolved',
+            'host WASM path could not be resolved',
         );
         if (testFailure) {
             throw testFailure;
@@ -485,206 +433,191 @@ async function writePdfWithNativeImageCombiner(inputPaths: string[], outputPath:
         return false;
     }
 
-    return withNativePdfImageCombineTempFiles(
-        inputPaths,
-        options?.rotationDegrees,
-        async ({inputsPath, rotationsPath, retainCleanupUntilTerminationProof}) => {
-            try {
-                const ok = await runNativePdfImageCombine(
-                    binaryPath,
-                    outputPath,
-                    [],
-                    options,
-                    ['--inputs-file', inputsPath, '--rotations-file', rotationsPath],
-                    retainCleanupUntilTerminationProof,
-                );
-                if (!ok) {
-                    await rm(outputPath, {force: true}).catch(() => undefined);
-                    return false;
-                }
-                return await validateNativePdfOutputFile(outputPath, normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode));
-            } catch (error) {
-                if (
-                    error instanceof Error &&
-                    getUnprovenNativeTerminationDetail(error) === undefined &&
-                    error.message.startsWith('Native image PDF combine fallback is not allowed in tests:')
-                ) {
-                    await rm(outputPath, {force: true}).catch(() => undefined);
-                }
-                throw error;
-            }
-        },
-    );
+    try {
+        const ok = await runHostWasmPdfCombine(wasmPath, outputPath, {
+            ...options,
+            inputPaths,
+        });
+        if (!ok) {
+            await rm(outputPath, {force: true}).catch(() => undefined);
+            return false;
+        }
+        return await validateNativePdfOutputFile(outputPath, normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode));
+    } catch (error) {
+        if (
+            error instanceof Error &&
+            getUnprovenNativeTerminationDetail(error) === undefined &&
+            error.message.startsWith('Native image PDF combine fallback is not allowed in tests:')
+        ) {
+            await rm(outputPath, {force: true}).catch(() => undefined);
+        }
+        throw error;
+    }
 }
 
 /**
- * Writes the pages a compact manifest describes, one tab-separated page per
- * line (see the combiner's `--compact-manifest`), straight to `outputPath`.
+ * Writes the pages a compact manifest describes (TSV, JSON envelope, or JSONL),
+ * straight to `outputPath` via the host-I/O WASM combiner under `mainJobBroker`.
  */
 export async function writePdfWithNativeImageCombineManifest(
     manifestPath: string,
     outputPath: string,
     options?: INativePdfImageCombineOptions,
 ): Promise<boolean> {
-    const binaryPath = isNativePdfImageCombineDisabled() ? null : resolveNativePdfImageCombinePath();
-    if (!binaryPath) {
+    const wasmPath = resolveHostImageCombineWasmPath();
+    if (!wasmPath) {
+        const testFailure = createNativeFallbackTestError(
+            runtimeConfig.test.nativePdfImageCombineEnabled,
+            'Native image PDF combine',
+            'host WASM path could not be resolved',
+        );
+        if (testFailure) {
+            throw testFailure;
+        }
         return false;
     }
-    const ok = await runNativePdfImageCombine(binaryPath, outputPath, [], options, ['--compact-manifest', manifestPath]);
-    if (!ok) {
-        await rm(outputPath, {force: true}).catch(() => undefined);
-        return false;
+
+    try {
+        const ok = await runHostWasmPdfCombine(wasmPath, outputPath, {
+            ...options,
+            compactManifestPath: manifestPath,
+            timeoutMs: options?.timeoutMs ?? NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS,
+        });
+        if (!ok) {
+            await rm(outputPath, {force: true}).catch(() => undefined);
+            return false;
+        }
+        return await validateNativePdfOutputFile(outputPath, normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode));
+    } catch (error) {
+        if (
+            error instanceof Error &&
+            getUnprovenNativeTerminationDetail(error) === undefined &&
+            error.message.startsWith('Native image PDF combine fallback is not allowed in tests:')
+        ) {
+            await rm(outputPath, {force: true}).catch(() => undefined);
+        }
+        throw error;
     }
-    return validateNativePdfOutputFile(outputPath, normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode));
 }
 
-async function runNativePdfImageCombine(
-    binaryPath: string,
+async function runHostWasmPdfCombine(
+    wasmPath: string,
     outputPath: string,
-    inputPaths: string[],
-    options?: INativePdfImageCombineOptions,
-    extraArgs: string[] = [],
-    retainCleanupUntilTerminationProof?: TNativePdfImageCombineRetainCleanup,
-) {
-    if (options?.signal?.aborted) {
+    options: INativePdfImageCombineOptions & {
+        inputPaths?: readonly string[];
+        compactManifestPath?: string;
+        defaultDpi?: number;
+    },
+): Promise<boolean> {
+    if (options.signal?.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
 
-    const args = ['--output', outputPath, '--json-progress', ...extraArgs];
-    if (inputPaths.length > 0) {
-        args.push('--', ...inputPaths);
-    }
-    const maxPages = normalizeMaxPagesForEnv(options?.maxPages);
-    const maxInputMb = normalizeMaxInputMbForEnv(options?.maxInputBytes);
-    const maxOutputBytes = normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode);
-    const env = {
-        ...process.env,
-        EVB_PDF_COMBINE_MAX_OUTPUT_BYTES: String(maxOutputBytes),
-        ...(options?.combineThreads !== undefined && process.env[PDF_IMAGE_COMBINE_THREADS_ENV] === undefined
-            ? {[PDF_IMAGE_COMBINE_THREADS_ENV]: String(Math.max(1, Math.floor(options.combineThreads)))}
-            : {}),
-        ...(options?.outputMode === 'file-backed' ? {EVB_PDF_COMBINE_OUTPUT_MODE: PDF_COMBINE_FILE_BACKED_OUTPUT_MODE} : {}),
-        ...(maxInputMb ? {EVB_PDF_COMBINE_MAX_INPUT_MB: maxInputMb} : {}),
-        ...(maxPages ? {EVB_PDF_COMBINE_MAX_PAGES: maxPages} : {}),
-    };
+    const maxPages = normalizeMaxPagesOption(options.maxPages);
+    const maxInputBytes = normalizeMaxInputBytesOption(options.maxInputBytes);
+    const maxOutputBytes = normalizeOutputLimit(options.maxOutputBytes, options.outputMode);
+    const allowLargeOutput = options.outputMode === 'file-backed';
+    const activeBrokerRun = options.brokerRun && options.brokerRun.broker.isActive(options.brokerRun.lease) ? options.brokerRun : undefined;
 
-    let stdoutBuffer = '';
-    let stderr = '';
-    let childPid: number | null = null;
-    const handleProgressLine = (line: string) => {
-        if (!line.trim() || !options?.onProgress) {
-            return;
-        }
-        try {
-            const payload = parseProgressPayload(JSON.parse(line));
-            if (payload) {
-                options.onProgress(payload);
-            }
-        } catch {
-            return;
+    const timeoutMs =
+        typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+            ? Math.trunc(options.timeoutMs)
+            : undefined;
+    const executeCombine = async (effectiveBrokerRun: IJobBrokerRunContext) => {
+        const onTerminationProof = forwardTerminationProof({
+            brokerRun: effectiveBrokerRun,
+            ...(options.onTerminationProof === undefined ? {} : {onTerminationProof: options.onTerminationProof}),
+        });
+        // Derive maxWorkers explicitly from the admitted broker lease so a
+        // 1-CPU-token leaf lease never oversubscribes CPU tokens across parallel workers.
+        const leaseMaxWorkers = resolvePdfImageCombineThreads(effectiveBrokerRun.lease.resources);
+        const requestedWorkers =
+            typeof options.combineThreads === 'number' && Number.isFinite(options.combineThreads) && options.combineThreads >= 1
+                ? Math.trunc(options.combineThreads)
+                : leaseMaxWorkers;
+        const maxWorkers = Math.max(1, Math.min(leaseMaxWorkers, requestedWorkers));
+        const invokeHostWorker = async (executionSignal?: AbortSignal) => {
+            await runPdfImageCombineHostInWorker({
+                wasmPath,
+                outputPath,
+                ...(options.inputPaths === undefined ? {} : {inputPaths: options.inputPaths}),
+                ...(options.compactManifestPath === undefined ? {} : {compactManifestPath: options.compactManifestPath}),
+                ...(options.provenanceStampHex === undefined ? {} : {provenanceStampHex: options.provenanceStampHex}),
+                ...(options.rotationDegrees === undefined ? {} : {rotationDegrees: options.rotationDegrees}),
+                ...(options.defaultDpi === undefined ? {} : {defaultDpi: options.defaultDpi}),
+                ...(maxPages === undefined ? {} : {maxPages}),
+                maxInputBytes,
+                maxOutputBytes,
+                allowLargeOutput,
+                maxWorkers,
+                ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
+                ...(executionSignal === undefined ? {} : {signal: executionSignal}),
+                ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            });
+        };
+        if (timeoutMs !== undefined) {
+            await runWithAdmittedExecutionTimeout(
+                {
+                    timeoutMs,
+                    label: 'evb-pdf-image-combine-host(build-pdf)',
+                    signal: options.signal,
+                },
+                invokeHostWorker,
+            );
+        } else {
+            await invokeHostWorker(options.signal);
         }
     };
-
-    const forwardIdentityBoundProof = (proof: Promise<boolean>, outerSink?: TTerminationProofSink) => {
-        const identityBoundProof = childPid === null ? proof.then(() => false) : proof;
-        try {
-            outerSink?.(identityBoundProof);
-        } finally {
-            try {
-                retainCleanupUntilTerminationProof?.(identityBoundProof, childPid, outputPath);
-            } finally {
-                if (options?.onTerminationProof !== undefined && options.onTerminationProof !== outerSink) {
-                    options.onTerminationProof(identityBoundProof);
-                }
-            }
-        }
-    };
-    const brokerRun = mapJobBrokerRunTerminationProof(
-        options?.brokerRun,
-        (outerSink) => (proof) => forwardIdentityBoundProof(proof, outerSink),
-    );
 
     try {
-        await runNativeToolCommand(binaryPath, args, {
-            env,
-            ...(options?.signal === undefined ? {} : {signal: options.signal}),
-            timeoutMs: NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS,
-            maxStderrBytes: 8_192,
-            longLived: true,
-            commandLabel: 'Native image PDF combine',
-            terminationGraceMs: 1_000,
-            onSpawn: (pid) => {
-                childPid = pid;
-            },
-            ...(brokerRun !== undefined
-                ? {brokerRun}
-                : {
-                      onTerminationProof: (proof) => forwardIdentityBoundProof(proof),
-                  }),
-            onStdout: (chunk) => {
-                stdoutBuffer += chunk;
-                if (Buffer.byteLength(stdoutBuffer, 'utf8') > NATIVE_PDF_IMAGE_COMBINE_MAX_STDOUT_BUFFER_BYTES) {
-                    throw new Error('native stdout line exceeded ' + String(NATIVE_PDF_IMAGE_COMBINE_MAX_STDOUT_BUFFER_BYTES) + ' bytes');
-                }
-                let lineBreak = stdoutBuffer.indexOf('\n');
-                while (lineBreak >= 0) {
-                    const line = stdoutBuffer.slice(0, lineBreak);
-                    stdoutBuffer = stdoutBuffer.slice(lineBreak + 1);
-                    handleProgressLine(line);
-                    lineBreak = stdoutBuffer.indexOf('\n');
-                }
-            },
-            onStderr: (chunk) => {
-                stderr = (stderr + chunk).slice(-8_192);
-            },
-            log: (_level, message) => {
-                if (message.includes('timed out')) {
-                    logger.warn('Native image PDF combine timed out after ' + String(NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS) + 'ms');
-                }
-            },
-        });
-        if (stdoutBuffer) {
-            handleProgressLine(stdoutBuffer);
+        if (activeBrokerRun) {
+            await executeCombine(activeBrokerRun);
+        } else {
+            const capacity = mainJobBroker.getSnapshot().capacity;
+            const requestedPageCount =
+                options.inputPaths?.length ?? maxPages ?? (options.combineThreads !== undefined && options.combineThreads > 1 ? 5 : 1);
+            const requestedCpuBudget =
+                typeof options.combineThreads === 'number' && Number.isFinite(options.combineThreads) && options.combineThreads >= 1
+                    ? Math.min(capacity.cpuTokens, Math.trunc(options.combineThreads))
+                    : 1;
+            const {resources} = resolvePdfImageCombineLeaseResources({
+                capacity: {
+                    ...capacity,
+                    cpuTokens: requestedCpuBudget,
+                },
+                pageCount: requestedPageCount,
+            });
+            await mainJobBroker.run(
+                {
+                    ownerId: `pdf-image-combine:${outputPath}`,
+                    kind: 'pdf-image-combine',
+                    priority: 'user',
+                    resources,
+                    ...(options.signal ? {signal: options.signal} : {}),
+                },
+                (leafBrokerRun) => executeCombine(leafBrokerRun),
+            );
         }
         return true;
     } catch (cause) {
         const error = cause instanceof Error ? cause : new Error(String(cause));
-        const reportedUnprovenDetail =
-            getUnprovenNativeTerminationDetail(error) ??
-            (childPid === null && error.message.includes('spawned without a valid process id')
-                ? 'native image combine child identity was not usable; process tree termination was not proven'
-                : undefined);
-        const unprovenDetail =
-            reportedUnprovenDetail === undefined
-                ? undefined
-                : childPid === null
-                  ? 'native image combine child identity was not usable; process tree termination was not proven'
-                  : reportedUnprovenDetail;
-        if (unprovenDetail !== undefined) {
-            const failure = new Error('Native image PDF combine termination was not proven: ' + unprovenDetail, {cause: error});
-            if (isAbortError(error)) {
-                failure.name = 'AbortError';
-            }
-            throw markUnprovenNativeTermination(failure, unprovenDetail);
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
         }
-        if (isAbortError(error)) {
+        if (options.signal?.aborted) {
+            throw abortErrorFromSignal(options.signal);
+        }
+        if (isAbortError(error) || (error instanceof PdfImageCombineHostNativeError && error.cancelled)) {
+            throw error;
+        }
+        if (error instanceof PdfImageCombineHostNativeError && error.code === 'too-large') {
+            throw createPdfCombineOutputTooLargeError(error.message);
+        }
+        if (isPdfCombineOutputTooLargeError(error)) {
             throw error;
         }
 
-        const rawExitCode = (error as {exitCode?: unknown}).exitCode;
-        const exitCode = typeof rawExitCode === 'number' ? String(rawExitCode) : '<unknown>';
-        const nativeError = decodeSerializableErrorEnvelope(stderr.trim(), NATIVE_ERROR_ENVELOPE_SCHEMA, {allowBareJsonString: true});
-        if (nativeError?.code === 'too-large') {
-            throw new SerializableError(nativeError);
-        }
-
-        const detail = error.message.includes('timed out')
-            ? 'native process timed out after ' + String(NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS) + 'ms'
-            : error.message.includes('stdout line exceeded')
-              ? 'native stdout line exceeded ' + String(NATIVE_PDF_IMAGE_COMBINE_MAX_STDOUT_BUFFER_BYTES) + ' bytes'
-              : error.message.includes('failed to start')
-                ? 'native process failed to start'
-                : 'native process exited with code ' + exitCode + (stderr.trim() ? ': ' + stderr.trim() : '');
+        const detail = error instanceof PdfImageCombineHostNativeError ? `${error.code}: ${error.message}` : getErrorMessage(error);
         const failure = createNativeFallbackTestError(
             runtimeConfig.test.nativePdfImageCombineEnabled,
             'Native image PDF combine',
@@ -694,20 +627,7 @@ async function runNativePdfImageCombine(
         if (failure) {
             throw failure;
         }
+        logger.warn(`Host WASM PDF image combine failed: ${detail}`);
         return false;
     }
-}
-
-function normalizeMaxPagesForEnv(value: number | undefined) {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
-        return null;
-    }
-    return String(Math.trunc(value));
-}
-
-function normalizeMaxInputMbForEnv(value: number | undefined) {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < BYTES_PER_MEBIBYTE) {
-        return null;
-    }
-    return String(Math.min(NATIVE_PDF_IMAGE_COMBINE_MAX_INPUT_MB, Math.max(16, Math.ceil(value / BYTES_PER_MEBIBYTE))));
 }

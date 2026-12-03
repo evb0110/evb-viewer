@@ -727,9 +727,9 @@ describe('workerTask', () => {
         mocks.nextMessage = {
             type: 'result',
             ok: false,
-            error: 'pdftoppm failed',
+            error: 'node helper failed',
             errorFrame: {
-                message: 'pdftoppm failed',
+                message: 'node helper failed',
                 name: 'Error',
                 canceled: false,
                 source: 'scan-cleanup',
@@ -749,7 +749,7 @@ describe('workerTask', () => {
             {
                 level: 'error',
                 message: 'Worker reported failure',
-                data: expect.objectContaining({error: 'pdftoppm failed'}),
+                data: expect.objectContaining({error: 'node helper failed'}),
             },
         ]);
     });
@@ -789,7 +789,7 @@ describe('workerTask', () => {
         const {createWorkerTaskErrorFrame, runResultWorkerTask} = await import('@electron/utils/workerTask');
         const {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
 
-        const detail = 'evb-scan-cleanup process tree (pid=4242) was not proven dead within 3500ms of termination';
+        const detail = 'node helper process tree (pid=4242) was not proven dead within 3500ms of termination';
         // What the worker thread posts after its sidecar could not confirm the
         // death of the Poppler tree it spawned.
         const workerFrame = createWorkerTaskErrorFrame(
@@ -868,7 +868,7 @@ describe('workerTask', () => {
         mocks.throwConstructorError = false;
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
-        const detail = 'evb-scan-cleanup process tree (pid=4242) was not proven dead within 3500ms of termination';
+        const detail = 'node helper process tree (pid=4242) was not proven dead within 3500ms of termination';
         const {runResultWorkerTask} = await import('@electron/utils/workerTask');
         const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
 
@@ -1318,9 +1318,9 @@ describe('workerTask', () => {
         mocks.nextMessage = {
             type: 'result',
             ok: false,
-            error: 'pdftoppm failed',
+            error: 'node helper failed',
             errorFrame: {
-                message: 'pdftoppm failed',
+                message: 'node helper failed',
                 name: 'Error',
                 canceled: false,
                 source: 'scan-cleanup',
@@ -1346,9 +1346,9 @@ describe('workerTask', () => {
         mocks.nextMessage = {
             type: 'result',
             ok: false,
-            error: 'pdftoppm failed',
+            error: 'node helper failed',
             errorFrame: {
-                message: 'pdftoppm failed',
+                message: 'node helper failed',
                 terminationUnproven: {detail: 'not a string'},
             },
         };

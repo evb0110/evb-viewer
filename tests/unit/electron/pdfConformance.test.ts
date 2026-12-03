@@ -1,6 +1,5 @@
 import type * as TNodeFsPromises from 'node:fs/promises';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
 import type * as TPdfCore from '@pdf-core';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
@@ -152,10 +151,6 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
               }
             : result;
     },
-}));
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal) => ({
-    ...(await importOriginal<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: () => ({}),
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (args: string[], options?: unknown) => mocks.runNativeToolCommand('/mock/qpdf', args, options),

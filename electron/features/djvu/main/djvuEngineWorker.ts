@@ -1,5 +1,5 @@
-import {closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync} from 'node:fs';
-import {open, readFile} from 'node:fs/promises';
+import {closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parentPort, workerData} from 'node:worker_threads';
@@ -7,7 +7,7 @@ import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
 import {createDjvuLibreEngine, type IDjvuLibreDocument, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
 import type {IDjvuComponentDirectory, IDjvuDocInfo, IDjvuPageStructure, TDjvuPixelFormat} from '@djvu-core/djvuLibreTypes';
 import {buildDjvuPageComponentMap} from '@djvu-core/djvuOutline';
-import {encodePbmP4Header, encodePgmP5Header, encodePpmP6Header} from '@djvu-core/djvuPnm';
+import {convertRgb24ToPgm8, encodePbmP4Header, encodePgmP5Header, encodePpmP6Header} from '@djvu-core/djvuPnm';
 import {
     DJVU_MAX_COMPONENT_BYTES,
     parseDjvuPageHead,
@@ -24,7 +24,7 @@ import type {
 
 const {engineDir, wasmModule} = workerData as IDjvuEngineWorkerData & {wasmModule?: WebAssembly.Module};
 const MAX_CACHED_DOCS = 2;
-const ENGINE_HIGH_WATER_HEAP_BYTES = 256 * 1024 * 1024;
+const MAX_WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 const DIRM_TYPE_MASK = 0x3f;
 const DIRM_PAGE_FLAG = 1;
 const CHUNK_HEADER_BYTES = 8;
@@ -389,36 +389,36 @@ async function readPageSizesFast(entry: IOpenDiskDjvuDoc, pageNumbers?: readonly
     return results;
 }
 
-function encodePgmP5(width: number, height: number, rgbBytes: Uint8Array): Uint8Array {
-    const header = encodePgmP5Header(width, height);
-    const pixelCount = width * height;
-    const output = new Uint8Array(header.byteLength + pixelCount);
-    output.set(header, 0);
-    for (let i = 0; i < pixelCount; i += 1) {
-        const r = rgbBytes[i * 3] ?? 255;
-        const g = rgbBytes[i * 3 + 1] ?? 255;
-        const b = rgbBytes[i * 3 + 2] ?? 255;
-        output[header.byteLength + i] = (5 * r + 9 * g + 2 * b) >> 4;
+function writeBytesSyncAt(fd: number, bytes: Uint8Array, startPosition: number): number {
+    let filePosition = startPosition;
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+        const chunkLength = Math.min(MAX_WRITE_CHUNK_BYTES, bytes.byteLength - offset);
+        const written = writeSync(fd, bytes, offset, chunkLength, filePosition);
+        if (written <= 0) {
+            throw new Error('Failed to write DjVu raster output: zero bytes written');
+        }
+        offset += written;
+        filePosition += written;
     }
-    return output;
+    return filePosition;
 }
 
-async function writeFileChunks(outputPath: string, chunks: readonly Uint8Array[]): Promise<void> {
-    const handle = await open(outputPath, 'w');
-    try {
-        for (const chunk of chunks) {
-            let offset = 0;
-            while (offset < chunk.byteLength) {
-                const {bytesWritten} = await handle.write(chunk, offset, chunk.byteLength - offset);
-                if (bytesWritten <= 0) {
-                    throw new Error(`Short write while writing ${outputPath}`);
-                }
-                offset += bytesWritten;
-            }
-        }
-    } finally {
-        await handle.close();
+function writeFillSyncAt(fd: number, totalBytes: number, fillByte: number, startPosition: number): number {
+    let filePosition = startPosition;
+    let remaining = totalBytes;
+    const chunkSize = Math.min(MAX_WRITE_CHUNK_BYTES, Math.max(1, remaining));
+    const fillChunk = new Uint8Array(chunkSize);
+    if (fillByte !== 0) {
+        fillChunk.fill(fillByte);
     }
+    while (remaining > 0) {
+        const sliceLength = Math.min(chunkSize, remaining);
+        const slice = sliceLength === chunkSize ? fillChunk : fillChunk.subarray(0, sliceLength);
+        filePosition = writeBytesSyncAt(fd, slice, filePosition);
+        remaining -= sliceLength;
+    }
+    return filePosition;
 }
 
 async function renderPageToNetpbmFile(
@@ -438,38 +438,63 @@ async function renderPageToNetpbmFile(
     }
 
     const pixelFormat: TDjvuPixelFormat = options.format === 'pbm' ? 'pbm' : 'rgb';
-    const rendered = await entry.doc.renderPage(pageNumber, {
-        mode: options.mode ?? 'color',
-        pixelFormat,
-        ...(targetWidth !== undefined && targetHeight !== undefined
-            ? {
-                  targetWidth,
-                  targetHeight,
-              }
-            : {}),
-    });
-
-    const width = rendered.width;
-    const height = rendered.height;
-    if (options.format === 'pbm') {
-        const rowBytes = Math.ceil(width / 8);
-        const bits = rendered.present && rendered.bytes.byteLength > 0 ? rendered.bytes : new Uint8Array(rowBytes * height);
-        await writeFileChunks(outputPath, [encodePbmP4Header(width, height), bits]);
-    } else if (options.format === 'pgm') {
-        if (rendered.present && rendered.bytes.byteLength > 0) {
-            await writeFileChunks(outputPath, [encodePgmP5(width, height, rendered.bytes)]);
-        } else {
-            await writeFileChunks(outputPath, [encodePgmP5Header(width, height), new Uint8Array(width * height).fill(255)]);
-        }
-    } else {
-        const rgb = rendered.present && rendered.bytes.byteLength > 0 ? rendered.bytes : new Uint8Array(width * height * 3).fill(255);
-        await writeFileChunks(outputPath, [encodePpmP6Header(width, height), rgb]);
-    }
-    return {
-        width,
-        height,
-        present: rendered.present,
-    };
+    return entry.doc.renderPageScoped(
+        pageNumber,
+        {
+            mode: options.mode ?? 'color',
+            pixelFormat,
+            ...(targetWidth !== undefined && targetHeight !== undefined
+                ? {
+                      targetWidth,
+                      targetHeight,
+                  }
+                : {}),
+        },
+        (rendered) => {
+            const {width, height, present, bytes} = rendered;
+            const fd = openSync(outputPath, 'w');
+            try {
+                let filePosition = 0;
+                if (options.format === 'pbm') {
+                    filePosition = writeBytesSyncAt(fd, encodePbmP4Header(width, height), filePosition);
+                    if (present && bytes.byteLength > 0) {
+                        writeBytesSyncAt(fd, bytes, filePosition);
+                    } else {
+                        const rowBytes = Math.ceil(width / 8);
+                        writeFillSyncAt(fd, rowBytes * height, 0, filePosition);
+                    }
+                } else if (options.format === 'pgm') {
+                    filePosition = writeBytesSyncAt(fd, encodePgmP5Header(width, height), filePosition);
+                    if (present && bytes.byteLength > 0) {
+                        const rowsPerBatch = Math.max(1, Math.min(height, Math.floor(MAX_WRITE_CHUNK_BYTES / Math.max(1, width))));
+                        const grayBatch = new Uint8Array(rowsPerBatch * width);
+                        for (let y = 0; y < height; y += rowsPerBatch) {
+                            const batchRows = Math.min(rowsPerBatch, height - y);
+                            const batchPixels = batchRows * width;
+                            convertRgb24ToPgm8(bytes, y * width * 3, batchPixels, grayBatch);
+                            filePosition = writeBytesSyncAt(fd, grayBatch.subarray(0, batchPixels), filePosition);
+                        }
+                    } else {
+                        writeFillSyncAt(fd, width * height, 255, filePosition);
+                    }
+                } else {
+                    filePosition = writeBytesSyncAt(fd, encodePpmP6Header(width, height), filePosition);
+                    if (present && bytes.byteLength > 0) {
+                        writeBytesSyncAt(fd, bytes, filePosition);
+                    } else {
+                        writeFillSyncAt(fd, width * height * 3, 255, filePosition);
+                    }
+                }
+            } finally {
+                closeSync(fd);
+            }
+            return {
+                width,
+                height,
+                present,
+            };
+        },
+    );
 }
 
 async function handleRequest(request: TDjvuEngineWorkerRequest): Promise<unknown> {
@@ -523,36 +548,25 @@ async function handleRequest(request: TDjvuEngineWorkerRequest): Promise<unknown
     }
 }
 
-function recycleEngineIfAboveHighWater() {
-    if (engine.getHeapBytes() <= ENGINE_HIGH_WATER_HEAP_BYTES) {
-        return;
-    }
-    for (const entry of openDocs.values()) {
-        entry.close();
-    }
-    openDocs.clear();
-    engine.dispose();
-}
-
 let queue: Promise<void> = Promise.resolve();
 
 parentPort!.on('message', (request: TDjvuEngineWorkerRequest) => {
     queue = queue.then(async () => {
         try {
             const result = await handleRequest(request);
-            recycleEngineIfAboveHighWater();
+            const heapBytes = engine.getHeapBytes();
             parentPort!.postMessage({
                 id: request.id,
                 ok: true,
-                heapBytes: engine.getHeapBytes(),
+                heapBytes,
                 result,
             } satisfies TDjvuEngineWorkerReply);
         } catch (error) {
-            recycleEngineIfAboveHighWater();
+            const heapBytes = engine.getHeapBytes();
             parentPort!.postMessage({
                 id: request.id,
                 ok: false,
-                heapBytes: engine.getHeapBytes(),
+                heapBytes,
                 error: error instanceof Error ? error.message : String(error),
                 ...(error instanceof Error && error.name ? {errorName: error.name} : {}),
             } satisfies TDjvuEngineWorkerReply);

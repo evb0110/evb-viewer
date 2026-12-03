@@ -8,9 +8,9 @@ import {PDFDocument, StandardFonts} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
 import {createRequestId} from '@contracts/shared';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {createCliPdfjsRenderers} from '@scripts/scanCleanupCliAdapters';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({tempRoot: ''}));
 vi.mock('electron', () => ({
     app: {
         isPackaged: false,
+        isReady: () => true,
         getPath: () => state.tempRoot,
     },
     BrowserWindow: class MockBrowserWindow {},
@@ -28,29 +29,86 @@ vi.mock('@electron/utils/appTempDir', () => ({
     getAppTempDir: () => state.tempRoot,
 }));
 
+vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
+    return {
+        ...actual,
+        openPdfRasterJob: async (options: {sourcePath: string; scratchRoot?: string}) => {
+            const renderers = createCliPdfjsRenderers(resolve('.'));
+            const stageDir = await mkdtemp(join(options.scratchRoot ?? state.tempRoot, 'opt-raster-mock-'));
+            const dummyPaths = {pdftoppmBinary: 'pdf-raster-host', qpdfBinary: 'qpdf'};
+            let counter = 0;
+            return {
+                renderPage: async (req: {page: number; dpi: number; channels: 1 | 3; annotations: 'disable' | 'enable'}) => {
+                    counter += 1;
+                    const ppmPath = join(stageDir, `page-${String(req.page)}-${String(counter)}.ppm`);
+                    await renderers.renderPagePpm(
+                        dummyPaths,
+                        () => {},
+                        req.page,
+                        options.sourcePath,
+                        ppmPath,
+                        req.dpi,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        req.annotations === 'disable' ? 'exclude' : 'include',
+                    );
+                    if (req.channels === 1) {
+                        const raw = await readFile(ppmPath);
+                        let newlines = 0;
+                        let headerEnd = 0;
+                        while (headerEnd < raw.length && newlines < 3) {
+                            if (raw[headerEnd] === 0x0a) {
+                                newlines += 1;
+                            }
+                            headerEnd += 1;
+                        }
+                        const dims = raw.subarray(0, headerEnd).toString('ascii').split(/\s+/u);
+                        const width = Number(dims[1]);
+                        const height = Number(dims[2]);
+                        const grayHeader = Buffer.from(`P5\n${String(width)} ${String(height)}\n255\n`, 'ascii');
+                        const gray = Buffer.allocUnsafe(grayHeader.length + width * height);
+                        grayHeader.copy(gray, 0);
+                        for (let i = 0, src = headerEnd, dst = grayHeader.length; i < width * height; i += 1, src += 3, dst += 1) {
+                            gray[dst] = Math.round(0.299 * raw[src]! + 0.587 * raw[src + 1]! + 0.114 * raw[src + 2]!);
+                        }
+                        const pgmPath = join(stageDir, `page-${String(req.page)}-${String(counter)}.pgm`);
+                        await writeFile(pgmPath, gray);
+                        await rm(ppmPath, {force: true});
+                        return {outputPath: pgmPath, bytes: gray.byteLength, width, height, channels: 1 as const};
+                    }
+                    const ppmStat = await stat(ppmPath);
+                    return {outputPath: ppmPath, bytes: ppmStat.size, width: 0, height: 0, channels: 3 as const};
+                },
+                close: async (closeOptions?: {keepStagedOutputs?: boolean}) => {
+                    await renderers.dispose();
+                    if (!closeOptions?.keepStagedOutputs) {
+                        await rm(stageDir, {recursive: true, force: true}).catch(() => undefined);
+                    }
+                },
+                cleanupStagedOutputs: async () => {
+                    await rm(stageDir, {recursive: true, force: true}).catch(() => undefined);
+                },
+            };
+        },
+    };
+});
+
 const SCAN_FIXTURE = resolve('tests/fixtures/optimize-searchable-ccitt.pdf');
 const TYPESET_PHOTO_FIXTURE = resolve('tests/fixtures/optimize-typeset-photo.pdf');
 
-function popplerEnv() {
-    const tools = getPdfNativeToolPaths();
-    return {
-        tools,
-        env: {
-            ...process.env,
-            ...buildPopplerEnv(tools),
-        },
-    };
-}
-
 async function extractText(pdfPath: string) {
-    const {tools, env} = popplerEnv();
-    const {stdout} = await execFileAsync(tools.pdftotext, [pdfPath, '-'], {env});
+    const pdftotext = resolveExternalPdfOracle('pdftotext');
+    const {stdout} = await execFileAsync(pdftotext, [pdfPath, '-']);
     return stdout;
 }
 
 async function listImageDimensions(pdfPath: string) {
-    const {tools, env} = popplerEnv();
-    const {stdout} = await execFileAsync(tools.pdfimages!, ['-list', pdfPath], {env});
+    const pdfimages = resolveExternalPdfOracle('pdfimages');
+    const {stdout} = await execFileAsync(pdfimages, ['-list', pdfPath]);
     return stdout
         .split('\n')
         .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))

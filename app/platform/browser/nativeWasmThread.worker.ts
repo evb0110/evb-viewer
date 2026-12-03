@@ -1,10 +1,6 @@
 /// <reference lib="webworker" />
 
-import {
-    createNativeWasmLineWriter,
-    createNativeWasmThreadImports,
-    reportNativeWasmThreadFault,
-} from '@app/platform/browser/nativeWasmThreadHost';
+import {createNativeWasmLineWriter, createNativeWasmThreadImports, reportNativeWasmThreadFault} from '@contracts/nativeWasmThreadHost';
 
 /**
  * One host thread of a threaded native WASM engine, nested in the engine's

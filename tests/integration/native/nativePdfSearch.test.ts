@@ -1,13 +1,20 @@
+import {execFileSync} from 'node:child_process';
 import {
     mkdtemp,
+    readFile,
     readdir,
+    rename,
     rm,
     writeFile,
 } from 'node:fs/promises';
+import {deflateSync, inflateSync} from 'node:zlib';
 import {
     degrees,
+    PDFDict,
     PDFDocument,
     PDFName,
+    PDFRawStream,
+    PDFRef,
     PDFString,
     StandardFonts,
 } from 'pdf-lib';
@@ -36,15 +43,22 @@ import {
 import {executePdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
 import * as pdfSearchWorkerClient from '@electron/features/search/pdfSearchWorkerClient';
 import {
+    evictPdfSearchWorkerIndexCache,
     runPdfSearchWorkerCommand,
     shutdownPdfSearchWorkers,
 } from '@electron/features/search/pdfSearchWorkerClient';
 import {
+    searchExistingIndex,
     searchIndexedDocument,
+    searchPdfPages,
     type IProvisionalSearchMatches,
 } from '@electron/features/search/searchIndex';
 import {pdfSearchDocument} from '@electron/features/search/main/ipc';
-import {streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
+import {readPdfPageTexts, streamPdfPageTexts, streamPdfjsPageTexts} from '@electron/features/search/pdfPageTexts';
+import {readDocumentTextSnapshot} from '@electron/features/ocr/main/documentText';
+import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import * as nativeToolCommands from '@electron/native-tools/runNativeToolCommand';
+import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
 import {
     createDocument,
     type IDocumentStore,
@@ -54,6 +68,7 @@ import {createNodeStorePort} from '@document-store/nodeStorePort';
 import {hasPreservedDocumentTextIdentity} from '@electron/features/documents/main/registerDocumentRevisionInvalidationEffects';
 import {
     openDocumentFromFile,
+    runWithWorkingCopyReadBacking,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
 import {requireDocumentRef} from '@contracts/documentRef';
@@ -63,9 +78,8 @@ import {
     inspectPdfPageTextVisibility,
     openPdfPageTextVisibilitySession,
 } from '@electron/pdf/inspectPdfPageTextVisibility';
-import {buildPopplerEnv} from '@electron/native-tools/buildPopplerEnv';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import * as workerTasks from '@electron/utils/workerTask';
 import {findPdfSearchMatches} from '@pdf-core/pdfSearchAlgorithms';
@@ -352,61 +366,59 @@ describe('native PDF search integration', () => {
     it.each([
         'failure',
         'abort',
-    ] as const)('preserves Poppler search results or cancellation after a partial RTL reread: %s', async (outcome) => {
+    ] as const)('discards a staged worker batch and propagates failure or cancellation without publishing partial pages: %s', async (outcome) => {
         const pdfPath = resolve('tests/fixtures/electron/semtext/search.pdf');
-        const popplerPages = [];
-        for await (const page of streamPdfPageTexts(pdfPath)) {popplerPages.push(page);}
-        expect(popplerPages).toHaveLength(2);
+        const baselinePages = [];
+        for await (const page of streamPdfPageTexts(pdfPath, {visiblePageOnly: true})) {baselinePages.push(page);}
+        expect(baselinePages).toHaveLength(2);
+        const matches = baselinePages.flatMap(page => findPdfSearchMatches(page.text, '123 עולם abc')
+            .map(match => ({
+                pageNumber: page.pageNumber,
+                text: page.text.slice(match.startOffset, match.endOffset),
+            })));
+        expect(matches).toEqual([
+            {pageNumber: 1, text: '123 עולם abc'},
+            {pageNumber: 2, text: '123 עולם abc'},
+        ]);
+
         const worker = vi.spyOn(workerTasks, 'runResultWorkerTask');
         const controller = new AbortController();
-        const reason = new Error('Reader canceled the RTL search');
+        const reason = new Error('Reader canceled the search');
+        const failure = new Error('PDF.js worker failed mid-batch');
+        const yielded: number[] = [];
         const readSearchPages = async (signal?: AbortSignal) => {
-            const pages = [];
             for await (const page of streamPdfPageTexts(pdfPath, {
                 visiblePageOnly: true,
                 signal,
-            })) {pages.push(page);}
-            return pages;
+            })) {
+                yielded.push(page.pageNumber);
+            }
         };
         try {
-            // The first page arrives before the worker fails on the second.
-            // Neither page of that range may replace the Poppler search text.
+            // The first page arrives before the worker fails or aborts on the second.
+            // Because batches are staged until validated, page 1 is never published.
             worker.mockImplementation(async (options) => {
                 options.onProgressMessage?.({
                     type: 'page',
                     page: {
                         pageNumber: 1,
-                        text: 'incomplete reread',
+                        text: 'incomplete staged batch',
                     },
                 });
                 if (outcome === 'abort') {
                     controller.abort(reason);
                     throw reason;
                 }
-                throw new Error('PDF.js could not reread the second RTL page');
+                throw failure;
             });
             if (outcome === 'abort') {
                 await expect(readSearchPages(controller.signal)).rejects.toBe(reason);
             } else {
-                const pages = await readSearchPages();
-                expect(pages).toEqual(popplerPages);
-                const matches = pages.flatMap(page => findPdfSearchMatches(page.text, 'abc')
-                    .map(match => ({
-                        pageNumber: page.pageNumber,
-                        text: page.text.slice(match.startOffset, match.endOffset),
-                    })));
-                expect(matches).toEqual([
-                    {
-                        pageNumber: 1,
-                        text: 'abc',
-                    },
-                    {
-                        pageNumber: 2,
-                        text: 'abc',
-                    },
-                ]);
+                await expect(readSearchPages()).rejects.toBe(failure);
             }
+            expect(yielded).toEqual([]);
             expect(worker).toHaveBeenCalled();
+            expectNativeCommandSlotsFree();
         } finally {
             worker.mockRestore();
         }
@@ -707,10 +719,8 @@ describe('native PDF search integration', () => {
             };
 
             const readPageOneGeometry = async (pdfPath: string) => {
-                const paths = getPdfNativeToolPaths();
-                const env = buildPopplerEnv(paths);
-                const {stdout} = await runNativeToolCommand(paths.pdfinfo, ['-box', '-f', '1', '-l', '1', pdfPath], {
-                    ...(env === undefined ? {} : {env}),
+                const oraclePdfinfo = resolveExternalPdfOracle('pdfinfo');
+                const {stdout} = await runNativeToolCommand(oraclePdfinfo, ['-box', '-f', '1', '-l', '1', pdfPath], {
                     commandLabel: 'pdfinfo(lineage geometry)',
                 });
                 const sizeMatch = /^Page\s+1\s+size:\s+(\d+(?:\.\d+)?)\s+x\s+(\d+(?:\.\d+)?)/mu.exec(stdout);
@@ -993,6 +1003,766 @@ describe('native PDF search integration', () => {
                 await setDocumentStoreRootForTests(null);
             }
         } finally {
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('matches pdfinfo -box visible-page text across inherited/fractional/offset boxes, quarter turns, Real /Rotate overrides, edge words, and page-scoped assistant reads', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-w05-search-boxes-'));
+        try {
+            const {readPdfPageTexts, streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
+
+            // Build a multi-page PDF covering:
+            // P1: Offset MediaBox [-30 -20 370 280], fractional CropBox [10.25 15.75 210.5 185.25], Rotate 0
+            // P2: Inherited MediaBox [0 0 400 260] and inherited CropBox [40 30 220 200], Rotate 90
+            // P3: MediaBox [0 0 400 260], CropBox [40 30 220 200], Rotate 180
+            // P4: MediaBox [0 0 400 260], CropBox [40 30 220 200], Rotate 270
+            // P5: MediaBox [0 0 400 260], CropBox [40 30 220 200], Real /Rotate 90.0 (Poppler effective rot = 0!)
+            // P6: Parent int /Rotate 90, leaf Real /Rotate 0.0 (Poppler effective rot = 90!)
+            const pageSpecs = [
+                {
+                    label: 'offset-fractional-rot0',
+                    media: '[-30 -20 370 280]',
+                    crop: '[10.25 15.75 210.5 185.25]',
+                    parentRot: null as string | null,
+                    rot: null as string | null,
+                    inheritBoxes: false,
+                    stream: [
+                        'BT /F1 12 Tf 20 100 Td (IN_P1_CENTER) Tj ET',
+                        'BT /F1 10 Tf 12 20 Td (IN_P1_EDGE) Tj ET',
+                        'BT /F1 12 Tf 260 100 Td (OUT_P1_RIGHT) Tj ET',
+                        'BT /F1 12 Tf -20 100 Td (OUT_P1_LEFT) Tj ET',
+                    ].join('\n'),
+                },
+                {
+                    label: 'inherited-crop-rot90',
+                    media: null,
+                    crop: null,
+                    parentRot: null,
+                    rot: '90',
+                    inheritBoxes: true,
+                    stream: 'BT /F1 12 Tf 60 100 Td (IN_P2_ROT90) Tj ET\nBT /F1 12 Tf 280 100 Td (OUT_P2_ROT90) Tj ET',
+                },
+                {
+                    label: 'rot180',
+                    media: '[0 0 400 260]',
+                    crop: '[40 30 220 200]',
+                    parentRot: null,
+                    rot: '180',
+                    inheritBoxes: false,
+                    stream: 'BT /F1 12 Tf 60 100 Td (IN_P3_ROT180) Tj ET\nBT /F1 12 Tf 280 100 Td (OUT_P3_ROT180) Tj ET',
+                },
+                {
+                    label: 'rot270',
+                    media: '[0 0 400 260]',
+                    crop: '[40 30 220 200]',
+                    parentRot: null,
+                    rot: '270',
+                    inheritBoxes: false,
+                    stream: 'BT /F1 12 Tf 60 100 Td (IN_P4_ROT270) Tj ET\nBT /F1 12 Tf 280 100 Td (OUT_P4_ROT270) Tj ET',
+                },
+                {
+                    label: 'real-rot-90-poppler-0',
+                    media: '[0 0 400 260]',
+                    crop: '[40 30 220 200]',
+                    parentRot: null,
+                    rot: '90.0',
+                    inheritBoxes: false,
+                    stream: 'BT /F1 12 Tf 60 100 Td (IN_P5_REAL90) Tj ET\nBT /F1 12 Tf 280 100 Td (OUT_P5_REAL90) Tj ET',
+                },
+                {
+                    label: 'real-rot-0-over-int-90-poppler-90',
+                    media: '[0 0 400 260]',
+                    crop: '[40 30 220 200]',
+                    parentRot: '90',
+                    rot: '0.0',
+                    inheritBoxes: false,
+                    stream: 'BT /F1 12 Tf 60 100 Td (IN_P6_REAL0) Tj ET\nBT /F1 12 Tf 280 100 Td (OUT_P6_REAL0) Tj ET',
+                },
+            ];
+
+            const objs: Array<string | null> = [null, null]; // 1=Catalog, 2=Root Pages
+            const addObj = (body: string | null) => {
+                objs.push(body);
+                return objs.length;
+            };
+            const fontId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+            const topKids: string[] = [];
+            for (const spec of pageSpecs) {
+                const parentId = addObj(null);
+                const contentId = addObj(`<< /Length ${Buffer.byteLength(spec.stream)} >>\nstream\n${spec.stream}\nendstream`);
+                const pageDict = [
+                    '<< /Type /Page',
+                    `/Parent ${parentId} 0 R`,
+                    ...(spec.media ? [`/MediaBox ${spec.media}`] : []),
+                    ...(spec.crop ? [`/CropBox ${spec.crop}`] : []),
+                    ...(spec.rot ? [`/Rotate ${spec.rot}`] : []),
+                    `/Resources << /Font << /F1 ${fontId} 0 R >> >>`,
+                    `/Contents ${contentId} 0 R`,
+                    '>>',
+                ].join(' ');
+                const pageId = addObj(pageDict);
+                objs[parentId - 1] = [
+                    '<< /Type /Pages',
+                    '/Parent 2 0 R',
+                    `/Kids [${pageId} 0 R]`,
+                    '/Count 1',
+                    ...(spec.inheritBoxes ? ['/MediaBox [0 0 400 260]', '/CropBox [40 30 220 200]'] : []),
+                    ...(spec.parentRot ? [`/Rotate ${spec.parentRot}`] : []),
+                    '>>',
+                ].join(' ');
+                topKids.push(`${parentId} 0 R`);
+            }
+            objs[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+            objs[1] = `<< /Type /Pages /Kids [${topKids.join(' ')}] /Count ${pageSpecs.length} >>`;
+
+            const chunks: Buffer[] = [Buffer.from('%PDF-1.7\n', 'ascii')];
+            let offset = chunks[0]!.length;
+            const offsets: number[] = [0];
+            for (let i = 0; i < objs.length; i += 1) {
+                offsets.push(offset);
+                const entry = Buffer.from(`${i + 1} 0 obj\n${objs[i]!}\nendobj\n`, 'ascii');
+                chunks.push(entry);
+                offset += entry.length;
+            }
+            const xrefOffset = offset;
+            chunks.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`, 'ascii'));
+            for (const objOffset of offsets.slice(1)) {
+                chunks.push(Buffer.from(`${String(objOffset).padStart(10, '0')} 00000 n \n`, 'ascii'));
+            }
+            chunks.push(Buffer.from(`trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii'));
+
+            const pdfPath = join(tempDir, 'w05-search-boxes.pdf');
+            await writeFile(pdfPath, Buffer.concat(chunks));
+
+            // 1. Full visible-page search stream (normal search index path).
+            const streamedPages: Array<{pageNumber: number; text: string}> = [];
+            for await (const page of streamPdfPageTexts(pdfPath, {visiblePageOnly: true})) {
+                streamedPages.push({pageNumber: page.pageNumber, text: page.text});
+            }
+            expect(streamedPages).toHaveLength(6);
+            expect(streamedPages[0]!.text).toContain('IN_P1_CENTER');
+            expect(streamedPages[0]!.text).toContain('IN_P1_EDGE');
+            expect(streamedPages[0]!.text).not.toContain('OUT_P1_RIGHT');
+            expect(streamedPages[0]!.text).not.toContain('OUT_P1_LEFT');
+            expect(streamedPages[1]!.text).toContain('IN_P2_ROT90');
+            expect(streamedPages[1]!.text).not.toContain('OUT_P2_ROT90');
+            expect(streamedPages[2]!.text).toContain('IN_P3_ROT180');
+            expect(streamedPages[2]!.text).not.toContain('OUT_P3_ROT180');
+            expect(streamedPages[3]!.text).toContain('IN_P4_ROT270');
+            expect(streamedPages[3]!.text).not.toContain('OUT_P4_ROT270');
+            expect(streamedPages[4]!.text).toContain('IN_P5_REAL90');
+            expect(streamedPages[4]!.text).not.toContain('OUT_P5_REAL90');
+            expect(streamedPages[5]!.text).toContain('IN_P6_REAL0');
+            expect(streamedPages[5]!.text).not.toContain('OUT_P6_REAL0');
+
+            // 2. Page-scoped assistant search path (`readPdfPageTexts` with `visiblePageOnly: true`, non-contiguous subset).
+            const assistantPages = await readPdfPageTexts(pdfPath, [2, 5, 6], undefined, {visiblePageOnly: true});
+            expect(assistantPages.map((p) => p.pageNumber)).toEqual([2, 5, 6]);
+            expect(assistantPages[0]!.text).toBe(streamedPages[1]!.text);
+            expect(assistantPages[1]!.text).toBe(streamedPages[4]!.text);
+            expect(assistantPages[2]!.text).toBe(streamedPages[5]!.text);
+
+            // 3. Compare byte-identical output against baseline `pdfinfo -box` + `pdftotext -x -y -W -H` oracle!
+            const oraclePdfinfo = resolveExternalPdfOracle('pdfinfo');
+            const oraclePdftotext = resolveExternalPdfOracle('pdftotext');
+            const {stdout: boxOut} = await runNativeToolCommand(oraclePdfinfo, ['-box', '-f', '1', '-l', '6', pdfPath], {
+                commandLabel: 'pdfinfo(w05-search-oracle)',
+            });
+            const boxRe = /^Page\s+(\d+)\s+(MediaBox|CropBox):\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$/gmu;
+            const rotRe = /^Page\s+(\d+)\s+rot:\s+(-?\d+)\s*$/gmu;
+            const medias = new Map<number, number[]>();
+            const crops = new Map<number, number[]>();
+            for (const [, p, kind, ...vals] of boxOut.matchAll(boxRe)) {
+                (kind === 'CropBox' ? crops : medias).set(Number(p), vals.map(Number));
+            }
+            for (const [, p, r] of boxOut.matchAll(rotRe)) {
+                const pageNum = Number(p);
+                const [mx0 = 0, my0 = 0, mx1 = 0, my1 = 0] = medias.get(pageNum)!;
+                const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = crops.get(pageNum)!;
+                const rot = ((Number(r) % 360) + 360) % 360;
+                const [x, y, w, h] =
+                    rot === 90
+                        ? [y0 - my0, x0 - mx0, y1 - y0, x1 - x0]
+                        : rot === 180
+                          ? [mx1 - x1, y0 - my0, x1 - x0, y1 - y0]
+                          : rot === 270
+                            ? [my1 - y1, mx1 - x1, y1 - y0, x1 - x0]
+                            : [x0 - mx0, my1 - y1, x1 - x0, y1 - y0];
+                const {stdout: oracleText} = await runNativeToolCommand(
+                    oraclePdftotext,
+                    [
+                        '-x',
+                        String(Math.round(x)),
+                        '-y',
+                        String(Math.round(y)),
+                        '-W',
+                        String(Math.max(1, Math.round(w))),
+                        '-H',
+                        String(Math.max(1, Math.round(h))),
+                        '-f',
+                        String(pageNum),
+                        '-l',
+                        String(pageNum),
+                        pdfPath,
+                        '-',
+                    ],
+                    {commandLabel: 'pdftotext(w05-search-oracle)'},
+                );
+                const expectedTokens = oracleText.replace(/\f$/u, '').trim().split(/\s+/u).filter(Boolean).sort();
+                const actualTokens = streamedPages[pageNum - 1]!.text.trim().split(/\s+/u).filter(Boolean).sort();
+                expect(actualTokens).toEqual(expectedTokens);
+            }
+        } finally {
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('falls back to crop-aware PDF.js instead of unclipped pdftotext when Wasm geometry fails on a corrupt startxref (S1)', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-w05-s1-corrupt-startxref-'));
+        try {
+            const doc = await PDFDocument.create();
+            const font = await doc.embedFont(StandardFonts.Helvetica);
+            const page = doc.addPage([400, 200]);
+            page.setCropBox(0, 0, 180, 200);
+            page.drawText('VISIBLE_INSIDE_CROP', {x: 20, y: 120, size: 12, font});
+            page.drawText('HIDDEN_OUTSIDE_CROP', {x: 240, y: 120, size: 12, font});
+            const validBytes = Buffer.from(await doc.save({useObjectStreams: false}));
+            const validText = validBytes.toString('latin1');
+            const corruptText = validText.replace(/startxref\r?\n\d+/u, 'startxref\n999999');
+            expect(corruptText).not.toBe(validText);
+
+            const pdfPath = join(tempDir, 'cropped-corrupt-startxref.pdf');
+            await writeFile(pdfPath, Buffer.from(corruptText, 'latin1'));
+
+            // Confirm Wasm page-sizes geometry actually fails on this corrupt startxref.
+            const pdfPageOpsBinary = resolveNativePageOpsPath();
+            expect(pdfPageOpsBinary).toBeTruthy();
+            await expect(
+                readPdfNativePageGeometry(pdfPath, {
+                    pdfPageOpsBinary: pdfPageOpsBinary!,
+                    tempDir,
+                }),
+            ).rejects.toThrow();
+
+            // Search stream with visiblePageOnly must NOT fall back to unclipped pdftotext.
+            const streamed: Array<{pageNumber: number; text: string}> = [];
+            for await (const item of streamPdfPageTexts(pdfPath, {visiblePageOnly: true})) {
+                streamed.push({pageNumber: item.pageNumber, text: item.text});
+            }
+            expect(streamed).toHaveLength(1);
+            expect(streamed[0]!.text).toContain('VISIBLE_INSIDE_CROP');
+            expect(streamed[0]!.text).not.toContain('HIDDEN_OUTSIDE_CROP');
+
+            // Page-scoped assistant query path must also clip out HIDDEN text.
+            const scoped = await readPdfPageTexts(pdfPath, [1], undefined, {visiblePageOnly: true});
+            expect(scoped).toHaveLength(1);
+            expect(scoped[0]!.text).toContain('VISIBLE_INSIDE_CROP');
+            expect(scoped[0]!.text).not.toContain('HIDDEN_OUTSIDE_CROP');
+        } finally {
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('invalidates legacy text-6/text-7/text-8 disk indexes, rebuilds and reuses text-9, and enforces D15 float CropBox ∩ MediaBox clipping (S2)', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-s2-text9-crop-edges-'));
+        try {
+            // Build a 2-page PDF covering both S2 crop-edge cases (D15):
+            // P1: MediaBox [0 0 300 200], CropBox [0 0 100.499 200] -> float CropBox ∩ MediaBox keeps X at x=100.1, excludes OUTSIDE_100.
+            // P2: MediaBox [0 0 300 200], CropBox [25 0 340 200] -> effective x=25..300 keeps clipped T + VISIBLE_275, excludes complete LEFT.
+            const makePdfWithStreams = () => {
+                const p1Stream =
+                    'BT /F1 10 Tf 10 100 Td (INSIDE_100) Tj ET\nBT /F1 1 Tf 100.1 80 Td (X) Tj ET\nBT /F1 10 Tf 150 100 Td (OUTSIDE_100) Tj ET';
+                const p2Stream = 'BT /F1 10 Tf 2 100 Td (LEFT) Tj ET\nBT /F1 10 Tf 60 100 Td (VISIBLE_275) Tj ET';
+                const objs = [
+                    '<< /Type /Catalog /Pages 2 0 R >>',
+                    '<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>',
+                    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+                    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [0 0 100.499 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>',
+                    `<< /Length ${Buffer.byteLength(p1Stream)} >>\nstream\n${p1Stream}\nendstream`,
+                    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [25 0 340 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>',
+                    `<< /Length ${Buffer.byteLength(p2Stream)} >>\nstream\n${p2Stream}\nendstream`,
+                ];
+                const chunks: Buffer[] = [Buffer.from('%PDF-1.7\n', 'ascii')];
+                let offset = chunks[0]!.length;
+                const offsets: number[] = [0];
+                for (let i = 0; i < objs.length; i += 1) {
+                    offsets.push(offset);
+                    const entry = Buffer.from(`${i + 1} 0 obj\n${objs[i]!}\nendobj\n`, 'ascii');
+                    chunks.push(entry);
+                    offset += entry.length;
+                }
+                const xrefOffset = offset;
+                chunks.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`, 'ascii'));
+                for (const objOffset of offsets.slice(1)) {
+                    chunks.push(Buffer.from(`${String(objOffset).padStart(10, '0')} 00000 n \n`, 'ascii'));
+                }
+                chunks.push(Buffer.from(`trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii'));
+                return Buffer.concat(chunks);
+            };
+
+            const pdfPath = join(tempDir, 'crop-edge-cases.pdf');
+            await writeFile(pdfPath, makePdfWithStreams());
+
+            // 1. Verify exact D15 literal visible-search outputs (float CropBox ∩ MediaBox).
+            const extracted: Array<{pageNumber: number; text: string}> = [];
+            for await (const page of streamPdfPageTexts(pdfPath, {visiblePageOnly: true})) {
+                extracted.push({pageNumber: page.pageNumber, text: page.text});
+            }
+            expect(extracted).toEqual([
+                {pageNumber: 1, text: 'INSIDE_100\nX'},
+                {pageNumber: 2, text: 'T VISIBLE_275'},
+            ]);
+            expect(extracted[0]!.text).not.toContain('OUTSIDE_100');
+            expect(extracted[1]!.text).not.toContain('LEFT');
+
+            // Legacy Poppler integer-box observation (separately labeled comparison, NOT product truth per D15):
+            // Poppler's integer `-W 100` rounds CropBox 100.499 down and omits `X` at x=100.1; page 2 matches `VISIBLE_275`.
+            const oraclePdftotext = resolveExternalPdfOracle('pdftotext');
+            const {stdout: legacyPopplerP1} = await runNativeToolCommand(
+                oraclePdftotext,
+                ['-x', '0', '-y', '0', '-W', '100', '-H', '200', '-f', '1', '-l', '1', pdfPath, '-'],
+                {commandLabel: 'pdftotext(s2-legacy-comparison-p1)'},
+            );
+            const {stdout: legacyPopplerP2} = await runNativeToolCommand(
+                oraclePdftotext,
+                ['-x', '25', '-y', '0', '-W', '275', '-H', '200', '-f', '2', '-l', '2', pdfPath, '-'],
+                {commandLabel: 'pdftotext(s2-legacy-comparison-p2)'},
+            );
+            expect(legacyPopplerP1.replace(/\s+/gu, ' ').trim()).toBe('INSIDE_100');
+            expect(legacyPopplerP2.replace(/\s+/gu, ' ').trim()).toContain('VISIBLE_275');
+            expect(legacyPopplerP2).not.toContain('LEFT');
+
+            // 2. Seed on-disk text-6, text-7, and text-8 indexes for this unchanged PDF (both rev: and ti: identity keys)
+            //    and prove stale miss via searchExistingIndex -> bounded direct search -> rebuild under text-9 -> reopen & reuse!
+            for (const variant of [
+                {label: 'rev-v6', documentRevision: 'unchanged-rev-1', textIdentity: null, legacyKey: 'text-6:rev:unchanged-rev-1'},
+                {label: 'ti-v6', documentRevision: 'unchanged-rev-2', textIdentity: 'ti1:abc123', legacyKey: 'text-6:ti:ti1:abc123'},
+                {label: 'rev-v7', documentRevision: 'unchanged-rev-3', textIdentity: null, legacyKey: 'text-7:rev:unchanged-rev-3'},
+                {label: 'ti-v7', documentRevision: 'unchanged-rev-4', textIdentity: 'ti1:def456', legacyKey: 'text-7:ti:ti1:def456'},
+                {label: 'rev-v8', documentRevision: 'unchanged-rev-5', textIdentity: null, legacyKey: 'text-8:rev:unchanged-rev-5'},
+                {label: 'ti-v8', documentRevision: 'unchanged-rev-6', textIdentity: 'ti1:ghi789', legacyKey: 'text-8:ti:ti1:ghi789'},
+            ] as const) {
+                const indexPath = join(tempDir, `legacy-${variant.label}.evb-search-index`);
+                await runPdfSearchWorkerCommand({
+                    op: 'index',
+                    indexPath,
+                    documentRevision: variant.legacyKey,
+                    pageCount: 2,
+                    maxPageTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
+                    maxTotalTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes,
+                    pagesBuffer: encodePdfSearchPagesPayload([
+                        {pageNumber: 1, text: 'INSIDE_100 STALE_LEGACY_EDGE'},
+                        {pageNumber: 2, text: 'LEFT VISIBLE_275'},
+                    ]),
+                });
+
+                let readCalls = 0;
+                const indexedDoc = {
+                    indexPath,
+                    documentRevision: variant.documentRevision,
+                    textIdentity: variant.textIdentity,
+                    readPages(signal: AbortSignal, _pageCount: number | undefined, onProgress: (pageNumber: number) => void) {
+                        readCalls += 1;
+                        return streamPdfPageTexts(pdfPath, {signal, visiblePageOnly: true}, onProgress);
+                    },
+                };
+
+                // Existing text-6/text-7/text-8 index must be reported stale (cache miss) on upgrade.
+                const staleMiss = await searchExistingIndex(indexedDoc, 'STALE_LEGACY_EDGE', {
+                    matchCase: false,
+                    wholeWord: false,
+                    useRegex: false,
+                });
+                expect(staleMiss).toBeNull();
+                expect(readCalls).toBe(0);
+
+                // Bounded direct search (assistant page-scoped fallback on cache miss) reads only requested pages without building index.
+                const boundedDirectPages = await readPdfPageTexts(pdfPath, [2], undefined, {visiblePageOnly: true});
+                const boundedDirect = await searchPdfPages(indexedDoc, boundedDirectPages, 'VISIBLE_275', {
+                    matchCase: false,
+                    wholeWord: false,
+                    useRegex: false,
+                    pages: [2],
+                });
+                expect(boundedDirect.results).toHaveLength(1);
+                expect(boundedDirect.results[0]!.pageNumber).toBe(2);
+                expect(readCalls).toBe(0);
+
+                // Searching rebuilds under text-9 from float CropBox ∩ MediaBox: LEFT & STALE_LEGACY_EDGE excluded, X & VISIBLE_275 found.
+                const rebuiltLeft = await searchIndexedDocument(indexedDoc, 'LEFT', {
+                    matchCase: false,
+                    wholeWord: false,
+                    useRegex: false,
+                });
+                expect(rebuiltLeft.results).toEqual([]);
+                expect(readCalls).toBe(1);
+
+                // Evict in-worker cache to simulate reopen, then verify persisted text-9 disk index is reused without rebuilding.
+                evictPdfSearchWorkerIndexCache(indexPath);
+                const reused = await searchExistingIndex(indexedDoc, 'X', {
+                    matchCase: true,
+                    wholeWord: false,
+                    useRegex: false,
+                });
+                expect(reused).not.toBeNull();
+                expect(reused!.results).toHaveLength(1);
+                expect(reused!.results[0]!.pageNumber).toBe(1);
+                expect(readCalls).toBe(1);
+            }
+        } finally {
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('keeps 64 independently embedded TrueType fonts under 400 MiB peak RSS across worker chunks (P2-07 memory regression)', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-book64-'));
+        try {
+            // Reconstruct the multi-font GlyphLessFont stress book directly from foreign-rtl.pdf.
+            const sourcePdf = await PDFDocument.load(await readFile(resolve('tests/fixtures/browser/search/foreign-rtl.pdf')));
+            const p1Node = sourcePdf.getPage(0).node;
+            const resources = p1Node.lookup(PDFName.of('Resources'), PDFDict);
+            const fontsDict = resources.lookup(PDFName.of('Font'), PDFDict);
+            const fontKey = fontsDict.keys()[0]!;
+            const type0Font = fontsDict.lookup(fontKey, PDFDict);
+            const requireRawStream = (value: unknown, label: string): PDFRawStream => {
+                if (!(value instanceof PDFRawStream)) {
+                    throw new Error(`Expected PDFRawStream for ${label}`);
+                }
+                return value;
+            };
+            const toUnicodeStream = requireRawStream(type0Font.lookup(PDFName.of('ToUnicode')), 'ToUnicode');
+            const descendants = type0Font.lookup(PDFName.of('DescendantFonts'));
+            const cidFontRef = (descendants as unknown as {get(idx: number): PDFRef}).get(0);
+            const cidFont = sourcePdf.context.lookup(cidFontRef, PDFDict);
+            const cidToGidStream = requireRawStream(cidFont.lookup(PDFName.of('CIDToGIDMap')), 'CIDToGIDMap');
+            const descriptor = cidFont.lookup(PDFName.of('FontDescriptor'), PDFDict);
+            const fontFileStream = requireRawStream(descriptor.lookup(PDFName.of('FontFile2')), 'FontFile2');
+            const inflateStream = (stream: PDFRawStream) => {
+                const filter = stream.dict.get(PDFName.of('Filter'));
+                return filter?.toString() === '/FlateDecode' ? inflateSync(stream.contents) : Buffer.from(stream.contents);
+            };
+            const contentsObj = p1Node.lookup(PDFName.of('Contents'));
+            const contentParts: Buffer[] = [];
+            if (contentsObj instanceof PDFRawStream) {
+                contentParts.push(inflateStream(contentsObj));
+            } else if (contentsObj && typeof (contentsObj as unknown as {size?: () => number}).size === 'function') {
+                const arr = contentsObj as unknown as {size(): number; get(i: number): PDFRef};
+                for (let idx = 0; idx < arr.size(); idx += 1) {
+                    contentParts.push(inflateStream(requireRawStream(sourcePdf.context.lookup(arr.get(idx)), `Contents[${idx}]`)));
+                }
+            }
+            const ttfBytes = inflateStream(fontFileStream);
+            const cidToGidBytes = inflateStream(cidToGidStream);
+            const toUnicodeBytes = inflateStream(toUnicodeStream);
+            const contentBytes = Buffer.from(Buffer.concat(contentParts).toString('latin1').replace(/\/Im1\s+Do/gu, ''), 'latin1');
+
+            const ttfDeflated = deflateSync(ttfBytes);
+            const gidDeflated = deflateSync(cidToGidBytes);
+            const ucDeflated = deflateSync(toUnicodeBytes);
+            const contentDeflated = deflateSync(contentBytes);
+
+            const objs: Buffer[] = [Buffer.alloc(0), Buffer.alloc(0)];
+            const addObj = (body: Buffer | string) => {
+                objs.push(typeof body === 'string' ? Buffer.from(body, 'ascii') : body);
+                return objs.length;
+            };
+            const addStream = (compressed: Buffer, extraDict = '') =>
+                addObj(
+                    Buffer.concat([
+                        Buffer.from(`<< /Length ${compressed.byteLength} /Filter /FlateDecode ${extraDict} >>\nstream\n`, 'ascii'),
+                        compressed,
+                        Buffer.from('\nendstream', 'ascii'),
+                    ]),
+                );
+
+            const pageRefs: number[] = [];
+            for (let i = 0; i < 64; i += 1) {
+                const fId = addStream(ttfDeflated, `/Length1 ${ttfBytes.byteLength}`);
+                const mId = addStream(gidDeflated);
+                const uId = addStream(ucDeflated);
+                const descId = addObj(
+                    `<< /Type /FontDescriptor /FontName /GlyphLessFont /FontFile2 ${fId} 0 R /Ascent 1000 /Descent -1 /CapHeight 1000 /FontBBox [0 0 500 1000] /Flags 5 /ItalicAngle 0 /StemV 80 >>`,
+                );
+                const cidId = addObj(
+                    `<< /Type /Font /BaseFont /GlyphLessFont /Subtype /CIDFontType2 /CIDSystemInfo << /Ordering (Identity) /Registry (Adobe) /Supplement 0 >> /DW 500 /FontDescriptor ${descId} 0 R /CIDToGIDMap ${mId} 0 R >>`,
+                );
+                const fontId = addObj(
+                    `<< /Type /Font /BaseFont /GlyphLessFont /Subtype /Type0 /Encoding /Identity-H /ToUnicode ${uId} 0 R /DescendantFonts [${cidId} 0 R] >>`,
+                );
+                const cId = addStream(contentDeflated);
+                pageRefs.push(
+                    addObj(
+                        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1800 720] /Resources << /Font << ${fontKey.toString()} ${fontId} 0 R >> >> /Contents ${cId} 0 R >>`,
+                    ),
+                );
+            }
+            objs[0] = Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'ascii');
+            objs[1] = Buffer.from(`<< /Type /Pages /Count ${pageRefs.length} /Kids [${pageRefs.map((id) => `${id} 0 R`).join(' ')}] >>`, 'ascii');
+
+            const chunks: Buffer[] = [Buffer.from('%PDF-1.7\n', 'ascii')];
+            let offset = chunks[0]!.byteLength;
+            const offsets: number[] = [0];
+            for (let i = 0; i < objs.length; i += 1) {
+                offsets.push(offset);
+                const entry = Buffer.concat([Buffer.from(`${i + 1} 0 obj\n`, 'ascii'), objs[i]!, Buffer.from('\nendobj\n', 'ascii')]);
+                chunks.push(entry);
+                offset += entry.byteLength;
+            }
+            const xrefOffset = offset;
+            chunks.push(Buffer.from(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`, 'ascii'));
+            for (const objOffset of offsets.slice(1)) {
+                chunks.push(Buffer.from(`${String(objOffset).padStart(10, '0')} 00000 n \n`, 'ascii'));
+            }
+            chunks.push(Buffer.from(`trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, 'ascii'));
+            const bookPath = join(tempDir, 'book64.pdf');
+            await writeFile(bookPath, Buffer.concat(chunks));
+
+            const childScriptPath = join(tempDir, 'run-book64.mjs');
+            await writeFile(
+                childScriptPath,
+                `
+import {Worker} from 'node:worker_threads';
+import {pathToFileURL} from 'node:url';
+const [workerPath, pdfPath] = process.argv.slice(2);
+let count = 0;
+let firstText = '';
+for (let a = 1; a <= 64; a += 32) {
+    const b = Math.min(64, a + 31);
+    let ok = false;
+    await new Promise((resolvePromise, rejectPromise) => {
+        const worker = new Worker(pathToFileURL(workerPath), {
+            workerData: {pdfPath, firstPage: a, lastPage: b, purpose: 'catalog'},
+            resourceLimits: {maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8},
+        });
+        worker.on('message', (msg) => {
+            if (msg.type === 'page') {
+                if (msg.page.pageNumber !== count + 1 || msg.page.overBudget) {
+                    rejectPromise(new Error('Invalid page emission'));
+                    return;
+                }
+                if (count === 0) firstText = msg.page.text;
+                count += 1;
+            } else {
+                if (!msg.ok) rejectPromise(new Error(msg.error));
+                else ok = true;
+            }
+        });
+        worker.on('error', rejectPromise);
+        worker.on('exit', (code) => {
+            if (code !== 0 || !ok || count !== b) rejectPromise(new Error('Worker exited ' + code));
+            else resolvePromise();
+        });
+    });
+}
+console.log(JSON.stringify({count, firstText, peakMiB: process.resourceUsage().maxRSS / 1024}));
+`,
+                'utf8',
+            );
+
+            const stdout = execFileSync(process.execPath, [childScriptPath, resolve('dist-electron/pdf-text-worker.js'), bookPath], {
+                encoding: 'utf8',
+                timeout: 120_000,
+            }).trim();
+            const result = JSON.parse(stdout) as {count: number; firstText: string; peakMiB: number};
+            expect(result.count).toBe(64);
+            expect(result.firstText).toContain('السلام عليكم');
+            expect(result.peakMiB).toBeLessThan(400);
+        } finally {
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
+    it('handles sparse ranges, mid-page cancel, encrypted empty password, unreadable corrupt xref, page/batch caps, continuation, and zero pdftotext launches', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-edge-cases-'));
+        const pdftotextCalls: string[] = [];
+        const originalRunNativeToolCommand = nativeToolCommands.runNativeToolCommand;
+        const spawnSpy = vi.spyOn(nativeToolCommands, 'runNativeToolCommand').mockImplementation((command, args, options) => {
+            if (/pdftotext(\.exe)?$/iu.test(command)) {
+                pdftotextCalls.push(command);
+            }
+            return originalRunNativeToolCommand(command, args, options);
+        });
+        try {
+            // Build a 40-page PDF so sparse requests > 32 pages exercise multi-worker partitioning.
+            const doc = await PDFDocument.create();
+            const font = await doc.embedFont(StandardFonts.Helvetica);
+            for (let i = 1; i <= 40; i += 1) {
+                const page = doc.addPage([300, 200]);
+                page.drawText(`PAGE_MARKER_${String(i).padStart(2, '0')} body text`, {x: 20, y: 120, size: 12, font});
+            }
+            const plainPdfPath = join(tempDir, 'forty-pages.pdf');
+            await writeFile(plainPdfPath, await doc.save());
+
+            // 1. Sparse ranges (unsorted + duplicate + >32 pages across 2 workers).
+            const sparseList = [39, 1, 5, 1, ...Array.from({length: 34}, (_, i) => i + 2)];
+            const sparsePages = await readPdfPageTexts(plainPdfPath, sparseList);
+            const expectedSparse = Array.from(new Set(sparseList)).sort((a, b) => a - b);
+            expect(sparsePages.map((p) => p.pageNumber)).toEqual(expectedSparse);
+            expect(sparsePages[0]!.text).toContain('PAGE_MARKER_01');
+            expect(sparsePages.at(-1)!.text).toContain('PAGE_MARKER_39');
+
+            // 2. Batch cap + continuation without false overBudget markers.
+            const continued: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
+            for await (const page of streamPdfjsPageTexts(plainPdfPath, {firstPage: 1, lastPage: 5}, undefined, {
+                purpose: 'catalog',
+                maxPageBytes: 4096,
+                maxBatchBytes: 35,
+            })) {
+                continued.push(page);
+            }
+            expect(continued.map((p) => p.pageNumber)).toEqual([1, 2, 3, 4, 5]);
+            expect(continued.every((p) => p.overBudget === undefined)).toBe(true);
+
+            // 3. Single-page cap stops cleanly with overBudget: true.
+            const capped: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
+            for await (const page of streamPdfPageTexts(plainPdfPath, {firstPage: 1, lastPage: 5, maxPageBytes: 4})) {
+                capped.push(page);
+            }
+            expect(capped).toEqual([{pageNumber: 1, text: '', overBudget: true}]);
+
+            // 4. True mid-page cancel: abort from the real worker's first page-progress frame while mid-batch.
+            const cancelController = new AbortController();
+            const cancelReason = new Error('Canceled mid-page stream');
+            const seenBeforeCancel: number[] = [];
+            let abortedMidBatch = false;
+            let workerExited = false;
+            let workerExitedAtAbort = true;
+            let brokerActiveAtAbort = 0;
+            const originalRunResultWorkerTask = workerTasks.runResultWorkerTask;
+            const cancelWorkerSpy = vi
+                .spyOn(workerTasks, 'runResultWorkerTask')
+                .mockImplementation(((options: Parameters<typeof workerTasks.runResultWorkerTask>[0]) => {
+                    const taskPromise = originalRunResultWorkerTask({
+                        ...options,
+                        onProgressMessage(payload: unknown) {
+                            const handled = options.onProgressMessage?.(payload) ?? false;
+                            if (
+                                handled &&
+                                !abortedMidBatch &&
+                                typeof payload === 'object' &&
+                                payload !== null &&
+                                (payload as {type?: unknown}).type === 'page'
+                            ) {
+                                abortedMidBatch = true;
+                                workerExitedAtAbort = workerExited;
+                                brokerActiveAtAbort = mainJobBroker.getSnapshot().active;
+                                cancelController.abort(cancelReason);
+                            }
+                            return handled;
+                        },
+                    } as never);
+                    return taskPromise.finally(() => {
+                        workerExited = true;
+                    });
+                }) as typeof workerTasks.runResultWorkerTask);
+            try {
+                await expect(
+                    (async () => {
+                        for await (const page of streamPdfPageTexts(plainPdfPath, {signal: cancelController.signal})) {
+                            seenBeforeCancel.push(page.pageNumber);
+                        }
+                    })(),
+                ).rejects.toBe(cancelReason);
+            } finally {
+                cancelWorkerSpy.mockRestore();
+            }
+            expect(abortedMidBatch).toBe(true);
+            expect(workerExitedAtAbort).toBe(false);
+            expect(brokerActiveAtAbort).toBeGreaterThanOrEqual(1);
+            expect(workerExited).toBe(true);
+            expect(seenBeforeCancel).toEqual([]);
+            expectNativeCommandSlotsFree();
+
+            // 4b. Multi-batch visibility window (40 pages): replacing the PDF during worker batch 2 yields 0 pages.
+            const replaceablePdfPath = join(tempDir, 'forty-replaceable.pdf');
+            const replacementPdfPath = join(tempDir, 'forty-replacement.pdf');
+            await writeFile(replaceablePdfPath, await readFile(plainPdfPath));
+            const replacementDoc = await PDFDocument.create();
+            const replacementFont = await replacementDoc.embedFont(StandardFonts.Helvetica);
+            for (let i = 1; i <= 40; i += 1) {
+                const page = replacementDoc.addPage([300, 200]);
+                page.drawText(`REPLACEMENT_MARKER_${String(i).padStart(2, '0')} changed revision`, {
+                    x: 20,
+                    y: 120,
+                    size: 12,
+                    font: replacementFont,
+                });
+            }
+            await writeFile(replacementPdfPath, await replacementDoc.save());
+            let batchIndex = 0;
+            let replacedDuringBatchTwo = false;
+            const replaceWorkerSpy = vi
+                .spyOn(workerTasks, 'runResultWorkerTask')
+                .mockImplementation(((options: Parameters<typeof workerTasks.runResultWorkerTask>[0]) => {
+                    const currentBatch = batchIndex;
+                    batchIndex += 1;
+                    const taskPromise = originalRunResultWorkerTask(options as never);
+                    if (currentBatch === 1) {
+                        return taskPromise.then(async (result) => {
+                            await rename(replacementPdfPath, replaceablePdfPath);
+                            replacedDuringBatchTwo = true;
+                            return result;
+                        });
+                    }
+                    return taskPromise;
+                }) as typeof workerTasks.runResultWorkerTask);
+            const yieldedDuringReplace: number[] = [];
+            try {
+                await expect(
+                    (async () => {
+                        for await (const page of streamPdfPageTexts(replaceablePdfPath)) {
+                            yieldedDuringReplace.push(page.pageNumber);
+                        }
+                    })(),
+                ).rejects.toThrow('PDF source changed during text extraction');
+            } finally {
+                replaceWorkerSpy.mockRestore();
+            }
+            expect(replacedDuringBatchTwo).toBe(true);
+            expect(yieldedDuringReplace).toEqual([]);
+            expectNativeCommandSlotsFree();
+
+            // 5. Encrypted PDF with empty user password extracts cleanly.
+            const encryptedPdfPath = join(tempDir, 'encrypted-empty-user-pass.pdf');
+            await runDesktopQpdfWasm(['--encrypt', '', 'owner-secret', '256', '--', plainPdfPath, encryptedPdfPath]);
+            const encryptedPages = await readPdfPageTexts(encryptedPdfPath, [1, 40]);
+            expect(encryptedPages.map((p) => p.pageNumber)).toEqual([1, 40]);
+            expect(encryptedPages[0]!.text).toContain('PAGE_MARKER_01');
+            expect(encryptedPages[1]!.text).toContain('PAGE_MARKER_40');
+
+            // 6. Unreadable corrupt xref fails extraction cleanly (never turns into empty text).
+            const brokenPdfPath = join(tempDir, 'corrupt-unreadable.pdf');
+            await writeFile(brokenPdfPath, Buffer.from('%PDF-1.7\n1 0 obj\n<< /Broken\nxref\n999999 1\nstartxref\n999999\n%%EOF\n', 'ascii'));
+            await expect(readPdfPageTexts(brokenPdfPath, [1])).rejects.toThrow();
+
+            // 7. Catalog snapshot & persistent search index invoke pdftotext 0 times.
+            await setDocumentStoreRootForTests(join(tempDir, 'store'));
+            try {
+                const opened = await openDocumentFromFile(plainPdfPath, {});
+                const snapshot = await runWithWorkingCopyReadBacking(opened.ref, (physicalPath) =>
+                    readDocumentTextSnapshot(opened.ref, physicalPath, requireDocumentRevisionToken(opened.session.token()), 2),
+                );
+                expect(snapshot.pages).toHaveLength(2);
+            } finally {
+                await setDocumentStoreRootForTests(null);
+            }
+            const idxPath = join(tempDir, 'zero-pdftotext.evb-search-index');
+            const searched = await searchIndexedDocument(
+                {
+                    indexPath: idxPath,
+                    documentRevision: 'rev-zero-pdftotext',
+                    readPages: (signal, pageCount, onProgress) =>
+                        streamPdfPageTexts(plainPdfPath, {signal, visiblePageOnly: true, lastPage: pageCount ?? 2}, onProgress),
+                },
+                'PAGE_MARKER_02',
+                {matchCase: false, wholeWord: false, useRegex: false},
+            );
+            expect(searched.results).toHaveLength(1);
+            expect(pdftotextCalls).toEqual([]);
+            expectNativeCommandSlotsFree();
+        } finally {
+            spawnSpy.mockRestore();
             await rm(tempDir, {recursive: true, force: true});
         }
     });

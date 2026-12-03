@@ -420,6 +420,19 @@ describe('scan-cleanup provenance stamp contract', () => {
         expect(rasterChildBuildIds.transportMode).toBe('file-ppm');
         expect(losslessChildBuildIds.assemblerBackend).toBe('native-pdf-page-ops');
         expect(losslessChildBuildIds.transportMode).toBe('source-preserved');
+
+        const hostWasmBuildIds = await buildScanCleanupStampBuildIds({
+            paths: {
+                ...paths,
+                pdfImageCombineBinary: '/wasm/evb-pdf-image-combine-host.wasm',
+            },
+            assemblerBackend: 'host-wasm-pdf-image-combine',
+            transportMode: 'file-ppm',
+            hashNativeBinary,
+            reusableNativeBinarySha256s: nativeBinarySha256s,
+        });
+        expect(hostWasmBuildIds.assemblerBackend).toBe('host-wasm-pdf-image-combine');
+        expect(hostWasmBuildIds.nativeBinarySha256s.pdfImageCombine).toBe('a'.repeat(64));
     });
 
     it('centralizes page-scope errors', () => {

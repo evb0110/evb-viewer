@@ -5,6 +5,7 @@ import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {buildDjvuPageComponentMap, normalizeDjvuOutlineTree} from '@djvu-core/djvuOutline';
 import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
 import {getCachedDjvuHasText} from '@electron/features/djvu/main/getCachedDjvuHasText';
+import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
 import {createLogger} from '@electron/utils/createLogger';
 import {isAbortError} from '@electron/utils/abort';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
@@ -14,6 +15,7 @@ const DJVU_METADATA_TIMEOUT_MS = 20_000;
 
 interface IDjvuMetadataOptions {
     signal?: AbortSignal;
+    brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: (proof: Promise<boolean>) => void;
     maxStdoutBytes?: number;
 }
@@ -26,6 +28,8 @@ export async function getDjvuPageCount(filePath: string, options: IDjvuMetadataO
         },
         {
             ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
             timeoutMs: DJVU_METADATA_TIMEOUT_MS,
         },
     );

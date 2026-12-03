@@ -18,10 +18,10 @@ const {WORKER_BUNDLES} = /** @type {{WORKER_BUNDLES: IWorkerBundle[]}} */ (
 
 const RELEASE_DIR = path.resolve(process.cwd(), process.argv[2] ?? 'release');
 
-// The threaded browser cleanup engine needs a cross-origin isolated page for
-// its shared memory, which the desktop shell does not serve; desktop runs the
-// native cleanup engine.
-const WEB_ONLY_WASM_ENTRIES = ['/nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm'];
+// Both single-threaded and threaded scan-cleanup WASM modules ship on desktop
+// (Node worker threads use SharedArrayBuffer without cross-origin isolation).
+/** @type {readonly string[]} */
+const WEB_ONLY_WASM_ENTRIES = [];
 
 export const REQUIRED_ASAR_ENTRIES = [
     '/package.json',
@@ -31,9 +31,11 @@ export const REQUIRED_ASAR_ENTRIES = [
     ...WORKER_BUNDLES.map((bundle) => `/dist-electron/${bundle.fileName}`),
     '/nuxt-output/public/electron/index.html',
     '/nuxt-output/public/_nuxt',
-    ...WASM_ARTIFACTS.map((artifact) => `/nuxt-output/public/${artifact.publicRelativePath.replace('public/', '')}`).filter(
-        (entry) => !WEB_ONLY_WASM_ENTRIES.includes(entry),
-    ),
+    ...WASM_ARTIFACTS.map((artifact) =>
+        artifact.desktopOnly
+            ? `/${artifact.publicRelativePath}`
+            : `/nuxt-output/public/${artifact.publicRelativePath.replace('public/', '')}`,
+    ).filter((entry) => !WEB_ONLY_WASM_ENTRIES.includes(entry)),
     // Desktop OCR, DjVu, and qpdf run the same WASM engines as the browser, in worker threads.
     '/nuxt-output/public/wasm/evb-tesseract.mjs',
     '/nuxt-output/public/wasm/evb-tesseract.wasm',
@@ -51,10 +53,18 @@ export const FORBIDDEN_EXACT_ENTRIES = [
     '/nuxt-output/public/evb-viewer-og.png',
     '/nuxt-output/public/robots.txt',
     '/nuxt-output/public/sitemap.xml',
+    '/nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm',
     ...WEB_ONLY_WASM_ENTRIES,
 ];
 
-export const FORBIDDEN_PREFIXES = ['/node_modules', '/vendor'];
+export const FORBIDDEN_PREFIXES = [
+    '/node_modules',
+    '/vendor',
+    '/poppler',
+    '/resources/poppler',
+    '/scan-cleanup',
+    '/resources/scan-cleanup',
+];
 
 export const EXPECTED_UNPACKED_DIST_ELECTRON = [...WORKER_BUNDLES.map((bundle) => bundle.fileName), 'package.json'].sort();
 
@@ -218,7 +228,13 @@ export function collectUnpackedViolations(asarPath) {
     }
 
     const unpackedWasmDir = path.join(`${asarPath}.unpacked`, 'nuxt-output', 'public', 'wasm');
-    for (const wasmFile of ['evb-pdf-page-ops.wasm', 'evb-qpdf.mjs', 'evb-qpdf.wasm']) {
+    for (const wasmFile of [
+        'evb-pdf-page-ops.wasm',
+        'evb-qpdf.mjs',
+        'evb-qpdf.wasm',
+        'evb-scan-cleanup.wasm',
+        'evb-scan-cleanup-threads.wasm',
+    ]) {
         const wasmPath = path.join(unpackedWasmDir, wasmFile);
         try {
             if (!statSync(wasmPath).isFile()) {
@@ -227,6 +243,14 @@ export function collectUnpackedViolations(asarPath) {
         } catch {
             problems.push(`missing unpacked file: nuxt-output/public/wasm/${wasmFile}`);
         }
+    }
+    const unpackedDesktopHostWasmPath = path.join(`${asarPath}.unpacked`, 'resources', 'wasm', 'evb-pdf-image-combine-host.wasm');
+    try {
+        if (!statSync(unpackedDesktopHostWasmPath).isFile()) {
+            problems.push('missing unpacked file: resources/wasm/evb-pdf-image-combine-host.wasm');
+        }
+    } catch {
+        problems.push('missing unpacked file: resources/wasm/evb-pdf-image-combine-host.wasm');
     }
 
     return problems;

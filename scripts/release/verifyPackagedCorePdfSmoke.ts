@@ -7,10 +7,15 @@ import {fileURLToPath} from 'node:url';
 import {PDFDocument} from 'pdf-lib';
 import puppeteer from 'puppeteer-core';
 import type {Page} from 'puppeteer-core';
+import {APP_LOG_FILE_NAME} from '@contracts/logRecord';
 import type {IPageOpsMetadataSnapshot} from '@contracts/electronApiPageOps';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {assertNoPackagedRendererFailures} from '@scripts/release/assertNoPackagedRendererFailures';
+import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
+import {
+    assertNoPackagedRendererFailures,
+    assertNoRetiredNativeToolRequests,
+    stripRetiredNativeToolEnv,
+} from '@scripts/release/assertNoPackagedRendererFailures';
 import {startOwnedPackagedProcess} from '@scripts/release/runPackagedAutomation';
 import type {IOwnedPackagedProcess} from '@scripts/release/runPackagedAutomation';
 import {waitForPackagedCdpEndpoint, waitForPackagedRendererPage} from '@scripts/release/waitForPackagedCdpEndpoint';
@@ -24,6 +29,7 @@ import {
     rotatePages,
 } from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {
+    clickVisibleToolbarButton,
     openAnnotationsTab,
     openPdfInApp,
     saveViaWindowHandle,
@@ -197,8 +203,10 @@ async function run() {
     // The owner claims each empty root and keeps the profile, logs and launch copy inside it.
     const workDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-smoke-'));
     const fixtureDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-fixtures-'));
+    const isolatedPathDirectory = await mkdtemp(path.join(tmpdir(), 'evb-packaged-core-path-'));
     const fixturePath = path.join(fixtureDirectory, 'packaged-core-smoke.pdf');
     const ocrFixturePath = path.join(fixtureDirectory, 'packaged-core-ocr-smoke.pdf');
+    const exportedImagePath = path.join(fixtureDirectory, 'packaged-core-export.png');
     const cdpPort = await findFreePort();
     await copyFile(PACKAGED_SMOKE_FIXTURE, fixturePath);
     await copyFile(PACKAGED_OCR_SMOKE_FIXTURE, ocrFixturePath);
@@ -210,7 +218,9 @@ async function run() {
         args: ['--no-sandbox', '--disable-setuid-sandbox', `--remote-debugging-port=${cdpPort}`],
         sessionName: 'packaged-core-pdf-smoke',
         env: {
-            ...process.env,
+            ...stripRetiredNativeToolEnv(process.env, {shadowDirRoot: isolatedPathDirectory}),
+            ELECTRON_FILE_LOG_LEVEL: 'debug',
+            EVB_E2E_SAVE_DIALOG_PATH: exportedImagePath,
             EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -227,8 +237,10 @@ async function run() {
     // Only a packaged app serves its renderer from app.asar, where a stat call
     // raised DEP0180 on every start.
     const mainProcessDeprecations: string[] = [];
+    const mainProcessStderrChunks: string[] = [];
     let stderrPartialLine = '';
     const collectDeprecations = (text: string) => {
+        mainProcessStderrChunks.push(text);
         const lines = `${stderrPartialLine}${text}`.split(/\r?\n/u);
         stderrPartialLine = lines.pop() ?? '';
         for (const line of lines) {
@@ -348,8 +360,34 @@ async function run() {
             },
             {pdfPath: workingCopyPath},
         );
-        if (searchResult.results.length < 1) {
-            throw new Error('Packaged smoke search returned no fixture matches');
+        if (
+            searchResult.results.length < 1 ||
+            !searchResult.results.some((entry) => entry.excerpt.match.toLowerCase() === 'searchable text')
+        ) {
+            throw new Error(`Packaged smoke search did not return the expected fixture match: ${JSON.stringify(searchResult.results)}`);
+        }
+
+        const exportResult = await page.evaluate(
+            async ({pdfPath, pageNumber}) => {
+                const api = (window as IE2EWindow).electronAPI;
+                if (!api?.imageExport?.exportPdfToImages) {
+                    throw new Error('electronAPI.imageExport.exportPdfToImages is unavailable');
+                }
+                return api.imageExport.exportPdfToImages(pdfPath, [pageNumber]);
+            },
+            {
+                pdfPath: workingCopyPath,
+                pageNumber: requirePageNumber(1),
+            },
+        );
+        const exportedPath = exportResult.outputPaths?.[0];
+        if (!exportResult.success || !exportedPath) {
+            throw new Error(`Packaged smoke image export failed: ${JSON.stringify(exportResult)}`);
+        }
+        const exportedBytes = await readFile(exportedPath);
+        const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        if (exportedBytes.byteLength <= 100 || !pngMagic.every((byte, index) => exportedBytes[index] === byte)) {
+            throw new Error(`Packaged smoke image export did not produce a valid PNG at ${exportedPath}`);
         }
 
         await openPdfInApp(page, ocrFixturePath, STARTUP_TIMEOUT_MS);
@@ -362,14 +400,30 @@ async function run() {
         }
         await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern');
 
+        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await page.waitForSelector('.scan-cleanup-surface', {
+            timeout: OPERATION_TIMEOUT_MS,
+            visible: true,
+        });
+        await page.waitForFunction(
+            () =>
+                document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed' &&
+                [...document.querySelectorAll<HTMLImageElement>('.preview-pane img.preview-pixel')].some(
+                    (img) => img.complete && img.naturalWidth > 0,
+                ),
+            {timeout: STARTUP_TIMEOUT_MS},
+        );
+
         // Give errors queued by the final renderer operation a chance to reach
         // CDP before deciding that the packaged journey passed.
         await delay(250);
         collectDeprecations('\n');
         assertNoPackagedRendererFailures([...rendererFailures, ...mainProcessDeprecations]);
+        const appLogContents = await readFile(path.join(owned.logDirectory, APP_LOG_FILE_NAME), 'utf8').catch(() => '');
+        assertNoRetiredNativeToolRequests([appLogContents, mainProcessStderrChunks.join('')]);
 
         console.log(
-            'Packaged core-PDF smoke passed: OCR, open, annotation save, metadata-preserving rotate, source isolation, and search.',
+            'Packaged core-PDF smoke passed: OCR, open, annotation save, metadata-preserving rotate, source isolation, search, image export, and scan-cleanup preview.',
         );
     } catch (error) {
         primaryError = error instanceof Error ? error : new Error(String(error));
@@ -398,7 +452,7 @@ async function run() {
         process.off('SIGINT', stopOnSignal);
         process.off('SIGTERM', stopOnSignal);
         if (launchStopped) {
-            for (const directory of [workDirectory, fixtureDirectory]) {
+            for (const directory of [workDirectory, fixtureDirectory, isolatedPathDirectory]) {
                 try {
                     await rm(directory, {
                         force: true,
@@ -412,7 +466,9 @@ async function run() {
                 }
             }
         } else {
-            console.error(`Packaged smoke launch did not stop; preserving ${workDirectory} and ${fixtureDirectory}`);
+            console.error(
+                `Packaged smoke launch did not stop; preserving ${workDirectory}, ${fixtureDirectory}, and ${isolatedPathDirectory}`,
+            );
         }
     }
 

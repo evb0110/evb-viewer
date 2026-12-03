@@ -15,19 +15,10 @@ export type TNativeResourceArch = (typeof NATIVE_RESOURCE_ARCHES)[number];
 export type TNativeResourcePlatformArch = `${TNativeResourcePlatform}-${TNativeResourceArch}`;
 type TNativeResourcePathType = 'directory' | 'file';
 
-export const NATIVE_TOOL_RESOURCE_FAMILY_IDS = [
-    'poppler',
-    'pdf-image-combine',
-    'pdf-print-dialog',
-    'scan-cleanup',
-    'windows-job-launcher',
-] as const;
+export const NATIVE_TOOL_RESOURCE_FAMILY_IDS = ['pdf-print-dialog', 'windows-job-launcher'] as const;
 
 export type TNativeToolResourceFamilyId = (typeof NATIVE_TOOL_RESOURCE_FAMILY_IDS)[number];
-type TGeneratedNativeToolResourceFamilyId = Extract<
-    TNativeToolResourceFamilyId,
-    'pdf-image-combine' | 'scan-cleanup' | 'windows-job-launcher'
->;
+type TGeneratedNativeToolResourceFamilyId = Extract<TNativeToolResourceFamilyId, 'windows-job-launcher'>;
 
 export interface INativeResourceTarget {
     arch: TNativeResourceArch;
@@ -84,14 +75,6 @@ const NATIVE_TOOLS = [
         crateName: 'windows-job-launcher',
         label: 'Windows native process Job Object launcher',
     },
-    {
-        crateName: 'pdf-image-combine',
-        label: 'PDF image combine native tool',
-    },
-    {
-        crateName: 'scan-cleanup',
-        label: 'Scan cleanup native tool',
-    },
 ] as const satisfies ReadonlyArray<{
     crateName: TGeneratedNativeToolResourceFamilyId;
     label: string;
@@ -107,46 +90,7 @@ function packagedBinary(id: string, platforms?: readonly TNativeResourcePlatform
     };
 }
 
-function packagedPath(
-    id: string,
-    label: string,
-    type: TNativeResourcePathType,
-    platforms: readonly TNativeResourcePlatform[],
-    ...pathSegments: string[]
-): IPackagedNativeResourceEntry {
-    return {
-        id,
-        label,
-        pathSegments,
-        platforms,
-        type,
-    };
-}
-
 export const NATIVE_TOOL_RESOURCE_FAMILIES: readonly INativeToolResourceFamily[] = [
-    {
-        id: 'poppler',
-        label: 'Poppler native tools',
-        packagedEntries: [
-            ...['pdfinfo', 'pdftoppm', 'pdftotext'].map((binary) => packagedBinary(binary)),
-            packagedBinary('pdftocairo', ['win32']),
-            packagedPath('poppler-data', 'poppler data directory', 'directory', ['linux', 'win32'], 'share', 'poppler'),
-            packagedPath('fontconfig-directory', 'fontconfig directory', 'directory', ['linux'], 'etc', 'fonts'),
-            packagedPath('fontconfig-configuration', 'fontconfig configuration', 'file', ['linux'], 'etc', 'fonts', 'fonts.conf'),
-        ],
-        packageFiltersByPlatform: {
-            win32: [
-                '**/*',
-                '!share/poppler/CMakeLists.txt',
-                '!share/poppler/Makefile',
-                '!share/poppler/README',
-                '!share/poppler/poppler-data.pc',
-                '!share/poppler/poppler-data.pc.in',
-            ],
-        },
-        sourceRootSegments: ['resources', 'poppler'],
-        stagedRootSegments: ['poppler'],
-    },
     {
         id: 'pdf-print-dialog',
         label: 'macOS PDF print dialog helper',

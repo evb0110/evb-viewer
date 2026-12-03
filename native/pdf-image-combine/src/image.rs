@@ -1,3 +1,12 @@
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+use std::io::Seek;
 use std::{
     borrow::Cow,
     env,
@@ -15,7 +24,14 @@ use evb_image_codecs::{
     webp, DecodedRaster,
 };
 use evb_native_support::bounded_io::read_open_file_bounded;
-#[cfg(test)]
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
 use evb_native_support::{NativeError, NativeErrorCode};
 use evb_raster_io::{
     decode_png, decode_png_composited_rgb, decode_png_gray, read_png_metadata,
@@ -34,10 +50,21 @@ use crate::{
     },
     too_large_error, ImageProcessing, PdfBuildOptions, PdfPageSize, Result, DEFAULT_DPI,
 };
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 use crate::{
     netpbm::probe_pbm_p4_header,
     tiff_io::{estimate_bilevel_encode_peak_bytes, estimate_up_filtered_flate_working_set_bytes},
+};
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+use crate::{
+    netpbm::read_netpbm_reader_admitted, tiff_io::visit_tiff_pdf_pages_from_reader_budgeted,
 };
 
 const JPEG_GUARDRAIL_QUALITY_FLOOR: u8 = 75;
@@ -45,10 +72,10 @@ const JPEG_GUARDRAIL_PPI_CAP: f64 = 300.0;
 const JPEG_GUARDRAIL_GRAYSCALE_BPP: f64 = 1.5;
 const JPEG_GUARDRAIL_COLOR_BPP: f64 = 2.25;
 const MAX_PNG_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 const MAX_WEBP_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 /// Fixed heap scratch for `gif::Decoder` (`weezl` LZW tables + `BufReader`).
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 const GIF_FIXED_DECODER_STATE_BYTES: u64 = 64 * 1024;
 const DEFAULT_MAX_IMAGE_INPUT_MB: usize = 512;
 const MIN_IMAGE_INPUT_MB: usize = 16;
@@ -91,7 +118,7 @@ fn is_tiff_extension(extension: &str) -> bool {
     extension == "tif" || extension == "tiff"
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 pub(crate) fn estimate_image_bytes_decode_bytes(
     extension: &str,
     bytes: &[u8],
@@ -103,17 +130,40 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
         // the reservation covers the chunk copies and assembled profile that
         // `parse_jpeg_metadata` allocates during preparation. JPEGs without
         // ICC data keep their decode-only estimate.
-        "jpg" | "jpeg" => preflight_jpeg_metadata(bytes)
-            .ok()
-            .filter(|meta| {
-                u64::from(meta.width).saturating_mul(u64::from(meta.height)) <= max_pixels
-            })
-            .map_or(0, |meta| {
-                u64::from(meta.width)
-                    .saturating_mul(u64::from(meta.height))
-                    .saturating_mul(u64::from(meta.components))
-                    .saturating_add(meta.icc_profile_working_bytes())
-            }),
+        "jpg" | "jpeg" => {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                preflight_jpeg_metadata(bytes)
+                    .ok()
+                    .filter(|meta| {
+                        u64::from(meta.width).saturating_mul(u64::from(meta.height)) <= max_pixels
+                    })
+                    .map_or(0, |meta| {
+                        u64::from(meta.width)
+                            .saturating_mul(u64::from(meta.height))
+                            .saturating_mul(u64::from(meta.components))
+                            .saturating_add(meta.icc_profile_working_bytes())
+                    })
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                parse_jpeg_metadata(bytes)
+                    .ok()
+                    .filter(|meta| {
+                        u64::from(meta.width).saturating_mul(u64::from(meta.height)) <= max_pixels
+                    })
+                    .map_or(0, |meta| {
+                        let icc_bytes = meta
+                            .icc_profile
+                            .as_ref()
+                            .map_or(0, |profile| (profile.len() as u64).saturating_mul(2));
+                        u64::from(meta.width)
+                            .saturating_mul(u64::from(meta.height))
+                            .saturating_mul(u64::from(meta.components))
+                            .saturating_add(icc_bytes)
+                    })
+            }
+        }
         "jp2" => parse_jpx_metadata(bytes)
             .ok()
             .filter(|meta| {
@@ -221,7 +271,7 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 struct WebpPreflight {
     width: u32,
     height: u32,
@@ -372,7 +422,7 @@ fn validate_webp_vp8_frame_dimensions(bytes: &[u8]) -> Result<()> {
 /// Zero-copy preflight of a WebP RIFF container so admission reserves the true
 /// peak decoder buffers (including opaque VP8L's internal 4 Bpp RGBA buffer,
 /// VP8 YUV/ALPH buffers, animated canvas/frame buffers, and retained ICC bytes).
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 fn preflight_webp_metadata(bytes: &[u8]) -> Option<WebpPreflight> {
     validate_webp_vp8_frame_dimensions(bytes).ok()?;
     let (width, height) = webp::read_webp_dimensions(bytes).ok()?;
@@ -478,7 +528,7 @@ fn preflight_webp_metadata(bytes: &[u8]) -> Option<WebpPreflight> {
 
 /// Peak live heap during `webp::decode_webp`, matching `image-webp`'s live
 /// buffers plus any retained ICC profile.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 fn estimate_webp_decode_peak_bytes(meta: &WebpPreflight) -> u64 {
     let pixels = u64::from(meta.width).saturating_mul(u64::from(meta.height));
     let decode_pixels = if meta.is_animated {
@@ -521,7 +571,7 @@ fn estimate_webp_decode_peak_bytes(meta: &WebpPreflight) -> u64 {
 
 /// Peak live heap while a decoded 3 Bpp RGB raster (plus optional ICC profile)
 /// is encoded into its final PDF image stream.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 fn estimate_decoded_raster_encode_peak_bytes(
     width: u32,
     height: u32,
@@ -544,7 +594,7 @@ fn estimate_decoded_raster_encode_peak_bytes(
 /// Padded MCU-strip row buffers that `jpeg_encoder::Encoder` allocates while
 /// encoding an image of `width` pixels (`1` component uses one 8-row buffer;
 /// `3` components with 4:2:0 sampling use three 16-row buffers).
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 fn estimate_jpeg_row_buffer_bytes(width: u32, channels: u8) -> u64 {
     if channels == 1 {
         let buffer_width = u64::from(width).div_ceil(8).saturating_mul(8);
@@ -559,7 +609,7 @@ fn estimate_jpeg_row_buffer_bytes(width: u32, channels: u8) -> u64 {
 /// image stream: the shared Flate working set for automatic pages, the JPEG
 /// candidate plus encoder row buffers for JPEG pages, and the peak across both
 /// phases when a Flate fallback is compared.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 pub(crate) fn estimate_netpbm_page_encode_bytes(
     width: u32,
     height: u32,
@@ -582,7 +632,7 @@ pub(crate) fn estimate_netpbm_page_encode_bytes(
 /// Heap for a byte-backed PBM P4 page or mask: the bitmap copy made by
 /// `parse_pbm_p4` plus the shared bilevel encoding peak. Reads only the
 /// header.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
 pub(crate) fn estimate_pbm_bytes_encode_bytes(bytes: &[u8], max_pixels: u64) -> u64 {
     probe_pbm_p4_header(bytes, max_pixels)
         .ok()
@@ -625,6 +675,74 @@ pub(crate) fn visit_image_pages_from_file(
         }
         "pgm" | "ppm" => {
             read_netpbm_page_from_file(file, max_pixels, default_dpi.unwrap_or(DEFAULT_DPI))?
+        }
+        _ => return Err(format!("Unsupported image extension: {}", path.display()).into()),
+    };
+
+    on_page(page)?;
+    Ok(1)
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_image_pages_from_reader<R: Read + Seek>(
+    path: &Path,
+    reader: R,
+    file_len: u64,
+    max_input_bytes: u64,
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+    max_tiff_frames: usize,
+    budget: Option<TiffBudget<'_, '_>>,
+    mut on_page: impl FnMut(ImagePage) -> Result<()>,
+) -> Result<usize> {
+    let extension = image_extension(path);
+    if is_tiff_extension(&extension) {
+        return visit_tiff_pdf_pages_from_reader_budgeted(
+            reader,
+            &path.display().to_string(),
+            max_pixels,
+            default_dpi,
+            max_tiff_frames,
+            budget,
+            on_page,
+        );
+    }
+
+    let page = match extension.as_str() {
+        "png" => {
+            let bytes = read_reader_bounded(reader, file_len, max_input_bytes)?;
+            read_png_page_from_bytes(&bytes, max_pixels, default_dpi)?
+        }
+        "jpg" | "jpeg" => read_jpeg_page(
+            read_reader_bounded(reader, file_len, max_input_bytes)?,
+            max_pixels,
+            default_dpi,
+        )?,
+        "jp2" => read_jpx_page(
+            read_reader_bounded(reader, file_len, max_input_bytes)?,
+            max_pixels,
+            default_dpi,
+        )?,
+        "bmp" | "gif" | "webp" => read_decoded_raster_page(
+            &extension,
+            &read_reader_bounded(reader, file_len, max_input_bytes)?,
+            max_pixels,
+            default_dpi,
+        )?,
+        "pgm" | "ppm" => {
+            let owned = read_netpbm_reader_admitted(reader, file_len, max_pixels, |_| Ok(()))?;
+            read_netpbm_page_data(
+                &owned_netpbm_data(&owned),
+                default_dpi.unwrap_or(DEFAULT_DPI),
+            )?
         }
         _ => return Err(format!("Unsupported image extension: {}", path.display()).into()),
     };
@@ -938,6 +1056,55 @@ pub(crate) fn read_image_page_from_bytes(
 
 pub(crate) fn read_file(file: File) -> Result<Vec<u8>> {
     read_open_file_bounded(file, max_image_input_bytes(), "image input").map_err(Into::into)
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "wasm-host-io"
+    )
+))]
+pub(crate) fn read_reader_bounded<R: Read>(
+    reader: R,
+    file_len: u64,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    if file_len > max_bytes {
+        return Err(Box::new(NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!("image input exceeds the {max_bytes}-byte admission ceiling"),
+        )));
+    }
+    if file_len > isize::MAX as u64 {
+        return Err(Box::new(NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!("image input exceeds addressable memory ({file_len} bytes)"),
+        )));
+    }
+    let addressable_limit = max_bytes.min(isize::MAX as u64);
+    let initial_cap = usize::try_from(file_len)
+        .unwrap_or(0)
+        .min(usize::try_from(addressable_limit).unwrap_or(usize::MAX));
+    let mut bytes = Vec::with_capacity(initial_cap);
+    reader
+        .take(addressable_limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| NativeError::new(NativeErrorCode::Io, error.to_string()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(Box::new(NativeError::new(
+            NativeErrorCode::TooLarge,
+            format!("image input exceeds the {max_bytes}-byte admission ceiling"),
+        )));
+    }
+    if bytes.len() as u64 > addressable_limit {
+        return Err(Box::new(NativeError::new(
+            NativeErrorCode::TooLarge,
+            "image input exceeds addressable memory",
+        )));
+    }
+    Ok(bytes)
 }
 
 fn read_png_page_from_reader<R: std::io::Read>(

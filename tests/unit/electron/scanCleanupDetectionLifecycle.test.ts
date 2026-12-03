@@ -1867,4 +1867,235 @@ describe('scanCleanupDetectionLifecycleTest', () => {
     it.each(scenarios)('%s', async (_name, scenario) => {
         await scenario();
     });
+
+    it('invalidates the CLI detection cache when host raster paint policy changes without invoking pdftoppm -v', async () => {
+        const {createScanCleanupDetectionCacheKey, readScanCleanupDetectionCache, writeScanCleanupDetectionCache} =
+            await import('../../../scripts/scanCleanupDetectionCache');
+        const {mkdtemp, rm, writeFile} = await import('node:fs/promises');
+        const {tmpdir} = await import('node:os');
+        const {join} = await import('node:path');
+        const dir = await mkdtemp(join(tmpdir(), 'p210-det-cache-'));
+        const pdfPath = join(dir, 'doc.pdf');
+        const toolPath = join(dir, 'fake-tool');
+        const cacheDir = join(dir, 'cache');
+        await writeFile(pdfPath, '%PDF-1.7\n');
+        await writeFile(toolPath, 'tool');
+        try {
+            const baseRaster = {
+                recipeVersion: 2 as const,
+                policyVersion: 2 as const,
+                rasterProtocolVersion: 1 as const,
+                pdfjsVersion: '5.5.207',
+                pdfjsAssetDigest: 'a'.repeat(64),
+                rasterHostBundleDigest: 'b'.repeat(64),
+                pageOpsWasmSha256: 'c'.repeat(64),
+                paintPolicy: {
+                    intent: 'display' as const,
+                    annotations: 'disable' as const,
+                    layerPolicy: 'pdf-default' as const,
+                    channels: 3 as const,
+                    whiteRgb: [255, 255, 255] as const,
+                },
+            };
+            const keyA = await createScanCleanupDetectionCacheKey(pdfPath, detectionRequest.options, {
+                scanCleanupBinaryPath: toolPath,
+                pdfPageOpsBinaryPath: toolPath,
+                rasterIdentity: baseRaster,
+            });
+            const keyB = await createScanCleanupDetectionCacheKey(pdfPath, detectionRequest.options, {
+                scanCleanupBinaryPath: toolPath,
+                pdfPageOpsBinaryPath: toolPath,
+                rasterIdentity: {
+                    ...baseRaster,
+                    paintPolicy: {
+                        ...baseRaster.paintPolicy,
+                        annotations: 'enable' as unknown as 'disable',
+                    },
+                },
+            });
+            expect(keyA.key).not.toBe(keyB.key);
+            await writeScanCleanupDetectionCache(cacheDir, keyA, [
+                {
+                    pageNumber: requirePageNumber(1),
+                    classification: 'single-uncut-page',
+                    confidence: 0.99,
+                    cutterXPx: null,
+                    tier1Verdict: 'single-uncut-page',
+                    reconciled: true,
+                    clusterAgreement: 1,
+                    documentPrior: null,
+                },
+            ]);
+            expect(await readScanCleanupDetectionCache(cacheDir, keyA)).not.toBeNull();
+            expect(await readScanCleanupDetectionCache(cacheDir, keyB)).toBeNull();
+        } finally {
+            await rm(dir, {recursive: true, force: true});
+        }
+    });
+
+    it('partitions 16 x 36-inch-square pages at 150 DPI into <= 1 GiB host raster batches and succeeds without scratch rejection (S4)', async () => {
+        const {partitionScanCleanupBatchRunsByByteCeiling, runScanCleanupDetection} = await import('@evb/scan-cleanup/core/detection');
+        const {SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES, SCAN_CLEANUP_HOST_RASTER_SENTINEL} = await import('@evb/scan-cleanup/core/types');
+        const {createScanCleanupHostRasterBatchRenderer} =
+            await import('@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer');
+        const {mkdtemp, readFile, rm, stat, writeFile, mkdir, rename, readdir, open, copyFile} = await import('node:fs/promises');
+        const {tmpdir} = await import('node:os');
+        const {join} = await import('node:path');
+
+        // 16 x 36" x 36" (2592 x 2592 pt) @ 150 DPI = 5,400 x 5,400 px each (~87.48 MB P6, ~1.40 GB total).
+        const pageNumbers = Array.from({length: 16}, (_, idx) => idx + 1);
+        const pageBytes = 5_400 * 5_400 * 3 + 64;
+        expect(pageBytes * 16).toBeGreaterThan(SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES);
+        const runs = partitionScanCleanupBatchRunsByByteCeiling(
+            pageNumbers,
+            () => 'same-36x36',
+            () => pageBytes,
+            SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
+        );
+        expect(runs.map((run) => run.length)).toEqual([12, 4]);
+        for (const run of runs) {
+            expect(run.length * pageBytes).toBeLessThanOrEqual(SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES);
+        }
+
+        // End-to-end detection pre-staging through real createScanCleanupHostRasterBatchRenderer (1 GiB cap enforced).
+        const dir = await mkdtemp(join(tmpdir(), 'p210-s4-large-format-'));
+        const sourcePdfPath = join(dir, 'large-format.pdf');
+        const retentionDir = join(dir, 'retained');
+        await mkdir(retentionDir, {recursive: true});
+        await writeFile(sourcePdfPath, '%PDF-1.7\n');
+        const batchTargetCounts: number[] = [];
+        const batchPlannedBytes: number[] = [];
+        const tinyPpm = Buffer.concat([Buffer.from('P6\n1 1\n255\n', 'ascii'), Buffer.from([255, 255, 255])]);
+        const realHostBatch = createScanCleanupHostRasterBatchRenderer({
+            getAvailableScratchBytes: async () => 50 * 1024 * 1024 * 1024,
+            renderHostPage: vi.fn(async (req) => {
+                await writeFile(req.outputPath, tinyPpm);
+                return {
+                    backend: 'exact-scan' as const,
+                    grid: 'cropbox' as const,
+                    box: {xPoints: 0, yPoints: 0, widthPoints: 2_592, heightPoints: 2_592},
+                    rotation: 0 as const,
+                    userUnit: 1,
+                    physicalDpi: 150,
+                    width: 5_400,
+                    height: 5_400,
+                };
+            }),
+        });
+        const pages = pageNumbers.map((pageNumber) => ({
+            pageNumber,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 2_592,
+            heightPoints: 2_592,
+            rotation: 0 as const,
+            userUnit: 1,
+        }));
+        const pageSizeStore = {
+            pageCount: 16,
+            getPage: async (pageNumber: number) => pages[pageNumber - 1],
+            forEachChunk: async (visit: (chunk: {pageCount: number; pages: typeof pages}) => Promise<void> | void) => {
+                await visit({pageCount: 16, pages});
+            },
+            close: async () => undefined,
+        };
+        const stagedPath = (pageNumber: number) => join(retentionDir, `page-${String(pageNumber)}.ppm`);
+        const retention = {
+            openDocument: async () => ({
+                sourcePdfPath,
+                documentRevision: 'rev-s4',
+            }),
+            pageCount: async () => 16,
+            pageSizeStore: async () => pageSizeStore,
+            rasterPages: async () => ({
+                detected: true,
+                documentDpi: 150,
+                getPageRaster: () => ({dpi: 150, widthPx: 5_400, heightPx: 5_400}),
+            }),
+            retainedPaths: async () => new Map(),
+            stagedRasterPath: async (_doc: unknown, pageNumber: number) => stagedPath(pageNumber),
+            rasterScratchPath: async (_doc: unknown, pageNumber: number) => join(retentionDir, `scratch-${String(pageNumber)}.ppm`),
+            retain: async (entry: {
+                pageNumber: number;
+                scratchPath: string;
+                width: number;
+                height: number;
+                dpi: number;
+                sizeBytes: number;
+            }) => {
+                const dest = stagedPath(entry.pageNumber);
+                await rename(entry.scratchPath, dest);
+                return {...entry, path: dest};
+            },
+            releaseRaster: async () => undefined,
+            release: async () => undefined,
+        };
+        try {
+            const result = await runScanCleanupDetection(
+                {
+                    ...detectionRequest,
+                    sourcePdfPath,
+                },
+                new AbortController().signal,
+                retention as never,
+                {
+                    fileSystem: {
+                        copyFile,
+                        mkdir,
+                        mkdtemp,
+                        open,
+                        readFile: readFile as never,
+                        readdir: (p, opts) => readdir(p, opts),
+                        rename,
+                        rm,
+                        stat,
+                        writeFile,
+                    },
+                    getAvailableScratchBytes: async () => 50 * 1024 * 1024 * 1024,
+                    getPdftoppmBinary: () => SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+                    getTempDir: () => dir,
+                    resolveBinary: () => '/fake/evb-scan-cleanup',
+                    renderPage: vi.fn(),
+                    renderPagePpm: vi.fn(),
+                    renderPageBatch: async (batchInput) => {
+                        batchTargetCounts.push(batchInput.targets.length);
+                        batchPlannedBytes.push(
+                            batchInput.targets.reduce((sum, t) => sum + t.limits.expectedWidthPx * t.limits.expectedHeightPx * 3 + 64, 0),
+                        );
+                        return realHostBatch(batchInput);
+                    },
+                    runCommand: vi.fn(),
+                    runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
+                        await writeDetectionMetadata(manifestPath);
+                        for (let pageNumber = 1; pageNumber <= 16; pageNumber += 1) {
+                            await onProgress({
+                                stage: 'page-analyzed',
+                                completedPages: pageNumber,
+                                totalPages: 16,
+                                pageNumber,
+                                classification: 'single-uncut-page',
+                                confidence: 0.99,
+                                reconciled: true,
+                            });
+                        }
+                    }),
+                },
+                {
+                    rasterConcurrency: 1,
+                    serializeStages: true,
+                    rasterMaxPixels: 160_000_000,
+                    totalRamBytes: 16 * 1024 * 1024 * 1024,
+                } as Parameters<typeof runScanCleanupDetection>[4],
+                () => undefined,
+                () => undefined,
+            );
+            expect(result.results).toHaveLength(16);
+            expect(batchTargetCounts).toEqual([12, 4]);
+            for (const bytes of batchPlannedBytes) {
+                expect(bytes).toBeLessThanOrEqual(SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES);
+            }
+        } finally {
+            await rm(dir, {recursive: true, force: true});
+        }
+    });
 });

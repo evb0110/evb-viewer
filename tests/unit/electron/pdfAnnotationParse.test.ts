@@ -1,4 +1,3 @@
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
 import type * as TViMockOriginalModule2 from '@electron/utils/abort';
 import type * as TMainOperationLifecycleModule from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type {IPdfAnnotationParseOptions} from '@contracts/pdfAnnotationParseTypes';
@@ -30,7 +29,6 @@ const mocks = vi.hoisted(() => ({
     cancelNativeCommandGroup: vi.fn(),
     createLogger: vi.fn(),
     getAppTempDir: vi.fn(),
-    getPdfNativeToolPaths: vi.fn(),
     getWorkingCopyRevision: vi.fn(),
     registerMainOperation: vi.fn(),
     registerNativePdfSenderCleanup: vi.fn(),
@@ -54,10 +52,6 @@ vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({
 }));
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: (...args: unknown[]) => mocks.resolveNativePageOpsPath(...args),
-}));
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal) => ({
-    ...(await importOriginal<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: (...args: unknown[]) => mocks.getPdfNativeToolPaths(...args),
 }));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
@@ -148,7 +142,6 @@ describe('PDF annotation parse main session', () => {
             async (path: string, operation: (physicalPath: string) => Promise<unknown>) => operation(path),
         );
         mocks.resolveNativePageOpsPath.mockReturnValue('/native/evb-pdf-page-ops');
-        mocks.getPdfNativeToolPaths.mockReturnValue({qpdf: '/native/qpdf'});
         mocks.registerNativePdfSenderCleanup.mockReturnValue(() => undefined);
         mocks.createLogger.mockReturnValue({
             debug: vi.fn(),

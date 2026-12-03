@@ -76,25 +76,31 @@ function readRecordedBuildIds(root) {
 }
 
 /**
- * The browser WASM files that are missing or were built from other inputs,
+ * The WASM files that are missing or were built from other inputs,
  * with the build identity each one must carry. Without native/ sources there
  * is no identity to compare, so only presence counts and the build ID is null.
  * @param {string} [root]
+ * @param {{browserOnly?: boolean}} [options]
  * @returns {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null}>}
  */
-export function findWasmArtifactsToBuild(root = projectRoot) {
+export function findWasmArtifactsToBuild(root = projectRoot, {browserOnly = false} = {}) {
     const isPresent = (artifact) => existsSync(path.join(root, artifact.publicRelativePath));
+    const artifacts = browserOnly ? WASM_ARTIFACTS.filter((artifact) => !artifact.desktopOnly) : WASM_ARTIFACTS;
     if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
-        return WASM_ARTIFACTS.filter((artifact) => !isPresent(artifact)).map((artifact) => ({
-            artifact,
-            buildId: null,
-        }));
+        return artifacts
+            .filter((artifact) => !artifact.desktopOnly && !isPresent(artifact))
+            .map((artifact) => ({
+                artifact,
+                buildId: null,
+            }));
     }
     const recorded = readRecordedBuildIds(root);
-    return WASM_ARTIFACTS.map((artifact) => ({
-        artifact,
-        buildId: computeWasmBuildIdentity(root, artifact),
-    })).filter(({artifact, buildId}) => !isPresent(artifact) || recorded[artifact.id] !== buildId);
+    return artifacts
+        .map((artifact) => ({
+            artifact,
+            buildId: computeWasmBuildIdentity(root, artifact),
+        }))
+        .filter(({artifact, buildId}) => !isPresent(artifact) || recorded[artifact.id] !== buildId);
 }
 
 const PREBUILT_WASM_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
@@ -152,7 +158,7 @@ async function fetchPrebuiltWasmFile(file) {
  */
 export function assertWasmArtifactsCurrent(root) {
     const stale = [
-        ...findWasmArtifactsToBuild(root).map(({artifact}) => artifact.publicRelativePath),
+        ...findWasmArtifactsToBuild(root, {browserOnly: true}).map(({artifact}) => artifact.publicRelativePath),
         ...PREBUILT_WASM_FILES.flatMap((file) => findStalePrebuiltWasmPaths(root, file)),
     ];
     if (stale.length > 0) {
@@ -256,16 +262,27 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
 }
 
 /**
- * Builds the browser WASM files that are missing or were built from other
+ * Builds the WASM files that are missing or were built from other
  * native sources, and fetches the prebuilt ones that are missing or differ from
  * their pin. A web deploy uploads prebuilt files without native/, so there
  * they only have to exist.
+ * @param {{browserOnly?: boolean}} [options]
  */
-export async function ensureWasmArtifacts() {
+export async function ensureWasmArtifacts({browserOnly = false} = {}) {
+    for (const artifact of WASM_ARTIFACTS) {
+        if (!artifact.desktopOnly) {
+            continue;
+        }
+        const canonicalPath = path.join(projectRoot, artifact.publicRelativePath);
+        const legacyPublicPath = path.join(projectRoot, 'public', 'wasm', path.basename(artifact.publicRelativePath));
+        if (legacyPublicPath !== canonicalPath && existsSync(legacyPublicPath)) {
+            await rm(legacyPublicPath, {force: true});
+        }
+    }
     for (const file of findPrebuiltWasmFilesToFetch()) {
         await fetchPrebuiltWasmFile(file);
     }
-    const stale = findWasmArtifactsToBuild();
+    const stale = findWasmArtifactsToBuild(projectRoot, {browserOnly});
     if (!existsSync(path.join(projectRoot, 'native', 'Cargo.toml'))) {
         if (stale.length > 0) {
             throw new Error(
@@ -281,7 +298,7 @@ export async function ensureWasmArtifacts() {
     /** @type {Map<string, typeof stale>} */
     const groups = new Map();
     for (const entry of stale) {
-        const key = `${entry.artifact.rustTarget}\0${JSON.stringify(entry.artifact.rustflags)}`;
+        const key = `${entry.artifact.rustTarget}\0${JSON.stringify(entry.artifact.rustflags)}\0${JSON.stringify(entry.artifact.cargoFeatures ?? [])}\0${entry.artifact.cargoTargetDir ?? ''}`;
         const existing = groups.get(key);
         if (existing) {
             existing.push(entry);
@@ -313,7 +330,7 @@ export async function ensureWasmArtifacts() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    await ensureWasmArtifacts().catch((error) => {
+    await ensureWasmArtifacts({browserOnly: process.argv.includes('--browser-only')}).catch((error) => {
         console.error(getCliErrorMessage(error));
         process.exitCode = 1;
     });

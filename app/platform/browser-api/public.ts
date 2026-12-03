@@ -25,6 +25,13 @@ export {
 } from '@app/platform/browser-api/browserImageResourcePolicy';
 export type {IProbedBrowserImage} from '@app/platform/browser-api/browserImageResourcePolicy';
 export {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
+export {
+    createBrowserPdfBoxRaster,
+    streamBrowserPdfRasterTiles,
+    type IBrowserPdfBoxRaster,
+    type IBrowserPdfRasterTileInfo,
+    type IStreamBrowserPdfRasterTilesOptions,
+} from '@app/platform/browser-api/browserPdfRaster';
 export type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/browserPageOpsCore';
 
 export async function preparePdfForBrowserPrint(...args: Parameters<typeof preparePdfForPrint>) {

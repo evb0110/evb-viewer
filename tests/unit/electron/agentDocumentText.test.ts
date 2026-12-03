@@ -213,4 +213,55 @@ describe('agent documentText', () => {
         expect(mocks.searchIndexedDocument).not.toHaveBeenCalled();
         expect(mocks.searchExistingIndex).not.toHaveBeenCalled();
     });
+
+    it('S3: throws an explicit budget error in bounded search when a page reports overBudget instead of treating pages as blank', async () => {
+        const tab = createPdfTab();
+        mocks.searchExistingIndex.mockResolvedValueOnce(null);
+        mocks.readPdfPageTexts.mockResolvedValueOnce([
+            {
+                pageNumber: 5,
+                text: 'Readable page 5',
+            },
+            {
+                pageNumber: 6,
+                text: '',
+                overBudget: true,
+            },
+        ]);
+
+        await expect(
+            searchAgentDocument(fakeWindow, {
+                tab,
+                options: {
+                    query: 'Theorem',
+                    pages: [5, 6, 7],
+                },
+            }),
+        ).rejects.toThrow(RangeError);
+        expect(mocks.searchPdfPages).not.toHaveBeenCalled();
+    });
+
+    it('S3: throws an explicit budget error in page reading when a page reports overBudget instead of returning blank text', async () => {
+        const tab = createPdfTab();
+        mocks.readPdfPageTexts.mockResolvedValueOnce([
+            {
+                pageNumber: 2,
+                text: 'Readable page 2',
+            },
+            {
+                pageNumber: 3,
+                text: '',
+                overBudget: true,
+            },
+        ]);
+
+        await expect(
+            readAgentDocumentPages(fakeWindow, {
+                tab,
+                options: {
+                    pages: [2, 3, 4],
+                },
+            }),
+        ).rejects.toThrow(/Page 3.*budget/u);
+    });
 });

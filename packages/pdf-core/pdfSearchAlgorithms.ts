@@ -38,6 +38,87 @@ export function normalizeExtractedPageText(text: string) {
     return normalizeSearchablePageText(text.replace(BIDI_FORMATTING_CONTROLS, '').trim());
 }
 
+export interface ISearchablePageTextSerializer {
+    appendItem(item: Pick<ISearchablePageTextItem, 'text' | 'separatorAfter'>): {
+        rawStart: number;
+        leadingSpace: 0 | 1;
+        rawEnd: number;
+    };
+    readonly rawLength: number;
+    finishRaw(): string;
+    finishNormalized(): string;
+}
+
+const SERIALIZER_CHUNK_FLUSH_SIZE = 256;
+
+/**
+ * Shared item-to-raw-text serializer used by both mapped assembly
+ * (`assembleSearchablePageText` / `assembleSearchablePageTextItems`) and
+ * bounded text-only streaming readers so separator insertion, combining-mark
+ * attachment, and post-assembly normalization share one implementation.
+ */
+export function createSearchablePageTextSerializer(): ISearchablePageTextSerializer {
+    const chunkParts: string[] = [];
+    let rawText = '';
+    let rawLength = 0;
+    let last = '';
+
+    const append = (value: string) => {
+        if (value.length === 0) {
+            return;
+        }
+        chunkParts.push(value);
+        rawLength += value.length;
+        last = value.at(-1) ?? '';
+        if (chunkParts.length >= SERIALIZER_CHUNK_FLUSH_SIZE) {
+            rawText += chunkParts.join('');
+            chunkParts.length = 0;
+        }
+    };
+
+    const flush = () => {
+        if (chunkParts.length > 0) {
+            rawText += chunkParts.join('');
+            chunkParts.length = 0;
+        }
+        return rawText;
+    };
+
+    return {
+        appendItem(item) {
+            const rawStart = rawLength;
+            let leadingSpace: 0 | 1 = 0;
+            const first = item.text.at(0) ?? '';
+            // A combining mark drawn as its own item belongs to the letter before it.
+            if (last && first && !/\s/u.test(last) && !/^[\s\p{M}]/u.test(item.text)) {
+                append(' ');
+                leadingSpace = 1;
+            }
+            append(item.text);
+            const separator = item.separatorAfter ?? 'none';
+            if (separator === 'line' && (last !== '\n' || item.text.length === 0)) {
+                append('\n');
+            } else if (separator === 'space' && last && !/\s/u.test(last)) {
+                append(' ');
+            }
+            return {
+                rawStart,
+                leadingSpace,
+                rawEnd: rawLength,
+            };
+        },
+        get rawLength() {
+            return rawLength;
+        },
+        finishRaw() {
+            return flush();
+        },
+        finishNormalized() {
+            return normalizeSearchablePageText(flush());
+        },
+    };
+}
+
 /**
  * Joins the items into page text and finds the span each item owns in it,
  * from per-item boundaries rather than per-character maps. Both assembly
@@ -45,37 +126,19 @@ export function normalizeExtractedPageText(text: string) {
  * repeated-text rules.
  */
 function assembleSearchablePageSpans(items: readonly ISearchablePageTextItem[]) {
-    const parts: string[] = [];
+    const serializer = createSearchablePageTextSerializer();
     // Item i starts at rawBoundaries[i] of the raw text; the last entry is its length.
     const rawBoundaries = new Int32Array(items.length + 1);
     const leadingSpaces = new Uint8Array(items.length);
-    let rawLength = 0;
-    let last = '';
-    const append = (value: string) => {
-        parts.push(value);
-        rawLength += value.length;
-        last = value.at(-1) ?? '';
-    };
 
     items.forEach((item, itemIndex) => {
-        rawBoundaries[itemIndex] = rawLength;
-        const first = item.text.at(0) ?? '';
-        // A combining mark drawn as its own item belongs to the letter before it.
-        if (last && first && !/\s/u.test(last) && !/^[\s\p{M}]/u.test(item.text)) {
-            append(' ');
-            leadingSpaces[itemIndex] = 1;
-        }
-        append(item.text);
-        const separator = item.separatorAfter ?? 'none';
-        if (separator === 'line' && last !== '\n') {
-            append('\n');
-        } else if (separator === 'space' && last && !/\s/u.test(last)) {
-            append(' ');
-        }
+        const {rawStart, leadingSpace} = serializer.appendItem(item);
+        rawBoundaries[itemIndex] = rawStart;
+        leadingSpaces[itemIndex] = leadingSpace;
     });
-    rawBoundaries[items.length] = rawLength;
+    rawBoundaries[items.length] = serializer.rawLength;
 
-    const rawText = parts.join('');
+    const rawText = serializer.finishRaw();
     const joinedText = joinSearchLineHyphenation(rawText);
     // [start, end) pairs of the raw text that hyphenation joining removes.
     const removed: number[] = [];

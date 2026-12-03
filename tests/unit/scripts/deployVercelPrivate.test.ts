@@ -285,6 +285,7 @@ function createProjectFixture() {
     writeFileSync(path.join(projectRoot, 'native', 'binary'), 'local-only\n');
     mkdirSync(path.join(projectRoot, 'public', 'wasm'), {recursive: true});
     for (const artifact of WASM_ARTIFACTS) {
+        mkdirSync(path.dirname(path.join(projectRoot, artifact.publicRelativePath)), {recursive: true});
         writeFileSync(path.join(projectRoot, artifact.publicRelativePath), 'wasm\n');
     }
     // The OCR, qpdf, and DjVuLibre engines are checked by their pinned digests, so the fixture

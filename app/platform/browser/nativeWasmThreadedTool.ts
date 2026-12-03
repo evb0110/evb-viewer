@@ -1,10 +1,6 @@
 import {getErrorMessage} from '@app/utils/error';
 import {compileWasmWithDeadline, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {
-    createNativeWasmLineWriter,
-    createNativeWasmThreadImports,
-    createNativeWasmThreadMemory,
-} from '@app/platform/browser/nativeWasmThreadHost';
+import {createNativeWasmLineWriter, createNativeWasmThreadImports, createNativeWasmThreadMemory} from '@contracts/nativeWasmThreadHost';
 import type {
     INativeWasmThreadLoadMessage,
     INativeWasmThreadStartMessage,

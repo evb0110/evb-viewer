@@ -56,17 +56,22 @@ describe('assert-packaged-app-contents', () => {
         const asarPath = join(root, 'app.asar');
         const unpackedDistElectron = join(`${asarPath}.unpacked`, 'dist-electron');
         const unpackedWasmDir = join(`${asarPath}.unpacked`, 'nuxt-output', 'public', 'wasm');
+        const unpackedDesktopWasmDir = join(`${asarPath}.unpacked`, 'resources', 'wasm');
         try {
             await mkdir(unpackedDistElectron, {recursive: true});
             await mkdir(unpackedWasmDir, {recursive: true});
+            await mkdir(unpackedDesktopWasmDir, {recursive: true});
             await Promise.all(
                 EXPECTED_UNPACKED_DIST_ELECTRON.map((file) =>
                     writeFile(join(unpackedDistElectron, file), file === 'package.json' ? '{"type":"module"}' : ''),
                 ),
             );
             await Promise.all(
-                ['evb-pdf-page-ops.wasm', 'evb-qpdf.mjs', 'evb-qpdf.wasm'].map((file) => writeFile(join(unpackedWasmDir, file), '')),
+                ['evb-pdf-page-ops.wasm', 'evb-qpdf.mjs', 'evb-qpdf.wasm', 'evb-scan-cleanup.wasm', 'evb-scan-cleanup-threads.wasm'].map(
+                    (file) => writeFile(join(unpackedWasmDir, file), ''),
+                ),
             );
+            await writeFile(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'), '');
             await writeFile(join(unpackedDistElectron, 'main-chunk-fixture.js'), '');
 
             expect(collectUnpackedViolations(asarPath)).toContain('unexpected unpacked file: dist-electron/main-chunk-fixture.js');
@@ -84,18 +89,35 @@ describe('assert-packaged-app-contents', () => {
         const asarPath = join(root, 'app.asar');
         const unpackedDistElectron = join(`${asarPath}.unpacked`, 'dist-electron');
         const unpackedWasmDir = join(`${asarPath}.unpacked`, 'nuxt-output', 'public', 'wasm');
+        const unpackedDesktopWasmDir = join(`${asarPath}.unpacked`, 'resources', 'wasm');
         try {
             await mkdir(unpackedDistElectron, {recursive: true});
             await mkdir(unpackedWasmDir, {recursive: true});
+            await mkdir(unpackedDesktopWasmDir, {recursive: true});
             await Promise.all(
                 EXPECTED_UNPACKED_DIST_ELECTRON.map((file) =>
                     writeFile(join(unpackedDistElectron, file), file === 'package.json' ? '{"type":"module"}' : ''),
                 ),
             );
+            await writeFile(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-pdf-page-ops.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-qpdf.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'), '');
 
             expect(collectUnpackedViolations(asarPath)).toEqual(['missing unpacked file: nuxt-output/public/wasm/evb-qpdf.mjs']);
+
+            await writeFile(join(unpackedWasmDir, 'evb-qpdf.mjs'), '');
+            await rm(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'));
+
+            expect(collectUnpackedViolations(asarPath)).toEqual([
+                'missing unpacked file: nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm',
+            ]);
+
+            await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'), '');
+            await rm(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'));
+
+            expect(collectUnpackedViolations(asarPath)).toEqual(['missing unpacked file: resources/wasm/evb-pdf-image-combine-host.wasm']);
         } finally {
             await rm(root, {
                 force: true,
@@ -149,6 +171,26 @@ describe('assert-packaged-app-contents', () => {
         );
         expect(problems).not.toContain(
             'complete or alternate PDF.js package content should not ship: /nuxt-output/public/pdf/cmaps/78-H.bcmap',
+        );
+    });
+
+    it('rejects retired poppler and native scan-cleanup directories in ASAR', async () => {
+        const {collectEntryViolations} = await loadPackagedContentsModule();
+
+        expect(
+            collectEntryViolations([
+                '/poppler/darwin-arm64/bin/pdftoppm',
+                '/resources/poppler/win32-x64/bin/pdftoppm.exe',
+                '/scan-cleanup/linux-x64/bin/evb-scan-cleanup',
+                '/resources/scan-cleanup/darwin-arm64/bin/evb-scan-cleanup',
+            ]),
+        ).toEqual(
+            expect.arrayContaining([
+                'forbidden entry present: /poppler/darwin-arm64/bin/pdftoppm',
+                'forbidden entry present: /resources/poppler/win32-x64/bin/pdftoppm.exe',
+                'forbidden entry present: /scan-cleanup/linux-x64/bin/evb-scan-cleanup',
+                'forbidden entry present: /resources/scan-cleanup/darwin-arm64/bin/evb-scan-cleanup',
+            ]),
         );
     });
 
@@ -235,12 +277,31 @@ describe('assert-packaged-app-contents', () => {
         }
         const excludedFileEntries = fileEntries.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1));
 
-        // Desktop ships evb-qpdf.{mjs,wasm} inside ASAR and unpacked for worker threads.
+        // Desktop ships evb-pdf-image-combine-host.wasm under resources/wasm (never nuxt-output/public/wasm)
+        // and evb-qpdf.{mjs,wasm} inside ASAR and unpacked for worker threads.
+        expect(REQUIRED_ASAR_ENTRIES).toContain('/resources/wasm/evb-pdf-image-combine-host.wasm');
+        expect(REQUIRED_ASAR_ENTRIES).not.toContain('/nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm');
+        expect(FORBIDDEN_EXACT_ENTRIES).toContain('/nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm');
+        expect(FORBIDDEN_EXACT_ENTRIES).not.toContain('/resources/wasm/evb-pdf-image-combine-host.wasm');
+        expect(fileEntries).toContain('resources/wasm/evb-pdf-image-combine-host.wasm');
+        expect(unpackedEntries).toContain('resources/wasm/evb-pdf-image-combine-host.wasm');
+        expect(unpackedEntries).not.toContain('nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm');
         expect(REQUIRED_ASAR_ENTRIES).toContain('/nuxt-output/public/wasm/evb-qpdf.mjs');
         expect(REQUIRED_ASAR_ENTRIES).toContain('/nuxt-output/public/wasm/evb-qpdf.wasm');
         expect(FORBIDDEN_EXACT_ENTRIES).not.toContain('/nuxt-output/public/wasm/evb-qpdf.mjs');
         expect(FORBIDDEN_EXACT_ENTRIES).not.toContain('/nuxt-output/public/wasm/evb-qpdf.wasm');
         expect(unpackedEntries).toContain('nuxt-output/public/wasm/evb-qpdf.*');
+        // Desktop ships both single-threaded and Rayon threaded scan-cleanup WASM modules and their unpacked workers.
+        expect(REQUIRED_ASAR_ENTRIES).toContain('/nuxt-output/public/wasm/evb-scan-cleanup.wasm');
+        expect(REQUIRED_ASAR_ENTRIES).toContain('/nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm');
+        expect(FORBIDDEN_EXACT_ENTRIES).not.toContain('/nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm');
+        expect(unpackedEntries).toContain('nuxt-output/public/wasm/evb-scan-cleanup.wasm');
+        expect(unpackedEntries).toContain('nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm');
+        expect(unpackedEntries).toContain('dist-electron/scan-cleanup-engine-worker.js');
+        expect(unpackedEntries).toContain('dist-electron/scan-cleanup-engine-threads-controller.js');
+        expect(unpackedEntries).toContain('dist-electron/scan-cleanup-engine-thread-worker.js');
+        expect(EXPECTED_UNPACKED_DIST_ELECTRON).toContain('scan-cleanup-engine-threads-controller.js');
+        expect(EXPECTED_UNPACKED_DIST_ELECTRON).toContain('scan-cleanup-engine-thread-worker.js');
 
         // No required ASAR entry may be excluded by electron-builder.yml `files:`.
         const wildcardToRegExp = (pattern: string) => new RegExp(`^/${pattern.replaceAll('.', '\\.').replaceAll('*', '[^/]*')}$`, 'u');

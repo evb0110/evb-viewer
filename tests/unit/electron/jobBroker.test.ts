@@ -439,14 +439,14 @@ describe('JobBroker', () => {
             }),
             async ({onTerminationProof}) => {
                 onTerminationProof(Promise.resolve(false));
-                const failure = markUnprovenNativeTermination(new Error('pdftoppm timed out'), 'pdftoppm alive');
+                const failure = markUnprovenNativeTermination(new Error('node child timed out'), 'node child alive');
                 jobAbort.abort(failure);
                 throw failure;
             },
         );
 
-        await expect(render).rejects.toThrow('pdftoppm timed out');
-        await expect(enginePass).rejects.toThrow('pdftoppm timed out');
+        await expect(render).rejects.toThrow('node child timed out');
+        await expect(enginePass).rejects.toThrow('node child timed out');
         await flushMicrotasks();
         expect(broker.getSnapshot()).toMatchObject({
             active: 1,

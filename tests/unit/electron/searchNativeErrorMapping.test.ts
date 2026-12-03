@@ -53,10 +53,23 @@ const fake = vi.hoisted(() => ({
     broker: null as TJobBrokerModule.JobBroker | null,
     workerStopped: null as Promise<void> | null,
     workerActive: 0,
-    nativeTextStarted: null as (() => void) | null,
-    nativeTextFailure: null as Error | null,
+    workerStarted: null as (() => void) | null,
+    workerFailure: null as ((callIndex: number) => Error | null) | null,
+    workerFailureWaitsForAbort: false,
+    workerCalls: [] as Array<{
+        firstPage?: number;
+        lastPage?: number;
+        pageNumbers?: number[];
+        purpose?: string;
+        resourceLimits?: {
+            maxOldGenerationSizeMb?: number;
+            maxYoungGenerationSizeMb?: number;
+        };
+    }>,
+    onWorkerAfterPages: null as (() => Promise<void> | void) | null,
     pageTexts: new Map<number, string>(),
     evbOcrText: null as string | null,
+    evbOcrPages: null as Map<number, string> | null,
     pageOpsBinaryPath: null as string | null,
     visibilityCalls: [] as Array<{
         sessionId: string | null;
@@ -65,8 +78,6 @@ const fake = vi.hoisted(() => ({
     }>,
     visibilityStarted: null as (() => void) | null,
     visibilityRelease: null as Promise<void> | null,
-    pdftotextRanges: [] as string[],
-    missingCjkDataPages: new Set<number>(),
     pdfjsPages: [] as number[],
     pdfjsRelease: null as Promise<void> | null,
     indexCommand: null as Extract<TPdfSearchWorkerCommand, {op: 'index'}> | null,
@@ -213,34 +224,6 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
         if (command === '/fake/qpdf' && args[0] === '--show-npages') {
             return result(`${fake.pageTexts.size}\n`);
         }
-        if (command === '/fake/pdftotext') {
-            if (fake.nativeTextFailure) {
-                fake.nativeTextStarted?.();
-                await new Promise<void>((resolve) => {
-                    if (options.signal?.aborted) {
-                        resolve();
-                    } else {
-                        options.signal?.addEventListener('abort', () => resolve(), {once: true});
-                    }
-                });
-                throw fake.nativeTextFailure;
-            }
-            const firstPage = Number(args[args.indexOf('-f') + 1]);
-            const lastPage = Number(args[args.indexOf('-l') + 1]);
-            fake.pdftotextRanges.push(`${firstPage}-${lastPage}`);
-            let stderr = '';
-            for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
-                if (fake.missingCjkDataPages.has(pageNumber)) {
-                    stderr += "Syntax Error: Missing language pack for 'Adobe-Japan1' mapping\n";
-                }
-                options.onStdout?.(`${fake.pageTexts.get(pageNumber) ?? ''}\f`);
-            }
-            return {
-                stdout: '',
-                stderr,
-                exitCode: 0,
-            };
-        }
         if (args[0] === 'ocr-text-visibility') {
             const closeIndex = args.indexOf('--close-session');
             if (closeIndex >= 0) {
@@ -264,35 +247,43 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
                 JSON.stringify({
                     format: 'evb-pdf-ocr-text-visibility',
                     schemaVersion: 3,
-                    pages: pageNumbers.map((pageNumber) => ({
-                        pageNumber,
-                        evbOcrLayer: true,
-                        paintedText: false,
-                        hiddenText: false,
-                        uncertain: null,
-                        unsupported: null,
-                        evbOcrLines: [
-                            {
-                                block: 0,
-                                text: fake.evbOcrText,
-                                left: 0,
-                                right: 100,
-                                baseline: 100,
-                                size: 10,
-                            },
-                        ],
-                    })),
+                    pages: pageNumbers.map((pageNumber) => {
+                        const pageEvbText = fake.evbOcrPages !== null ? fake.evbOcrPages.get(pageNumber) : fake.evbOcrText;
+                        if (pageEvbText === undefined || pageEvbText === null) {
+                            return {
+                                pageNumber,
+                                evbOcrLayer: false,
+                                paintedText: true,
+                                hiddenText: false,
+                                uncertain: null,
+                                unsupported: null,
+                                evbOcrLines: null,
+                            };
+                        }
+                        return {
+                            pageNumber,
+                            evbOcrLayer: true,
+                            paintedText: false,
+                            hiddenText: false,
+                            uncertain: null,
+                            unsupported: null,
+                            evbOcrLines: [
+                                {
+                                    block: 0,
+                                    text: pageEvbText,
+                                    left: 0,
+                                    right: 100,
+                                    baseline: 100,
+                                    size: 10,
+                                },
+                            ],
+                        };
+                    }),
                 }),
             );
         }
         throw new Error(`Unexpected native tool command in search test: ${command} ${args.join(' ')}`);
     },
-}));
-vi.mock('@electron/pdf/nativeToolPaths', () => ({
-    getPdfNativeToolPaths: () => ({
-        pdfinfo: '/fake/pdfinfo',
-        pdftotext: '/fake/pdftotext',
-    }),
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: async (args: string[]) => {
@@ -335,28 +326,63 @@ vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
 }));
 // Without evb-pdf-page-ops, text extraction keeps Poppler's layout reading of every page.
 vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
-    resolveNativePageOpsPath: () => fake.pageOpsBinaryPath ?? (fake.evbOcrText === null ? null : '/fake/evb-pdf-page-ops'),
+    resolveNativePageOpsPath: () =>
+        fake.pageOpsBinaryPath ?? (fake.evbOcrText === null && fake.evbOcrPages === null ? null : '/fake/evb-pdf-page-ops'),
 }));
 vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
     ...(await importOriginal<typeof TWorkerTaskModule>()),
     resolveUnpackedWorkerPath: () => '/fake/pdf-text-worker.js',
     async runResultWorkerTask(options: {
         workerData: {
-            firstPage: number;
-            lastPage: number;
+            firstPage?: number;
+            lastPage?: number;
+            pageNumbers?: number[];
+            purpose?: string;
+        };
+        resourceLimits?: {
+            maxOldGenerationSizeMb?: number;
+            maxYoungGenerationSizeMb?: number;
         };
         onProgressMessage: (message: unknown) => boolean;
         signal?: AbortSignal;
     }) {
+        const callIndex = fake.workerCalls.length;
+        fake.workerCalls.push({
+            ...(options.workerData.firstPage === undefined ? {} : {firstPage: options.workerData.firstPage}),
+            ...(options.workerData.lastPage === undefined ? {} : {lastPage: options.workerData.lastPage}),
+            ...(options.workerData.pageNumbers === undefined ? {} : {pageNumbers: [...options.workerData.pageNumbers]}),
+            ...(options.workerData.purpose === undefined ? {} : {purpose: options.workerData.purpose}),
+            ...(options.resourceLimits === undefined ? {} : {resourceLimits: options.resourceLimits}),
+        });
         fake.workerActive++;
+        fake.workerStarted?.();
         try {
-            for (let pageNumber = options.workerData.firstPage; pageNumber <= options.workerData.lastPage; pageNumber += 1) {
+            const failure = fake.workerFailure?.(callIndex) ?? null;
+            if (failure !== null) {
+                if (fake.workerFailureWaitsForAbort) {
+                    await new Promise<void>((resolve) => {
+                        if (options.signal?.aborted) {
+                            resolve();
+                        } else {
+                            options.signal?.addEventListener('abort', () => resolve(), {once: true});
+                        }
+                    });
+                }
+                throw failure;
+            }
+            const firstPage = options.workerData.firstPage ?? 1;
+            const lastPage = options.workerData.lastPage ?? firstPage;
+            const pages =
+                options.workerData.pageNumbers && options.workerData.pageNumbers.length > 0
+                    ? options.workerData.pageNumbers
+                    : Array.from({length: lastPage - firstPage + 1}, (_, index) => firstPage + index);
+            for (const pageNumber of pages) {
                 fake.pdfjsPages.push(pageNumber);
                 options.onProgressMessage({
                     type: 'page',
                     page: {
                         pageNumber,
-                        text: `pdfjs page ${pageNumber}`,
+                        text: fake.pageTexts.get(pageNumber) ?? `pdfjs page ${pageNumber}`,
                     },
                 });
                 if (fake.pdfjsRelease) {
@@ -375,6 +401,7 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                     break;
                 }
             }
+            await fake.onWorkerAfterPages?.();
             return undefined;
         } finally {
             await fake.workerStopped;
@@ -383,22 +410,25 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
     },
 }));
 
-const {streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
+const {readPdfPageTexts, streamPdfPageTexts, streamPdfjsPageTexts} = await import('@electron/features/search/pdfPageTexts');
+const {streamItems} = await import('@electron/features/search/streamItems');
 const {buildSearchIndex, cancelSearchIndexBuilds} = await import('@electron/features/search/searchIndex');
 const {runWithMainOperationCancellationSignal} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
 const {readDocumentTextSnapshot} = await import('@electron/features/ocr/main/documentText');
 
 afterEach(() => {
-    fake.nativeTextStarted = null;
-    fake.nativeTextFailure = null;
+    fake.workerStarted = null;
+    fake.workerFailure = null;
+    fake.workerFailureWaitsForAbort = false;
+    fake.workerCalls = [];
+    fake.onWorkerAfterPages = null;
     fake.pageTexts = new Map();
     fake.evbOcrText = null;
+    fake.evbOcrPages = null;
     fake.pageOpsBinaryPath = null;
     fake.visibilityCalls = [];
     fake.visibilityStarted = null;
     fake.visibilityRelease = null;
-    fake.pdftotextRanges = [];
-    fake.missingCjkDataPages = new Set();
     fake.pdfjsPages = [];
     fake.pdfjsRelease = null;
     fake.indexCommand = null;
@@ -489,28 +519,250 @@ describe('search index text budget', () => {
         }
     });
 
-    it('streams the PDF.js reading of a window Poppler lacks CJK data for', async () => {
-        fake.pageTexts.set(1, 'poppler 1');
-        fake.pageTexts.set(2, 'poppler 2');
-        fake.missingCjkDataPages.add(2);
-        let release!: () => void;
-        fake.pdfjsRelease = new Promise((resolve) => {
-            release = resolve;
-        });
+    it('partitions contiguous and sparse requests into at most 32 requested pages per worker with 48/8 MiB V8 resource limits', async () => {
+        for (let pageNumber = 1; pageNumber <= 80; pageNumber += 1) {
+            fake.pageTexts.set(pageNumber, `page ${pageNumber}`);
+        }
+        const collected: number[] = [];
+        for await (const page of streamPdfPageTexts(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'))) {
+            collected.push(page.pageNumber);
+        }
+        expect(collected).toHaveLength(80);
+        expect(fake.workerCalls).toEqual([
+            {
+                firstPage: 1,
+                lastPage: 32,
+                purpose: 'catalog',
+                resourceLimits: {maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8},
+            },
+            {
+                firstPage: 33,
+                lastPage: 64,
+                purpose: 'catalog',
+                resourceLimits: {maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8},
+            },
+            {
+                firstPage: 65,
+                lastPage: 80,
+                purpose: 'catalog',
+                resourceLimits: {maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8},
+            },
+        ]);
 
-        const pages = streamPdfPageTexts(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
-        // The first page arrives while the worker is still reading the window.
-        expect((await pages.next()).value).toEqual({
-            pageNumber: 1,
-            text: 'pdfjs page 1',
-        });
-        expect(fake.pdfjsPages).toEqual([1]);
-        release();
-        expect((await pages.next()).value).toEqual({
-            pageNumber: 2,
-            text: 'pdfjs page 2',
-        });
-        expect((await pages.next()).done).toBe(true);
+        // Sparse request of 50 pages partitions into 32 + 18 requested pages across two workers.
+        fake.workerCalls = [];
+        const sparseRequested = Array.from({length: 50}, (_, index) => index * 2 + 1);
+        const sparsePages = await readPdfPageTexts(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'), sparseRequested);
+        expect(sparsePages.map((p) => p.pageNumber)).toEqual(sparseRequested);
+        expect(fake.workerCalls).toHaveLength(2);
+        expect(fake.workerCalls[0]!.pageNumbers).toEqual(sparseRequested.slice(0, 32));
+        expect(fake.workerCalls[1]!.pageNumbers).toEqual(sparseRequested.slice(32));
+        expect(fake.workerCalls[0]!.resourceLimits).toEqual({maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8});
+        expect(fake.workerCalls[1]!.resourceLimits).toEqual({maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8});
+    });
+
+    it('S5: preserves decoded EVB OCR text and layout via shared admission while reading undecoded pages in PDF.js and enforces maxPageBytes on decoded lines', async () => {
+        fake.pageTexts.set(1, 'pdfjs fallback should not run for page 1');
+        fake.pageTexts.set(2, 'pdfjs page 2');
+        fake.evbOcrPages = new Map([[1, 'EVB decoded paragraph']]);
+
+        const collected = [];
+        for await (const page of streamPdfPageTexts(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'))) {
+            collected.push(page);
+        }
+
+        // Only undecoded page 2 was sent to PDF.js; page 1 kept its EVB OCR text and layout.
+        expect(fake.pdfjsPages).toEqual([2]);
+        expect(collected).toEqual([
+            {
+                pageNumber: 1,
+                text: 'EVB decoded paragraph',
+                layout: {
+                    regions: [
+                        {
+                            columns: [['EVB decoded paragraph']],
+                            direction: 'ltr',
+                        },
+                    ],
+                },
+            },
+            {
+                pageNumber: 2,
+                text: 'pdfjs page 2',
+            },
+        ]);
+
+        // Decoded pure-EVB OCR page exceeding maxPageBytes reports overBudget via shared owner and stops extraction.
+        fake.pdfjsPages = [];
+        const capped = [];
+        for await (const page of streamPdfPageTexts(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'), {
+            maxPageBytes: 4,
+        })) {
+            capped.push(page);
+        }
+        expect(capped).toEqual([{pageNumber: 1, text: '', overBudget: true}]);
+        expect(fake.pdfjsPages).toEqual([]);
+    });
+
+    it('treats worker OOM as an extraction failure that invalidates partial index and catalog output instead of returning empty text', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-search-oom-'));
+        for (let pageNumber = 1; pageNumber <= 40; pageNumber += 1) {
+            fake.pageTexts.set(pageNumber, `page ${pageNumber}`);
+        }
+        fake.workerFailure = (callIndex) =>
+            callIndex % 2 === 1
+                ? Object.assign(new Error('Worker terminated due to reaching memory limit: JS heap out of memory'), {
+                      code: 'ERR_WORKER_OUT_OF_MEMORY',
+                  })
+                : null;
+        try {
+            await expect(
+                buildSearchIndex({
+                    indexPath: join(directory, 'oom.evb-search-index'),
+                    documentRevision: 'rev-oom',
+                    readPageCount: () => Promise.resolve(40),
+                    readPages: (signal, pageCount, onProgress) =>
+                        streamPdfPageTexts(
+                            join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'),
+                            {signal, ...(pageCount === undefined ? {} : {lastPage: pageCount})},
+                            onProgress,
+                        ),
+                }),
+            ).rejects.toThrow(/JS heap out of memory/u);
+            expect(fake.indexRuns).toBe(0);
+
+            await expect(
+                readDocumentTextSnapshot(
+                    '/working-copy/oom.pdf',
+                    join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'),
+                    requireDocumentRevisionToken('rev-oom'),
+                    40,
+                ),
+            ).rejects.toThrow(/JS heap out of memory/u);
+        } finally {
+            await rm(directory, {recursive: true, force: true});
+        }
+    });
+
+    it('bounds producer buffering in streamItems and stops starting workers when a stalled consumer fills the queue ceiling', async () => {
+        // Direct streamItems backpressure test.
+        const startedBatches: number[] = [];
+        const directStream = streamItems<string>(
+            async (emit, _signal, waitForDrain) => {
+                for (let batch = 1; batch <= 4; batch += 1) {
+                    await waitForDrain();
+                    startedBatches.push(batch);
+                    emit('x'.repeat(100));
+                }
+            },
+            undefined,
+            {
+                maxBufferedBytes: 100,
+                measureItemBytes: (item) => Buffer.byteLength(item, 'utf8'),
+            },
+        );
+        // Pulling item 1 starts the generator: batch 1 is consumed, batch 2 fills the 100-byte queue,
+        // and batch 3 must pause while the consumer is stalled.
+        expect((await directStream.next()).value).toHaveLength(100);
+        await vi.waitFor(() => expect(startedBatches).toEqual([1, 2]));
+        for (let turn = 0; turn < 6; turn += 1) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        expect(startedBatches).toEqual([1, 2]);
+        // Pulling item 2 drains the queue and allows batch 3 to run.
+        expect((await directStream.next()).value).toHaveLength(100);
+        await vi.waitFor(() => expect(startedBatches).toEqual([1, 2, 3]));
+        // Closing while paused in waitForDrain unwinds cleanly without starting batch 4.
+        await directStream.return(undefined);
+        expect(startedBatches).toEqual([1, 2, 3]);
+
+        // End-to-end streamPdfjsPageTexts stops starting worker 2 while queue holds >= maxBufferedBytes.
+        for (let pageNumber = 1; pageNumber <= 96; pageNumber += 1) {
+            fake.pageTexts.set(pageNumber, 'a'.repeat(1024));
+        }
+        const pdfStream = streamPdfjsPageTexts(
+            join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'),
+            {firstPage: 1, lastPage: 96},
+            undefined,
+            {
+                purpose: 'catalog',
+                maxBufferedBytes: 31 * 1024,
+            },
+        );
+        // Pull page 1 (31 KiB remains queued from worker 1 === maxBufferedBytes); worker 2 must stay paused!
+        expect((await pdfStream.next()).value).toMatchObject({pageNumber: 1});
+        for (let turn = 0; turn < 6; turn += 1) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        expect(fake.workerCalls).toHaveLength(1);
+        // Pull page 2 (drops queued bytes to 30 KiB < 31 KiB); worker 2 now starts!
+        expect((await pdfStream.next()).value).toMatchObject({pageNumber: 2});
+        await vi.waitFor(() => expect(fake.workerCalls).toHaveLength(2));
+        await pdfStream.return(undefined);
+        expect(fake.broker!.getSnapshot()).toMatchObject({active: 0, queued: 0});
+    });
+
+    it('requires the built worker for bulk reads (>32 pages) when the worker script is missing', async () => {
+        fake.workerFailure = () =>
+            Object.assign(new Error("Cannot find module '/fake/pdf-text-worker.js'"), {code: 'ERR_MODULE_NOT_FOUND'});
+        const pages = streamPdfjsPageTexts(
+            join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'),
+            {firstPage: 1, lastPage: 64},
+            undefined,
+            {purpose: 'catalog'},
+        );
+        await expect(pages.next()).rejects.toThrow(/Cannot find module/u);
+    });
+
+    it('stages each worker batch until source witness validation passes, refusing mixed revisions on mid-worker change', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'evb-search-witness-'));
+        const tempPdf = join(dir, 'mutable.pdf');
+        await writeFile(tempPdf, '%PDF-1.4\n%%EOF\n');
+        fake.pageTexts.set(1, 'rev-1 page 1');
+        fake.pageTexts.set(2, 'rev-1 page 2');
+        fake.onWorkerAfterPages = async () => {
+            await writeFile(tempPdf, '%PDF-1.4\n%mutated-mid-worker\n%%EOF\n');
+        };
+        try {
+            const received: number[] = [];
+            await expect(
+                (async () => {
+                    for await (const page of streamPdfPageTexts(tempPdf, {firstPage: 1, lastPage: 2})) {
+                        received.push(page.pageNumber);
+                    }
+                })(),
+            ).rejects.toThrow('PDF source changed during text extraction');
+            // Neither page of the mutated worker batch was published.
+            expect(received).toEqual([]);
+        } finally {
+            await rm(dir, {recursive: true, force: true});
+        }
+    });
+
+    it('keys search index builds with text-9 revision identity for both rev: and ti: keys', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-search-rev9-'));
+        try {
+            await buildSearchIndex({
+                indexPath: join(directory, 'rev.index'),
+                documentRevision: 'r-abc',
+                async *readPages() {
+                    yield {pageNumber: 1, text: 'hello'};
+                },
+            });
+            expect(fake.indexCommand?.documentRevision).toBe('text-9:rev:r-abc');
+
+            await buildSearchIndex({
+                indexPath: join(directory, 'ti.index'),
+                documentRevision: 'r-abc',
+                textIdentity: 'ti1:xyz',
+                async *readPages() {
+                    yield {pageNumber: 1, text: 'hello'};
+                },
+            });
+            expect(fake.indexCommand?.documentRevision).toBe('text-9:ti:ti1:xyz');
+        } finally {
+            await rm(directory, {recursive: true, force: true});
+        }
     });
 
     it('reports the first page over the budget to the index and stops reading pages there', async () => {
@@ -649,8 +901,11 @@ describe('document text snapshot budget', () => {
                 1_000,
             ),
         ).rejects.toThrow(`Document text exceeds ${MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH} characters; export it in page windows`);
-        // Page 363 crosses 8 MiB of text, inside the second 256-page window.
-        expect(fake.pdftotextRanges).toEqual(['1-256', '257-512']);
+        // Page 363 crosses 8 MiB of text inside worker batch [353..384]; stops immediately (at most 1 prefetched 32-page batch <= 416) instead of extracting through 512.
+        const maxPageRead = Math.max(...fake.workerCalls.map((call) => call.lastPage ?? 0));
+        expect(maxPageRead).toBeGreaterThanOrEqual(363);
+        expect(maxPageRead).toBeLessThanOrEqual(416);
+        expect(fake.workerCalls.every((call) => (call.lastPage ?? 0) - (call.firstPage ?? 1) + 1 <= 32)).toBe(true);
     });
 });
 
@@ -837,13 +1092,9 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         ...(signal ? {signal} : {}),
     });
     const path = () => join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
-    function useFallback() {
-        fake.pageTexts.set(1, 'Poppler text');
-        fake.missingCjkDataPages.add(1);
-    }
 
-    it('never constructs a queued fallback worker after the producer signal is canceled', async () => {
-        useFallback();
+    it('never constructs a queued worker after the producer signal is canceled', async () => {
+        fake.pageTexts.set(1, 'Page text');
         const broker = fake.broker!;
         const blocker = await broker.acquire(request());
         const controller = new AbortController();
@@ -864,15 +1115,18 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         });
     });
 
-    it('awaits an active fallback worker exit before returning its paid vector', async () => {
-        useFallback();
+    it('awaits an active worker exit before returning its paid vector', async () => {
+        fake.pageTexts.set(1, 'Page text');
         const broker = fake.broker!;
         const producer = Promise.withResolvers<undefined>();
         const terminated = Promise.withResolvers<undefined>();
+        const started = Promise.withResolvers<undefined>();
         fake.pdfjsRelease = producer.promise;
         fake.workerStopped = terminated.promise;
+        fake.workerStarted = () => started.resolve(undefined);
         const pages = streamPdfPageTexts(path());
-        expect((await pages.next()).value).toMatchObject({pageNumber: 1});
+        const pending = pages.next();
+        await started.promise;
         const leaving = pages.return(undefined);
         const controller = new AbortController();
         const competitor = broker.acquire(request(controller.signal));
@@ -881,6 +1135,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         expect(broker.getSnapshot().active).toBe(1);
         terminated.resolve(undefined);
         producer.resolve(undefined);
+        await pending;
         await leaving;
         const lease = await competitor;
         expect(fake.workerActive).toBe(0);
@@ -892,7 +1147,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
     });
 
     it('does not start a queued worker after a bare iterator return', async () => {
-        useFallback();
+        fake.pageTexts.set(1, 'Page text');
         const broker = fake.broker!;
         const blocker = await broker.acquire(request());
         const pages = streamPdfPageTexts(path());
@@ -916,13 +1171,14 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         async (marked) => {
             const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
             const started = Promise.withResolvers<undefined>();
-            const error = new Error('pdftotext cancelled');
+            const error = new Error('pdf text worker cancelled');
             if (marked) {
-                markUnprovenNativeTermination(error, 'native reader did not settle');
+                markUnprovenNativeTermination(error, 'worker reader did not settle');
             }
             fake.pageTexts.set(1, 'native text');
-            fake.nativeTextStarted = () => started.resolve(undefined);
-            fake.nativeTextFailure = error;
+            fake.workerStarted = () => started.resolve(undefined);
+            fake.workerFailureWaitsForAbort = true;
+            fake.workerFailure = () => error;
             const pages = streamPdfPageTexts(path());
             const pending = pages.next().catch((cause: unknown) => cause);
             await started.promise;
@@ -1025,8 +1281,7 @@ describe('shared index builds', () => {
 
     it('frees extraction capacity before the indexer runs', () =>
         withIndexDirectory(async (indexPath) => {
-            fake.pageTexts.set(1, 'Poppler text');
-            fake.missingCjkDataPages.add(1);
+            fake.pageTexts.set(1, 'PDF.js text');
             await buildSearchIndex({
                 indexPath,
                 documentRevision: 'revision',
@@ -1360,7 +1615,7 @@ describe('multi-window OCR visibility session', () => {
 
         expect(yielded).toHaveLength(totalPages);
         expect(progressPages[0]).toBe(1);
-        expect(progressPages.at(-1)).toBe(4353);
+        expect(progressPages.at(-1)).toBe(totalPages);
 
         const inspectCalls = fake.visibilityCalls.filter((call) => call.closeSession === null);
         const closeCalls = fake.visibilityCalls.filter((call) => call.closeSession !== null);

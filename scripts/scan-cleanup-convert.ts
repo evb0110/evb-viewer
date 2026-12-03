@@ -36,23 +36,27 @@ import {
     type IScanCleanupProvenanceStamp,
     type IScanCleanupRepresentationReport,
 } from '@evb/scan-cleanup/core/index';
-import type {
-    IScanCleanupProcessResult,
-    IScanCleanupDetectionResultStore,
-    IScanCleanupPageRasterSource,
-    IRunScanCleanupPipelineDependencies,
-    TScanCleanupGetPageCount,
-    TScanCleanupRunCommand,
-    IScanCleanupRunCommandOptions,
-    TScanCleanupLog,
+import {
+    SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+    type IScanCleanupProcessResult,
+    type IScanCleanupDetectionResultStore,
+    type IScanCleanupPageRasterSource,
+    type IRunScanCleanupPipelineDependencies,
+    type TScanCleanupGetPageCount,
+    type TScanCleanupRunCommand,
+    type IScanCleanupRunCommandOptions,
+    type TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
 import {isScanCleanupCliFallbackSentinel} from '@evb/scan-cleanup/core/compactManifest';
+import {resolveExternalPdfOracle} from '@scripts/externalPdfOracle.mjs';
 import {
+    createCliPdfjsRenderers,
     createCliRenderers,
     buildCliRawMaskEvidenceManifest,
     compactScanCleanupDetectionVerdicts,
     requireCliPublishedRaster,
     resolveCliNativeToolPath,
+    resolveCliScanCleanupEngine,
     runCliNativeToolCommand,
     runCliScanCleanupSidecar,
     snapshotCliDiagnosticMasks,
@@ -390,7 +394,8 @@ function resolveTool(binaryName: string, crateName: string, envName?: string) {
     const envOverride = envName === undefined ? undefined : process.env[envName];
     const resolved = resolveCliNativeToolPath(binaryName, crateName, process.cwd(), envOverride);
     if (resolved === null) {
-        throw new Error(`Native tool is unavailable: ${crateName}/${binaryName}`);
+        const hint = envName ? ` Set ${envName} or install ${binaryName} on PATH.` : '';
+        throw new Error(`Native tool is unavailable: ${crateName}/${binaryName}.${hint}`);
     }
     if (isScanCleanupCliFallbackSentinel(resolved)) {
         throw new Error(`Native tool path collides with the CLI fallback sentinel namespace: ${resolved}`);
@@ -671,12 +676,15 @@ export function buildScanCleanupCliDetectionRequestFields(
 export async function main() {
     const argumentsValue = parseArguments(process.argv.slice(2));
     const sourceStats = await stat(argumentsValue.sourcePdfPath);
-    const qpdfBinary = resolveTool('qpdf', 'qpdf');
-    const pdftoppmBinary = resolveTool('pdftoppm', 'poppler');
-    const pdfinfoBinary = resolveCliNativeToolPath('pdfinfo', 'poppler', process.cwd()) ?? undefined;
-    const pdfimagesBinary = resolveTool('pdfimages', 'poppler');
-    const scanCleanupBinary = resolveTool('evb-scan-cleanup', 'scan-cleanup', 'EVB_SCAN_CLEANUP_PATH');
-    // Page geometry and annotation overlays share the native page-ops owner.
+    const qpdfBinary = resolveTool('qpdf', 'qpdf', 'EVB_QPDF_PATH');
+    const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
+    const useExternalPdftoppmOracle = Boolean(explicitPdftoppmPath);
+    const pdftoppmBinary = useExternalPdftoppmOracle
+        ? resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})
+        : SCAN_CLEANUP_HOST_RASTER_SENTINEL;
+    const scanCleanupEngine = resolveCliScanCleanupEngine(process.cwd(), process.env.EVB_SCAN_CLEANUP_PATH);
+    const scanCleanupBinary = scanCleanupEngine.binaryPath;
+    // Page geometry and annotation overlays share the Wasm page-ops owner.
     // Image assembly retains its CLI fallback outside parity mode.
     const nativePageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
     const imageCombineBinary = argumentsValue.parity
@@ -730,7 +738,13 @@ export async function main() {
         }
         return runCliNativeToolCommand(command, args, nativeOptions(options, log));
     };
-    const renderers = createCliRenderers(runCommand);
+    const renderers = useExternalPdftoppmOracle
+        ? createCliRenderers(runCommand)
+        : createCliPdfjsRenderers(process.cwd(), {
+              runCommand,
+              pdfPageOpsBinary: nativePageOpsBinary,
+              tempDir: temporaryRoot,
+          });
     const getPageCount: TScanCleanupGetPageCount = async (pdfPath, options) => {
         const result = await runCommand(qpdfBinary, ['--show-npages', pdfPath], {
             allowedExitCodes: [0, 3],
@@ -746,17 +760,18 @@ export async function main() {
     };
     const detectSourceDpi = async (
         pdfPath: string,
-        _pdfimages: string | undefined,
         sourceLog: TScanCleanupLog,
-        commandEnv?: NodeJS.ProcessEnv,
         signal?: AbortSignal,
         pages?: readonly number[],
         onProgress?: (completedPages: number, totalPages: number) => void,
-    ) => detectSourceDpiDetails(pdfPath, pdfimagesBinary, sourceLog, commandEnv, signal, pages, onProgress, runCommand);
+    ) =>
+        detectSourceDpiDetails(pdfPath, sourceLog, signal, pages, onProgress, runCommand, {
+            pdfPageOpsBinary: nativePageOpsBinary,
+        });
     const detectRasterPages = async (pdfPath: string, signal: AbortSignal): Promise<IScanCleanupPageRasterSource> =>
         createScanCleanupPageRasterSource({
             pdfPath,
-            pdfimagesBinary,
+            pdfPageOpsBinary: nativePageOpsBinary,
             detectSourceDpi,
             log,
             signal,
@@ -805,8 +820,12 @@ export async function main() {
             argumentsValue.detectionCachePath === undefined
                 ? undefined
                 : await createScanCleanupDetectionCacheKey(argumentsValue.sourcePdfPath, argumentsValue.options, {
-                      pdftoppmBinaryPath: pdftoppmBinary,
-                      scanCleanupBinaryPath: scanCleanupBinary,
+                      ...(useExternalPdftoppmOracle
+                          ? {pdftoppmBinaryPath: pdftoppmBinary}
+                          : {rasterIdentity: 'cli-pdfjs-node-v2', pdfPageOpsBinaryPath: nativePageOpsBinary}),
+                      ...(scanCleanupEngine.engineIdentity === undefined
+                          ? {scanCleanupBinaryPath: scanCleanupBinary}
+                          : {scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity}),
                   });
         const documentPageCount = await getPageCount(argumentsValue.sourcePdfPath);
         // An omitted CLI page list means the complete source. Keep that scope
@@ -821,7 +840,6 @@ export async function main() {
             getAvailableScratchBytes: readAvailableScratchBytes,
             getTempDir: () => temporaryRoot,
             getPdftoppmBinary: () => pdftoppmBinary,
-            ...(pdfinfoBinary === undefined ? {} : {getPdfinfoBinary: () => pdfinfoBinary}),
             getQpdfBinary: () => qpdfBinary,
             resolveBinary: () => scanCleanupBinary,
             renderPage: renderers.renderPage,
@@ -938,9 +956,8 @@ export async function main() {
         const paths: IScanCleanupWorkerPaths = {
             qpdfBinary,
             pdftoppmBinary,
-            ...(pdfinfoBinary === undefined ? {} : {pdfinfoBinary}),
-            pdfimagesBinary,
             scanCleanupBinary,
+            ...(scanCleanupEngine.threadsBinaryPath === undefined ? {} : {scanCleanupThreadsBinary: scanCleanupEngine.threadsBinaryPath}),
             pdfImageCombineBinary: imageCombineBinary,
             pdfPageOpsBinary: nativePageOpsBinary,
             provenanceStampSupport: true,
@@ -1045,6 +1062,7 @@ export async function main() {
         try {
             await detectionResultStore?.close();
         } finally {
+            await renderers.dispose().catch(() => undefined);
             if (retainTemporaryRoot) {
                 process.stderr.write(`[scan-cleanup] kept diagnostics in ${temporaryRoot}\n`);
             } else {

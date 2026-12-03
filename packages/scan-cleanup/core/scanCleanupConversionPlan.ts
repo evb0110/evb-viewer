@@ -75,11 +75,11 @@ type TScanCleanupOptions = IRunScanCleanupPipelineRequest['options'];
 type TWarn = (message: string, level?: 'warn' | 'error') => void;
 type TWarnEvent = (event: TScanCleanupWarningEvent, pageNumber?: number) => void;
 
-export function createEmptyPageRasterSource(): IScanCleanupPageRasterSource {
+export function createEmptyPageRasterSource(options?: {compactLayeredPageCountComplete?: boolean}): IScanCleanupPageRasterSource {
     return {
         detected: false,
         documentDpi: null,
-        compactLayeredPageCountComplete: true,
+        compactLayeredPageCountComplete: options?.compactLayeredPageCountComplete ?? true,
         getPageRaster: () => undefined,
     };
 }
@@ -123,7 +123,8 @@ export async function createPageGeometryRasterSource(
     return {
         detected: true,
         documentDpi,
-        compactLayeredPageCountComplete: true,
+        // Page geometry never carries mask/background facts needed for compact-majority coverage.
+        compactLayeredPageCountComplete: false,
         getPageRaster: async (pageNumber) => detectPageRasterFromPageSize(await pageSizeStore.getPage(pageNumber)),
     };
 }

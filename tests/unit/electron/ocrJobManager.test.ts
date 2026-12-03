@@ -319,14 +319,14 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
     });
 
     it('reports a text probe that fails before any model is needed as that failure, not as a cancellation', async () => {
-        const probeFailure = new Error('pdftotext did not exit');
-        markUnprovenNativeTermination(probeFailure, 'pdftotext did not confirm exit');
+        const probeFailure = new Error('node child did not exit');
+        markUnprovenNativeTermination(probeFailure, 'node child did not confirm exit');
         mocks.runOcrJob.mockRejectedValueOnce(probeFailure);
 
         await expect(startJob('ocr-probe-unproven')).resolves.toEqual({
             started: false,
             jobId: 'ocr-probe-unproven',
-            error: 'pdftotext did not exit',
+            error: 'node child did not exit',
             errorCode: 'OCR_INTERNAL_ERROR',
         });
 

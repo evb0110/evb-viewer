@@ -92,17 +92,19 @@ function createPngBytes(width: number, height: number, fillByte: number) {
 }
 
 function createBmpHeaderBytes(width: number, height: number) {
-    const bytes = new Uint8Array(54);
+    // OS/2 BITMAPCOREHEADER (dibSize = 12) BMP: exercises the browser OffscreenCanvas fallback path
+    // (ordinary BITMAPINFOHEADER BMPs decode directly in WASM without Canvas).
+    const bytes = new Uint8Array(26);
     bytes[0] = 0x42;
     bytes[1] = 0x4d;
     const view = new DataView(bytes.buffer);
     view.setUint32(2, bytes.byteLength, true);
-    view.setUint32(10, 54, true);
-    view.setUint32(14, 40, true);
-    view.setUint32(18, width, true);
-    view.setInt32(22, height, true);
-    view.setUint16(26, 1, true);
-    view.setUint16(28, 24, true);
+    view.setUint32(10, 26, true);
+    view.setUint32(14, 12, true);
+    view.setUint16(18, width, true);
+    view.setUint16(20, height, true);
+    view.setUint16(22, 1, true);
+    view.setUint16(24, 24, true);
     return bytes;
 }
 
@@ -116,12 +118,23 @@ function createGifHeaderBytes(width: number, height: number) {
 }
 
 function createWebpHeaderBytes(width: number, height: number) {
+    // Animated VP8X WebP header: exercises the browser OffscreenCanvas fallback path
+    // (static VP8/VP8L WebPs decode directly in WASM without Canvas).
     const bytes = new Uint8Array(30);
     bytes.set(new TextEncoder().encode('RIFF'), 0);
-    bytes.set(new TextEncoder().encode('WEBPVP8 '), 8);
     const view = new DataView(bytes.buffer);
-    view.setUint16(26, width, true);
-    view.setUint16(28, height, true);
+    view.setUint32(4, bytes.byteLength - 8, true);
+    bytes.set(new TextEncoder().encode('WEBPVP8X'), 8);
+    view.setUint32(16, 10, true);
+    bytes[20] = 0x02; // animation flag -> browser fallback
+    const wMinus1 = width - 1;
+    const hMinus1 = height - 1;
+    bytes[24] = wMinus1 & 0xff;
+    bytes[25] = (wMinus1 >> 8) & 0xff;
+    bytes[26] = (wMinus1 >> 16) & 0xff;
+    bytes[27] = hMinus1 & 0xff;
+    bytes[28] = (hMinus1 >> 8) & 0xff;
+    bytes[29] = (hMinus1 >> 16) & 0xff;
     return bytes;
 }
 
@@ -201,6 +214,7 @@ async function runBrowserPdfCombineWorker(
         fileName: string;
         data: Uint8Array;
     }>,
+    wasmImagePreprocessing?: Record<string, unknown>,
 ) {
     let messageListener: ((event: MessageEvent<unknown>) => void | Promise<void>) | undefined;
     const postedMessages: unknown[] = [];
@@ -220,7 +234,10 @@ async function runBrowserPdfCombineWorker(
         data: {
             id: 1,
             type: 'combinePdfs',
-            payload: {inputs},
+            payload: {
+                inputs,
+                ...(wasmImagePreprocessing ? {wasmImagePreprocessing} : {}),
+            },
         },
     } as MessageEvent<unknown>);
     return postedMessages.at(-1);
@@ -1518,5 +1535,230 @@ describe('tryCombineImageInputsWithWasm', () => {
             status: 'fatal',
             error: {code: 'native-failure'},
         });
+    });
+
+    it('encodes flatPageSizes as a version 2 WASM request preserving optional neighbor sizing', async () => {
+        const wasmMock = createWasmExportsMock({output: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        vi.stubGlobal('fetch', createFetchMock());
+        vi.stubGlobal('WebAssembly', {
+            ...wasmGlobalMockBase,
+            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
+        });
+        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+
+        const result = await tryCombineImageInputsWithWasm(
+            [
+                {fileName: 'scan.bmp', data: new Uint8Array([1, 2])},
+                {fileName: 'neighbor.tif', data: new Uint8Array([3, 4, 5])},
+            ],
+            {
+                flatPageSizes: [{widthPoints: 24, heightPoints: 16}, null],
+            },
+        );
+        expect(result.status).toBe('success');
+
+        const request = wasmMock.capturedRequest();
+        const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
+        expect(new TextDecoder().decode(request.slice(0, 4))).toBe('EPIC');
+        expect(view.getUint32(4, true)).toBe(2);
+        expect(view.getUint32(24, true)).toBe(2);
+
+        // Input 0 V2 header: target_ppi=0, max_scale=1, dark_speckle_area=0, jpeg_quality=0, 24x16
+        let offset = 28;
+        expect(view.getUint32(offset, true)).toBe(0);
+        expect(view.getUint32(offset + 4, true)).toBe(1);
+        expect(view.getUint32(offset + 8, true)).toBe(0);
+        expect(view.getUint32(offset + 12, true)).toBe(0);
+        expect(view.getFloat64(offset + 16, true)).toBe(24);
+        expect(view.getFloat64(offset + 24, true)).toBe(16);
+        const first = decodeInputAt(request, offset + 32);
+        expect(first.name).toBe('scan.bmp');
+
+        // Input 1 V2 header: default (0, 0) page size
+        offset = first.offset;
+        expect(view.getUint32(offset + 4, true)).toBe(1);
+        expect(view.getFloat64(offset + 16, true)).toBe(0);
+        expect(view.getFloat64(offset + 24, true)).toBe(0);
+        const second = decodeInputAt(request, offset + 32);
+        expect(second.name).toBe('neighbor.tif');
+        expect(second.offset).toBe(request.byteLength);
+    });
+
+    it('decodes proven BMP, GIF, and WebP variants directly in the worker without Canvas', async () => {
+        await stubSuccessfulImageCombineWasmFetch();
+        const loadFixture = async (name: string) => ({
+            fileName: name,
+            data: new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/image-combine-w01', name))),
+        });
+
+        const directCases = [
+            ['bmp-24-no-density.bmp', {width: 24, height: 16}],
+            ['bmp-24-300dpi.bmp', {width: 24, height: 16}],
+            ['bmp-24-unequal-dpi.bmp', {width: 24, height: 16}],
+            ['bmp-bitfields-16.bmp', {width: 24, height: 16}],
+            ['bmp-32-no-alpha-mask.bmp', {width: 24, height: 16}],
+            ['bmp-32-with-alpha-mask.bmp', {width: 24, height: 16}],
+            ['gif-static.gif', {width: 24, height: 16}],
+            ['gif-transparent.gif', {width: 24, height: 16}],
+            ['gif-animated-subframe.gif', {width: 24, height: 16}],
+            ['webp-lossy.webp', {width: 24, height: 16}],
+            ['webp-lossless.webp', {width: 24, height: 16}],
+            ['webp-alpha.webp', {width: 24, height: 16}],
+            ['webp-animated.webp', {width: 24, height: 16}],
+            ['webp-odd-dims.webp', {width: 23, height: 17}],
+        ] as const;
+
+        for (const [fileName, expectedSize] of directCases) {
+            vi.resetModules();
+            await stubSuccessfulImageCombineWasmFetch();
+            const response = await runBrowserPdfCombineWorker([await loadFixture(fileName)]);
+            expect(response, fileName).toMatchObject({ok: true});
+            if (!response || typeof response !== 'object' || !('data' in response) || !(response.data instanceof Uint8Array)) {
+                throw new Error(`Expected PDF output for ${fileName}`);
+            }
+            const pdf = await PDFDocument.load(response.data);
+            expect(pdf.getPageCount(), fileName).toBe(1);
+            expect(pdf.getPage(0).getSize(), fileName).toEqual(expectedSize);
+        }
+    });
+
+    it('keeps 72 DPI BMP sizing beside both orientation-6 JPEG (V5) and two-frame TIFF (V2 FramePolicy::All)', async () => {
+        const loadFixture = async (name: string) => ({
+            fileName: name,
+            data: new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/image-combine-w01', name))),
+        });
+
+        await stubSuccessfulImageCombineWasmFetch();
+        const bmpBesideTiff = await runBrowserPdfCombineWorker([
+            await loadFixture('bmp-24-300dpi.bmp'),
+            await loadFixture('tiff-two-frame.tif'),
+        ]);
+        expect(bmpBesideTiff).toMatchObject({ok: true});
+        if (
+            !bmpBesideTiff ||
+            typeof bmpBesideTiff !== 'object' ||
+            !('data' in bmpBesideTiff) ||
+            !(bmpBesideTiff.data instanceof Uint8Array)
+        ) {
+            throw new Error('Expected PDF output for BMP + two-frame TIFF');
+        }
+        const tiffPdf = await PDFDocument.load(bmpBesideTiff.data);
+        expect(tiffPdf.getPages().map((page) => page.getSize())).toEqual([
+            {width: 24, height: 16},
+            {width: 20, height: 12},
+            {width: 14, height: 18},
+        ]);
+
+        vi.resetModules();
+        await stubSuccessfulImageCombineWasmFetch();
+        const bmpBesideOrient6 = await runBrowserPdfCombineWorker([
+            await loadFixture('bmp-24-300dpi.bmp'),
+            await loadFixture('jpeg-exif-orient6.jpg'),
+        ]);
+        expect(bmpBesideOrient6).toMatchObject({ok: true});
+        if (
+            !bmpBesideOrient6 ||
+            typeof bmpBesideOrient6 !== 'object' ||
+            !('data' in bmpBesideOrient6) ||
+            !(bmpBesideOrient6.data instanceof Uint8Array)
+        ) {
+            throw new Error('Expected PDF output for BMP + EXIF JPEG');
+        }
+        const orientPdf = await PDFDocument.load(bmpBesideOrient6.data);
+        expect(
+            orientPdf.getPages().map((page) => ({
+                size: page.getSize(),
+                rotate: page.getRotation().angle,
+            })),
+        ).toEqual([
+            {size: {width: 24, height: 16}, rotate: 0},
+            {size: {width: 24, height: 12}, rotate: 90},
+        ]);
+    });
+
+    it('retains color-managed V5 BMP, ICC/EXIF WebP, and layered page specs on the Canvas route', async () => {
+        const loadFixture = async (name: string) => ({
+            fileName: name,
+            data: new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/image-combine-w01', name))),
+        });
+
+        // In Node (without createImageBitmap / OffscreenCanvas), Canvas-retained variants must hit the Canvas runtime guard rather than bypassing to WASM.
+        for (const retained of ['bmp-24-v5-adobe-rgb.bmp', 'webp-icc-adobe-rgb.webp', 'webp-exif-orient6.webp']) {
+            vi.resetModules();
+            const fetchMock = await stubSuccessfulImageCombineWasmFetch();
+            const response = await runBrowserPdfCombineWorker([await loadFixture(retained)]);
+            expect(response, retained).toMatchObject({
+                ok: false,
+                error: 'ERR_BROWSER_PDF_COMBINE_WORKER_UNSUPPORTED_IMAGE_RUNTIME',
+            });
+            expect(fetchMock).not.toHaveBeenCalled();
+        }
+
+        // Ordinary kind: 'image' page specs admit proven direct variants without Canvas.
+        vi.resetModules();
+        await stubSuccessfulImageCombineWasmFetch();
+        const directPageSpec = await runBrowserPdfCombineWorker([], {
+            pageSpecs: [
+                {
+                    kind: 'image',
+                    pageSize: {widthPoints: 24, heightPoints: 16},
+                    image: await loadFixture('webp-lossless.webp'),
+                },
+            ],
+        });
+        expect(directPageSpec).toMatchObject({ok: true});
+
+        // Layered page specs keep background conversion on Canvas even for a proven ordinary WebP.
+        vi.resetModules();
+        const layeredFetchMock = await stubSuccessfulImageCombineWasmFetch();
+        const layeredPageSpec = await runBrowserPdfCombineWorker([], {
+            pageSpecs: [
+                {
+                    kind: 'layered',
+                    pageSize: {widthPoints: 24, heightPoints: 16},
+                    background: await loadFixture('webp-lossless.webp'),
+                    mask: {
+                        fileName: 'mask.pbm',
+                        data: new Uint8Array([...new TextEncoder().encode('P4\n8 1\n'), 0x80]),
+                    },
+                },
+            ],
+        });
+        expect(layeredPageSpec).toMatchObject({
+            ok: false,
+            error: 'ERR_BROWSER_PDF_COMBINE_WORKER_UNSUPPORTED_IMAGE_RUNTIME',
+        });
+        expect(layeredFetchMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects truncated and over-pixel-limit BMP, GIF, and WebP inputs cleanly without partial output', async () => {
+        const loadFixture = async (name: string) => ({
+            fileName: name,
+            data: new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/image-combine-w01', name))),
+        });
+
+        for (const overLimit of ['bad-over-pixel-limit.bmp', 'bad-over-pixel-limit.gif', 'bad-over-pixel-limit.webp']) {
+            vi.resetModules();
+            const fetchMock = await stubSuccessfulImageCombineWasmFetch();
+            const response = await runBrowserPdfCombineWorker([await loadFixture(overLimit)]);
+            expect(response, overLimit).toMatchObject({
+                ok: false,
+                error: `ERR_BROWSER_PDF_COMBINE_IMAGE_TOO_LARGE:${overLimit}`,
+            });
+            expect(response).not.toHaveProperty('data');
+            expect(fetchMock).not.toHaveBeenCalled();
+        }
+
+        for (const truncated of ['bad-truncated.bmp', 'bad-truncated.gif', 'bad-truncated.webp']) {
+            vi.resetModules();
+            const fetchMock = await stubSuccessfulImageCombineWasmFetch();
+            const response = await runBrowserPdfCombineWorker([await loadFixture(truncated)]);
+            expect(response, truncated).toMatchObject({
+                ok: false,
+                errorEnvelope: {code: 'native-failure'},
+            });
+            expect(response).not.toHaveProperty('data');
+            expect(fetchMock).toHaveBeenCalledOnce();
+        }
     });
 });

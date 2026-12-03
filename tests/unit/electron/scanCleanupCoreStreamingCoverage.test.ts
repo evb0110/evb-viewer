@@ -402,7 +402,7 @@ async function conversionRegressionFixture(
     const workerPaths: IScanCleanupWorkerPaths = {
         ...paths(root),
         scratchDir: scratch,
-        pdfimagesBinary: '/pdfimages',
+        pdfPageOpsBinary: '/pdf-page-ops.wasm',
         ...pathOverrides,
     };
     const run = (request: Partial<Parameters<typeof runScanCleanupConversion>[0]> = {}) =>
@@ -1316,7 +1316,7 @@ describe('scan-cleanup-core conversion coverage', () => {
             },
             {
                 ...paths(root),
-                pdfimagesBinary: '/pdfimages',
+                pdfPageOpsBinary: '/pdf-page-ops.wasm',
             },
             new AbortController().signal,
             progress.push.bind(progress),
@@ -1552,7 +1552,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                     ],
                 ]);
                 dependencies.detectSourceDpi = vi.fn(async (...args) => {
-                    const pageNumbers = args[5];
+                    const pageNumbers = args[3];
                     if (pageNumbers?.some((pageNumber: number) => pageNumber > 1)) {
                         throw new Error('test source raster probe was incomplete');
                     }
@@ -1576,7 +1576,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                     },
                     {
                         ...paths(root),
-                        pdfimagesBinary: '/pdfimages',
+                        pdfPageOpsBinary: '/pdf-page-ops.wasm',
                     },
                     signal.signal,
                     (value) => progress.push(value),
@@ -1803,7 +1803,7 @@ describe('scan-cleanup-core conversion coverage', () => {
             },
             {
                 ...paths(root),
-                pdfimagesBinary: '/pdfimages',
+                pdfPageOpsBinary: '/pdf-page-ops.wasm',
             },
             new AbortController().signal,
             () => undefined,

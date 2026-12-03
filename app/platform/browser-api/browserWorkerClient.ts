@@ -29,6 +29,8 @@ interface IBrowserWorkerClientOptions<TPendingRequest> {
     handleMessage: (pendingRequests: Map<number, TPendingRequest>, response: unknown, scheduleIdleWorkerTermination: () => void) => void;
     /** Optional observer called when a stale reply from a warm-canceled request finishes draining. */
     onDrainedMessage?: (response: unknown) => void;
+    /** Optional observer called when a live worker is terminated or reset. */
+    onWorkerReset?: (worker: Worker) => void;
     /** Identifies non-terminal progress frames so they never release a warm-canceled draining worker. */
     isProgressMessage?: (response: unknown) => boolean;
     createError: (event: ErrorEvent) => Error;
@@ -161,6 +163,7 @@ export class BrowserWorkerClient<
                 worker.removeEventListener('error', workerEventListeners.error);
             }
             worker.terminate();
+            this.options.onWorkerReset?.(worker);
         }
 
         if (pending.length > 0) {
@@ -252,6 +255,11 @@ export class BrowserWorkerClient<
 
     public hasWorker() {
         return this.worker !== null;
+    }
+
+    /** Returns the currently live worker without starting a new one. */
+    public getCurrentWorker() {
+        return this.worker;
     }
 
     /** Whether a warm-canceled request is still finishing on this worker before it can be reused. */
@@ -466,6 +474,10 @@ export interface IBrowserWorkerAdmission {
     workerKey?: () => string | undefined;
     /** Soft affinity hint (e.g. cached document key) to prefer the worker already warm for this resource. */
     affinityKey?: string;
+    /** Optional predicate to prefer a free slot whose live worker matches when selecting an unkeyed worker. */
+    preferWorker?: (worker: Worker) => boolean;
+    /** Optional pinned client slot; waits until this exact client is free rather than picking another. */
+    targetClient?: object;
     /** Places of the pool's budget a counted request must leave free for others, such as interactive ones. */
     budgetReserve?: number;
     /**
@@ -713,6 +725,14 @@ export class BrowserWorkerRequestOwner<
                 continue;
             }
             const workerKey = request.admission.workerKey?.();
+            if (request.admission.targetClient !== undefined) {
+                const target = this.clients.find((candidate) => candidate === request.admission.targetClient);
+                if (!target || target.leasedBy !== null || target.draining) {
+                    continue;
+                }
+                request.start(target, workerKey);
+                continue;
+            }
             if (request.admission.terminateDrainingSameKey && workerKey !== undefined) {
                 for (const candidate of this.clients) {
                     if (candidate.leasedBy === null && candidate.draining && candidate.workerKey === workerKey) {
@@ -737,6 +757,7 @@ export class BrowserWorkerRequestOwner<
                 request.admission.budgetReserve ?? 0,
                 request.admission.affinityKey,
                 request.admission.waitForDrainingSameKey,
+                request.admission.preferWorker,
             );
             // A request waiting for a budget place or draining same-key worker lets later independent ones start.
             if (!client) {
@@ -752,8 +773,18 @@ export class BrowserWorkerRequestOwner<
         keepFree: number,
         affinityKey?: string,
         waitForDrainingSameKey?: boolean,
+        preferWorker?: (worker: Worker) => boolean,
     ) {
         if (workerKey === undefined) {
+            if (preferWorker !== undefined) {
+                const preferred = free.find((candidate) => {
+                    const currentWorker = candidate.getCurrentWorker();
+                    return currentWorker !== null && preferWorker(currentWorker);
+                });
+                if (preferred) {
+                    return preferred;
+                }
+            }
             if (affinityKey !== undefined) {
                 return (
                     free.find((candidate) => candidate.hasWorker() && candidate.affinityKey === affinityKey) ??

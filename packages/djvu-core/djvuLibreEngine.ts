@@ -11,6 +11,7 @@ import type {
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
+    IDjvuScopedRenderedPage,
     TDjvuLibreModuleFactory,
     TDjvuPixelFormat,
     TDjvuRenderMode,
@@ -76,6 +77,11 @@ export interface IDjvuLibreDocument {
     getPageStructure(pageNumber: number): Promise<IDjvuPageStructure>;
     getPageLayerSummary(pageNumber: number, defaultForegroundSubsample?: number): Promise<IDjvuPageLayerSummary>;
     renderPage(pageNumber: number, options?: IDjvuRenderPageOptions): Promise<IDjvuRenderedPage>;
+    renderPageScoped<T>(
+        pageNumber: number,
+        options: IDjvuRenderPageOptions | undefined,
+        consume: (rendered: IDjvuScopedRenderedPage) => T,
+    ): Promise<T>;
     renderMaskPbm(pageNumber: number): Promise<Uint8Array | null>;
     renderBackgroundRgb(pageNumber: number): Promise<{
         width: number;
@@ -197,14 +203,6 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
         const ptr = mod._evb_djvu_missing_component_ptr();
         const len = mod._evb_djvu_missing_component_len();
         return len > 0 ? utf8Decoder.decode(mod.HEAPU8.subarray(ptr, ptr + len)) : '';
-    };
-
-    const takeOutputBytes = (mod: IDjvuLibreEmscriptenModule) => {
-        const ptr = mod._evb_djvu_output_ptr();
-        const len = mod._evb_djvu_output_len();
-        const bytes = len > 0 ? mod.HEAPU8.slice(ptr, ptr + len) : new Uint8Array(0);
-        mod._evb_djvu_release_output();
-        return bytes;
     };
 
     const takeOutputText = (mod: IDjvuLibreEmscriptenModule) => {
@@ -368,15 +366,19 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                             Math.max(1, Math.trunc(defaultForegroundSubsample));
                         const targetWidth = Math.max(1, Math.ceil(width / fgSubsample));
                         const targetHeight = Math.max(1, Math.ceil(height / fgSubsample));
-                        const rendered = await doc.renderPage(pageNumber, {
-                            mode: 'foreground',
-                            pixelFormat: 'rgb',
-                            targetWidth,
-                            targetHeight,
-                        });
-                        if (rendered.present && rendered.bytes.byteLength > 0) {
-                            foreground = analyzeForegroundColorRaster(rendered.bytes, rendered.width, rendered.height, 3);
-                        }
+                        foreground = await doc.renderPageScoped(
+                            pageNumber,
+                            {
+                                mode: 'foreground',
+                                pixelFormat: 'rgb',
+                                targetWidth,
+                                targetHeight,
+                            },
+                            (rendered) =>
+                                rendered.present && rendered.bytes.byteLength > 0
+                                    ? analyzeForegroundColorRaster(rendered.bytes, rendered.width, rendered.height, 3)
+                                    : null,
+                        );
                     }
 
                     return {
@@ -391,13 +393,18 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                         foreground,
                     };
                 },
-                renderPage(pageNumber, renderOptions = {}) {
+                renderPageScoped<T>(
+                    pageNumber: number,
+                    renderOptions: IDjvuRenderPageOptions | undefined,
+                    consume: (rendered: IDjvuScopedRenderedPage) => T,
+                ): Promise<T> {
                     return withModuleLock(async () => {
-                        const mode = renderOptions.mode ?? 'color';
-                        const pixelFormat = renderOptions.pixelFormat ?? 'rgba';
-                        const fullW = renderOptions.targetWidth ?? 0;
-                        const fullH = renderOptions.targetHeight ?? 0;
-                        const rect = renderOptions.rect;
+                        const opts = renderOptions ?? {};
+                        const mode = opts.mode ?? 'color';
+                        const pixelFormat = opts.pixelFormat ?? 'rgba';
+                        const fullW = opts.targetWidth ?? 0;
+                        const fullH = opts.targetHeight ?? 0;
+                        const rect = opts.rect;
                         await callWithComponentRetry(() =>
                             mod._evb_djvu_render_page(
                                 handle,
@@ -412,18 +419,33 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                                 rect?.height ?? fullH,
                             ),
                         );
-                        const width = mod._evb_djvu_render_width();
-                        const height = mod._evb_djvu_render_height();
-                        const present = mod._evb_djvu_render_present() !== 0;
-                        const bytes = takeOutputBytes(mod);
-                        return {
-                            width,
-                            height,
-                            present,
-                            format: pixelFormat,
-                            bytes,
-                        };
+                        try {
+                            const width = mod._evb_djvu_render_width();
+                            const height = mod._evb_djvu_render_height();
+                            const present = mod._evb_djvu_render_present() !== 0;
+                            const ptr = mod._evb_djvu_output_ptr();
+                            const len = mod._evb_djvu_output_len();
+                            const bytes = len > 0 ? mod.HEAPU8.subarray(ptr, ptr + len) : new Uint8Array(0);
+                            return consume({
+                                width,
+                                height,
+                                present,
+                                format: pixelFormat,
+                                bytes,
+                            });
+                        } finally {
+                            mod._evb_djvu_release_output();
+                        }
                     });
+                },
+                renderPage(pageNumber, renderOptions = {}) {
+                    return doc.renderPageScoped(pageNumber, renderOptions, (rendered) => ({
+                        width: rendered.width,
+                        height: rendered.height,
+                        present: rendered.present,
+                        format: rendered.format,
+                        bytes: rendered.bytes.byteLength > 0 ? rendered.bytes.slice() : new Uint8Array(0),
+                    }));
                 },
                 async renderMaskPbm(pageNumber) {
                     const rendered = await doc.renderPage(pageNumber, {

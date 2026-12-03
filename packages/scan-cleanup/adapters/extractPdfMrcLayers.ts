@@ -1,32 +1,28 @@
-import {readFile, readdir, rename, rm, stat, writeFile} from 'fs/promises';
-import {basename, dirname, join} from 'path';
-import type {IPdfMrcLayers, TScanCleanupLog, TScanCleanupRunCommand, IScanCleanupRunCommandOptions} from '@evb/scan-cleanup/core/types';
+import {randomUUID} from 'node:crypto';
+import {chmod, lstat, mkdtemp, readdir, rename, rm, stat} from 'node:fs/promises';
+import {basename, dirname, join, resolve as resolvePath} from 'node:path';
+import type {IPdfMrcLayers, TScanCleanupCombineImagesToPdf, TScanCleanupLog, TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {isAbortError} from '@contracts/isAbortError';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
+import {isRecord} from '@contracts/runtimeGuards';
+import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {decode as decodePng, encode as encodePng} from 'fast-png';
+import {
+    decodeInspectedScanCleanupDocument,
+    resolveDefaultPdfPageOpsWasmPath,
+    type IInspectedScanCleanupPage,
+} from '@evb/scan-cleanup/core/sourceDpiDetection';
 
-// A malformed PDF can make pdfimages or qpdf spin forever, and the extraction
-// stage has no other end condition when the caller passes no signal. The
-// listing ceiling covers metadata probes, which read structure and decode no
+// The listing ceiling covers metadata probes, which read structure and decode no
 // image; the extraction ceiling matches the whole-document ceiling the rest of
 // the package uses, so a legitimately slow large book still finishes.
 const MRC_LISTING_TIMEOUT_MS = 2 * 60 * 1000;
 const MRC_EXTRACTION_TIMEOUT_MS = 10 * 60 * 1000;
+const MRC_EXTRACTION_BATCH_PAGE_LIMIT = 16;
+const MRC_EXTRACTION_BATCH_SPAN_LIMIT = 24;
 
-interface IPdfImagesRow {
-    bitsPerComponent: number;
-    dpi: number;
-    encoding: string;
-    generationNumber: number;
-    height: number;
-    imageNumber: number;
-    objectNumber: number;
-    pageNumber: number;
-    type: string;
-    width: number;
-}
+type TPdfMrcMaskDecode = IPdfMrcLayers['selectionMaskDecode'];
 
 export interface IPdfMrcLayerTarget {
     backgroundOutputPath: string;
@@ -35,227 +31,33 @@ export interface IPdfMrcLayerTarget {
     selectionMaskOutputPath: string;
 }
 
-function parsePdfImagesRows(output: string) {
-    const rows: IPdfImagesRow[] = [];
-    for (const line of output.split(/\r?\n/u)) {
-        const parts = line.trim().split(/\s+/u);
-        if (parts.length < 14) {
-            continue;
-        }
-        const pageNumber = Number.parseInt(parts[0] ?? '', 10);
-        const imageNumber = Number.parseInt(parts[1] ?? '', 10);
-        const width = Number.parseInt(parts[3] ?? '', 10);
-        const height = Number.parseInt(parts[4] ?? '', 10);
-        const bitsPerComponent = Number.parseInt(parts[7] ?? '', 10);
-        const objectNumber = Number.parseInt(parts[10] ?? '', 10);
-        const generationNumber = Number.parseInt(parts[11] ?? '', 10);
-        const xDpi = Number.parseFloat(parts[12] ?? '');
-        const yDpi = Number.parseFloat(parts[13] ?? '');
-        if (
-            !Number.isSafeInteger(pageNumber) ||
-            pageNumber <= 0 ||
-            !Number.isSafeInteger(imageNumber) ||
-            imageNumber < 0 ||
-            !Number.isSafeInteger(width) ||
-            width <= 0 ||
-            !Number.isSafeInteger(height) ||
-            height <= 0 ||
-            !Number.isSafeInteger(bitsPerComponent) ||
-            bitsPerComponent <= 0 ||
-            !Number.isSafeInteger(objectNumber) ||
-            objectNumber <= 0 ||
-            !Number.isSafeInteger(generationNumber) ||
-            generationNumber < 0 ||
-            !Number.isFinite(xDpi) ||
-            xDpi <= 0 ||
-            !Number.isFinite(yDpi) ||
-            yDpi <= 0
-        ) {
-            continue;
-        }
-        rows.push({
-            pageNumber,
-            imageNumber,
-            type: parts[2] ?? '',
-            width,
-            height,
-            bitsPerComponent,
-            encoding: parts[8] ?? '',
-            generationNumber,
-            objectNumber,
-            dpi: Math.min(xDpi, yDpi),
-        });
-    }
-    return rows;
-}
-
-type TPdfMrcMaskDecode = IPdfMrcLayers['selectionMaskDecode'];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function qpdfObjectTable(value: unknown) {
-    if (!isRecord(value) || !Array.isArray(value.qpdf)) {
-        return null;
-    }
-    const qpdf: unknown[] = value.qpdf;
-    const table = [...qpdf].reverse().find((entry) => isRecord(entry) && Object.keys(entry).some((key) => key.startsWith('obj:')));
-    // A narrowed query whose objects are all absent yields no obj entry at all,
-    // which is an empty answer rather than malformed output.
-    return isRecord(table) ? table : {};
-}
-
-function qpdfStreamDictionary(objects: Record<string, unknown>, reference: string) {
-    const object = objects[`obj:${reference}`];
-    if (!isRecord(object) || !isRecord(object.stream) || !isRecord(object.stream.dict)) {
-        return null;
-    }
-    return object.stream.dict;
-}
-
-function pdfImagesRowReference(row: IPdfImagesRow) {
-    return `${String(row.objectNumber)} ${String(row.generationNumber)} R`;
-}
-
-function resolveMrcMaskDecode(maskDictionary: Record<string, unknown> | null) {
-    if (maskDictionary?.['/Filter'] !== '/JBIG2Decode' || maskDictionary['/BitsPerComponent'] !== 1) {
-        return null;
-    }
-    const decode = maskDictionary['/Decode'];
-    if (decode === undefined) {
-        return 'default';
-    }
-    if (Array.isArray(decode) && decode.length === 2 && decode[0] === 0 && decode[1] === 1) {
-        return 'default';
-    }
-    if (Array.isArray(decode) && decode.length === 2 && decode[0] === 1 && decode[1] === 0) {
-        return 'inverted';
-    }
-    return null;
-}
-
-function qpdfObjectSelectors(references: readonly string[]) {
-    return references.flatMap((reference) => {
-        const parsed = /^(\d+) (\d+) R$/u.exec(reference);
-        return parsed === null ? [] : [`--json-object=${parsed[1]!},${parsed[2]!}`];
-    });
-}
-
-async function queryQpdfObjects(input: {
-    pdfPath: string;
-    qpdfBinary: string;
-    runCommand: TScanCleanupRunCommand;
-    commandOptions: IScanCleanupRunCommandOptions;
-    references: readonly string[];
-}) {
-    const selectors = qpdfObjectSelectors(input.references);
-    if (selectors.length === 0) {
-        return {};
-    }
-    const result = await input.runCommand(
-        input.qpdfBinary,
-        ['--json', '--json-stream-data=none', '--json-key=qpdf', ...selectors, input.pdfPath],
-        {
-            ...input.commandOptions,
-            commandLabel: `qpdf(MRC-mask-dictionaries,objects=${String(selectors.length)})`,
-            timeoutMs: MRC_LISTING_TIMEOUT_MS,
-            // A batch's worth of image dictionaries is kilobytes; this ceiling
-            // only exists so a pathological dictionary fails loudly instead of
-            // parsing truncated JSON as a syntax error.
-            maxStdoutBytes: 4_194_304,
-            rejectOnStdoutTruncation: true,
-        },
-    );
-    const objects = qpdfObjectTable(JSON.parse(result.stdout) as unknown);
-    if (objects === null) {
-        throw new Error('qpdf JSON contains no object table');
-    }
-    return objects;
-}
-
-// Polarity needs a handful of dictionary entries, so the two passes ask qpdf
-// for exactly the foreground objects of the batch and then for the masks they
-// point at. Dumping the whole object table instead made peak memory scale with
-// the document rather than with the number of masks, which could exhaust the
-// scan-cleanup worker's heap on a large book.
-function createMrcMaskDecodeLookup(input: {
-    pdfPath: string;
-    qpdfBinary: string;
-    runCommand: TScanCleanupRunCommand;
-    commandOptions: IScanCleanupRunCommandOptions;
-    log: TScanCleanupLog;
-}) {
-    const decodeByForeground = new Map<string, TPdfMrcMaskDecode | null>();
-    let unavailable = false;
-    let fatalError: unknown = null;
-    let pending: Promise<unknown> = Promise.resolve();
-
-    const inspect = async (foregrounds: readonly IPdfImagesRow[]) => {
-        if (fatalError !== null) {
-            throw fatalError;
-        }
-        const references = [...new Set(foregrounds.map(pdfImagesRowReference).filter((reference) => !decodeByForeground.has(reference)))];
-        if (unavailable || references.length === 0) {
-            return;
-        }
-        try {
-            const foregroundObjects = await queryQpdfObjects({
-                ...input,
-                references,
-            });
-            const maskByForeground = new Map<string, string>();
-            for (const reference of references) {
-                const maskReference = qpdfStreamDictionary(foregroundObjects, reference)?.['/SMask'];
-                if (typeof maskReference === 'string') {
-                    maskByForeground.set(reference, maskReference);
-                }
-            }
-            const maskObjects = await queryQpdfObjects({
-                ...input,
-                references: [...new Set(maskByForeground.values())],
-            });
-            for (const reference of references) {
-                const maskReference = maskByForeground.get(reference);
-                decodeByForeground.set(
-                    reference,
-                    maskReference === undefined ? null : resolveMrcMaskDecode(qpdfStreamDictionary(maskObjects, maskReference)),
-                );
-            }
-        } catch (error) {
-            // Always preserve an unproven native termination marker ahead of
-            // plain abort handling so callers retain scratch and broker leases
-            // even when cancellation and unproven termination occur together.
-            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                fatalError = error;
-                throw error;
-            }
-            input.commandOptions.signal?.throwIfAborted();
-            if (isAbortError(error)) {
-                throw error;
-            }
-            unavailable = true;
-            input.log('warn', `PDF MRC compact reuse skipped because source mask polarity could not be read: ${getErrorMessage(error)}`);
-        }
-    };
-
-    return async (foregrounds: readonly IPdfImagesRow[]) => {
-        // One inspection at a time, so concurrent batches share a cache entry
-        // instead of racing two qpdf runs for the same objects.
-        const run = pending.catch(() => undefined).then(() => inspect(foregrounds));
-        pending = run.catch(() => undefined);
-        await run;
-        return (foreground: IPdfImagesRow) => decodeByForeground.get(pdfImagesRowReference(foreground)) ?? null;
-    };
+interface II1MrcRow {
+    actualGenerationNumber: number;
+    actualObjectNumber: number;
+    bitsPerComponent: number;
+    decodePolarity?: 'default' | 'inverted' | 'other';
+    dpi: number;
+    encoding: string;
+    filters: string[];
+    generationNumber: number;
+    hasJbig2Globals: boolean;
+    height: number;
+    imageNumber: number;
+    objectNumber: number;
+    pageNumber: number;
+    placement: [number, number, number, number, number, number];
+    streamLength?: number;
+    type: string;
+    width: number;
 }
 
 interface IPdfMrcRowSelection {
-    background: IPdfImagesRow;
-    foreground: IPdfImagesRow;
-    selection: IPdfImagesRow;
+    background: II1MrcRow;
+    foreground: II1MrcRow;
+    selection: II1MrcRow;
 }
 
-function selectPdfMrcRows(rows: readonly IPdfImagesRow[]): IPdfMrcRowSelection | null {
+function selectPdfMrcRows(rows: readonly II1MrcRow[]): IPdfMrcRowSelection | null {
     const candidateIndex = rows.reduce((best, row, index) => {
         if (row.type !== 'smask' || row.bitsPerComponent !== 1) {
             return best;
@@ -299,46 +101,6 @@ function selectPdfMrcRows(rows: readonly IPdfImagesRow[]): IPdfMrcRowSelection |
           };
 }
 
-async function readableFile(path: string) {
-    try {
-        const value = await stat(path);
-        return value.isFile() && value.size > 0;
-    } catch {
-        return false;
-    }
-}
-
-async function normalizeSelectionPng(path: string) {
-    const decoded = decodePng(await readFile(path));
-    if (decoded.depth === 8 && decoded.channels === 1) {
-        return;
-    }
-    if (decoded.depth !== 1 || decoded.channels !== 1) {
-        throw new Error('PDF MRC selection mask is not a one-bit grayscale PNG');
-    }
-    const rowBytes = Math.ceil(decoded.width / 8);
-    const expanded = new Uint8Array(decoded.width * decoded.height);
-    for (let y = 0; y < decoded.height; y += 1) {
-        for (let x = 0; x < decoded.width; x += 1) {
-            const packed = decoded.data[y * rowBytes + Math.floor(x / 8)]!;
-            expanded[y * decoded.width + x] = packed & (0x80 >> (x % 8)) ? 255 : 0;
-        }
-    }
-    await writeFile(
-        path,
-        encodePng({
-            channels: 1,
-            data: expanded,
-            depth: 8,
-            height: decoded.height,
-            width: decoded.width,
-        }),
-    );
-}
-
-const MRC_EXTRACTION_BATCH_PAGE_LIMIT = 16;
-const MRC_EXTRACTION_BATCH_SPAN_LIMIT = 24;
-
 function chunkMrcTargets(targets: readonly IPdfMrcLayerTarget[]) {
     const chunks: IPdfMrcLayerTarget[][] = [];
     for (const target of [...targets].sort((left, right) => left.pageNumber - right.pageNumber)) {
@@ -356,33 +118,107 @@ function chunkMrcTargets(targets: readonly IPdfMrcLayerTarget[]) {
     return chunks;
 }
 
-function numberedOutputPath(prefix: string, imageNumber: number, extension: string) {
-    return `${prefix}-${String(imageNumber).padStart(3, '0')}.${extension}`;
+async function readableFileWithExactSize(path: string, expectedSize?: number) {
+    try {
+        const value = await lstat(path);
+        if (!value.isFile() || value.isSymbolicLink() || value.size <= 0) {
+            return false;
+        }
+        return expectedSize === undefined ? true : value.size === expectedSize;
+    } catch {
+        return false;
+    }
 }
 
-function numberedPageOutput(path: string) {
-    const match = /-(\d+)\.(?:jpe?g|ppm)$/u.exec(path);
-    return match === null ? Number.POSITIVE_INFINITY : Number.parseInt(match[1]!, 10);
+function toI1MrcRows(page: IInspectedScanCleanupPage): II1MrcRow[] {
+    const rows: II1MrcRow[] = [];
+    for (const use of page.rasterUses) {
+        const dpi = Math.min(use.xPpi, use.yPpi);
+        if (
+            use.widthPx <= 0 ||
+            use.heightPx <= 0 ||
+            use.bitsPerComponent <= 0 ||
+            use.objectNumber <= 0 ||
+            !Number.isFinite(dpi) ||
+            dpi <= 0
+        ) {
+            continue;
+        }
+        rows.push({
+            pageNumber: page.pageNumber,
+            imageNumber: use.imageOrdinal,
+            type: use.kind,
+            width: use.widthPx,
+            height: use.heightPx,
+            bitsPerComponent: use.bitsPerComponent,
+            encoding: use.encoding,
+            generationNumber: use.generationNumber,
+            objectNumber: use.objectNumber,
+            actualObjectNumber: use.actualObjectNumber,
+            actualGenerationNumber: use.actualGenerationNumber,
+            filters: use.filters,
+            ...(use.decodePolarity === undefined ? {} : {decodePolarity: use.decodePolarity}),
+            hasJbig2Globals: use.hasJbig2Globals,
+            ...(use.streamLength === undefined ? {} : {streamLength: use.streamLength}),
+            placement: use.placement,
+            dpi,
+        });
+    }
+    return rows;
+}
+
+function isAdmittedStraightI2Selection(selection: IPdfMrcRowSelection): selection is IPdfMrcRowSelection & {
+    background: II1MrcRow & {streamLength: number};
+    foreground: II1MrcRow & {streamLength: number};
+    selection: II1MrcRow & {decodePolarity: TPdfMrcMaskDecode; streamLength: number};
+} {
+    const isStraightJpx = (row: II1MrcRow) =>
+        row.encoding === 'jpx' &&
+        row.filters.length === 1 &&
+        row.filters[0] === 'JPXDecode' &&
+        row.actualObjectNumber > 0 &&
+        row.streamLength !== undefined &&
+        row.streamLength > 0;
+    const isStraightJbig2Mask = (row: II1MrcRow) =>
+        row.encoding === 'jbig2' &&
+        row.filters.length === 1 &&
+        row.filters[0] === 'JBIG2Decode' &&
+        row.bitsPerComponent === 1 &&
+        !row.hasJbig2Globals &&
+        (row.decodePolarity === 'default' || row.decodePolarity === 'inverted') &&
+        row.actualObjectNumber > 0 &&
+        row.objectNumber === selection.foreground.objectNumber &&
+        row.generationNumber === selection.foreground.generationNumber &&
+        row.streamLength !== undefined &&
+        row.streamLength > 0;
+    return isStraightJpx(selection.background) && isStraightJpx(selection.foreground) && isStraightJbig2Mask(selection.selection);
+}
+
+function parseOptionalJson(stdout: string): unknown {
+    const trimmed = stdout.trim();
+    if (trimmed.length === 0) {
+        return null;
+    }
+    return JSON.parse(trimmed) as unknown;
 }
 
 /**
- * Extracts reusable MRC layers without asking `pdfimages -png` to decompress
- * every high-resolution JP2 foreground. `-all` publishes the original compact
- * JP2/JBIG2 streams quickly; only the small continuous-tone backgrounds are
- * wrapped in a temporary PDF and rendered to pipeline-readable PPM in one
- * bounded batch.
+ * Extracts reusable MRC layers in batches using range-backed I1 inventory
+ * (`inspect-scan-cleanup-pdf`), I2 bounded raw stream copying
+ * (`extract-mrc-layer`), and Op 47 exact 72-DPI background decoding
+ * (`render-scan-cleanup-raster`).
  *
- * The returned JBIG2 selection mask is decoded by evb-scan-cleanup. Keeping it
- * compressed here avoids hundreds of multi-megapixel PNG decodes before the
- * actual cleanup has even started.
+ * Pages with incomplete inventory, non-admitted filter/decode cohorts, or
+ * `/JBIG2Globals` (`unsupported: jbig2-globals`) are cleanly skipped so the
+ * caller reconstructs the whole page through the raster route with the
+ * original PDF and its globals intact (never writing an orphan `.jb2e`).
  */
 export async function extractPdfMrcLayersBatch(input: {
     pdfPath: string;
     targets: readonly IPdfMrcLayerTarget[];
-    pdfimagesBinary: string | undefined;
-    qpdfBinary: string;
+    pdfPageOpsBinary?: string | null;
     pdfImageCombineBinary: string;
-    pdftoppmBinary: string;
+    combineImagesToPdf?: TScanCleanupCombineImagesToPdf;
     runCommand: TScanCleanupRunCommand;
     log: TScanCleanupLog;
     rasterConcurrency: number;
@@ -390,10 +226,10 @@ export async function extractPdfMrcLayersBatch(input: {
     onProgress?: (completedPages: number, totalPages: number) => void;
 }) {
     const extracted = new Map<number, IPdfMrcLayers>();
-    if (input.pdfimagesBinary === undefined || input.targets.length === 0) {
+    const pageOpsBinary = input.pdfPageOpsBinary !== undefined ? (input.pdfPageOpsBinary ?? undefined) : resolveDefaultPdfPageOpsWasmPath();
+    if (pageOpsBinary === undefined || input.targets.length === 0) {
         return extracted;
     }
-    const pdfimagesBinary = input.pdfimagesBinary;
     const commandOptions = {
         log: input.log,
         timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
@@ -404,17 +240,150 @@ export async function extractPdfMrcLayersBatch(input: {
         error: unknown;
         pages: number[];
     }> = [];
-    const lookupMrcMaskDecode = createMrcMaskDecodeLookup({
-        pdfPath: input.pdfPath,
-        qpdfBinary: input.qpdfBinary,
-        runCommand: input.runCommand,
-        commandOptions,
-        log: input.log,
-    });
     const completePages = (count: number) => {
         completedPages += count;
         input.onProgress?.(completedPages, input.targets.length);
     };
+
+    const commitExtractedCandidates = async (
+        available: ReadonlyArray<{
+            target: IPdfMrcLayerTarget;
+            selection: IPdfMrcRowSelection;
+            selectionMaskDecode: TPdfMrcMaskDecode;
+            backgroundPath: string;
+            foregroundPath: string;
+            selectionPath: string;
+        }>,
+        backgroundPdfPath: string,
+        decodedPrefix: string,
+        firstPage: number,
+        lastPage: number,
+    ) => {
+        if (available.length === 0) {
+            return;
+        }
+        const wrapLabel = `evb-pdf-image-combine(MRC-backgrounds,pages=${String(firstPage)}-${String(lastPage)})`;
+        if (input.combineImagesToPdf !== undefined) {
+            await input.combineImagesToPdf({
+                inputPaths: available.map((candidate) => candidate.backgroundPath),
+                outputPath: backgroundPdfPath,
+                dpi: 72,
+                timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
+                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                commandLabel: wrapLabel,
+            });
+        } else {
+            if (input.pdfImageCombineBinary.toLowerCase().endsWith('.wasm')) {
+                throw new Error(`Host WASM MRC background wrap requires combineImagesToPdf callback for ${input.pdfImageCombineBinary}`);
+            }
+            await input.runCommand(
+                input.pdfImageCombineBinary,
+                ['--output', backgroundPdfPath, '--dpi', '72', '--', ...available.map((candidate) => candidate.backgroundPath)],
+                {
+                    ...commandOptions,
+                    commandLabel: wrapLabel,
+                },
+            );
+        }
+
+        const admitted: Array<{
+            candidate: (typeof available)[number];
+            decodedBackgroundPath: string;
+        }> = [];
+        for (const [index, candidate] of available.entries()) {
+            input.signal?.throwIfAborted();
+            const wrapperPageNumber = index + 1;
+            const expectedWidth = candidate.selection.background.width;
+            const expectedHeight = candidate.selection.background.height;
+            const decodedPath = `${decodedPrefix}-${String(wrapperPageNumber)}.ppm`;
+            let exactMatch = false;
+            try {
+                const op47Result = await input.runCommand(
+                    pageOpsBinary,
+                    [
+                        'render-scan-cleanup-raster',
+                        '--input',
+                        backgroundPdfPath,
+                        '--output',
+                        decodedPath,
+                        '--request-json',
+                        JSON.stringify({
+                            pageNumber: wrapperPageNumber,
+                            dpi: 72,
+                            renderBox: 'cropBox',
+                            includeAnnotations: false,
+                            maxPixels: Math.max(1, expectedWidth * expectedHeight),
+                        }),
+                    ],
+                    {
+                        ...commandOptions,
+                        commandLabel: `evb-pdf-page-ops(MRC-background-op47,page=${String(candidate.target.pageNumber)})`,
+                        maxStdoutBytes: 64 * 1024,
+                        rejectOnStdoutTruncation: true,
+                    },
+                );
+                const parsed = JSON.parse(op47Result.stdout) as unknown;
+                if (
+                    isRecord(parsed) &&
+                    parsed.status === 'rendered' &&
+                    parsed.format === 'ppm' &&
+                    parsed.compatibility === 'exact' &&
+                    parsed.width === expectedWidth &&
+                    parsed.height === expectedHeight &&
+                    typeof parsed.byteLength === 'number'
+                ) {
+                    const [ppmStat, ppmDims] = await Promise.all([stat(decodedPath), readPpmDimensions(decodedPath)]);
+                    if (ppmStat.size === parsed.byteLength && ppmDims.width === expectedWidth && ppmDims.height === expectedHeight) {
+                        exactMatch = true;
+                    }
+                }
+            } catch (op47Error) {
+                if (getUnprovenNativeTerminationDetail(op47Error) !== undefined || input.signal?.aborted || isAbortError(op47Error)) {
+                    throw op47Error;
+                }
+                input.log(
+                    'debug',
+                    `Op 47 declined 72-DPI MRC background for page ${String(candidate.target.pageNumber)} ` +
+                        `(${getErrorMessage(op47Error)}); page will use whole-page reconstruction`,
+                );
+            }
+            if (exactMatch) {
+                admitted.push({candidate, decodedBackgroundPath: decodedPath});
+            } else {
+                await Promise.all([
+                    rm(decodedPath, {force: true}).catch(() => undefined),
+                    rm(candidate.foregroundPath, {force: true}).catch(() => undefined),
+                    rm(candidate.selectionPath, {force: true}).catch(() => undefined),
+                ]);
+                input.log(
+                    'debug',
+                    `Declined MRC layer tuple for page ${String(candidate.target.pageNumber)} before commit: ` +
+                        'Op 47 did not return compatibility=exact with matching source dimensions',
+                );
+            }
+        }
+        for (const {candidate, decodedBackgroundPath} of admitted) {
+            await Promise.all([
+                rename(decodedBackgroundPath, candidate.target.backgroundOutputPath),
+                // The high-resolution JPX foreground is already the source's
+                // compact, quality-bearing layer. Keep it byte-for-byte and
+                // clean only the low-resolution paper layer.
+                rename(candidate.foregroundPath, candidate.target.foregroundOutputPath),
+                rename(candidate.selectionPath, candidate.target.selectionMaskOutputPath),
+            ]);
+            extracted.set(candidate.target.pageNumber, {
+                backgroundDpi: candidate.selection.background.dpi,
+                backgroundPath: candidate.target.backgroundOutputPath,
+                foregroundDpi: candidate.selection.foreground.dpi,
+                foregroundHeight: candidate.selection.foreground.height,
+                foregroundPath: candidate.target.foregroundOutputPath,
+                foregroundWidth: candidate.selection.foreground.width,
+                selectionMaskDecode: candidate.selectionMaskDecode,
+                selectionMaskPath: candidate.target.selectionMaskOutputPath,
+            });
+        }
+    };
+
     await mapScanCleanupRasterPages(chunkMrcTargets(input.targets), input.rasterConcurrency, async (targets, chunkIndex) => {
         try {
             input.signal?.throwIfAborted();
@@ -432,144 +401,171 @@ export async function extractPdfMrcLayersBatch(input: {
                 throw new Error('PDF MRC batch outputs must share one scratch directory');
             }
             const batchName = `.mrc-batch-${String(chunkIndex)}-${String(firstPage)}-${String(lastPage)}`;
-            const rawPrefix = join(outputDirectory, `${batchName}-raw`);
+            const i2PrefixName = `${batchName}-i2-`;
             const backgroundPdfPath = join(outputDirectory, `${batchName}-backgrounds.pdf`);
             const decodedPrefixName = `${batchName}-background`;
             const decodedPrefix = join(outputDirectory, decodedPrefixName);
+            let terminationUnproven = false;
             try {
-                const listing = await input.runCommand(
-                    pdfimagesBinary,
-                    ['-f', String(firstPage), '-l', String(lastPage), '-list', input.pdfPath],
+                const pageListCsv = targets.map((target) => String(target.pageNumber)).join(',');
+                const inspectedRaw = await input.runCommand(
+                    pageOpsBinary,
+                    ['inspect-scan-cleanup-pdf', '--input', input.pdfPath, '--pages', pageListCsv],
                     {
                         ...commandOptions,
-                        commandLabel: `pdfimages(MRC-batch-list,pages=${String(firstPage)}-${String(lastPage)})`,
+                        commandLabel: `evb-pdf-page-ops(MRC-batch-list,pages=${String(firstPage)}-${String(lastPage)})`,
                         timeoutMs: MRC_LISTING_TIMEOUT_MS,
                         maxStdoutBytes: 32 * 1024 * 1024,
+                        rejectOnStdoutTruncation: true,
                     },
                 );
-                const rows = parsePdfImagesRows(listing.stdout);
-                const selectedCandidates = targets.flatMap((target) => {
-                    const selection = selectPdfMrcRows(rows.filter((row) => row.pageNumber === target.pageNumber));
-                    // Compact passthrough is intentionally conservative. Unknown
-                    // encodings keep the ordinary raster reconstruction path.
-                    return selection !== null &&
-                        selection.background.encoding === 'jpx' &&
-                        selection.foreground.encoding === 'jpx' &&
-                        selection.selection.encoding === 'jbig2'
-                        ? [
-                              {
-                                  target,
-                                  selection,
-                              },
-                          ]
-                        : [];
-                });
-                if (selectedCandidates.length === 0) {
-                    completePages(targets.length);
-                    return;
-                }
-                const maskDecodeOf = await lookupMrcMaskDecode(selectedCandidates.map((candidate) => candidate.selection.foreground));
-                const selected = selectedCandidates.flatMap((candidate) => {
-                    const selectionMaskDecode = maskDecodeOf(candidate.selection.foreground);
-                    return selectionMaskDecode === null
-                        ? []
-                        : [
-                              {
-                                  ...candidate,
-                                  selectionMaskDecode,
-                              },
-                          ];
-                });
-                if (selected.length === 0) {
-                    completePages(targets.length);
-                    return;
-                }
-                await input.runCommand(
-                    pdfimagesBinary,
-                    ['-f', String(firstPage), '-l', String(lastPage), '-all', input.pdfPath, rawPrefix],
-                    {
-                        ...commandOptions,
-                        commandLabel: `pdfimages(MRC-batch-raw,pages=${String(firstPage)}-${String(lastPage)})`,
-                    },
-                );
+                const inspected = decodeInspectedScanCleanupDocument(JSON.parse(inspectedRaw.stdout) as unknown);
+                const pageByNumber = new Map(inspected.pages.map((page) => [page.pageNumber, page]));
                 const available = [];
-                for (const candidate of selected) {
-                    const backgroundPath = numberedOutputPath(rawPrefix, candidate.selection.background.imageNumber, 'jp2');
-                    const foregroundPath = numberedOutputPath(rawPrefix, candidate.selection.foreground.imageNumber, 'jp2');
-                    const selectionPath = numberedOutputPath(rawPrefix, candidate.selection.selection.imageNumber, 'jb2e');
-                    if (
-                        (await readableFile(backgroundPath)) &&
-                        (await readableFile(foregroundPath)) &&
-                        (await readableFile(selectionPath))
-                    ) {
-                        available.push({
-                            ...candidate,
-                            backgroundPath,
-                            foregroundPath,
-                            selectionPath,
-                        });
+                for (const target of targets) {
+                    input.signal?.throwIfAborted();
+                    const page = pageByNumber.get(target.pageNumber);
+                    if (page === undefined || !page.rasterInventoryComplete) {
+                        continue;
                     }
-                }
-                if (available.length > 0) {
-                    await input.runCommand(
-                        input.pdfImageCombineBinary,
-                        ['--output', backgroundPdfPath, '--dpi', '72', '--', ...available.map((candidate) => candidate.backgroundPath)],
-                        {
-                            ...commandOptions,
-                            commandLabel: `evb-pdf-image-combine(MRC-backgrounds,pages=${String(firstPage)}-${String(lastPage)})`,
-                        },
-                    );
-                    await input.runCommand(
-                        input.pdftoppmBinary,
-                        ['-f', '1', '-l', String(available.length), '-r', '72', backgroundPdfPath, decodedPrefix],
-                        {
-                            ...commandOptions,
-                            commandLabel: `pdftoppm(MRC-backgrounds,pages=${String(firstPage)}-${String(lastPage)})`,
-                        },
-                    );
-                    const siblings = await readdir(outputDirectory);
-                    const decodedBackgrounds = siblings
-                        .filter((name) => name.startsWith(`${decodedPrefixName}-`) && name.endsWith('.ppm'))
-                        .map((name) => join(outputDirectory, name))
-                        .sort((left, right) => numberedPageOutput(left) - numberedPageOutput(right));
-                    if (decodedBackgrounds.length !== available.length) {
-                        throw new Error(
-                            `MRC decoder published ${String(decodedBackgrounds.length)} background(s) ` +
-                                `for ${String(available.length)} page(s)`,
+                    const selection = selectPdfMrcRows(toI1MrcRows(page));
+                    if (selection === null || !isAdmittedStraightI2Selection(selection)) {
+                        continue;
+                    }
+                    const bgPath = join(outputDirectory, `${i2PrefixName}${String(target.pageNumber)}-bg.jp2`);
+                    const fgPath = join(outputDirectory, `${i2PrefixName}${String(target.pageNumber)}-fg.jp2`);
+                    const maskPath = join(outputDirectory, `${i2PrefixName}${String(target.pageNumber)}-mask.jb2e`);
+                    const extractLayer = async (
+                        role: 'background' | 'foreground' | 'selectionMask',
+                        outputPath: string,
+                        row: II1MrcRow & {streamLength: number},
+                        extra: Record<string, unknown> = {},
+                    ): Promise<{supported: true} | {supported: false; reason: string}> => {
+                        const descriptor = {
+                            pageNumber: target.pageNumber,
+                            role,
+                            objectNumber: row.actualObjectNumber,
+                            generationNumber: row.actualGenerationNumber,
+                            expectedFilter: role === 'selectionMask' ? 'JBIG2Decode' : 'JPXDecode',
+                            expectedWidthPx: row.width,
+                            expectedHeightPx: row.height,
+                            expectedBitsPerComponent: row.bitsPerComponent,
+                            expectedStreamLength: row.streamLength,
+                            expectedPlacement: row.placement,
+                            ...extra,
+                        };
+                        const layerResult = await input.runCommand(
+                            pageOpsBinary,
+                            [
+                                'extract-mrc-layer',
+                                '--input',
+                                input.pdfPath,
+                                '--output',
+                                outputPath,
+                                '--request-json',
+                                JSON.stringify(descriptor),
+                            ],
+                            {
+                                ...commandOptions,
+                                commandLabel: `evb-pdf-page-ops(MRC-extract-${role},page=${String(target.pageNumber)})`,
+                                maxStdoutBytes: 64 * 1024,
+                                rejectOnStdoutTruncation: true,
+                            },
+                        );
+                        const parsed = parseOptionalJson(layerResult.stdout);
+                        if (isRecord(parsed) && parsed.status === 'unsupported') {
+                            return {
+                                supported: false,
+                                reason: typeof parsed.reason === 'string' ? parsed.reason : 'unsupported',
+                            };
+                        }
+                        return {supported: true};
+                    };
+                    try {
+                        // Extract selectionMask first so D24 (`unsupported: jbig2-globals`)
+                        // discards the page before any `.jb2e` or sibling candidate is written.
+                        const maskOutcome = await extractLayer('selectionMask', maskPath, selection.selection, {
+                            parentObjectNumber: selection.foreground.objectNumber,
+                            parentGenerationNumber: selection.foreground.generationNumber,
+                            expectedDecodePolarity: selection.selection.decodePolarity,
+                        });
+                        if (!maskOutcome.supported) {
+                            await rm(maskPath, {force: true}).catch(() => undefined);
+                            input.log(
+                                'debug',
+                                `I2 MRC extraction declined page ${String(target.pageNumber)} (${maskOutcome.reason}); ` +
+                                    'using whole-page reconstruction',
+                            );
+                            continue;
+                        }
+                        const bgOutcome = await extractLayer('background', bgPath, selection.background);
+                        if (!bgOutcome.supported) {
+                            await Promise.all([rm(bgPath, {force: true}), rm(maskPath, {force: true})]);
+                            input.log(
+                                'debug',
+                                `I2 MRC extraction declined page ${String(target.pageNumber)} (${bgOutcome.reason}); ` +
+                                    'using whole-page reconstruction',
+                            );
+                            continue;
+                        }
+                        const fgOutcome = await extractLayer('foreground', fgPath, selection.foreground);
+                        if (!fgOutcome.supported) {
+                            await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
+                            input.log(
+                                'debug',
+                                `I2 MRC extraction declined page ${String(target.pageNumber)} (${fgOutcome.reason}); ` +
+                                    'using whole-page reconstruction',
+                            );
+                            continue;
+                        }
+                        if (
+                            (await readableFileWithExactSize(bgPath, selection.background.streamLength)) &&
+                            (await readableFileWithExactSize(fgPath, selection.foreground.streamLength)) &&
+                            (await readableFileWithExactSize(maskPath, selection.selection.streamLength))
+                        ) {
+                            available.push({
+                                target,
+                                selection,
+                                selectionMaskDecode: selection.selection.decodePolarity,
+                                backgroundPath: bgPath,
+                                foregroundPath: fgPath,
+                                selectionPath: maskPath,
+                            });
+                        } else {
+                            await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
+                        }
+                    } catch (extractError) {
+                        const extractTerminationUnproven = getUnprovenNativeTerminationDetail(extractError) !== undefined;
+                        if (!extractTerminationUnproven) {
+                            await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
+                        }
+                        if (extractTerminationUnproven || input.signal?.aborted || isAbortError(extractError)) {
+                            throw extractError;
+                        }
+                        input.log(
+                            'debug',
+                            `I2 raw MRC extraction declined page ${String(target.pageNumber)} (${getErrorMessage(extractError)})`,
                         );
                     }
-                    for (const [index, candidate] of available.entries()) {
-                        await Promise.all([
-                            rename(decodedBackgrounds[index]!, candidate.target.backgroundOutputPath),
-                            // The high-resolution JPX foreground is already the
-                            // source's compact, quality-bearing layer. Re-encoding
-                            // it as DCT adds no information and expands compact MRC
-                            // books by several times. Keep it byte-for-byte and
-                            // clean only the low-resolution paper layer.
-                            rename(candidate.foregroundPath, candidate.target.foregroundOutputPath),
-                            rename(candidate.selectionPath, candidate.target.selectionMaskOutputPath),
-                        ]);
-                        extracted.set(candidate.target.pageNumber, {
-                            backgroundDpi: candidate.selection.background.dpi,
-                            backgroundPath: candidate.target.backgroundOutputPath,
-                            foregroundDpi: candidate.selection.foreground.dpi,
-                            foregroundHeight: candidate.selection.foreground.height,
-                            foregroundPath: candidate.target.foregroundOutputPath,
-                            foregroundWidth: candidate.selection.foreground.width,
-                            selectionMaskDecode: candidate.selectionMaskDecode,
-                            selectionMaskPath: candidate.target.selectionMaskOutputPath,
-                        });
-                    }
                 }
+
+                await commitExtractedCandidates(available, backgroundPdfPath, decodedPrefix, firstPage, lastPage);
                 completePages(targets.length);
+            } catch (chunkError) {
+                if (getUnprovenNativeTerminationDetail(chunkError) !== undefined) {
+                    terminationUnproven = true;
+                }
+                throw chunkError;
             } finally {
-                const siblings = await readdir(outputDirectory).catch(() => []);
-                await Promise.all([
-                    rm(backgroundPdfPath, {force: true}),
-                    ...siblings
-                        .filter((name) => name.startsWith(`${batchName}-raw-`) || name.startsWith(`${decodedPrefixName}-`))
-                        .map((name) => rm(join(outputDirectory, name), {force: true})),
-                ]);
+                if (!terminationUnproven) {
+                    const siblings = await readdir(outputDirectory).catch(() => []);
+                    await Promise.all([
+                        rm(backgroundPdfPath, {force: true}),
+                        ...siblings
+                            .filter((name) => name.startsWith(i2PrefixName) || name.startsWith(`${decodedPrefixName}-`))
+                            .map((name) => rm(join(outputDirectory, name), {force: true})),
+                    ]);
+                }
             }
         } catch (error) {
             // Do not let the mapper reject while sibling native commands
@@ -600,17 +596,58 @@ export async function extractPdfMrcLayersBatch(input: {
     return extracted;
 }
 
+interface IValidatedDecodedMrcLayerReceipt {
+    byteLength: number;
+    dpi: number;
+    heightPx: number;
+    partialPath: string;
+    sampleCompatibility?: string;
+    widthPx: number;
+}
+
+function parseDecodedMrcLayerReceipt(raw: unknown, label: string): IValidatedDecodedMrcLayerReceipt {
+    if (!isRecord(raw)) {
+        throw new Error(`extract-mrc-decoded returned a malformed ${label} receipt`);
+    }
+    const partialPath = typeof raw.partialPath === 'string' ? raw.partialPath : typeof raw.path === 'string' ? raw.path : '';
+    const byteLength = typeof raw.byteLength === 'number' ? raw.byteLength : Number.NaN;
+    const dpi = typeof raw.dpi === 'number' ? raw.dpi : Number.NaN;
+    const widthPx = typeof raw.widthPx === 'number' ? raw.widthPx : Number.NaN;
+    const heightPx = typeof raw.heightPx === 'number' ? raw.heightPx : Number.NaN;
+    if (
+        partialPath.length === 0 ||
+        !Number.isSafeInteger(byteLength) ||
+        byteLength <= 0 ||
+        !Number.isFinite(dpi) ||
+        dpi <= 0 ||
+        !Number.isSafeInteger(widthPx) ||
+        widthPx <= 0 ||
+        !Number.isSafeInteger(heightPx) ||
+        heightPx <= 0
+    ) {
+        throw new Error(`extract-mrc-decoded returned incomplete ${label} receipt metadata`);
+    }
+    return {
+        byteLength,
+        dpi,
+        heightPx,
+        partialPath,
+        ...(typeof raw.sampleCompatibility === 'string' ? {sampleCompatibility: raw.sampleCompatibility} : {}),
+        widthPx,
+    };
+}
+
 /**
- * Extracts the two authoritative ownership inputs from a PDF MRC page:
- * the low-resolution continuous-tone background, high-resolution foreground
- * image, and high-resolution selection mask. Keeping the original JP2
- * foreground is what lets cleanup whiten paper without repainting maps and
- * photographs black or expanding a compact MRC page into a full-page raster.
+ * Extracts a single page's decoded MRC preview tuple (background PNG/PPM, raw
+ * JP2 foreground, and normalized 8-bit selection mask PNG) through page-ops
+ * Operation 48 (`extract-mrc-decoded`, I3).
  *
- * Only a one-bit soft mask is accepted. Its white samples mean "select the
- * attached foreground image", which is an unambiguous contract; independent
- * one-bit images and PDF image masks have format-dependent polarity and remain
- * on the ordinary raster fallback.
+ * All three verified files are staged inside ONE private temporary directory
+ * and published atomically by promoting that single directory (never renaming
+ * three files independently into the shared scratch root). On `unsupported`
+ * (including `jbig2-globals`), no candidate files are promoted and the caller
+ * reconstructs the whole page with the original PDF intact. On K1 unproven
+ * termination, the unpromoted staging directory is retained on disk.
  */
 export async function extractPdfMrcLayers(input: {
     pdfPath: string;
@@ -618,85 +655,170 @@ export async function extractPdfMrcLayers(input: {
     backgroundOutputPath: string;
     foregroundOutputPath: string;
     selectionMaskOutputPath: string;
-    pdfimagesBinary: string | undefined;
+    pdfPageOpsBinary?: string | null;
     runCommand: TScanCleanupRunCommand;
     log: TScanCleanupLog;
     signal?: AbortSignal;
-}) {
-    if (input.pdfimagesBinary === undefined) {
+}): Promise<IPdfMrcLayers | null> {
+    const pageOpsBinary = input.pdfPageOpsBinary !== undefined ? (input.pdfPageOpsBinary ?? undefined) : resolveDefaultPdfPageOpsWasmPath();
+    if (pageOpsBinary === undefined) {
         return null;
     }
-    const commonArgs = ['-f', String(input.pageNumber), '-l', String(input.pageNumber)];
+    const outputDirectory = dirname(input.selectionMaskOutputPath);
+    if (dirname(input.backgroundOutputPath) !== outputDirectory || dirname(input.foregroundOutputPath) !== outputDirectory) {
+        throw new Error('PDF MRC layer outputs must share one scratch directory');
+    }
+    const backgroundFormat = input.backgroundOutputPath.toLowerCase().endsWith('.ppm') ? 'ppm' : 'png';
     const commandOptions = {
         log: input.log,
         timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
         ...(input.signal === undefined ? {} : {signal: input.signal}),
     };
-    const listing = await input.runCommand(input.pdfimagesBinary, [...commonArgs, '-list', input.pdfPath], {
-        ...commandOptions,
-        commandLabel: `pdfimages(MRC-list,page=${String(input.pageNumber)})`,
-        timeoutMs: MRC_LISTING_TIMEOUT_MS,
-    });
-    const rows = parsePdfImagesRows(listing.stdout);
-    const selected = selectPdfMrcRows(rows);
-    if (selected === null) {
-        return null;
+
+    const bgName = basename(input.backgroundOutputPath);
+    const fgName = basename(input.foregroundOutputPath);
+    const maskName = basename(input.selectionMaskOutputPath);
+    if (bgName === fgName || bgName === maskName || fgName === maskName) {
+        throw new Error('PDF MRC layer outputs must have three distinct basenames');
     }
 
-    const outputDirectory = dirname(input.selectionMaskOutputPath);
-    if (dirname(input.backgroundOutputPath) !== outputDirectory || dirname(input.foregroundOutputPath) !== outputDirectory) {
-        throw new Error('PDF MRC layer outputs must share one scratch directory');
-    }
-    const prefixName = `.${basename(input.selectionMaskOutputPath)}-extract`;
-    const prefix = join(outputDirectory, prefixName);
-    const rawPrefixName = `.${basename(input.foregroundOutputPath)}-raw`;
-    const rawPrefix = join(outputDirectory, rawPrefixName);
+    const stagingDir = await mkdtemp(join(outputDirectory, `.mrc-decoded-stage-${String(input.pageNumber)}-`));
+    await chmod(stagingDir, 0o700).catch(() => undefined);
+    const resolvedStagingDir = resolvePath(stagingDir);
+    const stageBgTarget = join(stagingDir, bgName);
+    const stageFgTarget = join(stagingDir, fgName);
+    const stageMaskTarget = join(stagingDir, maskName);
+    const promotedDir = join(outputDirectory, `mrc-decoded-${String(input.pageNumber)}-${randomUUID()}`);
+
+    let promoted = false;
+    let terminationUnproven = false;
     try {
-        await input.runCommand(input.pdfimagesBinary, [...commonArgs, '-png', input.pdfPath, prefix], {
-            ...commandOptions,
-            commandLabel: `pdfimages(MRC-mask,page=${String(input.pageNumber)})`,
-        });
-        const extractedSelectionPath = `${prefix}-${String(selected.selection.imageNumber).padStart(3, '0')}.png`;
-        const extractedBackgroundPath = `${prefix}-${String(selected.background.imageNumber).padStart(3, '0')}.png`;
-        if (!(await readableFile(extractedSelectionPath))) {
-            throw new Error(`pdfimages did not publish the MRC selection mask for page ${String(input.pageNumber)}`);
+        input.signal?.throwIfAborted();
+        const result = await input.runCommand(
+            pageOpsBinary,
+            [
+                'extract-mrc-decoded',
+                '--input',
+                input.pdfPath,
+                '--page',
+                String(input.pageNumber),
+                '--background-output',
+                stageBgTarget,
+                '--foreground-output',
+                stageFgTarget,
+                '--selection-mask-output',
+                stageMaskTarget,
+                '--background-format',
+                backgroundFormat,
+            ],
+            {
+                ...commandOptions,
+                commandLabel: `evb-pdf-page-ops(MRC-decoded,page=${String(input.pageNumber)})`,
+                maxStdoutBytes: 256 * 1024,
+                rejectOnStdoutTruncation: true,
+            },
+        );
+        const parsed = JSON.parse(result.stdout) as unknown;
+        if (!isRecord(parsed) || typeof parsed.status !== 'string') {
+            throw new Error(`extract-mrc-decoded returned a malformed JSON envelope for page ${String(input.pageNumber)}`);
         }
-        if (!(await readableFile(extractedBackgroundPath))) {
-            throw new Error(`pdfimages did not publish the MRC background for page ${String(input.pageNumber)}`);
-        }
-        await normalizeSelectionPng(extractedSelectionPath);
-        await input.runCommand(input.pdfimagesBinary, [...commonArgs, '-all', input.pdfPath, rawPrefix], {
-            ...commandOptions,
-            commandLabel: `pdfimages(MRC-raw,page=${String(input.pageNumber)})`,
-        });
-        const extractedForegroundPath = `${rawPrefix}-${String(selected.foreground.imageNumber).padStart(3, '0')}.jp2`;
-        if (!(await readableFile(extractedForegroundPath))) {
-            // Compact reuse is intentionally conservative. A transformed
-            // raster fallback is safer than pretending an unknown foreground
-            // encoding is JPEG 2000 and publishing a broken PDF.
+        if (parsed.status === 'unsupported') {
+            const reason = typeof parsed.reason === 'string' ? parsed.reason : 'unsupported';
+            input.log(
+                'debug',
+                `I3 decoded MRC extraction declined page ${String(input.pageNumber)} (${reason}); ` + 'using whole-page reconstruction',
+            );
             return null;
         }
-        await Promise.all([
-            rename(extractedSelectionPath, input.selectionMaskOutputPath),
-            rename(extractedBackgroundPath, input.backgroundOutputPath),
-            rename(extractedForegroundPath, input.foregroundOutputPath),
-        ]);
+        if (parsed.status === 'failed') {
+            const code = typeof parsed.code === 'string' ? parsed.code : 'failed';
+            const message = typeof parsed.message === 'string' ? parsed.message : 'unknown error';
+            input.log(
+                'debug',
+                `I3 decoded MRC extraction failed for page ${String(input.pageNumber)} (${code}: ${message}); ` +
+                    'using whole-page reconstruction',
+            );
+            return null;
+        }
+        if (parsed.status !== 'extracted') {
+            throw new Error(`extract-mrc-decoded returned unexpected status "${parsed.status}" for page ${String(input.pageNumber)}`);
+        }
+
+        const background = parseDecodedMrcLayerReceipt(parsed.background, 'background');
+        const foreground = parseDecodedMrcLayerReceipt(parsed.foreground, 'foreground');
+        const selectionMask = parseDecodedMrcLayerReceipt(parsed.selectionMask, 'selectionMask');
+        if (
+            background.sampleCompatibility !== undefined &&
+            background.sampleCompatibility !== 'exact' &&
+            background.sampleCompatibility !== 'near'
+        ) {
+            input.log(
+                'debug',
+                `I3 decoded MRC extraction declined page ${String(input.pageNumber)}: ` +
+                    `background sampleCompatibility="${background.sampleCompatibility}" is unsupported`,
+            );
+            return null;
+        }
+        if (parsed.selectionMaskDecode !== 'default') {
+            throw new Error(`extract-mrc-decoded returned unsupported selectionMaskDecode for page ${String(input.pageNumber)}`);
+        }
+
+        const stagedEntries: ReadonlyArray<{
+            label: string;
+            receipt: IValidatedDecodedMrcLayerReceipt;
+            targetPath: string;
+        }> = [
+            {label: 'background', receipt: background, targetPath: stageBgTarget},
+            {label: 'foreground', receipt: foreground, targetPath: stageFgTarget},
+            {label: 'selectionMask', receipt: selectionMask, targetPath: stageMaskTarget},
+        ];
+
+        for (const entry of stagedEntries) {
+            const resolvedPartial = resolvePath(entry.receipt.partialPath);
+            if (dirname(resolvedPartial) !== resolvedStagingDir) {
+                throw new Error(`extract-mrc-decoded ${entry.label} partial escaped staging directory`);
+            }
+            if (!(await readableFileWithExactSize(resolvedPartial, entry.receipt.byteLength))) {
+                throw new Error(`extract-mrc-decoded ${entry.label} partial failed size/type verification`);
+            }
+        }
+
+        // Normalize partial filenames inside the private unpromoted staging
+        // directory, then promote ONE verified directory atomically so no caller
+        // ever observes a partially published tuple.
+        for (const entry of stagedEntries) {
+            const resolvedPartial = resolvePath(entry.receipt.partialPath);
+            const resolvedTarget = resolvePath(entry.targetPath);
+            if (resolvedPartial !== resolvedTarget) {
+                await rename(resolvedPartial, resolvedTarget);
+            }
+            if (!(await readableFileWithExactSize(resolvedTarget, entry.receipt.byteLength))) {
+                throw new Error(`extract-mrc-decoded ${entry.label} failed final staging verification before promotion`);
+            }
+        }
+
+        input.signal?.throwIfAborted();
+        await rename(stagingDir, promotedDir);
+        promoted = true;
+
         return {
-            backgroundDpi: selected.background.dpi,
-            backgroundPath: input.backgroundOutputPath,
-            foregroundDpi: selected.foreground.dpi,
-            foregroundHeight: selected.foreground.height,
-            foregroundPath: input.foregroundOutputPath,
-            foregroundWidth: selected.foreground.width,
+            backgroundDpi: background.dpi,
+            backgroundPath: join(promotedDir, bgName),
+            foregroundDpi: foreground.dpi,
+            foregroundHeight: foreground.heightPx,
+            foregroundPath: join(promotedDir, fgName),
+            foregroundWidth: foreground.widthPx,
             selectionMaskDecode: 'default',
-            selectionMaskPath: input.selectionMaskOutputPath,
+            selectionMaskPath: join(promotedDir, maskName),
         } satisfies IPdfMrcLayers;
+    } catch (error) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            terminationUnproven = true;
+        }
+        throw error;
     } finally {
-        const siblings = await readdir(outputDirectory).catch(() => []);
-        await Promise.all(
-            siblings
-                .filter((name) => name.startsWith(`${prefixName}-`) || name.startsWith(`${rawPrefixName}-`))
-                .map((name) => rm(join(outputDirectory, name), {force: true})),
-        );
+        if (!promoted && !terminationUnproven) {
+            await rm(stagingDir, {recursive: true, force: true}).catch(() => undefined);
+        }
     }
 }

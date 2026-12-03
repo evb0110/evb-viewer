@@ -16,6 +16,13 @@ pub(crate) use page_sizes::read_page_geometry_table;
 use page_sizes::write_page_sizes_path;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 pub(crate) use page_sizes::write_page_sizes_sidecar_to_sink;
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+use scan_cleanup_pdf::{
+    extract_mrc_decoded_session, extract_mrc_layer_from_source,
+    inspect_scan_cleanup_pdf_range_session, inspect_scan_cleanup_pdf_session,
+    inspect_scan_cleanup_pdf_source, render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome,
+    ExtractMrcLayerOutcome, RenderScanCleanupRasterFileReport,
+};
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 use scan_cleanup_pdf::{inspect_scan_cleanup_pdf_bytes, render_scan_cleanup_raster_bytes};
 use serde::de::DeserializeOwned;

@@ -10,6 +10,8 @@ import {
     drawObject,
     PDFName,
     PDFNumber,
+    PDFOperator,
+    PDFOperatorNames,
     PDFRef,
     PDFRawStream,
     PDFString,
@@ -1023,6 +1025,414 @@ describe('browser page-ops WASM fast path', () => {
             throw new Error('inspection failed');
         }
         expect(inspected.pages.map((page) => Reflect.get(page, 'rasterInventoryComplete'))).toEqual([false, true]);
+    });
+
+    it('inspects a Blob in bounded page windows without reading image sample payloads', async () => {
+        await loadWasmRunner();
+        const engine = await import('@app/platform/browser/pdfPageEngine');
+        const pdfDocument = await PDFDocument.create();
+        const imagePayload = new Uint8Array(512 * 1024).fill(0x5a);
+        const imageRef = pdfDocument.context.register(
+            pdfDocument.context.stream(imagePayload, {
+                Type: 'XObject',
+                Subtype: 'Image',
+                Width: 400,
+                Height: 200,
+                BitsPerComponent: 8,
+                ColorSpace: 'DeviceRGB',
+                Filter: 'JPXDecode',
+            }),
+        );
+        for (let index = 0; index < 3; index += 1) {
+            const page = pdfDocument.addPage([200, 100]);
+            const xObjectName = page.node.newXObject('Im0', imageRef);
+            page.pushOperators(
+                ...Array.from([
+                    PDFOperator.of(PDFOperatorNames.PushGraphicsState),
+                    PDFOperator.of(PDFOperatorNames.ConcatTransformationMatrix, [
+                        PDFNumber.of(200),
+                        PDFNumber.of(0),
+                        PDFNumber.of(0),
+                        PDFNumber.of(100),
+                        PDFNumber.of(0),
+                        PDFNumber.of(0),
+                    ]),
+                    drawObject(xObjectName),
+                    PDFOperator.of(PDFOperatorNames.PopGraphicsState),
+                ]),
+            );
+        }
+        const pdfBytes = new Uint8Array(await pdfDocument.save({useObjectStreams: false}));
+        // Locate the large image sample payload in the serialized PDF so we can prove
+        // inspectScanCleanupPdfFile never slices into its interior.
+        let payloadOffset = -1;
+        for (let i = 0; i <= pdfBytes.byteLength - 64; i += 1) {
+            let match = true;
+            for (let j = 0; j < 64; j += 1) {
+                if (pdfBytes[i + j] !== 0x5a) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                payloadOffset = i;
+                break;
+            }
+        }
+        expect(payloadOffset).toBeGreaterThan(0);
+        // Leave >64 KiB margins on both ends for createSyncBlobSource's 64 KiB block reads
+        // around the PDF header/object dict and the tail startxref scan.
+        const guardedStart = payloadOffset + 70_000;
+        const guardedEnd = payloadOffset + imagePayload.byteLength - 70_000;
+        expect(guardedEnd).toBeGreaterThan(guardedStart);
+
+        class GuardedSyncBlob extends Blob {
+            public constructor(
+                public readonly content: Uint8Array,
+                public readonly startOffset = 0,
+            ) {
+                super([content as Uint8Array<ArrayBuffer>]);
+            }
+
+            public override slice(start = 0, end = this.size) {
+                const clampedStart = Math.max(0, Math.min(this.size, start));
+                const clampedEnd = Math.max(clampedStart, Math.min(this.size, end));
+                const sliceStart = this.startOffset + clampedStart;
+                const sliceEnd = this.startOffset + clampedEnd;
+                if (sliceStart < guardedEnd && sliceEnd > guardedStart) {
+                    throw new Error(`inspectScanCleanupPdfFile read image sample payload range ${sliceStart}..${sliceEnd}`);
+                }
+                return new GuardedSyncBlob(this.content.subarray(clampedStart, clampedEnd), sliceStart);
+            }
+
+            public override arrayBuffer(): Promise<ArrayBuffer> {
+                throw new Error('inspectScanCleanupPdfFile must never call Blob.arrayBuffer()');
+            }
+        }
+
+        vi.stubGlobal(
+            'FileReaderSync',
+            class {
+                public readAsArrayBuffer(blob: Blob) {
+                    if (!(blob instanceof GuardedSyncBlob)) {
+                        throw new TypeError('Expected GuardedSyncBlob slice');
+                    }
+                    return blob.content.slice().buffer;
+                }
+            },
+        );
+        try {
+            const guardedBlob = new GuardedSyncBlob(pdfBytes);
+
+            const sessionId = 42;
+            const window1 = await engine.inspectScanCleanupPdfFile({
+                source: guardedBlob,
+                pageRange: {firstPage: 1, lastPage: 2},
+                sessionId,
+            });
+            if (isBrowserPageOpsWasmFailure(window1)) {
+                throw new Error(`inspectScanCleanupPdfFile window1 failed: ${window1.error.message}`);
+            }
+            expect(window1.pageCount).toBe(3);
+            expect(window1.pages.map((page) => Reflect.get(page, 'pageNumber'))).toEqual([1, 2]);
+            expect(window1.pages[0]).toMatchObject({
+                rasterInventoryComplete: true,
+            });
+            const firstPageUses = Reflect.get(window1.pages[0]!, 'rasterUses') as Array<Record<string, unknown>>;
+            expect(firstPageUses[0]).toMatchObject({
+                kind: 'image',
+                widthPx: 400,
+                heightPx: 200,
+                xPpi: 144,
+                yPpi: 144,
+                filters: ['JPXDecode'],
+                encoding: 'jpx',
+                streamLength: imagePayload.byteLength,
+            });
+
+            const window2 = await engine.inspectScanCleanupPdfFile({
+                source: guardedBlob,
+                pageRange: {firstPage: 3, lastPage: 4},
+                sessionId,
+            });
+            if (isBrowserPageOpsWasmFailure(window2)) {
+                throw new Error(`inspectScanCleanupPdfFile window2 failed: ${window2.error.message}`);
+            }
+            expect(window2.pageCount).toBe(3);
+            expect(window2.pages.map((page) => Reflect.get(page, 'pageNumber'))).toEqual([3]);
+
+            const closed = await engine.inspectScanCleanupPdfFile({
+                closeSession: sessionId,
+            });
+            expect(isBrowserPageOpsWasmFailure(closed)).toBe(false);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('refuses to call Blob.arrayBuffer() in inspectScanCleanupPdfFile when FileReaderSync is unavailable (S1)', async () => {
+        await loadWasmRunner();
+        const engine = await import('@app/platform/browser/pdfPageEngine');
+        const arrayBufferSpy = vi.fn(async () => {
+            throw new Error('inspectScanCleanupPdfFile must never call Blob.arrayBuffer()');
+        });
+        const largeBlob = new Proxy(new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]), {
+            get(target, prop, receiver) {
+                if (prop === 'size') {
+                    return 5 * 1024 * 1024 * 1024;
+                }
+                if (prop === 'arrayBuffer') {
+                    return arrayBufferSpy;
+                }
+                const value = Reflect.get(target, prop, receiver);
+                return typeof value === 'function' ? value.bind(target) : value;
+            },
+        });
+        vi.stubGlobal('FileReaderSync', undefined);
+        try {
+            const result = await engine.inspectScanCleanupPdfFile({
+                source: largeBlob,
+                pageRange: {firstPage: 1, lastPage: 128},
+            });
+            expect(isBrowserPageOpsWasmFailure(result)).toBe(true);
+            expect(arrayBufferSpy).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('tracks every worker holding an inspectScanCleanupPdf session and fans out closeSession to all holders (S7)', async () => {
+        interface ICapturedMessage {
+            id?: number;
+            type: string;
+            payload?: Record<string, unknown>;
+        }
+        class FakeMultiHolderWorker {
+            public static instances: FakeMultiHolderWorker[] = [];
+            public readonly calls: ICapturedMessage[] = [];
+            public terminated = false;
+            private readonly messageHandlers = new Set<(event: MessageEvent) => void>();
+            private readonly errorHandlers = new Set<(event: ErrorEvent) => void>();
+
+            public constructor() {
+                FakeMultiHolderWorker.instances.push(this);
+            }
+
+            public addEventListener(type: string, handler: EventListenerOrEventListenerObject | null) {
+                if (typeof handler !== 'function') {
+                    return;
+                }
+                if (type === 'message') {
+                    this.messageHandlers.add(handler as (event: MessageEvent) => void);
+                } else if (type === 'error') {
+                    this.errorHandlers.add(handler as (event: ErrorEvent) => void);
+                }
+            }
+
+            public removeEventListener(type: string, handler: EventListenerOrEventListenerObject | null) {
+                if (typeof handler !== 'function') {
+                    return;
+                }
+                if (type === 'message') {
+                    this.messageHandlers.delete(handler as (event: MessageEvent) => void);
+                } else if (type === 'error') {
+                    this.errorHandlers.delete(handler as (event: ErrorEvent) => void);
+                }
+            }
+
+            public postMessage(message: unknown) {
+                const parsed = message as ICapturedMessage;
+                if (typeof parsed.id === 'number') {
+                    this.calls.push(parsed);
+                }
+            }
+
+            public reply(id: number, type: string, data: unknown) {
+                const event = {data: {id, type, ok: true, data}} as MessageEvent;
+                this.messageHandlers.forEach((handler) => handler(event));
+            }
+
+            public crash(message: string) {
+                const event = {error: new Error(message), message} as ErrorEvent;
+                this.errorHandlers.forEach((handler) => handler(event));
+            }
+
+            public terminate() {
+                this.terminated = true;
+            }
+        }
+
+        const lifecycleListeners = new Map<string, Set<EventListener>>();
+        const fakeWindow = {
+            addEventListener: (type: string, listener: EventListener) => {
+                let set = lifecycleListeners.get(type);
+                if (!set) {
+                    set = new Set();
+                    lifecycleListeners.set(type, set);
+                }
+                set.add(listener);
+            },
+            removeEventListener: (type: string, listener: EventListener) => {
+                lifecycleListeners.get(type)?.delete(listener);
+            },
+            dispatchEvent: (event: Event) => {
+                lifecycleListeners.get(event.type)?.forEach((listener) => listener(event));
+                return true;
+            },
+        };
+
+        vi.stubGlobal('window', fakeWindow);
+        vi.stubGlobal('Worker', FakeMultiHolderWorker);
+        vi.stubGlobal('navigator', {
+            hardwareConcurrency: 4,
+            deviceMemory: 8,
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+        });
+
+        try {
+            const {runBrowserPageOpsWorkerRequest} = await import('@app/platform/browser-api/browserPageOpsWorkerClient');
+            const blob = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]);
+
+            // 1. Window 1 runs on Worker A under sessionId 77.
+            const window1Promise = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    source: blob,
+                    data: new Uint8Array(0),
+                    pages: [],
+                    pageRange: {firstPage: 1, lastPage: 128},
+                    sessionId: 77,
+                },
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(FakeMultiHolderWorker.instances[0]?.calls).toHaveLength(1));
+            const workerA = FakeMultiHolderWorker.instances[0]!;
+            const window1Req = workerA.calls[0]!;
+            expect(window1Req.payload?.sessionId).toBe(77);
+            workerA.reply(window1Req.id!, 'inspectScanCleanupPdf', {pageCount: 130, pages: []});
+            await window1Promise;
+
+            // 2. An unrelated operation (no affinityKey) reuses the warm Worker A and occupies it.
+            const unrelatedPromise = runBrowserPageOpsWorkerRequest('renderScanCleanupRaster', {
+                source: blob,
+                request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 100_000},
+            });
+            unrelatedPromise.catch(() => undefined);
+            await vi.waitFor(() => expect(workerA.calls).toHaveLength(2));
+            const unrelatedReq = workerA.calls[1]!;
+            expect(unrelatedReq.type).toBe('renderScanCleanupRaster');
+
+            // 3. Window 2 spills over to Worker B while Worker A is occupied.
+            const window2Promise = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    source: blob,
+                    data: new Uint8Array(0),
+                    pages: [],
+                    pageRange: {firstPage: 129, lastPage: 130},
+                    sessionId: 77,
+                },
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(FakeMultiHolderWorker.instances[1]?.calls).toHaveLength(1));
+            const workerB = FakeMultiHolderWorker.instances[1]!;
+            const window2Req = workerB.calls[0]!;
+            expect(window2Req.payload?.sessionId).toBe(77);
+            workerB.reply(window2Req.id!, 'inspectScanCleanupPdf', {pageCount: 130, pages: []});
+            await window2Promise;
+
+            // 4. Closing session 77 in `finally` must close BOTH Worker B (idle first) and Worker A (once free).
+            const closePromise = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    data: new Uint8Array(0),
+                    pages: [],
+                    closeSession: 77,
+                },
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(workerB.calls).toHaveLength(2));
+            const closeBReq = workerB.calls[1]!;
+            expect(closeBReq.payload?.closeSession).toBe(77);
+            workerB.reply(closeBReq.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
+
+            // Complete the unrelated op on Worker A -> closeSession must now dispatch to Worker A too.
+            workerA.reply(unrelatedReq.id!, 'renderScanCleanupRaster', {
+                data: new Uint8Array([1, 2, 3]),
+                report: {width: 1, height: 1, compatibility: 'exact'},
+            });
+            await unrelatedPromise;
+
+            await vi.waitFor(() => expect(workerA.calls).toHaveLength(3));
+            const closeAReq = workerA.calls[2]!;
+            expect(closeAReq.payload?.closeSession).toBe(77);
+            workerA.reply(closeAReq.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
+            await closePromise;
+
+            // 5. If a worker crashes while holding a session, it is removed from the holder set and not respawned on close.
+            const s78Win1 = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    source: blob,
+                    data: new Uint8Array(0),
+                    pages: [],
+                    pageRange: {firstPage: 1, lastPage: 10},
+                    sessionId: 78,
+                },
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(workerA.calls.length + workerB.calls.length).toBe(6));
+            const firstHolder = workerA.calls.length === 4 ? workerA : workerB;
+            const secondHolder = firstHolder === workerA ? workerB : workerA;
+            const s78Req1 = firstHolder.calls.at(-1)!;
+            firstHolder.reply(s78Req1.id!, 'inspectScanCleanupPdf', {pageCount: 20, pages: []});
+            await s78Win1;
+
+            const blocker = runBrowserPageOpsWorkerRequest('renderScanCleanupRaster', {
+                source: blob,
+                request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 100_000},
+            });
+            blocker.catch(() => undefined);
+            await vi.waitFor(() => expect(firstHolder.calls.at(-1)?.type).toBe('renderScanCleanupRaster'));
+
+            const s78Win2 = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    source: blob,
+                    data: new Uint8Array(0),
+                    pages: [],
+                    pageRange: {firstPage: 11, lastPage: 20},
+                    sessionId: 78,
+                },
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(secondHolder.calls.at(-1)?.payload?.sessionId).toBe(78));
+            secondHolder.reply(secondHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 20, pages: []});
+            await s78Win2;
+
+            // Crash firstHolder while blocker is running; this terminates firstHolder and removes it from session 78's holders.
+            firstHolder.crash('simulated worker crash');
+            await expect(blocker).rejects.toThrow(/simulated worker crash/);
+            expect(firstHolder.terminated).toBe(true);
+
+            const workerCountBeforeClose = FakeMultiHolderWorker.instances.length;
+            const close78Promise = runBrowserPageOpsWorkerRequest(
+                'inspectScanCleanupPdf',
+                {
+                    data: new Uint8Array(0),
+                    pages: [],
+                    closeSession: 78,
+                },
+                {dedicated: true, requireWorker: true},
+            );
+            await vi.waitFor(() => expect(secondHolder.calls.at(-1)?.payload?.closeSession).toBe(78));
+            secondHolder.reply(secondHolder.calls.at(-1)!.id!, 'inspectScanCleanupPdf', {pageCount: 0, pages: []});
+            await close78Promise;
+            expect(FakeMultiHolderWorker.instances).toHaveLength(workerCountBeforeClose);
+        } finally {
+            fakeWindow.dispatchEvent(new Event('pagehide'));
+            vi.unstubAllGlobals();
+        }
     });
 
     it.each([
@@ -2812,6 +3222,20 @@ describe('browser page-ops WASM fast path', () => {
                 height: 600,
             },
             rotation: 90,
+        });
+        expect(slices.length).toBeGreaterThan(0);
+        expect(slices.reduce((sum, slice) => sum + slice.length, 0)).toBeLessThan(pdfBytes.byteLength / 2);
+
+        slices.length = 0;
+        const cropStatuses = await wasm.run('readPageCropStatuses', {
+            source: new GuardedSyncBlob(pdfBytes),
+            pages: [1, 2],
+        });
+        expect(cropStatuses).toEqual({
+            pages: [
+                {pageNumber: 1, cropStatus: 'uncropped'},
+                {pageNumber: 2, cropStatus: 'cropped'},
+            ],
         });
         expect(slices.length).toBeGreaterThan(0);
         expect(slices.reduce((sum, slice) => sum + slice.length, 0)).toBeLessThan(pdfBytes.byteLength / 2);

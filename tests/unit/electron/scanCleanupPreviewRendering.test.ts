@@ -1233,7 +1233,13 @@ export async function scenarioRendersAMatchedLosslessPageTheFinalRunCannotKeepLo
     expect(operations).toEqual(['render']);
     expect(result.outputs[0]?.metadata).toMatchObject({canvasScope: 'page'});
     expect(deps.detectRasterPages).toHaveBeenCalledOnce();
-    expect(deps.detectRasterPages).toHaveBeenCalledWith(request.sourcePdfPath, expect.any(AbortSignal), [1, 2, 3]);
+    expect(deps.detectRasterPages).toHaveBeenCalledWith(
+        request.sourcePdfPath,
+        expect.any(AbortSignal),
+        [1, 2, 3],
+        undefined,
+        expect.objectContaining({sourcePath: request.sourcePdfPath}),
+    );
 }
 
 export async function scenarioKeepsAMatchedLosslessPageLosslessWhenTheDocumentSharesOneGrid(): Promise<void> {

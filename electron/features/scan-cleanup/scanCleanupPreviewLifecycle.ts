@@ -1,5 +1,6 @@
 import type {
     IScanCleanupDetectionRequest,
+    IScanCleanupOptions,
     IScanCleanupOwnerContext,
     IScanCleanupPreviewCancelRequest,
     IScanCleanupPreviewRequest,
@@ -7,27 +8,32 @@ import type {
     TScanCleanupDetectionStartResult,
     TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {copyFile, mkdir, mkdtemp, readFile, open, readdir, rename, rm, stat, writeFile} from 'fs/promises';
 import {isErrnoException} from '@contracts/runtimeGuards';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity} from '@electron/pdf/pdfRasterHost';
 import {atomicReplace} from '@electron/utils/atomicReplace';
-import {renderPdfPageToPng, renderPdfPageToPpm} from '@electron/features/ocr/publicNative';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {runScanCleanupSidecar} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
-import {createScanCleanupRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import {
+    createScanCleanupHostRenderers,
+    resolveScanCleanupHostRasterProducerIdentity,
+} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import {computeScanCleanupRasterRecipeDigest} from '@evb/scan-cleanup/core/conversionCheckpoint';
+import {SCAN_CLEANUP_HOST_RASTER_SENTINEL} from '@evb/scan-cleanup/core/types';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
 import {ensureWorkingCopyMaterialized, getWorkingCopyBackingEntry, isWorkingCopyDocumentPath} from '@electron/file-access/documentStore';
 import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
-import {detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
-import {resolveNativePdfImageCombinePath} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
-import {extractPdfMrcLayers, extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import {createPdfJobDecryptScope, detectSourceDpiDetails, verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
+import {extractPdfMrcLayers} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {chainJobBrokerRunContext, mainJobBroker} from '@electron/resources/jobBroker';
+import {chainJobBrokerRunContext, mainJobBroker, type IJobResourceVector} from '@electron/resources/jobBroker';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import {partitionScanCleanupCpuBudget, readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import type {
     IScanCleanupDetectionSubscriber,
     IScanCleanupDetectionOwnerDependencies,
@@ -47,6 +53,7 @@ import {
     createScanCleanupPreviewBrokerRequest,
     type IScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupPreviewRasterAdmissionPolicy,
+    resolveScanCleanupPreviewRasterMaxPixels,
     resolveScanCleanupPreviewRasterSlotResidentBytes,
     resolveScanCleanupPreviewPath,
 } from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
@@ -65,6 +72,102 @@ const fileSystem = {
     writeFile,
 };
 
+const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * 1024 * 1024;
+const defaultPreviewHostRenderers = createScanCleanupHostRenderers();
+
+/**
+ * Estimates resident memory for one Scan Cleanup host raster page using the
+ * shared `estimatePdfRasterPageResources` model from `pdfRasterHost.ts` (and
+ * I1 complexity when available). Without a pre-inspected complexity snapshot,
+ * reserves room for a transparent/soft-masked scan with two full-resolution
+ * images (e.g., 600-DPI letter + full-size 8-bit soft mask) so enclosing leases
+ * do not reject valid pages before painting when the host has capacity.
+ */
+export function estimateScanCleanupPreviewHostPageResidentBytes(input: {
+    rasterMaxPixels: number;
+    complexity?: IPdfRasterPageComplexity | undefined;
+}): number {
+    const normalizedMaxPixels = Math.max(1, Math.min(Math.trunc(input.rasterMaxPixels), SCAN_CLEANUP_MAX_BILEVEL_PIXELS));
+    const limits = resolvePdfRasterOpenLimits({
+        maxPixels: normalizedMaxPixels,
+        maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
+    });
+    const effectiveComplexity: IPdfRasterPageComplexity = input.complexity ?? {
+        pagePixels: normalizedMaxPixels,
+        hasTransparencyGroup: true,
+        inventoryComplete: false,
+        largestImagesDecodedBytes: [HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES, HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES],
+    };
+    return estimatePdfRasterPageResources(limits, effectiveComplexity).estimatedResidentBytes;
+}
+
+export function resolveScanCleanupPreviewHostLeaseResidentBytes(input: {
+    capacityBytes: number;
+    options?: IScanCleanupOptions | undefined;
+    rasterMaxPixels?: number | undefined;
+    complexity?: IPdfRasterPageComplexity | undefined;
+}): number {
+    const effectiveRasterMaxPixels =
+        input.rasterMaxPixels ??
+        resolveScanCleanupPreviewRasterAdmissionPolicy(
+            {...mainJobBroker.getSnapshot().capacity, estimatedResidentBytes: input.capacityBytes},
+            input.options,
+        ).rasterMaxPixels ??
+        resolveScanCleanupPreviewRasterMaxPixels(input.options);
+    const hostPageBytes = estimateScanCleanupPreviewHostPageResidentBytes({
+        rasterMaxPixels: effectiveRasterMaxPixels,
+        complexity: input.complexity,
+    });
+    const slotBytes = Math.max(resolveScanCleanupPreviewRasterSlotResidentBytes(input.options, effectiveRasterMaxPixels), hostPageBytes);
+    return Math.min(input.capacityBytes, slotBytes);
+}
+
+export function resolveScanCleanupHostRasterAdmissionPolicy(
+    capacity: IJobResourceVector,
+    options?: IScanCleanupOptions,
+    logicalCpus?: number,
+    totalRamBytes?: number,
+    complexity?: IPdfRasterPageComplexity,
+): IScanCleanupRasterAdmissionPolicy {
+    const base = resolveScanCleanupPreviewRasterAdmissionPolicy(capacity, options, logicalCpus, {
+        overlapSidecarProcess: true,
+    });
+    const effectiveRasterMaxPixels = base.rasterMaxPixels ?? resolveScanCleanupPreviewRasterMaxPixels(options);
+    const hostSlotBytes = Math.max(
+        resolveScanCleanupPreviewRasterSlotResidentBytes(options, effectiveRasterMaxPixels),
+        estimateScanCleanupPreviewHostPageResidentBytes({
+            rasterMaxPixels: effectiveRasterMaxPixels,
+            complexity,
+        }),
+    );
+    const boundedSlotBytes = Math.min(capacity.estimatedResidentBytes, hostSlotBytes);
+    const brokerResidentBytesBudget = Math.max(boundedSlotBytes, capacity.estimatedResidentBytes - boundedSlotBytes);
+    const memoryProducerCap = Math.max(1, Math.floor(brokerResidentBytesBudget / Math.max(1, boundedSlotBytes)));
+    const boundedConcurrency = Math.max(1, Math.min(base.rasterConcurrency, memoryProducerCap));
+    if (boundedConcurrency === base.rasterConcurrency) {
+        const effectiveProcesses = Math.min(capacity.nativeProcesses, base.nativeProcesses ?? base.rasterConcurrency);
+        return {
+            ...base,
+            nativeProcesses: effectiveProcesses,
+            serializeStages: base.serializeStages === true || effectiveProcesses < 2,
+            ...(totalRamBytes === undefined ? {} : {totalRamBytes}),
+        };
+    }
+    const cpuBudget = Math.max(1, base.cpuTokens ?? base.rasterConcurrency);
+    const partition = partitionScanCleanupCpuBudget(cpuBudget, boundedConcurrency);
+    const desiredProcesses = base.serializeStages === true ? partition.producerConcurrency : partition.producerConcurrency + 1;
+    const effectiveProcesses = Math.min(capacity.nativeProcesses, base.nativeProcesses ?? desiredProcesses, desiredProcesses);
+    return {
+        ...base,
+        rasterConcurrency: partition.producerConcurrency,
+        sidecarThreads: partition.sidecarMaxThreads,
+        cpuTokens: Math.min(capacity.cpuTokens, partition.totalCpuTokens),
+        nativeProcesses: effectiveProcesses,
+        serializeStages: base.serializeStages === true || effectiveProcesses < 2,
+        ...(totalRamBytes === undefined ? {} : {totalRamBytes}),
+    };
+}
+
 export const defaultDependencies: IScanCleanupPreviewDependencies = {
     fileSystem,
     readFile,
@@ -73,113 +176,136 @@ export const defaultDependencies: IScanCleanupPreviewDependencies = {
     getAvailableScratchBytes: readAvailableScratchBytes,
     resolveRasterAdmissionPolicy: (options) => {
         const profile = getHostResourceProfileSnapshot();
-        return {
-            ...resolveScanCleanupPreviewRasterAdmissionPolicy(mainJobBroker.getSnapshot().capacity, options, profile.logicalCpus),
-            totalRamBytes: profile.totalRamBytes,
-        };
+        return resolveScanCleanupHostRasterAdmissionPolicy(
+            mainJobBroker.getSnapshot().capacity,
+            options,
+            profile.logicalCpus,
+            profile.totalRamBytes,
+        );
     },
     getPageCount: getPdfPageCount,
     getPageSizeStore: createPdfPageSizeStore,
     publishRaster: atomicReplace,
-    renderPage: renderPdfPageToPng,
-    renderPagePpm: renderPdfPageToPpm,
-    renderPageBatch: createScanCleanupRasterBatchRenderer(undefined, fileSystem),
-    runSidecar: runScanCleanupSidecar,
+    renderPage: defaultPreviewHostRenderers.renderPage,
+    renderPagePpm: defaultPreviewHostRenderers.renderPagePpm,
+    renderScanPage: defaultPreviewHostRenderers.renderScanPage,
+    probeScanPageGeometry: defaultPreviewHostRenderers.probePageGeometry,
+    getRasterRecipeDigest: async () => computeScanCleanupRasterRecipeDigest(await resolveScanCleanupHostRasterProducerIdentity()),
+    renderPageBatch: createScanCleanupHostRasterBatchRenderer({
+        fileSystem,
+        legacyDpiIncludesUserUnit: true,
+    }),
+    runSidecar: runScanCleanupEngineManifest,
     resolveBinary: resolveScanCleanupPreviewPath,
     resolvePageOpsBinary: resolveNativePageOpsPath,
     getTempDir: getAppTempDir,
-    getPdftoppmBinary: () => getPdfNativeToolPaths().pdftoppm,
-    getPdfinfoBinary: () => getPdfNativeToolPaths().pdfinfo,
+    getPdftoppmBinary: () => SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     getQpdfBinary: resolveDesktopQpdfPath,
     runCommand: runNativeToolCommand,
-    detectSourceDpi: async (sourcePdfPath, pageNumber, signal, brokerRun) => {
-        const paths = getPdfNativeToolPaths();
+    detectSourceDpi: async (sourcePdfPath, pageNumber, signal, brokerRun, decryptScope) => {
         const result = await detectSourceDpiDetails(
             sourcePdfPath,
-            paths.pdfimages,
             logScanCleanupMessage,
-            undefined,
             signal,
             [pageNumber],
             undefined,
             undefined,
             brokerRun,
+            decryptScope !== undefined && sourcePdfPath === decryptScope.sourcePath ? {decryptScope} : undefined,
         );
         return (await result.getPageRaster(pageNumber))?.dpi ?? null;
     },
-    detectRasterPages: async (sourcePdfPath, signal, pageNumbers, brokerRun) => {
-        const paths = getPdfNativeToolPaths();
+    detectRasterPages: async (sourcePdfPath, signal, pageNumbers, brokerRun, decryptScope) => {
         return detectSourceDpiDetails(
             sourcePdfPath,
-            paths.pdfimages,
             logScanCleanupMessage,
-            undefined,
             signal,
             pageNumbers,
             undefined,
             undefined,
             brokerRun,
+            decryptScope !== undefined && sourcePdfPath === decryptScope.sourcePath ? {decryptScope} : undefined,
         );
     },
-    isRasterDetectionAvailable: () => getPdfNativeToolPaths().pdfimages !== undefined,
-    extractMrcLayers: async (sourcePdfPath, pageNumber, selectionMaskOutputPath, backgroundOutputPath, signal, log, brokerRun) => {
-        const paths = getPdfNativeToolPaths();
-        const pdfImageCombineBinary = resolveNativePdfImageCombinePath();
-        const runCommand: typeof runNativeToolCommand =
-            brokerRun === undefined
-                ? runNativeToolCommand
-                : (command, args, options) => {
-                      const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
-                      return runNativeToolCommand(command, args, {
-                          ...restOptions,
-                          brokerRun: chainJobBrokerRunContext(brokerRun, innerProof),
-                      });
-                  };
-        if (pdfImageCombineBinary !== null) {
-            const extracted = await extractPdfMrcLayersBatch({
-                pdfPath: sourcePdfPath,
-                targets: [
-                    {
+    isRasterDetectionAvailable: () => verifyPdfPageOpsRasterCapabilities(resolveNativePageOpsPath()),
+    extractMrcLayers: async (
+        sourcePdfPath,
+        pageNumber,
+        selectionMaskOutputPath,
+        backgroundOutputPath,
+        signal,
+        log,
+        brokerRun,
+        sharedDecryptScope,
+    ) => {
+        const pageOpsBinary = resolveNativePageOpsPath();
+        const ownsScope = sharedDecryptScope === undefined || sharedDecryptScope.sourcePath !== sourcePdfPath;
+        const decryptScope = ownsScope
+            ? createPdfJobDecryptScope({
+                  sourcePath: sourcePdfPath,
+                  scratchRoot: getAppTempDir(),
+                  ownerId: `scan-cleanup-preview-mrc:${String(pageNumber)}`,
+                  ...(brokerRun === undefined ? {} : {brokerRun}),
+                  ...(pageOpsBinary === null ? {} : {pageOpsBinaryPath: pageOpsBinary}),
+                  log,
+              })
+            : sharedDecryptScope;
+        try {
+            const outcome = await decryptScope.run(
+                (effectivePdfPath, trackProof) => {
+                    const runCommand: typeof runNativeToolCommand = (command, args, options) => {
+                        const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
+                        const combinedProof = (proof: Promise<boolean>) => {
+                            trackProof(proof);
+                            innerProof?.(proof);
+                        };
+                        return runNativeToolCommand(command, args, {
+                            ...restOptions,
+                            ...(brokerRun === undefined
+                                ? {onTerminationProof: combinedProof}
+                                : {brokerRun: chainJobBrokerRunContext(brokerRun, combinedProof)}),
+                        });
+                    };
+                    return extractPdfMrcLayers({
+                        pdfPath: effectivePdfPath,
                         pageNumber,
-                        selectionMaskOutputPath: `${selectionMaskOutputPath}.jb2e`,
-                        backgroundOutputPath: `${backgroundOutputPath}.ppm`,
+                        selectionMaskOutputPath,
+                        backgroundOutputPath,
                         foregroundOutputPath: `${backgroundOutputPath}.foreground.jp2`,
-                    },
-                ],
-                pdfimagesBinary: paths.pdfimages,
-                qpdfBinary: resolveDesktopQpdfPath(),
-                pdfImageCombineBinary,
-                pdftoppmBinary: paths.pdftoppm,
-                runCommand,
-                log,
-                rasterConcurrency: 1,
-                signal,
-            });
-            return extracted.get(pageNumber) ?? null;
+                        pdfPageOpsBinary: pageOpsBinary,
+                        runCommand,
+                        log,
+                        signal,
+                    });
+                },
+                {
+                    signal,
+                    ...(brokerRun === undefined ? {} : {brokerRun}),
+                },
+            );
+            return outcome.ok ? outcome.value : null;
+        } finally {
+            if (ownsScope) {
+                await decryptScope.dispose();
+            }
         }
-        return extractPdfMrcLayers({
-            pdfPath: sourcePdfPath,
-            pageNumber,
-            selectionMaskOutputPath,
-            backgroundOutputPath,
-            foregroundOutputPath: `${backgroundOutputPath}.foreground.jp2`,
-            pdfimagesBinary: paths.pdfimages,
-            runCommand,
-            log,
-            signal,
-        });
     },
-    runWithDetectionLease: (ownerId, signal, rasterPolicy: IScanCleanupRasterAdmissionPolicy, options, work) =>
-        mainJobBroker.run(
+    runWithDetectionLease: (ownerId, signal, rasterPolicy: IScanCleanupRasterAdmissionPolicy, options, work) => {
+        const capacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
+        const slotBytes = resolveScanCleanupPreviewHostLeaseResidentBytes({
+            capacityBytes,
+            options,
+            rasterMaxPixels: rasterPolicy.rasterMaxPixels,
+        });
+        const estimatedResidentBytes = Math.min(capacityBytes, Math.max(1, rasterPolicy.rasterConcurrency) * slotBytes);
+        return mainJobBroker.run(
             {
                 ownerId,
                 kind: 'scan-cleanup-detect-all',
                 priority: 'user',
                 resources: {
                     cpuTokens: rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency,
-                    estimatedResidentBytes:
-                        rasterPolicy.rasterConcurrency *
-                        resolveScanCleanupPreviewRasterSlotResidentBytes(options, rasterPolicy.rasterMaxPixels),
+                    estimatedResidentBytes,
                     nativeProcesses: rasterPolicy.nativeProcesses ?? rasterPolicy.rasterConcurrency,
                     ioWeight: Math.min(2, rasterPolicy.ioWeight ?? 2),
                 },
@@ -187,16 +313,22 @@ export const defaultDependencies: IScanCleanupPreviewDependencies = {
                 signal,
             },
             (brokerRun) => work(brokerRun),
-        ),
+        );
+    },
     runWithPreviewLease: (ownerId, visibility, signal, options, rasterMaxPixels, work) => {
+        const capacity = mainJobBroker.getSnapshot().capacity;
         const effectiveRasterMaxPixels =
-            rasterMaxPixels ??
-            resolveScanCleanupPreviewRasterAdmissionPolicy(mainJobBroker.getSnapshot().capacity, options).rasterMaxPixels;
+            rasterMaxPixels ?? resolveScanCleanupPreviewRasterAdmissionPolicy(capacity, options).rasterMaxPixels;
+        const estimatedResidentBytes = resolveScanCleanupPreviewHostLeaseResidentBytes({
+            capacityBytes: capacity.estimatedResidentBytes,
+            options,
+            rasterMaxPixels: effectiveRasterMaxPixels,
+        });
         return mainJobBroker.run(
             createScanCleanupPreviewBrokerRequest({
                 ownerId,
                 visibility,
-                estimatedResidentBytes: resolveScanCleanupPreviewRasterSlotResidentBytes(options, effectiveRasterMaxPixels),
+                estimatedResidentBytes,
                 signal,
             }),
             (brokerRun) => work(brokerRun),
@@ -261,10 +393,6 @@ export interface IScanCleanupPreviewService extends IScanCleanupPreviewRendering
 }
 
 export function scanCleanupPreviewLifecycle(dependencies: IScanCleanupPreviewDependencies): IScanCleanupPreviewService {
-    const detectionDependencies: IScanCleanupDetectionOwnerDependencies = dependencies;
-    const rawRasterRetention = scanCleanupRasterRetention(dependencies);
-    const detection = scanCleanupDetectionOwner(detectionDependencies, rawRasterRetention);
-    const rendering = scanCleanupPreviewRenderingOwner(dependencies, rawRasterRetention, detection.resolvePreviewPagePlan);
     interface IWatchedSender {
         sender: IScanCleanupDetectionSubscriber;
         handleGone: () => void;
@@ -272,6 +400,13 @@ export function scanCleanupPreviewLifecycle(dependencies: IScanCleanupPreviewDep
     }
     const watchedSenders = new Map<number, IWatchedSender>();
     const pendingPreviews = new Map<number, Set<Promise<unknown>>>();
+    const detectionDependencies: IScanCleanupDetectionOwnerDependencies = {
+        ...dependencies,
+        isPreviewPending: dependencies.isPreviewPending ?? (() => pendingPreviews.size > 0),
+    };
+    const rawRasterRetention = scanCleanupRasterRetention(dependencies);
+    const detection = scanCleanupDetectionOwner(detectionDependencies, rawRasterRetention);
+    const rendering = scanCleanupPreviewRenderingOwner(dependencies, rawRasterRetention, detection.resolvePreviewPagePlan);
     let disposed = false;
     const isRendererGoneError = (error: unknown) =>
         error instanceof Error &&

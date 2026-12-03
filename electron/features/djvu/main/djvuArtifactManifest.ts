@@ -1,13 +1,17 @@
+import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {getErrorMessage} from '@electron/utils/error';
 import {createHash, randomUUID} from 'node:crypto';
 import type {Stats} from 'node:fs';
 import {chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
-import {basename, isAbsolute, join, relative, resolve} from 'node:path';
+import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {getDjvuIndirectComponentPaths} from '@electron/features/djvu/main/metadata';
+import {getPdfImageCombineHostWasmIdentity} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import * as v from 'valibot';
-import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const djvuArtifactRangeSchema = v.pipe(
     v.object({
@@ -305,6 +309,11 @@ async function captureDjvuSourceIdentity(sourcePath: string, signal?: AbortSigna
  * never disappears beneath an export that opened it.
  */
 const artifactDirectoryConsumers = new Map<string, number>();
+/**
+ * Directories whose removal was requested by a completed consumer while another
+ * consumer (e.g. an unproven terminating worker) was still holding a reference.
+ */
+const artifactDirectoryRemoveOnLastRelease = new Set<string>();
 
 export async function releaseDjvuArtifactConsumer(directory: string, options: {remove: boolean}) {
     const releaseFingerprintLock = await acquireFingerprintLock(basename(directory));
@@ -312,10 +321,14 @@ export async function releaseDjvuArtifactConsumer(directory: string, options: {r
         const remaining = (artifactDirectoryConsumers.get(directory) ?? 1) - 1;
         if (remaining > 0) {
             artifactDirectoryConsumers.set(directory, remaining);
+            if (options.remove) {
+                artifactDirectoryRemoveOnLastRelease.add(directory);
+            }
             return;
         }
         artifactDirectoryConsumers.delete(directory);
-        if (options.remove) {
+        const shouldRemove = options.remove || artifactDirectoryRemoveOnLastRelease.delete(directory);
+        if (shouldRemove) {
             await rm(directory, {
                 force: true,
                 recursive: true,
@@ -408,9 +421,17 @@ export async function openDjvuArtifactJob(
                 recipe: {
                     // Bump when TypeScript compact representation/fidelity semantics change.
                     // 3: DjVuLibre 3.5.30 WASM runtime replaces platform-specific native binaries.
-                    version: 3,
-                    djvulibre: 'evb-djvulibre-3.5.30-r1',
-                    imageCombine: options.artifactKind === 'compact-page' ? getNativeToolBuildIdentity('evb-pdf-image-combine') : null,
+                    // 4: Host-I/O pdf-image-combine WASM engine replaces native CLI binary.
+                    // 5: Derive DjVuLibre revision from shared DJVU_ENGINE_REVISION (3.5.30-r2).
+                    version: 5,
+                    djvulibre: `evb-djvulibre-${DJVU_ENGINE_REVISION}`,
+                    imageCombine:
+                        options.artifactKind === 'compact-page'
+                            ? getPdfImageCombineHostWasmIdentity({
+                                  currentDir: __dirname,
+                                  isPackaged: __dirname.includes('app.asar'),
+                              })
+                            : null,
                 },
             }),
         )
@@ -421,6 +442,7 @@ export async function openDjvuArtifactJob(
     const manifestPath = join(directory, 'manifest.json');
     const outputExtension = options.outputExtension ?? '.pdf';
     if (options.consumer) {
+        artifactDirectoryRemoveOnLastRelease.delete(directory);
         artifactDirectoryConsumers.set(directory, (artifactDirectoryConsumers.get(directory) ?? 0) + 1);
     }
     try {
@@ -610,6 +632,7 @@ export async function openDjvuArtifactJob(
                 artifactDirectoryConsumers.set(directory, remaining);
             } else {
                 artifactDirectoryConsumers.delete(directory);
+                artifactDirectoryRemoveOnLastRelease.delete(directory);
             }
         }
         releaseFingerprintLock();

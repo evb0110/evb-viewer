@@ -7,7 +7,7 @@ import {afterAll, describe, expect, it, onTestFinished} from 'vitest';
 import {getActiveWorkspaceWorkingCopyPath} from '@tests/e2e/electron/helpers/electronApiHelpers';
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import type {TDocumentRef} from '@contracts/documentRef';
-import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
+import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {createVisibleWindowElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -36,7 +36,7 @@ afterAll(() => {
 async function renderPdfPage(pdfPath: string, pageNumber: number, outputPrefix: string) {
     mkdirSync(dirname(outputPrefix), {recursive: true});
     await execFileAsync(
-        getPdfNativeToolPaths().pdftoppm,
+        resolveExternalPdfOracle('pdftoppm'),
         [
             '-png',
             '-singlefile',

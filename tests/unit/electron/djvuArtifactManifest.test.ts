@@ -17,6 +17,7 @@ import {
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
 import {
     assertDjvuSourceIdentity,
     createDjvuDiskQuotaMonitor,
@@ -197,13 +198,107 @@ describe('DjVu artifact manifests', () => {
         await resumed.cleanup?.();
     });
 
-    it('reuses saved bytes only with the same native build identity (__EVB_NATIVE_BUILD_IDS__)', async () => {
+    it('misses a recipe version 4 (r1) checkpoint and resumes a version 5 (DJVU_ENGINE_REVISION) checkpoint', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'evb-djvu-recipe-v5-test-'));
+        directories.push(root);
+        pruneState.root = root;
+        try {
+            const sourcePath = join(root, 'source.djvu');
+            writeFileSync(sourcePath, 'djvu-source-v5');
+            const sourceSha256 = createHash('sha256').update('djvu-source-v5').digest('hex');
+            const ranges = [{startPage: 1, endPage: 1}];
+
+            // Seed a legacy recipe v4 checkpoint using the old hardcoded r1 identifier.
+            const legacyV4Fingerprint = createHash('sha256')
+                .update(
+                    JSON.stringify({
+                        sourcePath,
+                        sourceSha256,
+                        subsample: 1,
+                        artifactKind: 'pdf-range',
+                        qualityPreset: '',
+                        pageRanges: ranges,
+                        recipe: {
+                            version: 4,
+                            djvulibre: 'evb-djvulibre-3.5.30-r1',
+                            imageCombine: null,
+                        },
+                    }),
+                )
+                .digest('hex');
+            const legacyDir = join(root, 'djvu-artifact-jobs', legacyV4Fingerprint);
+            mkdirSync(legacyDir, {recursive: true});
+            const legacyOutputPath = join(legacyDir, 'pages-1-1.pdf');
+            writeFileSync(legacyOutputPath, 'stale-v4-bytes');
+            writeFileSync(
+                join(legacyDir, 'manifest.json'),
+                JSON.stringify({
+                    version: 2,
+                    fingerprint: legacyV4Fingerprint,
+                    sourcePath,
+                    sourceSha256,
+                    createdAtMs: Date.now(),
+                    updatedAtMs: Date.now(),
+                    ranges: [
+                        {
+                            startPage: 1,
+                            endPage: 1,
+                            outputPath: legacyOutputPath,
+                            status: 'verified',
+                            size: 14,
+                            sha256: createHash('sha256').update('stale-v4-bytes').digest('hex'),
+                        },
+                    ],
+                }),
+            );
+
+            // Opening under recipe v5 must miss the legacy v4 directory.
+            const expectedV5Fingerprint = createHash('sha256')
+                .update(
+                    JSON.stringify({
+                        sourcePath,
+                        sourceSha256,
+                        subsample: 1,
+                        artifactKind: 'pdf-range',
+                        qualityPreset: '',
+                        pageRanges: ranges,
+                        recipe: {
+                            version: 5,
+                            djvulibre: `evb-djvulibre-${DJVU_ENGINE_REVISION}`,
+                            imageCombine: null,
+                        },
+                    }),
+                )
+                .digest('hex');
+            const firstV5 = await openDjvuArtifactJob(sourcePath, ranges, {});
+            expect(firstV5.manifest.fingerprint).toBe(expectedV5Fingerprint);
+            expect(firstV5.manifest.fingerprint).not.toBe(legacyV4Fingerprint);
+            expect(firstV5.manifest.ranges[0]?.status).toBe('pending');
+
+            writeFileSync(firstV5.manifest.ranges[0]!.outputPath, 'fresh-v5-bytes');
+            await firstV5.updateRange(0, {status: 'verified'});
+            await firstV5.close();
+
+            // Reopening the v5 job resumes the verified artifact.
+            const resumedV5 = await openDjvuArtifactJob(sourcePath, ranges, {});
+            expect(resumedV5.directory).toBe(firstV5.directory);
+            expect(resumedV5.manifest.ranges[0]?.status).toBe('verified');
+            expect(readFileSync(resumedV5.manifest.ranges[0]!.outputPath, 'utf8')).toBe('fresh-v5-bytes');
+            await resumedV5.cleanup?.();
+        } finally {
+            pruneState.root = '';
+        }
+    });
+
+    it('reuses saved bytes only with the same host-I/O Wasm combiner digest', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-recipe-test-'));
         directories.push(directory);
         const sourcePath = join(directory, 'source.djvu');
+        const wasmV1Path = join(directory, 'combiner-v1.wasm');
+        const wasmV2Path = join(directory, 'combiner-v2.wasm');
         writeFileSync(sourcePath, 'djvu-source');
-        const identityName = '__EVB_NATIVE_BUILD_IDS__';
-        const identityKey = 'evb-pdf-image-combine';
+        writeFileSync(wasmV1Path, 'old-host-wasm-bytes');
+        writeFileSync(wasmV2Path, 'new-host-wasm-bytes');
         const ranges = [
             {
                 startPage: 1,
@@ -211,7 +306,7 @@ describe('DjVu artifact manifests', () => {
             },
         ];
         try {
-            vi.stubGlobal(identityName, {[identityKey]: 'old-tool'});
+            vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', wasmV1Path);
             const first = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
             writeFileSync(first.manifest.ranges[0]!.outputPath, 'old-recipe-pixels');
             await first.updateRange(0, {status: 'verified'});
@@ -222,7 +317,7 @@ describe('DjVu artifact manifests', () => {
             expect(readFileSync(same.manifest.ranges[0]!.outputPath, 'utf8')).toBe('old-recipe-pixels');
             await same.close();
 
-            vi.stubGlobal(identityName, {[identityKey]: 'new-tool'});
+            vi.stubEnv('EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH', wasmV2Path);
             const changed = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
             try {
                 expect(changed.manifest.ranges[0]!.status).toBe('pending');
@@ -231,7 +326,7 @@ describe('DjVu artifact manifests', () => {
                 await first.cleanup?.();
             }
         } finally {
-            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
         }
     });
 

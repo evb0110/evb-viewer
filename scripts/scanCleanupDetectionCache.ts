@@ -6,7 +6,13 @@ import {dirname, extname, join, resolve} from 'node:path';
 import type {IScanCleanupDetectionResult, IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import {
+    SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+    SCAN_CLEANUP_RASTER_RECIPE_VERSION,
+    type IScanCleanupDetectionResultStore,
+    type IScanCleanupRasterProducerIdentity,
+} from '@evb/scan-cleanup/core/types';
+import type {IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION} from '@contracts/scan-cleanup/nativeProtocolV3';
 import {DETECTION_DPI, PREVIEW_DPI} from '@evb/scan-cleanup/core/detection';
 
@@ -24,8 +30,8 @@ const STREAMING_CACHE_DESCRIPTOR_MAX_BYTES = 1024 * 1024;
 const LEGACY_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const STREAMING_CACHE_RECORDS_SUFFIX = '.jsonl';
 
-// Failed source probes no longer produce a lower-resolution analysis profile.
-const DETECTION_ALGORITHM_VERSION = 3 as const;
+// Bumped for Cutover 3 host/exact-scan raster recipe isolation.
+const DETECTION_ALGORITHM_VERSION = 4 as const;
 // Detection intentionally enumerates every source page; --pages is consumed
 // only by the subsequent conversion pipeline and therefore is not a key input.
 const DETECTION_SCOPE = 'all-source-pages' as const;
@@ -36,8 +42,11 @@ export interface IScanCleanupDetectionCacheKey {
 }
 
 export interface IScanCleanupDetectionCacheDetectorPaths {
-    pdftoppmBinaryPath: string;
-    scanCleanupBinaryPath: string;
+    pdftoppmBinaryPath?: string | undefined;
+    pdfPageOpsBinaryPath?: string | undefined;
+    rasterIdentity?: IScanCleanupRasterProducerIdentity | string | undefined;
+    scanCleanupBinaryPath?: string | undefined;
+    scanCleanupEngineIdentity?: IScanCleanupEngineIdentity | undefined;
 }
 
 export interface IScanCleanupDetectionRunResult {
@@ -385,27 +394,53 @@ export async function createScanCleanupDetectionCacheKey(
     options: IScanCleanupOptions,
     detectorPaths: IScanCleanupDetectionCacheDetectorPaths,
 ): Promise<IScanCleanupDetectionCacheKey> {
-    const [sourceSha256, pdftoppmBinaryPath, scanCleanupBinaryPath] = await Promise.all([
-        hashFile(sourcePdfPath),
-        resolveAbsoluteToolPath(detectorPaths.pdftoppmBinaryPath),
-        resolveAbsoluteToolPath(detectorPaths.scanCleanupBinaryPath),
-    ]);
-    const [pdftoppmVersion, scanCleanupBinarySha256] = await Promise.all([
-        getPdftoppmVersion(pdftoppmBinaryPath),
-        hashNativeBinary(scanCleanupBinaryPath),
-    ]);
-    const keyMaterial = canonicalize({
-        architecture: process.arch,
-        cacheFormatVersion: SCAN_CLEANUP_DETECTION_CACHE_FORMAT_VERSION,
-        detectorIdentity: {
+    const usesHostRaster =
+        detectorPaths.rasterIdentity !== undefined ||
+        detectorPaths.pdftoppmBinaryPath === undefined ||
+        detectorPaths.pdftoppmBinaryPath === SCAN_CLEANUP_HOST_RASTER_SENTINEL;
+    const sourceSha256 = await hashFile(sourcePdfPath);
+    let scanCleanupDetectorIdentity: unknown;
+    if (detectorPaths.scanCleanupEngineIdentity !== undefined) {
+        scanCleanupDetectorIdentity = detectorPaths.scanCleanupEngineIdentity;
+    } else {
+        if (detectorPaths.scanCleanupBinaryPath === undefined) {
+            throw new Error('Scan cleanup detection cache key requires scanCleanupEngineIdentity or scanCleanupBinaryPath');
+        }
+        const scanCleanupBinaryPath = await resolveAbsoluteToolPath(detectorPaths.scanCleanupBinaryPath);
+        const scanCleanupBinarySha256 = await hashNativeBinary(scanCleanupBinaryPath);
+        scanCleanupDetectorIdentity = {sha256: scanCleanupBinarySha256};
+    }
+    let rasterDetectorIdentity: unknown;
+    if (usesHostRaster) {
+        const pdfPageOpsSha256 =
+            detectorPaths.pdfPageOpsBinaryPath === undefined
+                ? null
+                : await hashNativeBinary(await resolveAbsoluteToolPath(detectorPaths.pdfPageOpsBinaryPath));
+        rasterDetectorIdentity = {
+            rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
+            rasterIdentity: detectorPaths.rasterIdentity ?? 'host-default',
+            ...(pdfPageOpsSha256 === null ? {} : {pdfPageOps: {sha256: pdfPageOpsSha256}}),
+        };
+    } else {
+        const pdftoppmBinaryPath = await resolveAbsoluteToolPath(detectorPaths.pdftoppmBinaryPath!);
+        const pdftoppmVersion = await getPdftoppmVersion(pdftoppmBinaryPath);
+        rasterDetectorIdentity = {
             pdftoppm: {
                 absolutePath: pdftoppmBinaryPath,
                 version: pdftoppmVersion,
             },
-            scanCleanup: {sha256: scanCleanupBinarySha256},
+        };
+    }
+    const keyMaterial = canonicalize({
+        architecture: process.arch,
+        cacheFormatVersion: SCAN_CLEANUP_DETECTION_CACHE_FORMAT_VERSION,
+        detectorIdentity: {
+            ...((rasterDetectorIdentity as Record<string, unknown>) ?? {}),
+            scanCleanup: scanCleanupDetectorIdentity,
         },
         detectionAlgorithmVersion: DETECTION_ALGORITHM_VERSION,
         detectionScope: DETECTION_SCOPE,
+        rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
         analysisDpi: DETECTION_DPI,
         nativeProtocolVersion: SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION,
         options,

@@ -171,19 +171,31 @@ pub(crate) fn read_netpbm_file_admitted(
     max_pixels: u64,
     admit_raster: impl FnOnce(u64) -> Result<()>,
 ) -> Result<OwnedNetpbm> {
-    read_netpbm_file_inner(file, max_pixels, false, admit_raster)
+    let file_len = file.metadata()?.len();
+    read_netpbm_reader_inner(file, file_len, max_pixels, false, admit_raster)
 }
 
-fn read_netpbm_file_inner(
-    mut file: File,
+/// Reads a PGM or PPM stream from any seekable reader with a known total length.
+pub(crate) fn read_netpbm_reader_admitted<R: Read + Seek>(
+    reader: R,
+    file_len: u64,
+    max_pixels: u64,
+    admit_raster: impl FnOnce(u64) -> Result<()>,
+) -> Result<OwnedNetpbm> {
+    read_netpbm_reader_inner(reader, file_len, max_pixels, false, admit_raster)
+}
+
+fn read_netpbm_reader_inner<R: Read + Seek>(
+    mut source: R,
+    file_len: u64,
     max_pixels: u64,
     allow_pbm: bool,
     admit_raster: impl FnOnce(u64) -> Result<()>,
 ) -> Result<OwnedNetpbm> {
     // A caller-supplied handle may already be positioned past the start of the
     // file, so the header and raster are bounded from that position.
-    let start_position = file.stream_position()?;
-    let mut reader = CountingReader::new(file);
+    let start_position = source.stream_position()?;
+    let mut reader = CountingReader::new(source);
     let header = read_netpbm_header(&mut reader, max_pixels)?;
     if allow_pbm {
         if header.channels != 0 {
@@ -198,7 +210,6 @@ fn read_netpbm_file_inner(
         .checked_add(reader.bytes_read())
         .and_then(|header_end| header_end.checked_add(payload_bytes))
         .ok_or("Invalid Netpbm payload size")?;
-    let file_len = reader.inner.get_ref().metadata()?.len();
     if file_len < required_bytes {
         let message = if allow_pbm {
             "Truncated PBM P4 payload"
@@ -225,7 +236,18 @@ pub(crate) fn read_pbm_p4_file_admitted(
     max_pixels: u64,
     admit_raster: impl FnOnce(u64) -> Result<()>,
 ) -> Result<PbmP4Image> {
-    let image = read_netpbm_file_inner(file, max_pixels, true, admit_raster)?;
+    let file_len = file.metadata()?.len();
+    read_pbm_p4_reader_admitted(file, file_len, max_pixels, admit_raster)
+}
+
+/// Reads a PBM P4 stream from any seekable reader with a known total length.
+pub(crate) fn read_pbm_p4_reader_admitted<R: Read + Seek>(
+    reader: R,
+    file_len: u64,
+    max_pixels: u64,
+    admit_raster: impl FnOnce(u64) -> Result<()>,
+) -> Result<PbmP4Image> {
+    let image = read_netpbm_reader_inner(reader, file_len, max_pixels, true, admit_raster)?;
     if image.magic != *b"P4" {
         return Err("Unsupported PBM format".into());
     }
@@ -238,7 +260,11 @@ pub(crate) fn read_pbm_p4_file_admitted(
 }
 
 pub fn probe_netpbm_path(path: &Path, max_pixels: u64) -> Result<NetpbmProbe> {
-    let mut reader = CountingReader::new(File::open(path)?);
+    probe_netpbm_reader(File::open(path)?, max_pixels)
+}
+
+pub(crate) fn probe_netpbm_reader<R: Read>(input: R, max_pixels: u64) -> Result<NetpbmProbe> {
+    let mut reader = CountingReader::new(input);
     let header = read_netpbm_header(&mut reader, max_pixels)?;
     let magic = header.magic;
     let channels = header.channels as usize;

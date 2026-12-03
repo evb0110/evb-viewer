@@ -32,6 +32,7 @@ import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {E2E_SESSION_START_TIMEOUT_MS, startSessionDetached} from '@scripts/electron-run/startSessionDetached';
 import {stopSingleSession} from '@scripts/electron-run/stopSession';
 import {cleanupSessionFixtures} from '@tests/e2e/electron/helpers/fixtures';
+import {createProductEnvWithoutPopplerOracle} from '@tests/helpers/externalPdfOracle';
 import {installPageEvaluationShims, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {
     createElectronE2EHealthReadinessFailure,
@@ -365,10 +366,13 @@ async function startElectronE2ESessionWithAutomationEnv(
 
     setCurrentSessionName(scopedSessionName);
     launch.seedProfile?.(electronUserDataPath(scopedSessionName));
-    const requestedEnv = {
-        ...process.env,
-        ...(options?.extraEnv ?? {}),
-    };
+    const requestedEnv = createProductEnvWithoutPopplerOracle(
+        {
+            ...process.env,
+            ...(options?.extraEnv ?? {}),
+        },
+        {shadowDirRoot: sessionDir(scopedSessionName)},
+    );
     const startOptions = {
         env: {
             ...buildAutomationEnv(requestedEnv),

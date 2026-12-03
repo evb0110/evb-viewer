@@ -1,13 +1,18 @@
+import {existsSync} from 'node:fs';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {join, resolve} from 'node:path';
+import {Worker} from 'node:worker_threads';
+import esbuild from 'esbuild';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(),
     runNativeCommand: vi.fn(),
     cancelNativeCommandGroup: vi.fn(),
-    resolveNativeToolPath: vi.fn(),
+    runPdfImageCombineHostInWorker: vi.fn(),
+    tryResolvePdfImageCombineHostWasmPath: vi.fn(),
     runPageStructureCommand: vi.fn(),
     hostTier: 'high' as 'low' | 'medium' | 'high',
     logicalCpus: 8,
@@ -24,12 +29,22 @@ vi.mock('@electron/native-tools/runNativeCommand', () => ({
     runNativeCommand: mocks.runNativeCommand,
     cancelNativeCommandGroup: mocks.cancelNativeCommandGroup,
 }));
-vi.mock('@electron/native-tools/resolveNativeToolPath', () => ({resolveNativeToolPath: mocks.resolveNativeToolPath}));
+vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@node-runtime/pdfImageCombineHostWasmRunner')>();
+    return {
+        ...actual,
+        runPdfImageCombineHostInWorker: mocks.runPdfImageCombineHostInWorker,
+        tryResolvePdfImageCombineHostWasmPath: mocks.tryResolvePdfImageCombineHostWasmPath,
+    };
+});
 vi.mock('@electron/features/page-ops/publicNative', () => ({runPageStructureCommand: mocks.runPageStructureCommand}));
 vi.mock('@electron/resources/hostResourceProfile', () => ({
     getHostResourceProfileSnapshot: () => ({
         tier: mocks.hostTier,
         logicalCpus: mocks.logicalCpus,
+        totalRamBytes: 8 * 1024 ** 3,
+        safeMode: false,
+        detectedTier: mocks.hostTier,
         performanceMode: 'auto',
     }),
 }));
@@ -37,14 +52,14 @@ vi.mock('@electron/resources/hostResourceProfile', () => ({
 const {cancelConversion, convertDjvuToPdfFile, renderDjvuPageToImage, runRegisteredDjvuProcess} =
     await import('@electron/features/djvu/main/ddjvuConversion');
 
-describe('ddjvuConversion (DjVuLibre WASM + evb-pdf-image-combine)', () => {
+describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () => {
     let tempDir = '';
 
     beforeEach(async () => {
         vi.clearAllMocks();
         mocks.hostTier = 'high';
         mocks.logicalCpus = 8;
-        mocks.resolveNativeToolPath.mockReturnValue('/tools/evb-pdf-image-combine');
+        mocks.tryResolvePdfImageCombineHostWasmPath.mockReturnValue('/wasm/evb-pdf-image-combine-host.wasm');
         tempDir = await mkdtemp(join(tmpdir(), 'djvu-conversion-test-'));
     });
 
@@ -131,16 +146,35 @@ describe('ddjvuConversion (DjVuLibre WASM + evb-pdf-image-combine)', () => {
             throw new Error(`Unexpected request: ${request.type}`);
         });
 
-        mocks.runNativeCommand.mockImplementationOnce(
-            async (_command: string, args: string[], options: {onStdout?: (chunk: string) => void}) => {
-                const manifestPath = args[args.indexOf('--compact-manifest') + 1]!;
-                capturedManifest = await readFile(manifestPath, 'utf8');
-                options.onStdout?.('{"type":"progress","processed":2,"total":2,"percent":100,"elapsedMs":1,"estimatedRemainingMs":0}\n');
-                await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.4\n%%EOF\n', 'utf8');
+        mocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+            async (options: {
+                compactManifestPath?: string;
+                outputPath: string;
+                onProgress?: (progress: {
+                    type: 'progress';
+                    processed: number;
+                    total: number;
+                    percent: number;
+                    elapsedMs: number;
+                    estimatedRemainingMs: number | null;
+                }) => void;
+            }) => {
+                capturedManifest = await readFile(options.compactManifestPath!, 'utf8');
+                options.onProgress?.({
+                    type: 'progress',
+                    processed: 2,
+                    total: 2,
+                    percent: 100,
+                    elapsedMs: 1,
+                    estimatedRemainingMs: 0,
+                });
+                await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
                 return {
-                    stdout: '',
-                    stderr: '',
-                    exitCode: 0,
+                    outputPath: options.outputPath,
+                    bytesWritten: 15,
+                    pageCount: 2,
+                    workerCount: 1,
+                    wasmLinearMemoryBytes: 0,
                 };
             },
         );
@@ -196,9 +230,8 @@ describe('ddjvuConversion (DjVuLibre WASM + evb-pdf-image-combine)', () => {
             throw new Error(`Unexpected request: ${request.type}`);
         });
 
-        mocks.runNativeCommand.mockImplementation(async (_command: string, args: string[]) => {
-            const manifestPath = args[args.indexOf('--compact-manifest') + 1]!;
-            const manifest = await readFile(manifestPath, 'utf8');
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {compactManifestPath?: string; outputPath: string}) => {
+            const manifest = await readFile(options.compactManifestPath!, 'utf8');
             capturedManifests.push(manifest);
             const ppmPaths = manifest
                 .trim()
@@ -211,11 +244,13 @@ describe('ddjvuConversion (DjVuLibre WASM + evb-pdf-image-combine)', () => {
                 const {existsSync} = await import('node:fs');
                 expect(batchPpmPaths[0]!.every((ppm) => !existsSync(ppm))).toBe(true);
             }
-            await writeFile(args[args.indexOf('--output') + 1]!, '%PDF-1.4\n%%EOF\n', 'utf8');
+            await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
             return {
-                stdout: '',
-                stderr: '',
-                exitCode: 0,
+                outputPath: options.outputPath,
+                bytesWritten: 15,
+                pageCount: ppmPaths.length,
+                workerCount: 1,
+                wasmLinearMemoryBytes: 0,
             };
         });
 
@@ -313,5 +348,250 @@ describe('ddjvuConversion (DjVuLibre WASM + evb-pdf-image-combine)', () => {
             success: false,
             error: 'DjVu conversion canceled',
         });
+    });
+
+    it('S3 & S7: runs direct DjVu combine under an admitted broker lease with lease-derived maxWorkers, onTerminationProof, and monitored stagedOutputPath', async () => {
+        const {mainJobBroker} = await import('@electron/resources/jobBroker');
+        const outputPath = join(tempDir, 'direct-leased.pdf');
+        let snapshotDuringCombine: ReturnType<typeof mainJobBroker.getSnapshot> | null = null;
+        const capturedCalls: Array<{
+            maxWorkers: number | undefined;
+            onTerminationProof: unknown;
+            stagedOutputPath: string | undefined;
+        }> = [];
+
+        mocks.runDjvuEngine.mockImplementation(async (request: {type: string; outputPath?: string}) => {
+            if (request.type === 'getDocInfo') {
+                return {pageCount: 6, sourceDpi: 300, isIndirect: false, files: []};
+            }
+            if (request.type === 'getPageSizes') {
+                return Array.from({length: 6}, () => ({width: 600, height: 900, dpi: 300}));
+            }
+            if (request.type === 'renderPageToFile') {
+                await writeFile(request.outputPath!, Buffer.from('P6\n1 1\n255\n\x10\x20\x30', 'binary'));
+                return {width: 1, height: 1, present: true};
+            }
+            throw new Error(`Unexpected DjVu request: ${request.type}`);
+        });
+
+        mocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+            async (options: {outputPath: string; maxWorkers?: number; onTerminationProof?: unknown; stagedOutputPath?: string}) => {
+                snapshotDuringCombine = mainJobBroker.getSnapshot();
+                capturedCalls.push({
+                    maxWorkers: options.maxWorkers,
+                    onTerminationProof: options.onTerminationProof,
+                    stagedOutputPath: options.stagedOutputPath,
+                });
+                await writeFile(options.outputPath, Buffer.from('%PDF-1.7\n%%EOF\n', 'ascii'));
+                return {outputPath: options.outputPath, pageCount: 6};
+            },
+        );
+
+        const result = await convertDjvuToPdfFile('/tmp/book.djvu', outputPath, 'job-direct-s3', {});
+        expect(result.success).toBe(true);
+        expect(snapshotDuringCombine).toMatchObject({
+            active: 1,
+            used: {
+                cpuTokens: 1,
+                nativeProcesses: 1,
+            },
+        });
+        expect(capturedCalls).toHaveLength(1);
+        expect(typeof capturedCalls[0]?.onTerminationProof).toBe('function');
+        expect(capturedCalls[0]?.maxWorkers).toBe(1);
+        expect(typeof capturedCalls[0]?.stagedOutputPath).toBe('string');
+        expect(capturedCalls[0]?.stagedOutputPath).toContain(tempDir);
+        expect(mainJobBroker.getSnapshot().active).toBe(0);
+    });
+
+    it('K1: skips cleanupPartialOutput and rethrows marked unproven termination errors from renderDjvuPageToImage and convertDjvuToPdfFile', async () => {
+        const imageOut = join(tempDir, 'unproven-page.ppm');
+        await writeFile(imageOut, 'sentinel-ppm');
+        const unprovenRenderErr = markUnprovenNativeTermination(new Error('worker stuck'), 'djvu worker alive');
+        mocks.runDjvuEngine.mockRejectedValueOnce(unprovenRenderErr);
+
+        const thrownRender = await renderDjvuPageToImage('/tmp/book.djvu', imageOut, 1, 'job-unproven-page').catch((err: unknown) => err);
+        expect(thrownRender).toBe(unprovenRenderErr);
+        expect(getUnprovenNativeTerminationDetail(thrownRender)).toBe('djvu worker alive');
+        expect(existsSync(imageOut)).toBe(true);
+        expect(await readFile(imageOut, 'utf8')).toBe('sentinel-ppm');
+
+        const pdfOut = join(tempDir, 'unproven.pdf');
+        await writeFile(pdfOut, 'sentinel-pdf');
+        const unprovenCombineErr = markUnprovenNativeTermination(new Error('combiner stuck'), 'combine worker alive');
+        mocks.runDjvuEngine.mockImplementation(async (request: {type: string; outputPath?: string}) => {
+            if (request.type === 'getDocInfo') {
+                return {pageCount: 1, sourceDpi: 300, isIndirect: false, files: []};
+            }
+            if (request.type === 'getPageSizes') {
+                return [{width: 600, height: 900, dpi: 300}];
+            }
+            if (request.type === 'renderPageToFile') {
+                await writeFile(request.outputPath!, Buffer.from('P6\n1 1\n255\n\x00\x00\x00', 'binary'));
+                return {width: 1, height: 1, present: true};
+            }
+            throw new Error(`Unexpected DjVu request: ${request.type}`);
+        });
+        mocks.runPdfImageCombineHostInWorker.mockRejectedValueOnce(unprovenCombineErr);
+
+        const thrownPdf = await convertDjvuToPdfFile('/tmp/book.djvu', pdfOut, 'job-unproven-pdf', {}).catch((err: unknown) => err);
+        expect(thrownPdf).toBe(unprovenCombineErr);
+        expect(getUnprovenNativeTerminationDetail(thrownPdf)).toBe('combine worker alive');
+        expect(existsSync(pdfOut)).toBe(true);
+        expect(await readFile(pdfOut, 'utf8')).toBe('sentinel-pdf');
+    });
+});
+
+describe('K1 public-caller scratch retention with real DjVu pool and worker', () => {
+    let harnessDir = '';
+    let workerBundlePath = '';
+    const hugeDjvuPath = resolve('tests/fixtures/djvu/sources/huge-page.djvu');
+
+    beforeAll(async () => {
+        harnessDir = await mkdtemp(join(tmpdir(), 'djvu-k1-public-caller-'));
+        workerBundlePath = join(harnessDir, 'djvu-engine-worker.mjs');
+        await esbuild.build({
+            entryPoints: [resolve('electron/features/djvu/main/djvuEngineWorker.ts')],
+            bundle: true,
+            platform: 'node',
+            format: 'esm',
+            tsconfig: resolve('tsconfig.base.json'),
+            outfile: workerBundlePath,
+        });
+    });
+
+    afterAll(async () => {
+        if (harnessDir) {
+            await rm(harnessDir, {recursive: true, force: true});
+        }
+    });
+
+    it('retains scratch and broker lease on failed Worker.terminate(), releases both after real exit, and cleans up on proven cancellation', async () => {
+        vi.resetModules();
+        vi.doUnmock('@electron/features/djvu/main/djvuEnginePool');
+        vi.doMock('@electron/utils/workerTask', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@electron/utils/workerTask')>();
+            return {
+                ...actual,
+                resolveUnpackedWorkerPath: () => workerBundlePath,
+            };
+        });
+
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        const {JobBroker, resolveMainJobBrokerCapacity} = jobBrokerModule;
+        const testBroker = new JobBroker(
+            resolveMainJobBrokerCapacity({
+                logicalCpus: 2,
+                totalRamBytes: 8 * 1024 ** 3,
+                safeMode: false,
+                detectedTier: 'low',
+                performanceMode: 'auto',
+                tier: 'low',
+            }),
+        );
+        const brokerSpy = vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(testBroker);
+        const realManagedScratch = await import('@electron/utils/managedScratchTemp');
+        const realPool = await import('@electron/features/djvu/main/djvuEnginePool');
+        const realConversion = await import('@electron/features/djvu/main/ddjvuConversion');
+
+        const appTempRoot = join(harnessDir, 'app-temp');
+        const originalTerminate = Worker.prototype.terminate;
+        let capturedWorker: Worker | null = null;
+        let failTerminateOnce = false;
+        const terminateSpy = vi.spyOn(Worker.prototype, 'terminate').mockImplementation(function (this: Worker) {
+            capturedWorker = this;
+            if (failTerminateOnce) {
+                failTerminateOnce = false;
+                return Promise.reject(new Error('injected Worker.terminate() failure'));
+            }
+            return originalTerminate.call(this);
+        });
+
+        try {
+            // Warm the real worker thread so abort lands inside the full 10,000x8,001 decode.
+            await realPool.runDjvuEngine({type: 'getDocInfo', djvuPath: hugeDjvuPath});
+            expect(testBroker.getSnapshot().active).toBe(0);
+
+            // Case 1: Unproven termination (failed Worker.terminate()).
+            const abortController = new AbortController();
+            const abortTimer = setTimeout(() => abortController.abort(new DOMException('K1 abort', 'AbortError')), 35);
+            failTerminateOnce = true;
+
+            let scratchDirPath = '';
+            let scratchOutputPath = '';
+            let proofPromise: Promise<boolean> | null = null;
+            let proofResolvedValue: boolean | null = null;
+            let caughtError: unknown;
+
+            try {
+                await realManagedScratch.usingManagedScratchScope('djvu-export-', appTempRoot, async (scratchDir) => {
+                    scratchDirPath = scratchDir;
+                    scratchOutputPath = join(scratchDir, 'k1-unproven.ppm');
+                    await writeFile(scratchOutputPath, 'task-owned scratch sentinel');
+                    await realConversion.renderDjvuPageToImage(hugeDjvuPath, scratchOutputPath, 1, 'k1-unproven-case', {
+                        signal: abortController.signal,
+                        onTerminationProof: (proof) => {
+                            proofPromise = proof.then((proven) => {
+                                proofResolvedValue = proven;
+                                return proven;
+                            });
+                        },
+                    });
+                });
+            } catch (error) {
+                caughtError = error;
+            } finally {
+                clearTimeout(abortTimer);
+            }
+
+            // At return: marked error, scratch file still exists, broker holds 1 active lease, no fallback ran.
+            expect(getUnprovenNativeTerminationDetail(caughtError)).toBeDefined();
+            expect(existsSync(scratchDirPath)).toBe(true);
+            expect(existsSync(scratchOutputPath)).toBe(true);
+            expect(await readFile(scratchOutputPath, 'utf8')).toBe('task-owned scratch sentinel');
+            expect(testBroker.getSnapshot().active).toBe(1);
+            expect(proofPromise).not.toBeNull();
+            expect(proofResolvedValue).toBeNull();
+            expect(capturedWorker).not.toBeNull();
+            expect(mocks.runNativeCommand).not.toHaveBeenCalled();
+            expect(mocks.runPdfImageCombineHostInWorker).not.toHaveBeenCalled();
+
+            // Trigger real worker exit: lease drops to 0 AND the production scratch owner removes the retained scratch dir.
+            await originalTerminate.call(capturedWorker!);
+            await expect(proofPromise!).resolves.toBe(true);
+            await vi.waitFor(() => expect(testBroker.getSnapshot().active).toBe(0));
+            await vi.waitFor(() => expect(existsSync(scratchDirPath)).toBe(false));
+            expect(existsSync(scratchOutputPath)).toBe(false);
+
+            // Case 2: Proven cancellation cleans up scratch immediately and releases the lease.
+            await realPool.runDjvuEngine({type: 'getDocInfo', djvuPath: hugeDjvuPath});
+            const provenAbort = new AbortController();
+            const provenTimer = setTimeout(() => provenAbort.abort(new DOMException('K1 proven cancel', 'AbortError')), 35);
+            let provenScratchDir = '';
+            let provenOutputPath = '';
+            try {
+                const provenResult = await realManagedScratch.usingManagedScratchScope('djvu-export-', appTempRoot, async (scratchDir) => {
+                    provenScratchDir = scratchDir;
+                    provenOutputPath = join(scratchDir, 'k1-proven.ppm');
+                    await writeFile(provenOutputPath, 'proven-cancel-sentinel');
+                    return realConversion.renderDjvuPageToImage(hugeDjvuPath, provenOutputPath, 1, 'k1-proven-case', {
+                        signal: provenAbort.signal,
+                    });
+                });
+                expect(provenResult.success).toBe(false);
+                expect(provenResult.error).toBe('DjVu conversion canceled');
+                expect(getUnprovenNativeTerminationDetail(provenResult.cause)).toBeUndefined();
+            } finally {
+                clearTimeout(provenTimer);
+            }
+            expect(existsSync(provenOutputPath)).toBe(false);
+            expect(existsSync(provenScratchDir)).toBe(false);
+            expect(testBroker.getSnapshot().active).toBe(0);
+        } finally {
+            realPool.shutdownDjvuEnginePool();
+            terminateSpy.mockRestore();
+            brokerSpy.mockRestore();
+            vi.doUnmock('@electron/utils/workerTask');
+        }
     });
 });

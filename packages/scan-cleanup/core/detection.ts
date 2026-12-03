@@ -21,6 +21,7 @@ import {
 } from '@evb/scan-cleanup/core/errors';
 import {preserveScanCleanupJsonEvidence} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
 import {
+    SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
     detectPageRasterFromPageSize,
     isScanCleanupCompactLayeredRaster,
     scaleScanCleanupDpiForPoppler,
@@ -79,6 +80,39 @@ export {
     resolveScanCleanupAnalysisDpi,
     resolveScanCleanupPagePreviewDpi,
 };
+
+/**
+ * Splits contiguous same-key page runs into sub-batches whose cumulative P6
+ * payload fits within the host raster batch byte ceiling (1 GiB by default),
+ * while always admitting at least one page per batch.
+ */
+export function partitionScanCleanupBatchRunsByByteCeiling(
+    pageNumbers: readonly number[],
+    keyOf: (pageNumber: number) => string,
+    pageBytesOf: (pageNumber: number) => number,
+    maxBatchBytes: number = SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
+): number[][] {
+    const partitioned: number[][] = [];
+    for (const contiguousRun of splitContiguousPageRuns(pageNumbers, keyOf)) {
+        let current: number[] = [];
+        let currentBytes = 0;
+        for (const pageNumber of contiguousRun) {
+            const pageBytes = Math.max(0, pageBytesOf(pageNumber));
+            if (current.length > 0 && currentBytes + pageBytes > maxBatchBytes) {
+                partitioned.push(current);
+                current = [pageNumber];
+                currentBytes = pageBytes;
+            } else {
+                current.push(pageNumber);
+                currentBytes += pageBytes;
+            }
+        }
+        if (current.length > 0) {
+            partitioned.push(current);
+        }
+    }
+    return partitioned;
+}
 
 function getPageRaster(source: IScanCleanupPageRasterSource, pageNumber: number) {
     return source.getPageRaster(pageNumber);
@@ -216,7 +250,6 @@ export interface IScanCleanupDetectionDependencies {
      */
     getAvailableScratchBytes?: typeof readAvailableScratchBytes;
     getPdftoppmBinary: () => string;
-    getPdfinfoBinary?: () => string;
     getQpdfBinary?: () => string;
     runCommand?: TScanCleanupRunCommand;
     resolveBinary: () => string | null;
@@ -386,9 +419,8 @@ async function runBatchedScanCleanupDetection<TDocument>(
                       pages: batchPageRecords.map((record) => ({
                           pageNumber: record.page.pageNumber,
                           rotation: record.page.rotation,
+                          popplerRotation: record.page.popplerRotation,
                       })),
-                      pdftoppmBinary: dependencies.getPdftoppmBinary(),
-                      ...(dependencies.getPdfinfoBinary === undefined ? {} : {pdfinfoBinary: dependencies.getPdfinfoBinary()}),
                       qpdfBinary: dependencies.getQpdfBinary(),
                       runCommand: dependencies.runCommand,
                       signal,
@@ -445,6 +477,10 @@ async function runBatchedScanCleanupDetection<TDocument>(
         // bound (the bound pages of unknown geometry carry).
         const batchRunKey = (pageNumber: number) =>
             formatScanCleanupPopplerBatchRunKey(popplerRenderByPage.get(pageNumber)!, rasterLimitsByPage.get(pageNumber)?.scaleToFitPx);
+        const plannedP6Bytes = (pageNumber: number) => {
+            const limits = rasterLimitsByPage.get(pageNumber)!;
+            return limits.expectedWidthPx * limits.expectedHeightPx * 3 + 64;
+        };
         const stagingPlans = rasterScope.map((pageNumber) => {
             const limits = rasterLimitsByPage.get(pageNumber)!;
             return {
@@ -595,7 +631,12 @@ async function runBatchedScanCleanupDetection<TDocument>(
             );
             try {
                 const rendered = [];
-                for (const run of splitContiguousPageRuns(pageNumbers, batchRunKey)) {
+                for (const run of partitionScanCleanupBatchRunsByByteCeiling(
+                    pageNumbers,
+                    batchRunKey,
+                    plannedP6Bytes,
+                    SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
+                )) {
                     operationSignal.throwIfAborted();
                     const runRender = popplerRenderByPage.get(run[0]!)!;
                     rendered.push(
@@ -849,7 +890,12 @@ async function runBatchedScanCleanupDetection<TDocument>(
         if (preStagePageNumbers.length > 0) {
             try {
                 if (batchRenderer !== undefined) {
-                    for (const run of splitContiguousPageRuns(preStagePageNumbers, batchRunKey)) {
+                    for (const run of partitionScanCleanupBatchRunsByByteCeiling(
+                        preStagePageNumbers,
+                        batchRunKey,
+                        plannedP6Bytes,
+                        SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
+                    )) {
                         await renderAndRetainBatch(run);
                         for (const pageNumber of run) {
                             preStagedPages.add(pageNumber);

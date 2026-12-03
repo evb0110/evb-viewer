@@ -13,12 +13,20 @@ import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {JobBroker} from '@electron/resources/jobBroker';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {
+    createScanCleanupHostRenderers,
+    resolveScanCleanupHostExpectedRasterBackend,
+} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import {runScanCleanupPipeline} from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
+import {
+    buildScanCleanupCheckpointWitness,
     computeScanCleanupCheckpointWitness,
     computeScanCleanupRenderPlanSignature,
     openScanCleanupConversionCheckpoint,
     reclaimScanCleanupCheckpoint,
     reclaimScanCleanupCheckpointOwner,
+    resolveScanCleanupCheckpointNativeToolIdentity,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
@@ -381,10 +389,9 @@ async function createStreamingFixture(config: {
     const workerPaths: IScanCleanupWorkerPaths = {
         qpdfBinary: '/qpdf',
         pdftoppmBinary: '/pdftoppm',
-        pdfimagesBinary: '/pdfimages',
         scanCleanupBinary: '/scan-cleanup',
         pdfImageCombineBinary: '/pdf-image-combine',
-        pdfPageOpsBinary: '/pdf-page-ops',
+        pdfPageOpsBinary: '/pdf-page-ops.wasm',
         tempDir: root,
         provenanceStampSupport: false,
         ...(scratchDir === undefined ? {} : {scratchDir}),
@@ -4605,5 +4612,869 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         )!;
         // 2 resident input rasters + 10 * 100,000 bytes of retained batch outputs.
         expect(boundedTwoInputs).toBe(singleInputOnly * 2 + 10 * 100_000);
+    });
+
+    it('binds raster identity, paint policy, and per-page backend in checkpoints without hashing pdftoppm, and invalidates cleanly on paint policy change', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'p210-checkpoint-identity-'));
+        roots.push(root);
+        const checkpointRoot = join(root, 'checkpoints');
+        const scratch1 = join(root, 'scratch-1');
+        const scratch2 = join(root, 'scratch-2');
+        const scratch3 = join(root, 'scratch-3');
+        const sourcePdf = join(root, 'source.pdf');
+        const fakeTool = join(root, 'fake-tool');
+        await Promise.all([
+            mkdir(checkpointRoot, {recursive: true}),
+            mkdir(scratch1, {recursive: true}),
+            mkdir(scratch2, {recursive: true}),
+            mkdir(scratch3, {recursive: true}),
+            writeFile(sourcePdf, '%PDF-1.7\n% unchanged source bytes\n'),
+            writeFile(fakeTool, 'tool-bytes'),
+        ]);
+
+        const baseIdentity = {
+            recipeVersion: 2 as const,
+            policyVersion: 2 as const,
+            rasterProtocolVersion: 1 as const,
+            pdfjsVersion: '5.5.207',
+            pdfjsAssetDigest: '1'.repeat(64),
+            rasterHostBundleDigest: '2'.repeat(64),
+            pageOpsWasmSha256: '3'.repeat(64),
+            paintPolicy: {
+                intent: 'display' as const,
+                annotations: 'disable' as const,
+                layerPolicy: 'pdf-default' as const,
+                channels: 3 as const,
+                whiteRgb: [255, 255, 255] as const,
+            },
+        };
+        const changedPolicyIdentity = {
+            ...baseIdentity,
+            paintPolicy: {
+                ...baseIdentity.paintPolicy,
+                layerPolicy: 'print-default' as unknown as 'pdf-default',
+            },
+        };
+
+        const paths = {
+            scanCleanupBinary: fakeTool,
+            pdfImageCombineBinary: fakeTool,
+            pdftoppmBinary: 'scan-cleanup-host-raster',
+            qpdfBinary: fakeTool,
+            tempDir: root,
+            rasterBackend: 'host' as const,
+        };
+        const toolIdentityA = await resolveScanCleanupCheckpointNativeToolIdentity(paths, undefined, baseIdentity);
+        const toolIdentityB = await resolveScanCleanupCheckpointNativeToolIdentity(paths, undefined, changedPolicyIdentity);
+        expect(toolIdentityA).not.toBeNull();
+        expect(toolIdentityB).not.toBeNull();
+        expect(toolIdentityA).not.toHaveProperty('pdftoppm');
+        expect(toolIdentityA?.rasterRecipe).not.toBe(toolIdentityB?.rasterRecipe);
+        expect(toolIdentityA?.pdfjsAssets).toBe(`sha256:${'1'.repeat(64)}`);
+        expect(toolIdentityA?.pageOpsWasm).toBe(`wasm-sha256:${'3'.repeat(64)}`);
+
+        const baseRequest = {
+            sourcePdfPath: sourcePdf,
+            sourceRevision: 'rev-stable',
+            outputPdfPath: join(root, 'out.pdf'),
+            options: {} as IScanCleanupOptions,
+        };
+        const sourceSha256 = createHash('sha256')
+            .update(await readFile(sourcePdf))
+            .digest('hex');
+
+        const witnessA = buildScanCleanupCheckpointWitness({
+            sourceSha256,
+            sourceRevision: 'rev-stable',
+            request: baseRequest,
+            resolvedOptions: baseRequest.options,
+            pageScope: [1, 2],
+            documentPageCount: 2,
+            documentCanvas: null,
+            losslessRun: false,
+            nativeToolIdentity: toolIdentityA!,
+            rasterIdentity: baseIdentity,
+        });
+        const witnessB = buildScanCleanupCheckpointWitness({
+            sourceSha256,
+            sourceRevision: 'rev-stable',
+            request: baseRequest,
+            resolvedOptions: baseRequest.options,
+            pageScope: [1, 2],
+            documentPageCount: 2,
+            documentCanvas: null,
+            losslessRun: false,
+            nativeToolIdentity: toolIdentityB!,
+            rasterIdentity: changedPolicyIdentity,
+        });
+        expect(witnessA.witnessId).not.toBe(witnessB.witnessId);
+
+        const planSigA = computeScanCleanupRenderPlanSignature({
+            documentCanvas: null,
+            rasterFormat: 'ppm',
+            nativeToolIdentity: toolIdentityA!,
+            rasterIdentity: baseIdentity,
+            sourceRevision: 'rev-stable',
+            pages: [
+                {
+                    sourcePageIndex: 0,
+                    options: {},
+                    hasTrustedMrc: false,
+                    rasterBackend: 'exact-scan',
+                    rasterGrid: 'cropbox',
+                    rasterBox: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100},
+                    rasterDpi: 300,
+                    rasterRotation: 0,
+                },
+            ],
+        });
+        const planSigB = computeScanCleanupRenderPlanSignature({
+            documentCanvas: null,
+            rasterFormat: 'ppm',
+            nativeToolIdentity: toolIdentityB!,
+            rasterIdentity: changedPolicyIdentity,
+            sourceRevision: 'rev-stable',
+            pages: [
+                {
+                    sourcePageIndex: 0,
+                    options: {},
+                    hasTrustedMrc: false,
+                    rasterBackend: 'host',
+                    rasterGrid: 'cropbox',
+                    rasterBox: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100},
+                    rasterDpi: 300,
+                    rasterRotation: 0,
+                },
+            ],
+        });
+        expect(planSigA).not.toBe(planSigB);
+
+        // Seed checkpoint A and commit page 1 with rasterBackend: 'exact-scan'.
+        const cpA = await openScanCleanupConversionCheckpoint({
+            checkpointDir: checkpointRoot,
+            witness: witnessA,
+            sourcePdfPath: sourcePdf,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+        });
+        const page1MetaPath = join(scratch1, 'clean-1-page.json');
+        await writeFile(page1MetaPath, JSON.stringify(pageMetadata({excluded: true, outputCount: 0})));
+        await cpA.commitCompletedPages(
+            [{pageNumber: 1, rasterBackend: 'exact-scan', artifacts: [{scratchPath: page1MetaPath, fileName: 'clean-1-page.json'}]}],
+            planSigA,
+        );
+        const manifestA = JSON.parse(await readFile(join(cpA.entryDir, 'checkpoint.json'), 'utf8')) as {
+            completedPages: Record<string, {rasterBackend?: string}>;
+        };
+        expect(manifestA.completedPages['1']?.rasterBackend).toBe('exact-scan');
+        await cpA.close();
+
+        // Changing paint policy with unchanged source bytes causes a real miss (resumed === false, 0 restored pages).
+        const cpB1 = await openScanCleanupConversionCheckpoint({
+            checkpointDir: checkpointRoot,
+            witness: witnessB,
+            sourcePdfPath: sourcePdf,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+        });
+        expect(cpB1.resumed).toBe(false);
+        expect(await cpB1.restoreCompletedPages(scratch2, [1], planSigB)).toEqual(new Set());
+        // Re-render and commit under policy B with primary rasterBackend: 'host' and separate analysisRasterBackend: 'exact-scan'.
+        const page1MetaPathB = join(scratch2, 'clean-1-page.json');
+        await writeFile(page1MetaPathB, JSON.stringify(pageMetadata({excluded: true, outputCount: 0})));
+        await cpB1.commitCompletedPages(
+            [
+                {
+                    pageNumber: 1,
+                    rasterBackend: 'host',
+                    analysisRasterBackend: 'exact-scan',
+                    artifacts: [{scratchPath: page1MetaPathB, fileName: 'clean-1-page.json'}],
+                },
+            ],
+            planSigB,
+        );
+        const manifestB = JSON.parse(await readFile(join(cpB1.entryDir, 'checkpoint.json'), 'utf8')) as {
+            completedPages: Record<string, {rasterBackend?: string; analysisRasterBackend?: string}>;
+        };
+        expect(manifestB.completedPages['1']?.rasterBackend).toBe('host');
+        expect(manifestB.completedPages['1']?.analysisRasterBackend).toBe('exact-scan');
+        await cpB1.close();
+
+        // S6: Subsequent open under policy B checks BOTH primary and analysis backends:
+        const cpB2 = await openScanCleanupConversionCheckpoint({
+            checkpointDir: checkpointRoot,
+            witness: witnessB,
+            sourcePdfPath: sourcePdf,
+            documentPageCount: 2,
+            mode: 'streaming',
+            log: () => undefined,
+        });
+        expect(cpB2.resumed).toBe(true);
+        // 1. Unestablished route (omitted map or null primary/analysis backend) MUST decline reuse (real miss).
+        expect(await cpB2.restoreCompletedPages(scratch3, [1], planSigB)).toEqual(new Set());
+        expect(
+            await cpB2.restoreCompletedPages(
+                scratch3,
+                [1],
+                planSigB,
+                undefined,
+                new Map([[1, {rasterBackend: null, analysisRasterBackend: 'exact-scan'}]]),
+            ),
+        ).toEqual(new Set());
+        expect(
+            await cpB2.restoreCompletedPages(
+                scratch3,
+                [1],
+                planSigB,
+                undefined,
+                new Map([[1, {rasterBackend: 'host', analysisRasterBackend: null}]]),
+            ),
+        ).toEqual(new Set());
+        // 2. Primary backend mismatch (e.g. recoverable Op 47 timeout used 'host' on run 1, run 2 routes via 'exact-scan') MUST miss.
+        expect(
+            await cpB2.restoreCompletedPages(
+                scratch3,
+                [1],
+                planSigB,
+                undefined,
+                new Map([[1, {rasterBackend: 'exact-scan', analysisRasterBackend: 'exact-scan'}]]),
+            ),
+        ).toEqual(new Set());
+        // 3. Analysis backend mismatch MUST miss even when primary matches.
+        expect(
+            await cpB2.restoreCompletedPages(
+                scratch3,
+                [1],
+                planSigB,
+                undefined,
+                new Map([[1, {rasterBackend: 'host', analysisRasterBackend: 'host'}]]),
+            ),
+        ).toEqual(new Set());
+        // 4. Exact match on BOTH primary and analysis backends restores cleanly.
+        expect(
+            await cpB2.restoreCompletedPages(
+                scratch3,
+                [1],
+                planSigB,
+                undefined,
+                new Map([[1, {rasterBackend: 'host', analysisRasterBackend: 'exact-scan'}]]),
+            ),
+        ).toEqual(new Set([1]));
+        await cpB2.close();
+    });
+
+    it('records both primary and separate analysis backends in runScanCleanupConversion checkpoints and misses when current route is unestablished or mismatches (S6)', async () => {
+        const fixture = await createStreamingFixture({
+            pageCount: 2,
+            useScratchDir: false,
+            useCheckpointDir: true,
+            streamingHandoff: {
+                maxInFlightPages: 2,
+                maxChunkPages: 1,
+            },
+        });
+        const hostIdentity = {
+            recipeVersion: 2 as const,
+            policyVersion: 2 as const,
+            rasterProtocolVersion: 1 as const,
+            pdfjsVersion: '5.5.207',
+            pdfjsAssetDigest: '4'.repeat(64),
+            rasterHostBundleDigest: '5'.repeat(64),
+            pageOpsWasmSha256: '6'.repeat(64),
+            paintPolicy: {
+                intent: 'display' as const,
+                annotations: 'disable' as const,
+                layerPolicy: 'pdf-default' as const,
+                channels: 3 as const,
+                whiteRgb: [255, 255, 255] as const,
+            },
+        };
+        const hostWorkerPaths = {
+            ...fixture.workerPaths,
+            pdftoppmBinary: 'scan-cleanup-host-raster',
+            rasterBackend: 'host' as const,
+        };
+        const makeHostRenderPage = (backendForDpi: (dpi: number) => 'exact-scan' | 'host') =>
+            vi.fn(async (req: {outputPath: string; physicalDpi: number; pageNumber: number}) => {
+                await writeFile(req.outputPath, SMALL_PPM);
+                return {
+                    width: 2,
+                    height: 2,
+                    backend: backendForDpi(req.physicalDpi),
+                    grid: 'cropbox' as const,
+                    box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                    rotation: 0 as const,
+                    userUnit: 1,
+                    physicalDpi: req.physicalDpi,
+                };
+            });
+
+        // Run 1: page 1 completes (primary @ 300 DPI fell back to 'host' after Op 47 timeout, analysis @ 150 DPI used 'exact-scan'),
+        // then run aborts on page 2 so page 1 is persisted in checkpoint.
+        const abortRun1 = new AbortController();
+        let run1Chunks = 0;
+        fixture.dependencies.resolveRasterProducerIdentity = () => hostIdentity;
+        fixture.dependencies.resolveExpectedRasterBackend = ({physicalDpi}) => (physicalDpi >= 200 ? 'exact-scan' : 'exact-scan');
+        fixture.dependencies.renderScanPage = makeHostRenderPage((dpi) => (dpi >= 200 ? 'host' : 'exact-scan'));
+        fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, signal, _log, onProgress) => {
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            run1Chunks += 1;
+            if (run1Chunks === 2) {
+                abortRun1.abort(new DOMException('Interrupted after page 1', 'AbortError'));
+                signal.throwIfAborted();
+            }
+            await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+        });
+        await expect(
+            runScanCleanupConversion(
+                {
+                    sourcePdfPath: fixture.sourcePdfPath,
+                    outputPdfPath: fixture.outputPdfPath,
+                    options: baseOptions,
+                },
+                hostWorkerPaths,
+                abortRun1.signal,
+                () => undefined,
+                basePolicy,
+                () => undefined,
+                fixture.dependencies,
+            ),
+        ).rejects.toThrow('Interrupted after page 1');
+
+        const [entryName] = await readdir(fixture.checkpointDir!);
+        const manifestAfterRun1 = JSON.parse(await readFile(join(fixture.checkpointDir!, entryName!, 'checkpoint.json'), 'utf8')) as {
+            completedPages: Record<string, {rasterBackend?: string; analysisRasterBackend?: string}>;
+        };
+        expect(manifestAfterRun1.completedPages['1']?.rasterBackend).toBe('host');
+        expect(manifestAfterRun1.completedPages['1']?.analysisRasterBackend).toBe('exact-scan');
+
+        // Run 2: current route is 'exact-scan' for primary (Op 47 healthy again) -> MUST NOT blindly restore page 1 ('host')!
+        const run2SidecarPages: number[] = [];
+        fixture.dependencies.renderScanPage = makeHostRenderPage(() => 'exact-scan');
+        fixture.dependencies.resolveExpectedRasterBackend = () => 'exact-scan';
+        fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            for (const page of manifest.pages) {
+                run2SidecarPages.push(page.sourcePageIndex + 1);
+            }
+            await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+        });
+        const summary = await runScanCleanupConversion(
+            {
+                sourcePdfPath: fixture.sourcePdfPath,
+                outputPdfPath: fixture.outputPdfPath,
+                options: baseOptions,
+            },
+            hostWorkerPaths,
+            new AbortController().signal,
+            () => undefined,
+            basePolicy,
+            () => undefined,
+            fixture.dependencies,
+        );
+        expect(summary.outputPages).toBe(2);
+        // Page 1 was NOT restored because its recorded primary backend ('host') mismatched Run 2's expected ('exact-scan').
+        expect(run2SidecarPages).toEqual([1, 2]);
+    });
+
+    it('wires desktop resolveExpectedRasterBackend so interrupted desktop conversions restore exact-scan and host pages on unchanged retry while preserving S6 invalidation (S8)', async () => {
+        const bundledPageOpsWasmPath = resolveNativePageOpsPath();
+        expect(bundledPageOpsWasmPath).toBeTruthy();
+        expect(existsSync(bundledPageOpsWasmPath!)).toBe(true);
+
+        // 1. Real bundled Wasm 1x1 probe on real 4-page fixture: page 1 -> 'exact-scan', page 2 -> 'host',
+        //    and deterministic preconditions skip Wasm immediately.
+        const realFixturePdf = resolve(process.cwd(), 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf');
+        const realProbeScratch = await mkdtemp(join(tmpdir(), 'p210-s8-real-probe-'));
+        roots.push(realProbeScratch);
+        const letterGeom = (pageNumber: number, userUnit = 1): IPdfPageSize => ({
+            pageNumber,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 612,
+            heightPoints: 792,
+            rotation: 0,
+            userUnit,
+        });
+        const realLimits = {
+            expectedWidthPx: 1275,
+            expectedHeightPx: 1650,
+            maxPixels: 45_000_000,
+            maxDimensionPx: 40_000,
+        };
+        expect(
+            await resolveScanCleanupHostExpectedRasterBackend(
+                {
+                    sourcePdfPath: realFixturePdf,
+                    pageNumber: 1,
+                    physicalDpi: 150,
+                    pageGeometry: letterGeom(1),
+                    limits: realLimits,
+                    limitPreset: 'scanCleanupConversionTonal',
+                },
+                {
+                    pageOpsWasmPath: bundledPageOpsWasmPath,
+                    scratchRoot: realProbeScratch,
+                },
+            ),
+        ).toBe('exact-scan');
+        expect(
+            await resolveScanCleanupHostExpectedRasterBackend(
+                {
+                    sourcePdfPath: realFixturePdf,
+                    pageNumber: 2,
+                    physicalDpi: 150,
+                    pageGeometry: letterGeom(2),
+                    limits: realLimits,
+                    limitPreset: 'scanCleanupConversionTonal',
+                },
+                {
+                    pageOpsWasmPath: bundledPageOpsWasmPath,
+                    scratchRoot: realProbeScratch,
+                },
+            ),
+        ).toBe('host');
+        // No leftover 1x1 probe temp files in scratchRoot.
+        expect(await readdir(realProbeScratch)).toEqual([]);
+
+        // Deterministic preconditions (UserUnit != 1, non-default paint policy, lease ceiling) return 'host' without calling Wasm.
+        const neverCalledWasm = vi.fn(async () => {
+            throw new Error('Wasm should not be invoked when deterministic precondition fails');
+        });
+        expect(
+            await resolveScanCleanupHostExpectedRasterBackend(
+                {
+                    sourcePdfPath: realFixturePdf,
+                    pageNumber: 1,
+                    physicalDpi: 150,
+                    pageGeometry: letterGeom(1, 2),
+                    limits: realLimits,
+                },
+                {
+                    pageOpsWasmPath: bundledPageOpsWasmPath,
+                    runCommand: neverCalledWasm as never,
+                },
+            ),
+        ).toBe('host');
+        expect(
+            await resolveScanCleanupHostExpectedRasterBackend(
+                {
+                    sourcePdfPath: realFixturePdf,
+                    pageNumber: 1,
+                    physicalDpi: 150,
+                    pageGeometry: letterGeom(1),
+                    limits: realLimits,
+                },
+                {
+                    pageOpsWasmPath: bundledPageOpsWasmPath,
+                    paintPolicy: {annotations: 'enable'},
+                    runCommand: neverCalledWasm as never,
+                },
+            ),
+        ).toBe('host');
+        const tinyLeaseBroker = new JobBroker({
+            cpuTokens: 2,
+            estimatedResidentBytes: 64 * 1024 * 1024,
+            nativeProcesses: 2,
+            ioWeight: 2,
+        });
+        await tinyLeaseBroker.run(
+            {
+                ownerId: 's8-lease-ceiling',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {
+                    cpuTokens: 1,
+                    estimatedResidentBytes: 64 * 1024 * 1024,
+                    nativeProcesses: 1,
+                    ioWeight: 1,
+                },
+            },
+            async (brokerRun) => {
+                expect(
+                    await resolveScanCleanupHostExpectedRasterBackend(
+                        {
+                            sourcePdfPath: realFixturePdf,
+                            pageNumber: 1,
+                            physicalDpi: 150,
+                            pageGeometry: letterGeom(1),
+                            limits: realLimits,
+                        },
+                        {
+                            pageOpsWasmPath: bundledPageOpsWasmPath,
+                            brokerRun,
+                            runCommand: neverCalledWasm as never,
+                        },
+                    ),
+                ).toBe('host');
+            },
+        );
+        expect(neverCalledWasm).not.toHaveBeenCalled();
+
+        // K1 unproven termination during Op 47 probe propagates immediately and retains probe temp file until late proof settles.
+        const k1Scratch = await mkdtemp(join(tmpdir(), 'p210-s8-k1-probe-'));
+        roots.push(k1Scratch);
+        const lateProof = Promise.withResolvers<boolean>();
+        let capturedProbePath = '';
+        const k1Error = await resolveScanCleanupHostExpectedRasterBackend(
+            {
+                sourcePdfPath: realFixturePdf,
+                pageNumber: 1,
+                physicalDpi: 150,
+                pageGeometry: letterGeom(1),
+                limits: realLimits,
+            },
+            {
+                pageOpsWasmPath: bundledPageOpsWasmPath,
+                scratchRoot: k1Scratch,
+                runCommand: vi.fn(async (_cmd: string, args: string[], opts?: {onTerminationProof?: (p: Promise<boolean>) => void}) => {
+                    capturedProbePath = args[args.indexOf('--output') + 1]!;
+                    await writeFile(capturedProbePath, SMALL_PPM);
+                    opts?.onTerminationProof?.(lateProof.promise);
+                    throw markUnprovenNativeTermination(new Error('op47 probe stuck'), 'op47 probe teardown unproven');
+                }) as never,
+            },
+        ).catch((error: unknown) => error);
+        expect(getUnprovenNativeTerminationDetail(k1Error)).toContain('op47 probe teardown unproven');
+        expect(existsSync(capturedProbePath)).toBe(true);
+        lateProof.resolve(true);
+        await lateProof.promise;
+        await vi.waitFor(() => {
+            expect(existsSync(capturedProbePath)).toBe(false);
+        });
+
+        // 2. Full interrupted desktop conversion through runScanCleanupPipeline + createScanCleanupHostRenderers
+        //    (with bundled Wasm, default paint policy, /UserUnit 1, and NO injected resolveExpectedRasterBackend!).
+        const fixture = await createStreamingFixture({
+            pageCount: 3,
+            rasterWidth: 300,
+            rasterHeight: 300,
+            useScratchDir: false,
+            useCheckpointDir: true,
+            streamingHandoff: {
+                maxInFlightPages: 2,
+                maxChunkPages: 1,
+            },
+        });
+        fixture.dependencies.detectSourceDpi = vi.fn(async () => ({
+            detected: true,
+            documentDpi: 300,
+            compactLayeredPageCount: 0,
+            compactLayeredPageCountComplete: true,
+            getPageRaster: () => ({
+                dpi: 300,
+                width: 300,
+                height: 300,
+            }),
+        }));
+        const hostScratch = await mkdtemp(join(tmpdir(), 'p210-s8-host-scratch-'));
+        roots.push(hostScratch);
+
+        const op47ProbePages: Array<{pageNumber: number; dpi: number}> = [];
+        const op47FullRenderPages: Array<{pageNumber: number; dpi: number}> = [];
+        const hostFallbackRenderPages: Array<{pageNumber: number; dpi: number}> = [];
+        let simulatePage1PrimaryTimeout = false;
+
+        const makeDesktopHostRenderers = () =>
+            createScanCleanupHostRenderers({
+                pageOpsWasmPath: bundledPageOpsWasmPath,
+                scratchRoot: hostScratch,
+                runCommand: vi.fn(async (_cmd: string, args: string[]) => {
+                    if (args[0] === 'inspect-scan-cleanup-pdf') {
+                        const pageNum = Number(args[args.indexOf('--pages') + 1]);
+                        return {
+                            exitCode: 0,
+                            stderr: '',
+                            stdout: JSON.stringify({
+                                version: 1,
+                                pages: [{pageNumber: pageNum, rasterInventoryComplete: true, rasterUses: []}],
+                            }),
+                        };
+                    }
+                    const outputPath = args[args.indexOf('--output') + 1]!;
+                    const payload = JSON.parse(args[args.indexOf('--request-json') + 1]!) as {
+                        pageNumber: number;
+                        dpi: number;
+                        slice?: {x: number; y: number; width: number; height: number};
+                    };
+                    const isProbe = payload.slice !== undefined && payload.slice.width === 1 && payload.slice.height === 1;
+                    if (isProbe) {
+                        op47ProbePages.push({pageNumber: payload.pageNumber, dpi: payload.dpi});
+                    } else {
+                        op47FullRenderPages.push({pageNumber: payload.pageNumber, dpi: payload.dpi});
+                    }
+                    if (simulatePage1PrimaryTimeout && payload.pageNumber === 1 && payload.dpi >= 200) {
+                        throw new Error('ETIMEDOUT: recoverable Op 47 timeout');
+                    }
+                    // Page 2 is non-exact (vector/text overlay) -> routes to pdfRasterHost ('host').
+                    if (payload.pageNumber === 2) {
+                        return {
+                            exitCode: 0,
+                            stderr: '',
+                            stdout: JSON.stringify({
+                                status: 'unsupported',
+                                unsupported: 'page paints vectors or visible text over its images',
+                                reason: 'page paints vectors or visible text over its images',
+                            }),
+                        };
+                    }
+                    const width = isProbe ? 1 : payload.dpi;
+                    const height = isProbe ? 1 : payload.dpi;
+                    const ppm = makePpm(width, height);
+                    await writeFile(outputPath, ppm);
+                    return {
+                        exitCode: 0,
+                        stderr: '',
+                        stdout: JSON.stringify({
+                            status: 'rendered',
+                            format: 'ppm',
+                            width,
+                            height,
+                            compatibility: 'exact',
+                            byteLength: ppm.byteLength,
+                        }),
+                    };
+                }) as never,
+                openRasterJob: vi.fn(async () => ({
+                    jobId: 's8-host-job',
+                    limits: {maxPixels: 160_000_000, maxDimensionPx: 40_000},
+                    probePage: vi.fn(),
+                    renderPage: vi.fn(async (req: {page: number; dpi: number}) => {
+                        hostFallbackRenderPages.push({pageNumber: req.page, dpi: req.dpi});
+                        const stagedPath = join(hostScratch, `host-p${String(req.page)}-${String(req.dpi)}-${Math.random()}.ppm`);
+                        await writeFile(stagedPath, makePpm(req.dpi, req.dpi));
+                        return {
+                            page: req.page,
+                            width: req.dpi,
+                            height: req.dpi,
+                            channels: 3 as const,
+                            outputPath: stagedPath,
+                            format: 'ppm' as const,
+                        };
+                    }),
+                    close: vi.fn(async () => ({
+                        terminationProven: true,
+                        closeDurationMs: 1,
+                        scratchRemoved: false,
+                        stagedDir: hostScratch,
+                    })),
+                    cleanupStagedOutputs: vi.fn(async () => undefined),
+                })) as never,
+            });
+
+        const desktopRenderersRun1 = makeDesktopHostRenderers();
+        // Deliberately DO NOT set resolveExpectedRasterBackend on dependencies:
+        // runScanCleanupPipeline must pick it up via createScanCleanupHostRenderers' extensions.
+        const makePipelineDeps = (
+            renderers: ReturnType<typeof createScanCleanupHostRenderers>,
+            runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'],
+        ): IRunScanCleanupPipelineDependencies => ({
+            ...fixture.dependencies,
+            renderPage: renderers.renderPage,
+            renderPagePpm: renderers.renderPagePpm,
+            renderScanPage: renderers.renderScanPage,
+            probeScanPageGeometry: renderers.probePageGeometry,
+            runSidecar,
+        });
+        const desktopPaths: IScanCleanupWorkerPaths = {
+            ...fixture.workerPaths,
+            pdfPageOpsBinary: bundledPageOpsWasmPath!,
+        };
+
+        // Run 1 (fresh): pages 1 ('exact-scan' + separate analysis) and 2 ('host' + separate analysis) complete; abort on page 3.
+        const abortRun1 = new AbortController();
+        let run1Chunks = 0;
+        await expect(
+            runScanCleanupPipeline(
+                {
+                    sourcePdfPath: fixture.sourcePdfPath,
+                    outputPdfPath: fixture.outputPdfPath,
+                    options: baseOptions,
+                },
+                desktopPaths,
+                abortRun1.signal,
+                () => undefined,
+                basePolicy,
+                () => undefined,
+                makePipelineDeps(
+                    desktopRenderersRun1,
+                    vi.fn(async (_binary, manifestPath, sig, _log, onProgress) => {
+                        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                        run1Chunks += 1;
+                        if (run1Chunks === 3) {
+                            abortRun1.abort(new DOMException('Interrupted before page 3', 'AbortError'));
+                            sig.throwIfAborted();
+                        }
+                        await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+                    }),
+                ),
+            ),
+        ).rejects.toThrow('Interrupted before page 3');
+
+        // Fresh Run 1 MUST NOT pay unnecessary 1x1 probe calls.
+        expect(op47ProbePages).toEqual([]);
+        const [entryName] = await readdir(fixture.checkpointDir!);
+        const manifestAfterRun1 = JSON.parse(await readFile(join(fixture.checkpointDir!, entryName!, 'checkpoint.json'), 'utf8')) as {
+            completedPages: Record<string, {rasterBackend?: string; analysisRasterBackend?: string}>;
+        };
+        expect(manifestAfterRun1.completedPages['1']).toMatchObject({
+            rasterBackend: 'exact-scan',
+            analysisRasterBackend: 'exact-scan',
+        });
+        expect(manifestAfterRun1.completedPages['2']).toMatchObject({
+            rasterBackend: 'host',
+            analysisRasterBackend: 'host',
+        });
+        expect(manifestAfterRun1.completedPages['3']).toBeUndefined();
+
+        // Run 2 (unchanged retry): MUST restore BOTH page 1 ('exact-scan') and page 2 ('host') without reprocessing!
+        op47ProbePages.length = 0;
+        op47FullRenderPages.length = 0;
+        hostFallbackRenderPages.length = 0;
+        const run2SidecarPages: number[] = [];
+        const desktopRenderersRun2 = makeDesktopHostRenderers();
+        const run2Summary = await runScanCleanupPipeline(
+            {
+                sourcePdfPath: fixture.sourcePdfPath,
+                outputPdfPath: fixture.outputPdfPath,
+                options: baseOptions,
+            },
+            desktopPaths,
+            new AbortController().signal,
+            () => undefined,
+            basePolicy,
+            () => undefined,
+            makePipelineDeps(
+                desktopRenderersRun2,
+                vi.fn(async (_binary, manifestPath, _sig, _log, onProgress) => {
+                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                    for (const page of manifest.pages) {
+                        run2SidecarPages.push(page.sourcePageIndex + 1);
+                    }
+                    await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+                }),
+            ),
+        );
+        expect(run2Summary.outputPages).toBe(3);
+        // Only page 3 ran through the sidecar and full-page renderer; pages 1 and 2 were restored from checkpoint!
+        expect(run2SidecarPages).toEqual([3]);
+        expect(op47FullRenderPages.map((entry) => entry.pageNumber)).toEqual([3, 3]);
+        expect(hostFallbackRenderPages).toEqual([]);
+        // Probed ONLY checkpointed pages 1 and 2 (both primary and separate analysis planes), never page 3.
+        expect(op47ProbePages).toEqual([
+            {pageNumber: 1, dpi: 300},
+            {pageNumber: 1, dpi: 150},
+            {pageNumber: 2, dpi: 300},
+            {pageNumber: 2, dpi: 150},
+        ]);
+        // All temporary 1x1 probe files cleaned up.
+        expect((await readdir(hostScratch)).filter((name) => name.startsWith('.scan-cleanup-op47-probe-'))).toEqual([]);
+
+        // 3. S6 preservation with real desktop wiring: if page 1 primary fell back to 'host' after a recoverable Op 47 timeout,
+        //    retry when Op 47 is healthy probes 'exact-scan' via the wired desktop resolver and reprocesses page 1.
+        const s6Fixture = await createStreamingFixture({
+            pageCount: 2,
+            rasterWidth: 300,
+            rasterHeight: 300,
+            useScratchDir: false,
+            useCheckpointDir: true,
+            streamingHandoff: {
+                maxInFlightPages: 2,
+                maxChunkPages: 1,
+            },
+        });
+        s6Fixture.dependencies.detectSourceDpi = vi.fn(async () => ({
+            detected: true,
+            documentDpi: 300,
+            compactLayeredPageCount: 0,
+            compactLayeredPageCountComplete: true,
+            getPageRaster: () => ({
+                dpi: 300,
+                width: 300,
+                height: 300,
+            }),
+        }));
+        const s6Paths: IScanCleanupWorkerPaths = {
+            ...s6Fixture.workerPaths,
+            pdfPageOpsBinary: bundledPageOpsWasmPath!,
+        };
+        simulatePage1PrimaryTimeout = true;
+        const s6Abort = new AbortController();
+        let s6Chunks = 0;
+        const s6Renderers1 = makeDesktopHostRenderers();
+        await expect(
+            runScanCleanupPipeline(
+                {
+                    sourcePdfPath: s6Fixture.sourcePdfPath,
+                    outputPdfPath: s6Fixture.outputPdfPath,
+                    options: baseOptions,
+                },
+                s6Paths,
+                s6Abort.signal,
+                () => undefined,
+                basePolicy,
+                () => undefined,
+                {
+                    ...s6Fixture.dependencies,
+                    renderPage: s6Renderers1.renderPage,
+                    renderPagePpm: s6Renderers1.renderPagePpm,
+                    renderScanPage: s6Renderers1.renderScanPage,
+                    probeScanPageGeometry: s6Renderers1.probePageGeometry,
+                    runSidecar: vi.fn(async (_binary, manifestPath, sig, _log, onProgress) => {
+                        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                        s6Chunks += 1;
+                        if (s6Chunks === 2) {
+                            s6Abort.abort(new DOMException('Interrupted after page 1', 'AbortError'));
+                            sig.throwIfAborted();
+                        }
+                        await s6Fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+                    }),
+                },
+            ),
+        ).rejects.toThrow('Interrupted after page 1');
+
+        const [s6EntryName] = await readdir(s6Fixture.checkpointDir!);
+        const s6Manifest = JSON.parse(await readFile(join(s6Fixture.checkpointDir!, s6EntryName!, 'checkpoint.json'), 'utf8')) as {
+            completedPages: Record<string, {rasterBackend?: string; analysisRasterBackend?: string}>;
+        };
+        expect(s6Manifest.completedPages['1']).toMatchObject({
+            rasterBackend: 'host',
+            analysisRasterBackend: 'exact-scan',
+        });
+
+        // Op 47 is healthy again on retry -> wired desktop resolver probes 'exact-scan' -> rejects 'host' page 1 and reprocesses both pages!
+        simulatePage1PrimaryTimeout = false;
+        const s6RetrySidecarPages: number[] = [];
+        const s6Renderers2 = makeDesktopHostRenderers();
+        const s6RetrySummary = await runScanCleanupPipeline(
+            {
+                sourcePdfPath: s6Fixture.sourcePdfPath,
+                outputPdfPath: s6Fixture.outputPdfPath,
+                options: baseOptions,
+            },
+            s6Paths,
+            new AbortController().signal,
+            () => undefined,
+            basePolicy,
+            () => undefined,
+            {
+                ...s6Fixture.dependencies,
+                renderPage: s6Renderers2.renderPage,
+                renderPagePpm: s6Renderers2.renderPagePpm,
+                renderScanPage: s6Renderers2.renderScanPage,
+                probeScanPageGeometry: s6Renderers2.probePageGeometry,
+                runSidecar: vi.fn(async (_binary, manifestPath, _sig, _log, onProgress) => {
+                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                    for (const page of manifest.pages) {
+                        s6RetrySidecarPages.push(page.sourcePageIndex + 1);
+                    }
+                    await s6Fixture.writeDefaultSidecarOutputs(manifest, onProgress);
+                }),
+            },
+        );
+        expect(s6RetrySummary.outputPages).toBe(2);
+        expect(s6RetrySidecarPages).toEqual([1, 2]);
     });
 });

@@ -6,7 +6,6 @@ import {limitAsync} from 'es-toolkit/promise';
 import {DEFAULT_DJVU_SOURCE_DPI} from '@contracts/djvuConversionPolicy';
 import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
 import {
-    createFileBackedPdfCombineEnv,
     createPdfCombineOutputTooLargeError,
     isPdfCombineOutputTooLargeError,
     PDF_COMBINE_OUTPUT_POLICY,
@@ -17,16 +16,26 @@ import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
 import type {TDjvuNetpbmFormat} from '@electron/features/djvu/main/djvuEngineProtocol';
 import {runPageStructureCommand} from '@electron/features/page-ops/publicNative';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
+import {resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
 import {cancelNativeCommandGroup, runNativeCommand, type IRunCommandOptions} from '@electron/native-tools/runNativeCommand';
-import {resolveNativeToolPath} from '@electron/native-tools/resolveNativeToolPath';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import {
+    mainJobBroker,
+    mergeTerminationProofSinks,
+    type IJobBrokerRunContext,
+    type TTerminationProofSink,
+} from '@electron/resources/jobBroker';
 import {abortErrorFromSignal} from '@electron/utils/abort';
+import {makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {getErrorMessage} from '@electron/utils/error';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {createPdfCombineProgressHandler} from '@evb/scan-cleanup/core/createPdfCombineProgressHandler';
+import {captureManagedScratchTerminationProofSink, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
+import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import {
+    PdfImageCombineHostNativeError,
+    runPdfImageCombineHostInWorker,
+    tryResolvePdfImageCombineHostWasmPath,
+} from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 interface IDjvuConversionOptions {
     subsample?: number;
@@ -63,7 +72,12 @@ export interface IDjvuImageRenderOptions {
     targetWidthPx?: number;
     targetHeightPx?: number;
     signal?: AbortSignal;
+    brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
+    sourcePageSize?: {
+        width: number;
+        height: number;
+    };
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -150,15 +164,10 @@ function parsePageRangeSpec(pagesSpec: string | undefined, totalPages: number): 
     return selected;
 }
 
-function resolveNativePdfImageCombinePath() {
-    const isPackaged = __dirname.includes('app.asar');
-    const binaryName = process.platform === 'win32' ? 'evb-pdf-image-combine.exe' : 'evb-pdf-image-combine';
-    return resolveNativeToolPath({
-        binaryName,
-        crateName: 'pdf-image-combine',
+function resolveHostPdfImageCombineWasmPath() {
+    return tryResolvePdfImageCombineHostWasmPath({
         currentDir: __dirname,
-        envOverridePath: runtimeConfig.pdfImageCombinePath,
-        isPackaged,
+        isPackaged: __dirname.includes('app.asar'),
     });
 }
 
@@ -228,7 +237,9 @@ export async function renderDjvuPageToImage(
             {
                 signal,
                 timeoutMs: DJVU_IMAGE_PROCESS_TIMEOUT_MS,
+                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
                 ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                ...(options.sourcePageSize ? {sourcePageSize: options.sourcePageSize} : {}),
             },
         );
         const outputStat = await stat(outputPath);
@@ -241,6 +252,9 @@ export async function renderDjvuPageToImage(
             fileSize: outputStat.size,
         };
     } catch (error) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
         await cleanupPartialOutput(outputPath);
         return {
             success: false,
@@ -257,8 +271,8 @@ export async function renderDjvuPageToImage(
 export const convertDjvuPageToImage = renderDjvuPageToImage;
 
 /**
- * Converts a DjVu file to PDF using the DjVu engine and the native
- * `evb-pdf-image-combine` tool.
+ * Converts a DjVu file to PDF using the DjVu engine and the host-I/O Wasm
+ * `evb-pdf-image-combine-host.wasm` engine.
  */
 export async function convertDjvuToPdfFile(
     inputPath: string,
@@ -271,9 +285,9 @@ export async function convertDjvuToPdfFile(
         if (signal.aborted) {
             throw abortErrorFromSignal(signal);
         }
-        const nativeCombinePath = resolveNativePdfImageCombinePath();
-        if (!nativeCombinePath) {
-            throw new PdfCombineCapabilityError('native-unavailable', 'Native PDF image combiner is unavailable for DjVu PDF export', {
+        const hostWasmPath = resolveHostPdfImageCombineWasmPath();
+        if (!hostWasmPath) {
+            throw new PdfCombineCapabilityError('native-unavailable', 'Host WASM PDF image combiner is unavailable for DjVu PDF export', {
                 operation: 'djvu-convert',
             });
         }
@@ -307,17 +321,21 @@ export async function convertDjvuToPdfFile(
         const workerConcurrency = getHostResourceProfileSnapshot().tier === 'low' ? 1 : 2;
 
         return await usingManagedScratchScope('djvu-export-', getAppTempDir(), async (scratchDir) => {
+            const scratchProofSink = captureManagedScratchTerminationProofSink();
             if (signal.aborted) {
                 throw abortErrorFromSignal(signal);
             }
+            const batchCount = Math.ceil(selectedPages.length / DJVU_DIRECT_PDF_PAGE_BATCH_SIZE);
+            // S7: Pre-select the direct output staged sibling before creating the quota monitor so
+            // single-batch writes outside scratchDir are counted while the PDF is growing.
+            const directStagedOutputPath = batchCount === 1 ? makeSiblingTempPath(outputPath) : undefined;
             const quotaMonitor = await createDjvuDiskQuotaMonitor({
-                paths: [scratchDir, outputPath],
+                paths: [scratchDir, outputPath, ...(directStagedOutputPath ? [directStagedOutputPath] : [])],
                 fileSystemPath: scratchDir,
                 signal,
             });
             const effectiveSignal = quotaMonitor.signal;
             try {
-                const batchCount = Math.ceil(selectedPages.length / DJVU_DIRECT_PDF_PAGE_BATCH_SIZE);
                 const chunkPaths: string[] = [];
                 let completedPages = 0;
 
@@ -359,6 +377,14 @@ export async function convertDjvuToPdfFile(
                             {
                                 signal: renderSignal,
                                 timeoutMs: DJVU_IMAGE_PROCESS_TIMEOUT_MS,
+                                ...(size && size.width > 0 && size.height > 0
+                                    ? {
+                                          sourcePageSize: {
+                                              width: size.width,
+                                              height: size.height,
+                                          },
+                                      }
+                                    : {}),
                             },
                         );
                         await quotaMonitor.checkNow();
@@ -384,7 +410,16 @@ export async function convertDjvuToPdfFile(
                         await Promise.all(renderTasks);
                     } catch (error) {
                         renderAbortController.abort(error);
-                        await Promise.allSettled(renderTasks);
+                        const settled = await Promise.allSettled(renderTasks);
+                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                            throw error;
+                        }
+                        const unproven = settled.find(
+                            (result) => result.status === 'rejected' && getUnprovenNativeTerminationDetail(result.reason) !== undefined,
+                        );
+                        if (unproven?.status === 'rejected') {
+                            throw unproven.reason;
+                        }
                         throw error;
                     }
                     if (effectiveSignal.aborted) {
@@ -416,41 +451,71 @@ export async function convertDjvuToPdfFile(
 
                     const batchOutputPath =
                         batchCount === 1 ? outputPath : join(scratchDir, `direct-chunk-${String(batchIndex + 1).padStart(4, '0')}.pdf`);
-                    const onCombineStdout = createPdfCombineProgressHandler(batchLength, (processed, total) => {
-                        if (total > 0 && batchCount === 1) {
-                            options.onProgress?.(Math.min(94, 85 + Math.round((processed / total) * 9)));
-                        }
-                    });
-                    const combineResult = await runRegisteredDjvuProcess(
-                        batchCount === 1 ? `${jobId}-combine` : `${jobId}-combine-${batchIndex + 1}`,
-                        nativeCombinePath,
-                        ['--output', batchOutputPath, '--json-progress', '--compact-manifest', manifestPath],
-                        {
-                            env: {
-                                ...process.env,
-                                ...createFileBackedPdfCombineEnv({maxPages: batchLength}),
+                    const combineProofs: Promise<boolean>[] = [];
+                    try {
+                        // S3: Run direct DjVu batch combine under an admitted broker lease with
+                        // lease-derived maxWorkers and broker termination proof forwarding.
+                        await mainJobBroker.run(
+                            {
+                                ownerId: jobId,
+                                kind: 'djvu-direct-combine',
+                                priority: 'user',
+                                resources: {
+                                    cpuTokens: 1,
+                                    estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
+                                    nativeProcesses: 1,
+                                    ioWeight: 2,
+                                },
+                                signal: effectiveSignal,
                             },
-                            timeoutResetsOnStdout: true,
-                            onStdout: onCombineStdout,
-                            signal: effectiveSignal,
-                            timeoutMs: DJVU_PROCESS_TIMEOUT_MS,
-                        },
-                    );
-                    if (!combineResult.success) {
-                        const combineError = combineResult.error;
+                            async (brokerRun) => {
+                                const maxWorkers = Math.max(1, Math.min(4, resolvePdfImageCombineThreads(brokerRun.lease.resources)));
+                                await runPdfImageCombineHostInWorker({
+                                    wasmPath: hostWasmPath,
+                                    compactManifestPath: manifestPath,
+                                    outputPath: batchOutputPath,
+                                    ...(batchCount === 1 && directStagedOutputPath ? {stagedOutputPath: directStagedOutputPath} : {}),
+                                    allowLargeOutput: true,
+                                    maxPages: batchLength,
+                                    maxWorkers,
+                                    signal: effectiveSignal,
+                                    onTerminationProof: mergeTerminationProofSinks(brokerRun.onTerminationProof, (proof) => {
+                                        combineProofs.push(proof);
+                                    }),
+                                    onProgress: (progress) => {
+                                        if (progress.total > 0 && batchCount === 1) {
+                                            options.onProgress?.(Math.min(94, 85 + Math.round((progress.processed / progress.total) * 9)));
+                                        }
+                                    },
+                                });
+                            },
+                        );
+                    } catch (combineCause) {
+                        if (getUnprovenNativeTerminationDetail(combineCause) !== undefined) {
+                            for (const proof of combineProofs) {
+                                scratchProofSink?.(proof);
+                            }
+                            throw combineCause;
+                        }
+                        const combineError =
+                            effectiveSignal.aborted && !quotaMonitor.failure
+                                ? DJVU_CONVERSION_CANCELED_MESSAGE
+                                : getErrorMessage(combineCause);
                         const nativeCode =
-                            typeof combineResult.cause === 'object' && combineResult.cause !== null && 'code' in combineResult.cause
-                                ? combineResult.cause.code
-                                : undefined;
+                            combineCause instanceof PdfImageCombineHostNativeError
+                                ? combineCause.code
+                                : typeof combineCause === 'object' && combineCause !== null && 'code' in combineCause
+                                  ? combineCause.code
+                                  : undefined;
                         if (
                             nativeCode === PDF_COMBINE_OUTPUT_POLICY.tooLargeCode ||
-                            isPdfCombineOutputTooLargeError(combineResult.cause) ||
+                            isPdfCombineOutputTooLargeError(combineCause) ||
                             isPdfCombineOutputTooLargeError(combineError)
                         ) {
                             throw createPdfCombineOutputTooLargeError(combineError);
                         }
                         if (quotaMonitor.failure) {
-                            throw new Error(quotaMonitor.failure.message, {cause: combineResult.cause ?? combineError});
+                            throw new Error(quotaMonitor.failure.message, {cause: combineCause});
                         }
                         await cleanupPartialOutput(outputPath);
                         return {
@@ -458,7 +523,7 @@ export async function convertDjvuToPdfFile(
                             outputPath,
                             fileSize: 0,
                             error: combineError,
-                            cause: combineResult.cause,
+                            cause: combineCause,
                         };
                     }
 
@@ -501,6 +566,9 @@ export async function convertDjvuToPdfFile(
                     fileSize: outputStat.size,
                 };
             } catch (error) {
+                if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                    throw error;
+                }
                 if (quotaMonitor.failure && !signal.aborted) {
                     throw new Error(quotaMonitor.failure.message, {cause: error});
                 }
@@ -510,6 +578,9 @@ export async function convertDjvuToPdfFile(
             }
         });
     } catch (error) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
         await cleanupPartialOutput(outputPath);
         return {
             success: false,

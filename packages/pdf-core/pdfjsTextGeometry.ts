@@ -566,3 +566,36 @@ export function extractPdfjsWordBoxesFromOperatorList(
     flushActiveWord(words, activeWord);
     return words;
 }
+
+/**
+ * Proves that every operator-extracted word maps monotonically and completely
+ * onto `canonicalText`, separated only by whitespace (or adjacent spans).
+ * Operator word boxes may supply highlight geometry only when this holds;
+ * otherwise callers fall back to rendered text-layer highlights without ever
+ * replacing canonical visible text.
+ */
+export function canAttachOperatorWordsToCanonicalText(canonicalText: string, words: readonly IOcrWord[]): boolean {
+    if (words.length === 0 || canonicalText.length === 0) {
+        return false;
+    }
+    let cursor = 0;
+    const skipWhitespace = () => {
+        while (cursor < canonicalText.length && /\s/u.test(canonicalText[cursor]!)) {
+            cursor += 1;
+        }
+    };
+    skipWhitespace();
+    if (cursor >= canonicalText.length) {
+        return false;
+    }
+    for (const word of words) {
+        skipWhitespace();
+        const wordText = word.text;
+        if (wordText.length === 0 || !canonicalText.startsWith(wordText, cursor)) {
+            return false;
+        }
+        cursor += wordText.length;
+    }
+    skipWhitespace();
+    return cursor === canonicalText.length;
+}

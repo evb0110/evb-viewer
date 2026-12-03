@@ -1,7 +1,21 @@
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import type * as TViHostWasmRunner from '@node-runtime/pdfImageCombineHostWasmRunner';
+
+const hostWasmMocks = vi.hoisted(() => ({
+    runPdfImageCombineHostInWorker: vi.fn<typeof TViHostWasmRunner.runPdfImageCombineHostInWorker>(),
+}));
+
+vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) => {
+    const actual = await importOriginal<typeof TViHostWasmRunner>();
+    hostWasmMocks.runPdfImageCombineHostInWorker.mockImplementation((options) => actual.runPdfImageCombineHostInWorker(options));
+    return {
+        ...actual,
+        runPdfImageCombineHostInWorker: hostWasmMocks.runPdfImageCombineHostInWorker,
+    };
+});
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {requireRequestId} from '@contracts/shared';
@@ -21,7 +35,6 @@ import {
 } from '@electron/features/scan-cleanup/scanCleanupPreviewPolicy';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
-import {resolveScanCleanupSidecarMaxThreads} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import {
     resolveScanCleanupCombineLeaseResources,
     runScanCleanupPipeline,
@@ -129,7 +142,7 @@ async function createConversionHarness(input: {
             }
             return {exitCode: 0, stdout: '', stderr: ''};
         }
-        if (command === '/page-ops') {
+        if (command === '/page-ops' || command === '/page-ops.wasm') {
             const outputIndex = args.indexOf('--output');
             if (outputIndex >= 0 && args[outputIndex + 1]) {
                 if (args[0] === 'annotation-index') {
@@ -291,10 +304,9 @@ async function createConversionHarness(input: {
         paths: {
             qpdfBinary: '/qpdf',
             pdftoppmBinary: '/pdftoppm',
-            pdfimagesBinary: '/pdfimages',
             scanCleanupBinary: '/scan-cleanup',
             pdfImageCombineBinary: '/combine',
-            pdfPageOpsBinary: '/page-ops',
+            pdfPageOpsBinary: '/page-ops.wasm',
             tempDir: dir,
         },
         options: {
@@ -386,49 +398,6 @@ describe('O-9: broker-admitted Scan Cleanup CPU partitioning and sidecar width',
         expect(partitionScanCleanupCpuBudget(1, 4)).toEqual({producerConcurrency: 1, sidecarMaxThreads: 1, totalCpuTokens: 1});
         expect(partitionScanCleanupCpuBudget(2, 4)).toEqual({producerConcurrency: 1, sidecarMaxThreads: 1, totalCpuTokens: 2});
     });
-
-    it('clamps sidecar maxThreads to the active broker lease cpuTokens', async () => {
-        const broker = new JobBroker({
-            cpuTokens: 8,
-            estimatedResidentBytes: 8 * GIB,
-            nativeProcesses: 8,
-            ioWeight: 8,
-        });
-        await broker.run(
-            {
-                ownerId: 'scan-cleanup:1:owner',
-                kind: 'scan-cleanup-preview',
-                priority: 'visible',
-                resources: {
-                    cpuTokens: 1,
-                    estimatedResidentBytes: 180 * MIB,
-                    nativeProcesses: 1,
-                    ioWeight: 1,
-                },
-            },
-            async (brokerRun) => {
-                expect(resolveScanCleanupSidecarMaxThreads({brokerRun})).toBe(1);
-                expect(resolveScanCleanupSidecarMaxThreads({brokerRun, maxThreads: 6})).toBe(1);
-            },
-        );
-        await broker.run(
-            {
-                ownerId: 'scan-cleanup:1:owner',
-                kind: 'scan-cleanup',
-                priority: 'user',
-                resources: {
-                    cpuTokens: 8,
-                    estimatedResidentBytes: 512 * MIB,
-                    nativeProcesses: 4,
-                    ioWeight: 4,
-                },
-            },
-            async (brokerRun) => {
-                expect(resolveScanCleanupSidecarMaxThreads({brokerRun, maxThreads: 5})).toBe(5);
-                expect(resolveScanCleanupSidecarMaxThreads({brokerRun, maxThreads: 12})).toBe(8);
-            },
-        );
-    });
 });
 
 describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-combine', () => {
@@ -499,16 +468,17 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
         expect(broker.getSnapshot().active).toBe(0);
         expect(observed).toEqual([
             {phase: 'conversion-before-combine', activeCount: 1, usedCpuTokens: 12},
-            {phase: 'combine', activeCount: 1, usedCpuTokens: 10, combineThreads: 10, conversionLeaseStillActive: false},
+            {phase: 'combine', activeCount: 1, usedCpuTokens: 4, combineThreads: 4, conversionLeaseStillActive: false},
             {phase: 'conversion-after-combine', activeCount: 1, usedCpuTokens: 12},
         ]);
     });
 
-    it('bounds combine width to 1 thread on 2-core / 4 GiB hosts and scales on 16-core / 32 GiB hosts', () => {
+    it('bounds combine width to 1 thread on 2-core / 4 GiB hosts and caps larger hosts at the 4-worker ceiling', () => {
         const twoCore = createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB});
         const twoCoreCombine = resolveScanCleanupCombineLeaseResources(resolveMainJobBrokerCapacity(twoCore), 20, twoCore.logicalCpus);
         expect(resolvePdfImageCombineThreads(twoCoreCombine)).toBe(1);
         expect(twoCoreCombine.cpuTokens).toBe(1);
+        expect(twoCoreCombine.estimatedResidentBytes).toBe(512 * MIB);
 
         const sixteenCore = createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB});
         const sixteenCoreCombine = resolveScanCleanupCombineLeaseResources(
@@ -516,8 +486,9 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             20,
             sixteenCore.logicalCpus,
         );
-        expect(resolvePdfImageCombineThreads(sixteenCoreCombine)).toBe(11);
-        expect(sixteenCoreCombine.cpuTokens).toBe(11);
+        expect(resolvePdfImageCombineThreads(sixteenCoreCombine)).toBe(4);
+        expect(sixteenCoreCombine.cpuTokens).toBe(4);
+        expect(sixteenCoreCombine.estimatedResidentBytes).toBe(4 * 512 * MIB);
         expect(sixteenCoreCombine.ioWeight).toBe(4);
 
         const eightCore8Gib = createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB});
@@ -526,8 +497,9 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             10,
             eightCore8Gib.logicalCpus,
         );
-        expect(resolvePdfImageCombineThreads(eightCoreCombine)).toBe(5);
-        expect(eightCoreCombine.cpuTokens).toBe(5);
+        expect(resolvePdfImageCombineThreads(eightCoreCombine)).toBe(4);
+        expect(eightCoreCombine.cpuTokens).toBe(4);
+        expect(eightCoreCombine.estimatedResidentBytes).toBe(4 * 512 * MIB);
         expect(eightCoreCombine.ioWeight).toBe(3);
 
         const threePageCombine = resolveScanCleanupCombineLeaseResources(
@@ -535,7 +507,9 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             3,
             sixteenCore.logicalCpus,
         );
-        expect(resolvePdfImageCombineThreads(threePageCombine)).toBe(3);
+        expect(resolvePdfImageCombineThreads(threePageCombine)).toBe(1);
+        expect(threePageCombine.cpuTokens).toBe(1);
+        expect(threePageCombine.estimatedResidentBytes).toBe(512 * MIB);
     });
 
     it('keeps single-page exports on the conversion lease without triggering a combine lease transition', async () => {
@@ -567,7 +541,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
         const profile = createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB});
         const broker = new JobBroker(resolveMainJobBrokerCapacity(profile));
         const controller = new AbortController();
-        const harness = await createConversionHarness({pageCount: 4});
+        const harness = await createConversionHarness({pageCount: 6});
         let combinePhaseThreads = 0;
 
         await runWithScanCleanupConversionPhaseBroker(
@@ -616,6 +590,95 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
 
         expect(combinePhaseThreads).toBe(4);
         expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('uses combineCompactManifest, stamps host-wasm-pdf-image-combine, and isolates checkpoints from legacy CLI', async () => {
+        const harness = await createConversionHarness({pageCount: 2});
+        const checkpointDir = join(harness.paths.tempDir, 'checkpoints');
+        await mkdir(checkpointDir, {recursive: true});
+        const evidenceDir = join(harness.paths.tempDir, 'evidence-host-wasm');
+        const hostCombineCalls: Array<{wasmPath: string; outputPath: string; outputPageCount: number}> = [];
+        const wasmCombinePath = '/wasm/evb-pdf-image-combine-host.wasm';
+
+        // 1. Run once with legacy CLI binary path and defer checkpoint cleanup to record its witness directory.
+        let cliCheckpointEntryDir: string | null = null;
+        await runScanCleanupConversion(
+            {
+                sourcePdfPath: harness.sourcePdfPath,
+                outputPdfPath: join(harness.paths.tempDir, 'cli-out.pdf'),
+                options: harness.options,
+            },
+            {
+                ...harness.paths,
+                checkpointDir,
+                deferCheckpointCleanup: true,
+            },
+            new AbortController().signal,
+            () => undefined,
+            {rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB},
+            () => undefined,
+            {
+                ...harness.dependencies,
+                hashNativeBinary: async () => 'b'.repeat(64),
+                onCheckpointReadyForCleanup: (entryDir) => {
+                    cliCheckpointEntryDir = entryDir;
+                },
+            },
+        );
+        expect(cliCheckpointEntryDir).not.toBeNull();
+
+        // 2. Run again with host-I/O WASM path (same mock SHA-256 digest!) and verify:
+        //    - combineCompactManifest is called (never runCommand for the combiner),
+        //    - provenance stamp records assemblerBackend = 'host-wasm-pdf-image-combine',
+        //    - a strictly distinct checkpoint entry witness is used so old CLI checkpoints never collide.
+        const cliCallsBefore = harness.combineCalls.length;
+        let wasmCheckpointEntryDir: string | null = null;
+        await runScanCleanupConversion(
+            {
+                sourcePdfPath: harness.sourcePdfPath,
+                outputPdfPath: harness.outputPdfPath,
+                options: harness.options,
+            },
+            {
+                ...harness.paths,
+                pdfImageCombineBinary: wasmCombinePath,
+                checkpointDir,
+                deferCheckpointCleanup: true,
+            },
+            new AbortController().signal,
+            () => undefined,
+            {rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB},
+            () => undefined,
+            {
+                ...harness.dependencies,
+                evidenceDirectory: evidenceDir,
+                hashNativeBinary: async () => 'b'.repeat(64),
+                onCheckpointReadyForCleanup: (entryDir) => {
+                    wasmCheckpointEntryDir = entryDir;
+                },
+                combineCompactManifest: async ({wasmPath, outputPath, outputPageCount, onProgress}) => {
+                    hostCombineCalls.push({wasmPath, outputPath, outputPageCount});
+                    await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
+                    onProgress(outputPageCount, outputPageCount);
+                },
+            },
+        );
+
+        expect(hostCombineCalls).toHaveLength(1);
+        expect(hostCombineCalls[0]?.wasmPath).toBe(wasmCombinePath);
+        expect(hostCombineCalls[0]?.outputPageCount).toBe(2);
+        expect(harness.combineCalls).toHaveLength(cliCallsBefore);
+
+        const stamp = JSON.parse(await readFile(join(evidenceDir, 'scan-cleanup-provenance-stamp.json'), 'utf8')) as {
+            buildIds: {assemblerBackend: string; nativeBinarySha256s: Record<string, string>};
+        };
+        expect(stamp.buildIds.assemblerBackend).toBe('host-wasm-pdf-image-combine');
+        expect(stamp.buildIds.nativeBinarySha256s.pdfImageCombine).toBe('b'.repeat(64));
+
+        expect(wasmCheckpointEntryDir).not.toBeNull();
+        expect(wasmCheckpointEntryDir).not.toBe(cliCheckpointEntryDir);
+        const remainingEntries = (await readdir(checkpointDir)).filter((name) => name.startsWith('entry-'));
+        expect(remainingEntries.length).toBeGreaterThanOrEqual(1);
     });
 
     it('releases cleanly without leaking leases when aborted during phase transition or combine', async () => {
@@ -1368,6 +1431,228 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             expect(observedSourceDpi).toBe(300);
         } finally {
             await service.dispose();
+        }
+    });
+
+    it('matches >4-worker Scan Cleanup lease sizing with host-WASM maxWorkers and enforces MRC wrap 10-minute deadline + K1 proof', async () => {
+        const profile = createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB});
+        const broker = new JobBroker(resolveMainJobBrokerCapacity(profile));
+        const controller = new AbortController();
+        const harness = await createConversionHarness({pageCount: 10});
+        const wasmCombinePath = '/wasm/evb-pdf-image-combine-host.wasm';
+
+        let leasedCpuTokens = 0;
+        let leasedResidentBytes = 0;
+        let observedMaxWorkers = 0;
+        hostWasmMocks.runPdfImageCombineHostInWorker.mockImplementationOnce(async (options) => {
+            observedMaxWorkers = options.maxWorkers ?? 0;
+            await writeFile(options.outputPath, '%PDF-1.7\n%%EOF\n');
+            options.onProgress?.({processed: 10, total: 10, percent: 100, elapsedMs: 1, estimatedRemainingMs: 0});
+            return {
+                outputPath: options.outputPath,
+                pageCount: 10,
+                processedSpecs: 10,
+                bytesWritten: 16,
+                logicalOutputBytes: 16,
+                allocatedOutputDiskBytes: 16,
+                peakOpenFds: 1,
+                peakInFlightBytes: 16,
+                exclusiveAdmissions: 0,
+                wasmLinearMemoryHighWaterBytes: 1024,
+                wasmLinearMemoryEndBytes: 1024,
+                elapsedMs: 1,
+            };
+        });
+
+        await runWithScanCleanupConversionPhaseBroker(
+            {
+                broker,
+                ownerId: 'scan-cleanup:1:host-wasm-s4',
+                conversionResources: {
+                    cpuTokens: 12,
+                    estimatedResidentBytes: 7 * 180 * MIB,
+                    nativeProcesses: 7,
+                    ioWeight: 4,
+                },
+                logicalCpus: profile.logicalCpus,
+                signal: controller.signal,
+            },
+            async (phaseBroker) => {
+                const originalRunCombine = phaseBroker.runWithCombineLease;
+                const observedPhaseBroker = {
+                    ...phaseBroker,
+                    runWithCombineLease: <T>(
+                        outputPageCount: number,
+                        sig: AbortSignal,
+                        work: (combineBrokerRun: IJobBrokerRunContext) => Promise<T>,
+                    ) =>
+                        originalRunCombine(outputPageCount, sig, async (combineBrokerRun) => {
+                            leasedCpuTokens = combineBrokerRun.lease.resources.cpuTokens;
+                            leasedResidentBytes = combineBrokerRun.lease.resources.estimatedResidentBytes;
+                            return work(combineBrokerRun);
+                        }),
+                };
+                await runScanCleanupPipeline(
+                    {
+                        sourcePdfPath: harness.sourcePdfPath,
+                        outputPdfPath: harness.outputPdfPath,
+                        options: harness.options,
+                    },
+                    {
+                        ...harness.paths,
+                        pdfImageCombineBinary: wasmCombinePath,
+                    },
+                    controller.signal,
+                    () => undefined,
+                    {rasterConcurrency: 7, logicalCpus: 16, totalRamBytes: 32 * GIB},
+                    () => undefined,
+                    {
+                        ...harness.dependencies,
+                        hashNativeBinary: async () => 'c'.repeat(64),
+                    },
+                    {phaseBroker: observedPhaseBroker},
+                );
+            },
+        );
+
+        expect(leasedCpuTokens).toBe(4);
+        expect(leasedResidentBytes).toBe(4 * 512 * MIB);
+        expect(observedMaxWorkers).toBe(4);
+        expect(broker.getSnapshot().active).toBe(0);
+
+        // Now verify Scan Cleanup conversion's wired combineImagesToPdf enforces the 10-minute MRC wrap deadline
+        // and strictly preserves K1 termination proof before returning or throwing.
+        let capturedCombineImagesToPdf: IRunScanCleanupPipelineDependencies['combineImagesToPdf'];
+        const mrcHarness = await createConversionHarness({pageCount: 1});
+        const proofSpy = vi.fn<(proof: Promise<boolean>) => void>();
+        await runScanCleanupPipeline(
+            {
+                sourcePdfPath: mrcHarness.sourcePdfPath,
+                outputPdfPath: mrcHarness.outputPdfPath,
+                options: {
+                    ...mrcHarness.options,
+                    outputMode: 'bw',
+                },
+            },
+            {
+                ...mrcHarness.paths,
+                pdfImageCombineBinary: wasmCombinePath,
+            },
+            new AbortController().signal,
+            () => undefined,
+            {rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 8 * GIB},
+            () => undefined,
+            {
+                ...mrcHarness.dependencies,
+                getPageSizeStore: vi.fn(async () =>
+                    createArrayBackedPdfPageSizeStore([
+                        {
+                            pageNumber: 1,
+                            xPoints: 0,
+                            yPoints: 0,
+                            widthPoints: 612,
+                            heightPoints: 792,
+                            mediaXPoints: 0,
+                            mediaYPoints: 0,
+                            mediaWidthPoints: 612,
+                            mediaHeightPoints: 792,
+                            dominantImageWidthPoints: 612,
+                            dominantImageHeightPoints: 792,
+                            dominantImageWidthPx: 2550,
+                            dominantImageHeightPx: 3300,
+                            rotation: 0,
+                            allImagesPageAligned: true,
+                        },
+                    ]),
+                ),
+                detectSourceDpi: vi.fn(async () => ({
+                    detected: true,
+                    documentDpi: 300,
+                    getPageRaster: () => ({
+                        dpi: 300,
+                        width: 2550,
+                        height: 3300,
+                        hasBilevelLayer: true,
+                        hasDominantBilevelLayer: true,
+                        backgroundDpi: 150,
+                    }),
+                })),
+                hashNativeBinary: async () => 'd'.repeat(64),
+                combineCompactManifest: async ({outputPath, outputPageCount, onProgress}) => {
+                    await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
+                    onProgress(outputPageCount, outputPageCount);
+                },
+                extractMrcLayersBatch: async (input) => {
+                    capturedCombineImagesToPdf = input.combineImagesToPdf;
+                    return new Map();
+                },
+            },
+            {onTerminationProof: proofSpy},
+        );
+
+        expect(capturedCombineImagesToPdf).toBeDefined();
+        vi.useFakeTimers();
+        try {
+            // 1. Proven timeout at 10 minutes rejects with timeout error after reporting termination proof.
+            hostWasmMocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+                async (options) =>
+                    new Promise((_resolve, reject) => {
+                        options.signal?.addEventListener(
+                            'abort',
+                            () => {
+                                options.onTerminationProof?.(Promise.resolve(true));
+                                reject(Object.assign(new Error('mrc wrap aborted on timeout'), {name: 'AbortError'}));
+                            },
+                            {once: true},
+                        );
+                    }),
+            );
+            const provenWrap = capturedCombineImagesToPdf!({
+                inputPaths: ['/tmp/bg-1.jp2'],
+                outputPath: '/tmp/bg-wrap.pdf',
+                dpi: 72,
+                timeoutMs: 10 * 60 * 1000,
+                commandLabel: 'evb-pdf-image-combine(MRC-backgrounds,pages=1-1)',
+            });
+            const provenAssertion = expect(provenWrap).rejects.toThrow(
+                'evb-pdf-image-combine(MRC-backgrounds,pages=1-1) timed out after 600000ms',
+            );
+            await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 10);
+            await provenAssertion;
+            expect(proofSpy).toHaveBeenCalledTimes(1);
+
+            // 2. Unproven termination at deadline rethrows unproven-termination error unmodified.
+            hostWasmMocks.runPdfImageCombineHostInWorker.mockImplementationOnce(
+                async (options) =>
+                    new Promise((_resolve, reject) => {
+                        options.signal?.addEventListener(
+                            'abort',
+                            () => {
+                                options.onTerminationProof?.(Promise.resolve(false));
+                                reject(
+                                    markUnprovenNativeTermination(
+                                        new Error('mrc wrap worker stuck'),
+                                        'mrc wrap worker was not proven dead',
+                                    ),
+                                );
+                            },
+                            {once: true},
+                        );
+                    }),
+            );
+            const unprovenWrap = capturedCombineImagesToPdf!({
+                inputPaths: ['/tmp/bg-1.jp2'],
+                outputPath: '/tmp/bg-wrap-unproven.pdf',
+                dpi: 72,
+                timeoutMs: 10 * 60 * 1000,
+                commandLabel: 'evb-pdf-image-combine(MRC-backgrounds,pages=1-1)',
+            });
+            const unprovenAssertion = expect(unprovenWrap).rejects.toThrow('mrc wrap worker stuck');
+            await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 10);
+            await unprovenAssertion;
+            expect(proofSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
         }
     });
 });

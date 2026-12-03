@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {copyFile, mkdir, rm} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {DJVU_RENDER_MIN_RESIDENT_BYTES, estimateDjvuRenderResidentBytes} from '@contracts/djvuEngine';
 import type {IImageExportProgress} from '@contracts/imageExportPlatformFeature';
 import {convertDjvuPageToImage, getDjvuPageCount, getDjvuPageSizeWindowsForViewing} from '@electron/features/djvu/public';
 import {
@@ -13,17 +15,24 @@ import {
     rollbackStagedFilePublications,
 } from '@electron/features/image-export/main/export';
 import {resolveImageExportConcurrency} from '@electron/features/image-export/main/imageExportResourceLimits';
-import {tryCombinePagesWithNativeTiffCombiner} from '@electron/features/image-export/main/tryCombinePagesWithNativeTiffCombiner';
 import type {IStagedImageFile} from '@electron/features/image-export/main/imageExportPathPlanning';
 import {makeSiblingTempPath} from '@electron/utils/atomicReplace';
 import {buildMultiPageTiffOutputSuffixes} from '@pdf-core/imageExportFileName';
 import {abortErrorFromSignal} from '@electron/utils/abort';
 import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
+import {chainJobBrokerRunContext, mainJobBroker, mergeTerminationProofSinks} from '@electron/resources/jobBroker';
+import {resolvePdfImageCombineResidentBytes} from '@electron/native-tools/pdfImageCombineBudget';
 import {getAppTempDir} from '@electron/utils/appTempDir';
-import {recordManagedScratchPaths, type TManagedScratchPrefix, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
+import {
+    captureManagedScratchTerminationProofSink,
+    recordManagedScratchPaths,
+    type TManagedScratchPrefix,
+    usingManagedScratchScope,
+} from '@electron/utils/managedScratchTemp';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import {runPdfImageCombineHostTiffInWorker, tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 interface IDjvuImageExportOptions {
     format?: TImageExportFormat;
@@ -39,10 +48,15 @@ const DJVU_EXPORT_MAX_EDGE_PIXELS = 8_192;
 const DJVU_EXPORT_MAX_PAGE_PIXELS = 80_000_000;
 const DJVU_EXPORT_MAX_BATCH_STAGED_BYTES = 2 * 1024 * 1024 * 1024;
 const DJVU_TIFF_BATCH_MAX_PAGES = 8;
-const DJVU_TIFF_RENDER_PAGE_RESIDENT_BYTES = 128 * 1024 * 1024;
 // Matches the shared DjVu engine worker pool ceiling (1 on low tier, 2 otherwise)
 // so export waves do not hold idle broker leases waiting on the engine pool.
 const DJVU_RENDER_MAX_CONCURRENCY = 2;
+
+interface IDjvuExportPageMetrics {
+    width: number;
+    height: number;
+    dpi?: number;
+}
 
 function throwIfAborted(signal?: AbortSignal) {
     if (signal?.aborted) {
@@ -139,7 +153,7 @@ async function assertDjvuExportPageRasterBudget(
     signal?: AbortSignal,
 ) {
     const requestedPages = pages ? new Set(pages) : null;
-    const pageDpiByNumber = new Map<number, number>();
+    const pageMetricsByNumber = new Map<number, IDjvuExportPageMetrics>();
     const windowOptions = {
         ...(signal ? {signal} : {}),
         ...(pages ? {pageNumbers: pages} : {}),
@@ -155,9 +169,11 @@ async function assertDjvuExportPageRasterBudget(
                 throw new Error(`DjVu page ${page} dimensions are unavailable`);
             }
             assertDjvuPageRasterBudget(page, size);
-            if (Number.isFinite(size.dpi) && size.dpi > 0) {
-                pageDpiByNumber.set(page, size.dpi);
-            }
+            pageMetricsByNumber.set(page, {
+                width: size.width,
+                height: size.height,
+                ...(Number.isFinite(size.dpi) && size.dpi > 0 ? {dpi: size.dpi} : {}),
+            });
             requestedPages?.delete(page);
         }
     }
@@ -165,7 +181,7 @@ async function assertDjvuExportPageRasterBudget(
     if (missingPage !== undefined) {
         throw new Error(`DjVu page ${missingPage} dimensions are unavailable`);
     }
-    return pageDpiByNumber;
+    return pageMetricsByNumber;
 }
 
 async function renderDjvuImagePages(
@@ -174,9 +190,10 @@ async function renderDjvuImagePages(
     pageCount: number,
     pages: readonly number[] | null,
     options: IDjvuImageExportOptions,
-    pageDpiByNumber: ReadonlyMap<number, number>,
+    pageMetricsByNumber: ReadonlyMap<number, IDjvuExportPageMetrics>,
 ) {
     return usingDjvuScratch(options, 'djvu-image-export-', async (tempDirectory) => {
+        const scratchProofSink = captureManagedScratchTerminationProofSink();
         let stagedBytes = 0;
         const stagedFiles: IStagedImageFile[] = [];
         const publicationLedger = createStagedFilePublicationLedger(tempDirectory);
@@ -188,6 +205,7 @@ async function renderDjvuImagePages(
         const concurrency = resolveDjvuImageExportConcurrency();
         const ownerId = options.cancelGroup ?? `djvu-image-export:${djvuPath}`;
         let processedPages = 0;
+        let keepUnprovenScratch = false;
         const promoteBatch = async () => {
             if (stagedFiles.length === 0) {
                 return;
@@ -226,6 +244,10 @@ async function renderDjvuImagePages(
                     wave.map(async (item) => {
                         try {
                             throwIfAborted(options.signal);
+                            const metrics = pageMetricsByNumber.get(item.page);
+                            const renderResidentBytes = estimateDjvuRenderResidentBytes(
+                                metrics ? metrics.width * metrics.height : undefined,
+                            );
                             const render = await mainJobBroker.run(
                                 {
                                     ownerId,
@@ -233,30 +255,45 @@ async function renderDjvuImagePages(
                                     priority: 'user',
                                     resources: {
                                         cpuTokens: 1,
-                                        estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
-                                        nativeProcesses: 1,
+                                        estimatedResidentBytes: renderResidentBytes,
+                                        nativeProcesses: 0,
                                         ioWeight: 2,
                                     },
                                     ...(options.signal ? {signal: options.signal} : {}),
                                 },
                                 async (brokerRun) => {
-                                    const rendered = await convertDjvuPageToImage(
-                                        djvuPath,
-                                        item.ppmPath,
-                                        item.page,
-                                        `djvu-image-export-${randomUUID()}`,
-                                        {
-                                            format: 'ppm',
-                                            onTerminationProof: brokerRun.onTerminationProof,
-                                            ...(options.signal ? {signal: options.signal} : {}),
-                                        },
-                                    );
-                                    if (!rendered.success) {
-                                        throw rendered.cause instanceof Error
-                                            ? rendered.cause
-                                            : new Error(rendered.error ?? `Failed to render DjVu page ${item.page}`);
+                                    const renderProofs: Promise<boolean>[] = [];
+                                    const trackedRun = chainJobBrokerRunContext(brokerRun, (proof) => {
+                                        renderProofs.push(proof);
+                                    });
+                                    try {
+                                        const rendered = await convertDjvuPageToImage(
+                                            djvuPath,
+                                            item.ppmPath,
+                                            item.page,
+                                            `djvu-image-export-${randomUUID()}`,
+                                            {
+                                                format: 'ppm',
+                                                brokerRun: trackedRun,
+                                                onTerminationProof: trackedRun.onTerminationProof,
+                                                ...(metrics ? {sourcePageSize: {width: metrics.width, height: metrics.height}} : {}),
+                                                ...(options.signal ? {signal: options.signal} : {}),
+                                            },
+                                        );
+                                        if (!rendered.success) {
+                                            throw rendered.cause instanceof Error
+                                                ? rendered.cause
+                                                : new Error(rendered.error ?? `Failed to render DjVu page ${item.page}`);
+                                        }
+                                        return rendered;
+                                    } catch (error) {
+                                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                                            for (const proof of renderProofs) {
+                                                scratchProofSink?.(proof);
+                                            }
+                                        }
+                                        throw error;
                                     }
-                                    return rendered;
                                 },
                             );
                             return {
@@ -277,19 +314,23 @@ async function renderDjvuImagePages(
                     .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
                     .map((result) => result.reason);
                 if (renderErrors.length > 0) {
-                    // Clean up PPM files produced by sibling pages whose render finished cleanly.
-                    await Promise.all(
-                        renderResults.flatMap((result) =>
-                            result.status === 'fulfilled' ? [rm(result.value.ppmPath, {force: true}).catch(() => undefined)] : [],
-                        ),
-                    );
-                    throw selectPrimaryWaveError(renderErrors, firstRenderError);
+                    const primaryRenderError = selectPrimaryWaveError(renderErrors, firstRenderError);
+                    if (getUnprovenNativeTerminationDetail(primaryRenderError) === undefined) {
+                        // Clean up PPM files produced by sibling pages whose render finished cleanly.
+                        await Promise.all(
+                            renderResults.flatMap((result) =>
+                                result.status === 'fulfilled' ? [rm(result.value.ppmPath, {force: true}).catch(() => undefined)] : [],
+                            ),
+                        );
+                    }
+                    throw primaryRenderError;
                 }
 
                 const renderedWave = renderResults.map(
                     (result) => (result as PromiseFulfilledResult<(typeof wave)[number] & {fileSize: number}>).value,
                 );
                 const unconsumedPpmPaths = new Set(renderedWave.map((item) => item.ppmPath));
+                let keepWaveScratch = false;
 
                 try {
                     for (const item of renderedWave) {
@@ -331,6 +372,7 @@ async function renderDjvuImagePages(
                                         let imagePath: string | null = null;
                                         let copiedSibling = false;
                                         let keepUnprovenFiles = false;
+                                        const encodeProofs: Promise<boolean>[] = [];
                                         try {
                                             throwIfAborted(encodeAbort.controller.signal);
                                             imagePath = await mainJobBroker.run(
@@ -354,8 +396,10 @@ async function renderDjvuImagePages(
                                                         format,
                                                         encodeAbort.controller.signal,
                                                         options.cancelGroup,
-                                                        pageDpiByNumber.get(item.page),
-                                                        brokerRun,
+                                                        pageMetricsByNumber.get(item.page)?.dpi,
+                                                        chainJobBrokerRunContext(brokerRun, (proof) => {
+                                                            encodeProofs.push(proof);
+                                                        }),
                                                     ),
                                             );
                                             await copyFile(imagePath, item.sibling);
@@ -365,8 +409,11 @@ async function renderDjvuImagePages(
                                         } catch (error) {
                                             if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                                                 keepUnprovenFiles = true;
+                                                for (const proof of encodeProofs) {
+                                                    scratchProofSink?.(proof);
+                                                }
                                             }
-                                            if (copiedSibling) {
+                                            if (copiedSibling && !keepUnprovenFiles) {
                                                 await rm(item.sibling, {force: true}).catch(() => undefined);
                                             }
                                             if (!hasEncodeError) {
@@ -395,12 +442,17 @@ async function renderDjvuImagePages(
                             .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
                             .map((result) => result.reason);
                         if (encodeErrors.length > 0) {
-                            await Promise.all(
-                                encodeResults.flatMap((result) =>
-                                    result.status === 'fulfilled' ? [rm(result.value.sibling, {force: true}).catch(() => undefined)] : [],
-                                ),
-                            );
-                            throw selectPrimaryWaveError(encodeErrors, firstEncodeError);
+                            const primaryEncodeError = selectPrimaryWaveError(encodeErrors, firstEncodeError);
+                            if (getUnprovenNativeTerminationDetail(primaryEncodeError) === undefined) {
+                                await Promise.all(
+                                    encodeResults.flatMap((result) =>
+                                        result.status === 'fulfilled'
+                                            ? [rm(result.value.sibling, {force: true}).catch(() => undefined)]
+                                            : [],
+                                    ),
+                                );
+                            }
+                            throw primaryEncodeError;
                         }
 
                         // Commit staged entries in exact page order for deterministic filenames.
@@ -421,8 +473,13 @@ async function renderDjvuImagePages(
                             });
                         }
                     }
+                } catch (error) {
+                    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                        keepWaveScratch = true;
+                    }
+                    throw error;
                 } finally {
-                    if (unconsumedPpmPaths.size > 0) {
+                    if (!keepWaveScratch && unconsumedPpmPaths.size > 0) {
                         await Promise.all([...unconsumedPpmPaths].map((ppmPath) => rm(ppmPath, {force: true}).catch(() => undefined)));
                     }
                 }
@@ -432,6 +489,9 @@ async function renderDjvuImagePages(
             await commitStagedFilePublications(publicationLedger);
             return outputPaths;
         } catch (error) {
+            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                keepUnprovenScratch = true;
+            }
             try {
                 await rollbackStagedFilePublications(publicationLedger);
             } catch (rollbackError) {
@@ -440,7 +500,9 @@ async function renderDjvuImagePages(
             }
             throw error;
         } finally {
-            await Promise.all(stagedFiles.map(({stagedPath}) => rm(stagedPath, {force: true}).catch(() => undefined)));
+            if (!keepUnprovenScratch) {
+                await Promise.all(stagedFiles.map(({stagedPath}) => rm(stagedPath, {force: true}).catch(() => undefined)));
+            }
         }
     });
 }
@@ -448,22 +510,23 @@ async function renderDjvuImagePages(
 export async function exportDjvuPagesAsImages(djvuPath: string, outputTemplatePath: string, options: IDjvuImageExportOptions = {}) {
     validateImageExportPath(outputTemplatePath, options.format ?? 'png');
     const {pageCount, pages} = await resolvePages(djvuPath, options.pageNumbers, options.signal);
-    const pageDpiByNumber = await assertDjvuExportPageRasterBudget(djvuPath, pageCount, pages, options.signal);
-    return renderDjvuImagePages(djvuPath, outputTemplatePath, pageCount, pages, options, pageDpiByNumber);
+    const pageMetricsByNumber = await assertDjvuExportPageRasterBudget(djvuPath, pageCount, pages, options.signal);
+    return renderDjvuImagePages(djvuPath, outputTemplatePath, pageCount, pages, options, pageMetricsByNumber);
 }
 
 export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: string, options: IDjvuImageExportOptions = {}) {
     const targetPath = validateImageExportPath(outputPath, 'tiff');
     const {pageCount, pages} = await resolvePages(djvuPath, options.pageNumbers, options.signal);
-    const pageDpiByNumber = await assertDjvuExportPageRasterBudget(djvuPath, pageCount, pages, options.signal);
+    const pageMetricsByNumber = await assertDjvuExportPageRasterBudget(djvuPath, pageCount, pages, options.signal);
     return usingDjvuScratch(options, 'djvu-tiff-export-', async (tempDirectory) => {
+        const scratchProofSink = captureManagedScratchTerminationProofSink();
         const pagePaths: string[] = [];
         let batchDpi: number | undefined;
         let stagedBytes = 0;
         const exportPages = [...iterateExportPages(pageCount, pages)];
         const totalPages = exportPages.length;
         const stagedGroups: Array<{stagedPath: string}> = [];
-        const concurrency = resolveDjvuImageExportConcurrency(DJVU_TIFF_RENDER_PAGE_RESIDENT_BYTES);
+        const concurrency = resolveDjvuImageExportConcurrency(DJVU_RENDER_MIN_RESIDENT_BYTES);
         const ownerId = options.cancelGroup ?? `djvu-tiff-export:${djvuPath}`;
         const combineBatch = async () => {
             if (pagePaths.length === 0) {
@@ -477,44 +540,61 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
             const nativeTempPath = makeSiblingTempPath(stagedPath);
             await recordManagedScratchPaths(tempDirectory, [stagedPath, nativeTempPath]);
             stagedGroups.push({stagedPath});
-            const combined = await mainJobBroker.run(
-                {
-                    ownerId,
-                    kind: 'djvu-tiff-combine',
-                    priority: 'user',
-                    resources: {
-                        cpuTokens: 1,
-                        estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
-                        nativeProcesses: 1,
-                        ioWeight: 3,
-                    },
-                    ...(options.signal ? {signal: options.signal} : {}),
-                },
-                (brokerRun) =>
-                    tryCombinePagesWithNativeTiffCombiner(
-                        batchPaths,
-                        stagedPath,
-                        nativeTempPath,
-                        options.signal,
-                        currentBatchDpi,
-                        brokerRun,
-                        resolvePdfImageCombineThreads(brokerRun.lease.resources),
-                        options.cancelGroup,
-                    ),
-            );
-            if (!combined) {
+            const wasmPath = tryResolvePdfImageCombineHostWasmPath({
+                currentDir: __dirname,
+                isPackaged: __dirname.includes('app.asar'),
+            });
+            if (!wasmPath) {
                 throw new Error('Native TIFF output service is unavailable for DjVu export');
+            }
+            const combineProofs: Promise<boolean>[] = [];
+            try {
+                await mainJobBroker.run(
+                    {
+                        ownerId,
+                        kind: 'djvu-tiff-combine',
+                        priority: 'user',
+                        resources: {
+                            cpuTokens: 1,
+                            estimatedResidentBytes: resolvePdfImageCombineResidentBytes(mainJobBroker.getSnapshot().capacity),
+                            nativeProcesses: 1,
+                            ioWeight: 3,
+                        },
+                        ...(options.signal ? {signal: options.signal} : {}),
+                    },
+                    async (brokerRun) => {
+                        await runPdfImageCombineHostTiffInWorker({
+                            wasmPath,
+                            inputPaths: batchPaths,
+                            outputPath: stagedPath,
+                            stagedOutputPath: nativeTempPath,
+                            ...(currentBatchDpi === undefined ? {} : {dpi: currentBatchDpi}),
+                            ...(options.signal ? {signal: options.signal} : {}),
+                            onTerminationProof: mergeTerminationProofSinks(brokerRun.onTerminationProof, (proof) => {
+                                combineProofs.push(proof);
+                            }),
+                        });
+                    },
+                );
+            } catch (error) {
+                if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                    for (const proof of combineProofs) {
+                        scratchProofSink?.(proof);
+                    }
+                }
+                throw error;
             }
             await Promise.all(batchPaths.map((batchPath) => rm(batchPath, {force: true}).catch(() => undefined)));
         };
 
         let promoted = false;
+        let keepUnprovenScratch = false;
         try {
             let processedPages = 0;
             let cursor = 0;
             while (cursor < exportPages.length) {
                 throwIfAborted(options.signal);
-                const waveDpi = pageDpiByNumber.get(exportPages[cursor]!);
+                const waveDpi = pageMetricsByNumber.get(exportPages[cursor]!)?.dpi;
                 if (pagePaths.length > 0 && waveDpi !== batchDpi) {
                     await combineBatch();
                 }
@@ -524,7 +604,7 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                 while (
                     waveEnd < exportPages.length &&
                     waveEnd - cursor < maxWavePages &&
-                    pageDpiByNumber.get(exportPages[waveEnd]!) === waveDpi
+                    pageMetricsByNumber.get(exportPages[waveEnd]!)?.dpi === waveDpi
                 ) {
                     waveEnd += 1;
                 }
@@ -540,6 +620,10 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                     wave.map(async (item) => {
                         try {
                             throwIfAborted(options.signal);
+                            const metrics = pageMetricsByNumber.get(item.page);
+                            const renderResidentBytes = estimateDjvuRenderResidentBytes(
+                                metrics ? metrics.width * metrics.height : undefined,
+                            );
                             const rendered = await mainJobBroker.run(
                                 {
                                     ownerId,
@@ -547,31 +631,46 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                                     priority: 'user',
                                     resources: {
                                         cpuTokens: 1,
-                                        estimatedResidentBytes: DJVU_TIFF_RENDER_PAGE_RESIDENT_BYTES,
-                                        nativeProcesses: 1,
+                                        estimatedResidentBytes: renderResidentBytes,
+                                        nativeProcesses: 0,
                                         ioWeight: 2,
                                     },
                                     ...(options.signal ? {signal: options.signal} : {}),
                                 },
-                                async ({onTerminationProof}) => {
-                                    const result = await convertDjvuPageToImage(
-                                        djvuPath,
-                                        item.ppmPath,
-                                        item.page,
-                                        `djvu-tiff-export-${randomUUID()}`,
-                                        {
-                                            format: 'ppm',
-                                            onTerminationProof,
-                                            ...(options.signal ? {signal: options.signal} : {}),
-                                        },
-                                    );
-                                    // Thrown inside the lease, so a render not proven gone keeps it charged.
-                                    if (!result.success) {
-                                        throw result.cause instanceof Error
-                                            ? result.cause
-                                            : new Error(result.error ?? `Failed to render DjVu page ${item.page}`);
+                                async (brokerRun) => {
+                                    const renderProofs: Promise<boolean>[] = [];
+                                    const trackedRun = chainJobBrokerRunContext(brokerRun, (proof) => {
+                                        renderProofs.push(proof);
+                                    });
+                                    try {
+                                        const result = await convertDjvuPageToImage(
+                                            djvuPath,
+                                            item.ppmPath,
+                                            item.page,
+                                            `djvu-tiff-export-${randomUUID()}`,
+                                            {
+                                                format: 'ppm',
+                                                brokerRun: trackedRun,
+                                                onTerminationProof: trackedRun.onTerminationProof,
+                                                ...(metrics ? {sourcePageSize: {width: metrics.width, height: metrics.height}} : {}),
+                                                ...(options.signal ? {signal: options.signal} : {}),
+                                            },
+                                        );
+                                        // Thrown inside the lease, so a render not proven gone keeps it charged.
+                                        if (!result.success) {
+                                            throw result.cause instanceof Error
+                                                ? result.cause
+                                                : new Error(result.error ?? `Failed to render DjVu page ${item.page}`);
+                                        }
+                                        return result;
+                                    } catch (error) {
+                                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                                            for (const proof of renderProofs) {
+                                                scratchProofSink?.(proof);
+                                            }
+                                        }
+                                        throw error;
                                     }
-                                    return result;
                                 },
                             );
                             return {
@@ -592,18 +691,22 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                     .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
                     .map((result) => result.reason);
                 if (renderErrors.length > 0) {
-                    await Promise.all(
-                        renderResults.flatMap((result) =>
-                            result.status === 'fulfilled' ? [rm(result.value.ppmPath, {force: true}).catch(() => undefined)] : [],
-                        ),
-                    );
-                    throw selectPrimaryWaveError(renderErrors, firstRenderError);
+                    const primaryRenderError = selectPrimaryWaveError(renderErrors, firstRenderError);
+                    if (getUnprovenNativeTerminationDetail(primaryRenderError) === undefined) {
+                        await Promise.all(
+                            renderResults.flatMap((result) =>
+                                result.status === 'fulfilled' ? [rm(result.value.ppmPath, {force: true}).catch(() => undefined)] : [],
+                            ),
+                        );
+                    }
+                    throw primaryRenderError;
                 }
 
                 const renderedWave = renderResults.map(
                     (result) => (result as PromiseFulfilledResult<(typeof wave)[number] & {fileSize: number}>).value,
                 );
                 const unconsumedWavePaths = new Set(renderedWave.map((item) => item.ppmPath));
+                let keepWaveScratch = false;
                 try {
                     for (const item of renderedWave) {
                         if (
@@ -628,8 +731,13 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                             percent: (processedPages / totalPages) * 90,
                         });
                     }
+                } catch (error) {
+                    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                        keepWaveScratch = true;
+                    }
+                    throw error;
                 } finally {
-                    if (unconsumedWavePaths.size > 0) {
+                    if (!keepWaveScratch && unconsumedWavePaths.size > 0) {
                         await Promise.all([...unconsumedWavePaths].map((ppmPath) => rm(ppmPath, {force: true}).catch(() => undefined)));
                     }
                 }
@@ -653,8 +761,13 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                 percent: 100,
             });
             return outputPaths;
+        } catch (error) {
+            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+                keepUnprovenScratch = true;
+            }
+            throw error;
         } finally {
-            if (!promoted) {
+            if (!promoted && !keepUnprovenScratch) {
                 await Promise.all(stagedGroups.map(({stagedPath}) => rm(stagedPath, {force: true}).catch(() => undefined)));
             }
         }

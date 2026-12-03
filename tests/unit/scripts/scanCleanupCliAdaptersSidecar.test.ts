@@ -444,16 +444,129 @@ describe('scan cleanup source raster evidence', () => {
         await expect(
             detectSourceDpiDetails(
                 '/public-book.pdf',
-                '/bin/pdfimages',
                 () => {},
-                undefined,
                 new AbortController().signal,
                 [1],
                 undefined,
                 async () => {
-                    throw new Error('pdfimages(-list) timed out');
+                    throw new Error('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out');
                 },
+                {pdfPageOpsBinary: '/evb-pdf-page-ops.wasm'},
             ),
-        ).rejects.toThrow('pdfimages(-list) timed out');
+        ).rejects.toThrow('evb-pdf-page-ops(inspect-scan-cleanup-pdf) timed out');
+    });
+});
+
+describe('CLI scan cleanup Wasm default and native oracle selection', () => {
+    it('defaults to the desktop Wasm engine with full runner identity and reserves EVB_SCAN_CLEANUP_PATH for native oracles', async () => {
+        const {resolveCliScanCleanupEngine} = await import('@scripts/scanCleanupCliAdapters');
+        const {getScanCleanupEngineIdentitySync} = await import('@electron/features/scan-cleanup/public/scanCleanupEngine');
+        const defaultEngine = resolveCliScanCleanupEngine(process.cwd(), undefined);
+        expect(defaultEngine.mode).toBe('wasm');
+        expect(defaultEngine.binaryPath).toMatch(/evb-scan-cleanup\.wasm$/u);
+        expect(existsSync(defaultEngine.binaryPath)).toBe(true);
+        expect(defaultEngine.engineIdentity).toEqual(getScanCleanupEngineIdentitySync());
+
+        const scratch = await mkdtemp(join(tmpdir(), 'cli-scan-cleanup-oracle-'));
+        try {
+            const fakeNative = join(scratch, 'evb-scan-cleanup');
+            const fakeWasm = join(scratch, 'custom.wasm');
+            await writeFile(fakeNative, '#!/bin/sh\n', 'utf8');
+            await writeFile(fakeWasm, new Uint8Array([0x00, 0x61, 0x73, 0x6d]), 'utf8');
+            const nativeEngine = resolveCliScanCleanupEngine(process.cwd(), fakeNative);
+            expect(nativeEngine).toEqual({
+                mode: 'native',
+                binaryPath: fakeNative,
+            });
+            expect(() => resolveCliScanCleanupEngine(process.cwd(), fakeWasm)).toThrow(/native CLI oracle/u);
+            expect(() => resolveCliScanCleanupEngine(process.cwd(), join(scratch, 'missing-oracle'))).toThrow(/EVB_SCAN_CLEANUP_PATH/u);
+        } finally {
+            await rm(scratch, {force: true, recursive: true});
+        }
+    });
+
+    it('renders MediaBox slices via remove-crop, avoids double-applying /UserUnit, and loads Node PDF.js standard fonts (S6/S7/S8)', async () => {
+        const {PDFDocument, PDFName, PDFNumber, StandardFonts, rgb} = await import('pdf-lib');
+        const {createCliPdfjsRenderers} = await import('@scripts/scanCleanupCliAdapters');
+        const scratch = await mkdtemp(join(tmpdir(), 'cli-pdfjs-renderers-'));
+        const renderers = createCliPdfjsRenderers(process.cwd(), {tempDir: scratch});
+        const dummyPaths = {pdftoppmBinary: 'pdf-raster-host', qpdfBinary: 'qpdf'};
+        try {
+            // S6: 200x100 MediaBox (left red, right blue) with CropBox covering only left half (0..100).
+            const cropDoc = await PDFDocument.create();
+            const cropPage = cropDoc.addPage([200, 100]);
+            cropPage.drawRectangle({x: 0, y: 0, width: 100, height: 100, color: rgb(1, 0, 0)});
+            cropPage.drawRectangle({x: 100, y: 0, width: 100, height: 100, color: rgb(0, 0, 1)});
+            cropPage.setCropBox(0, 0, 100, 100);
+            const cropPdfPath = join(scratch, 'mediabox.pdf');
+            await writeFile(cropPdfPath, await cropDoc.save());
+
+            const fullMediaPng = join(scratch, 'full-mediabox.png');
+            await renderers.renderPage(
+                dummyPaths,
+                () => {},
+                1,
+                cropPdfPath,
+                fullMediaPng,
+                72,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                'mediabox',
+            );
+            const fullDecoded = decodePng(await readFile(fullMediaPng));
+            expect(fullDecoded.width).toBe(200);
+            expect(fullDecoded.height).toBe(100);
+
+            const rightSlicePng = join(scratch, 'right-mediabox-slice.png');
+            await renderers.renderPage(
+                dummyPaths,
+                () => {},
+                1,
+                cropPdfPath,
+                rightSlicePng,
+                72,
+                undefined,
+                undefined,
+                {x: 100, y: 0, width: 100, height: 100},
+                undefined,
+                'mediabox',
+            );
+            const sliceDecoded = decodePng(await readFile(rightSlicePng));
+            expect(sliceDecoded.width).toBe(100);
+            expect(sliceDecoded.height).toBe(100);
+            const centerOffset = (50 * sliceDecoded.width + 50) * sliceDecoded.channels;
+            // Right half must be blue (R<20, G<20, B>235), not cropped white.
+            expect(sliceDecoded.data[centerOffset]).toBeLessThan(20);
+            expect(sliceDecoded.data[centerOffset + 1]).toBeLessThan(20);
+            expect(sliceDecoded.data[centerOffset + 2]).toBeGreaterThan(235);
+
+            // S7: 100x100-pt page with /UserUnit 2 rendered at Poppler-scaled 144 DPI -> 200x200 px (not 400x400).
+            const uuDoc = await PDFDocument.create();
+            const uuPage = uuDoc.addPage([100, 100]);
+            uuPage.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
+            const helvetica = await uuDoc.embedFont(StandardFonts.Helvetica);
+            uuPage.drawText('ABC', {x: 10, y: 40, size: 24, font: helvetica, color: rgb(0, 0, 0)});
+            const uuPdfPath = join(scratch, 'userunit-helvetica.pdf');
+            await writeFile(uuPdfPath, await uuDoc.save());
+
+            const uuPng = join(scratch, 'userunit-helvetica.png');
+            await renderers.renderPage(dummyPaths, () => {}, 1, uuPdfPath, uuPng, 144);
+            const uuDecoded = decodePng(await readFile(uuPng));
+            expect(uuDecoded.width).toBe(200);
+            expect(uuDecoded.height).toBe(200);
+            // S8: Verify dark Helvetica glyph pixels actually rendered using Node standard fonts.
+            let darkPixels = 0;
+            for (let i = 0; i < uuDecoded.data.length; i += uuDecoded.channels) {
+                if (uuDecoded.data[i]! < 64 && uuDecoded.data[i + 1]! < 64 && uuDecoded.data[i + 2]! < 64) {
+                    darkPixels += 1;
+                }
+            }
+            expect(darkPixels).toBeGreaterThan(50);
+        } finally {
+            await renderers.dispose();
+            await rm(scratch, {force: true, recursive: true});
+        }
     });
 });

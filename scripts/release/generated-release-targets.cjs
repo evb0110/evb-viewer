@@ -9,107 +9,6 @@ const manifest = JSON.parse(String.raw`{
     "families": [
         {
             "binaryName": null,
-            "id": "poppler",
-            "label": "Poppler native tools",
-            "packagedEntries": [
-                {
-                    "id": "pdfinfo",
-                    "label": "pdfinfo binary",
-                    "pathSegments": [
-                        "bin",
-                        "pdfinfo{exeSuffix}"
-                    ],
-                    "type": "file"
-                },
-                {
-                    "id": "pdftoppm",
-                    "label": "pdftoppm binary",
-                    "pathSegments": [
-                        "bin",
-                        "pdftoppm{exeSuffix}"
-                    ],
-                    "type": "file"
-                },
-                {
-                    "id": "pdftotext",
-                    "label": "pdftotext binary",
-                    "pathSegments": [
-                        "bin",
-                        "pdftotext{exeSuffix}"
-                    ],
-                    "type": "file"
-                },
-                {
-                    "id": "pdftocairo",
-                    "label": "pdftocairo binary",
-                    "pathSegments": [
-                        "bin",
-                        "pdftocairo{exeSuffix}"
-                    ],
-                    "platforms": [
-                        "win32"
-                    ],
-                    "type": "file"
-                },
-                {
-                    "id": "poppler-data",
-                    "label": "poppler data directory",
-                    "pathSegments": [
-                        "share",
-                        "poppler"
-                    ],
-                    "platforms": [
-                        "linux",
-                        "win32"
-                    ],
-                    "type": "directory"
-                },
-                {
-                    "id": "fontconfig-directory",
-                    "label": "fontconfig directory",
-                    "pathSegments": [
-                        "etc",
-                        "fonts"
-                    ],
-                    "platforms": [
-                        "linux"
-                    ],
-                    "type": "directory"
-                },
-                {
-                    "id": "fontconfig-configuration",
-                    "label": "fontconfig configuration",
-                    "pathSegments": [
-                        "etc",
-                        "fonts",
-                        "fonts.conf"
-                    ],
-                    "platforms": [
-                        "linux"
-                    ],
-                    "type": "file"
-                }
-            ],
-            "packageFiltersByPlatform": {
-                "win32": [
-                    "**/*",
-                    "!share/poppler/CMakeLists.txt",
-                    "!share/poppler/Makefile",
-                    "!share/poppler/README",
-                    "!share/poppler/poppler-data.pc",
-                    "!share/poppler/poppler-data.pc.in"
-                ]
-            },
-            "sourceRootSegments": [
-                "resources",
-                "poppler"
-            ],
-            "stagedRootSegments": [
-                "poppler"
-            ]
-        },
-        {
-            "binaryName": null,
             "id": "pdf-print-dialog",
             "label": "macOS PDF print dialog helper",
             "packagedEntries": [
@@ -155,52 +54,6 @@ const manifest = JSON.parse(String.raw`{
             ],
             "stagedRootSegments": [
                 "windows-job-launcher"
-            ]
-        },
-        {
-            "binaryName": "evb-pdf-image-combine",
-            "id": "pdf-image-combine",
-            "label": "PDF image combine native tool",
-            "packagedEntries": [
-                {
-                    "id": "evb-pdf-image-combine",
-                    "label": "evb-pdf-image-combine binary",
-                    "pathSegments": [
-                        "bin",
-                        "evb-pdf-image-combine{exeSuffix}"
-                    ],
-                    "type": "file"
-                }
-            ],
-            "sourceRootSegments": [
-                ".tmp",
-                "pdf-image-combine"
-            ],
-            "stagedRootSegments": [
-                "pdf-image-combine"
-            ]
-        },
-        {
-            "binaryName": "evb-scan-cleanup",
-            "id": "scan-cleanup",
-            "label": "Scan cleanup native tool",
-            "packagedEntries": [
-                {
-                    "id": "evb-scan-cleanup",
-                    "label": "evb-scan-cleanup binary",
-                    "pathSegments": [
-                        "bin",
-                        "evb-scan-cleanup{exeSuffix}"
-                    ],
-                    "type": "file"
-                }
-            ],
-            "sourceRootSegments": [
-                ".tmp",
-                "scan-cleanup"
-            ],
-            "stagedRootSegments": [
-                "scan-cleanup"
             ]
         }
     ],
@@ -264,19 +117,10 @@ const manifest = JSON.parse(String.raw`{
         ],
         "executableRoots": [
             [
-                "poppler"
-            ],
-            [
                 "pdf-print-dialog"
             ],
             [
                 "windows-job-launcher"
-            ],
-            [
-                "pdf-image-combine"
-            ],
-            [
-                "scan-cleanup"
             ]
         ],
         "platforms": [

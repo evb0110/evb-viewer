@@ -438,12 +438,29 @@ export function scanCleanupPreviewRenderingOwner(
                                                       rasterPageSource: (
                                                           doc: Parameters<typeof rawRasterRetention.rasterPageSource>[0],
                                                           sig: AbortSignal,
-                                                      ) => rawRasterRetention.rasterPageSource(doc, sig, brokerRun),
+                                                          innerBrokerRun?: Parameters<typeof rawRasterRetention.rasterPageSource>[2],
+                                                          decryptScope?: Parameters<typeof rawRasterRetention.rasterPageSource>[3],
+                                                      ) =>
+                                                          rawRasterRetention.rasterPageSource(
+                                                              doc,
+                                                              sig,
+                                                              innerBrokerRun ?? brokerRun,
+                                                              decryptScope,
+                                                          ),
                                                       sourceDpi: (
                                                           doc: Parameters<typeof rawRasterRetention.sourceDpi>[0],
                                                           pageNumber: number,
                                                           sig: AbortSignal,
-                                                      ) => rawRasterRetention.sourceDpi(doc, pageNumber, sig, brokerRun),
+                                                          innerBrokerRun?: Parameters<typeof rawRasterRetention.sourceDpi>[3],
+                                                          decryptScope?: Parameters<typeof rawRasterRetention.sourceDpi>[4],
+                                                      ) =>
+                                                          rawRasterRetention.sourceDpi(
+                                                              doc,
+                                                              pageNumber,
+                                                              sig,
+                                                              innerBrokerRun ?? brokerRun,
+                                                              decryptScope,
+                                                          ),
                                                   };
                                         const result = await scanCleanupPreviewRenderer(
                                             materialized,

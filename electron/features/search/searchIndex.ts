@@ -65,7 +65,7 @@ function searchIndexIdentityKey(document: ISearchIndexedDocument) {
  * indexes built the old way no longer match their document and are rebuilt.
  */
 function indexRevision(document: ISearchIndexedDocument) {
-    return `text-6:${searchIndexIdentityKey(document)}`;
+    return `text-9:${searchIndexIdentityKey(document)}`;
 }
 
 export function getSearchIndexPath(documentPath: string) {
@@ -119,7 +119,11 @@ async function collectIndexInputInMemory(
         signal.throwIfAborted();
         const textBytes = Buffer.byteLength(page.text);
         totalTextBytes += textBytes;
-        if (textBytes > SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes || totalTextBytes > SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes) {
+        if (
+            page.overBudget === true ||
+            textBytes > SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes ||
+            totalTextBytes > SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes
+        ) {
             const overBudgetRecord = encodePdfSearchPageRecord({
                 pageNumber: page.pageNumber,
                 overBudget: true,
@@ -150,7 +154,7 @@ async function runIndexBuild(
     const reportProgress = (pageNumber: number) => {
         input.pagesScanned = Math.max(input.pagesScanned, pageNumber);
         for (const follower of followers) {
-            follower.onProgress?.(pageNumber);
+            follower.onProgress?.(input.pagesScanned);
         }
     };
     let rawCoverage: unknown;

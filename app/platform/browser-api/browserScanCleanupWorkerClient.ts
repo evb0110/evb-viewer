@@ -28,6 +28,12 @@ import {
     threadedScanCleanupEngineBudget,
     usesThreadedScanCleanupEngine,
 } from '@app/platform/browser-api/scanCleanupEngineVariant';
+import {BROWSER_RASTER_IO_WASM_PATH, compileBrowserRasterIoWasmOnce} from '@app/platform/browser-api/browserRasterIoWasm';
+import {
+    PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+    resolveWasmUrl,
+    type IPrecompiledWasmModuleMessage,
+} from '@app/platform/browser/loadWasmWithDeadline';
 import {getErrorMessage} from '@app/utils/error';
 
 // A cleanup operation runs its engine calls back to back; keep the engine and
@@ -77,9 +83,9 @@ function createClient() {
         budget: threadedScanCleanupEngineBudget,
         preloadWasmPaths: (name) => {
             if (readScanCleanupEngineWorkerThreads(name) !== null) {
-                return [BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH];
+                return [BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_RASTER_IO_WASM_PATH];
             }
-            return name !== undefined ? [BROWSER_SCAN_CLEANUP_WASM_PATH] : [];
+            return name !== undefined ? [BROWSER_SCAN_CLEANUP_WASM_PATH, BROWSER_RASTER_IO_WASM_PATH] : [BROWSER_RASTER_IO_WASM_PATH];
         },
         createWorker: (name) => {
             try {
@@ -183,6 +189,25 @@ function getOwner() {
 /** Immediately terminates any warm-canceled preview/detection workers still draining. */
 export function resetDrainingBrowserScanCleanupWorkers() {
     owner?.resetDrainingWorkers();
+}
+
+/**
+ * Starts fetching and compiling `evb-raster-io.wasm` in the background so
+ * preview PNG encoding can use it synchronously when ready without delaying
+ * first draw on slow networks or cache misses.
+ */
+export function warmBrowserRasterIoPngWasm() {
+    void compileBrowserRasterIoWasmOnce().then((compiled) => {
+        if (!compiled || owner === null) {
+            return;
+        }
+        owner.postToActiveWorkers({
+            type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+            path: resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH),
+            module: compiled.module,
+            digest: compiled.digest,
+        } satisfies IPrecompiledWasmModuleMessage);
+    });
 }
 
 /** The buffers and bitmaps a request owns; the worker takes them over. */

@@ -1,5 +1,3 @@
-import type * as TViMockOriginalModule from '@electron/pdf/nativeToolPaths';
-
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {mkdtemp, readFile, rm, stat, truncate, writeFile} from 'fs/promises';
 import {tmpdir} from 'os';
@@ -79,10 +77,6 @@ vi.mock('node:crypto', async (importOriginal) => {
 vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/mock/pdf-page-ops'}));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     runNativeToolCommand: (...args: unknown[]) => runNativeToolCommandMock(...args),
-}));
-vi.mock('@electron/pdf/nativeToolPaths', async (importOriginal_1) => ({
-    ...(await importOriginal_1<typeof TViMockOriginalModule>()),
-    getPdfNativeToolPaths: () => ({qpdf: '/mock/qpdf'}),
 }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({

@@ -49,7 +49,7 @@ docs/       Project-specific implementation and release notes
 - Nuxt UI 4 + Tailwind CSS 4
 - The pinned EVB PDF.js fork for rendering
 - `pdf-lib` as a PDF object parser in the renderer
-- Poppler + qpdf + DjVuLibre for desktop-native workflows; OCR runs the WebAssembly Tesseract in `public/wasm`
+- WebAssembly engines in `public/wasm` and `resources/wasm` (`evb-pdf-page-ops.wasm`, `evb-scan-cleanup.wasm` / `evb-scan-cleanup-threads.wasm`, `evb-pdf-image-combine.wasm` / `evb-pdf-image-combine-host.wasm`, `evb-pdf-search.wasm`, `evb-qpdf.wasm`, `evb-djvulibre.wasm`, and `evb-tesseract.wasm`) shared across desktop and browser workflows
 - Vitest, Playwright, and Puppeteer-based Electron E2E coverage
 
 ## Getting Started
@@ -238,23 +238,21 @@ Broader regressions such as page operations, DOCX/image export, browser/desktop 
 
 The desktop OCR pipeline supports two common concurrency knobs:
 
-| Variable | Default | Description |
-| --- | --- | --- |
+| Variable          | Default    | Description                     |
+| ----------------- | ---------- | ------------------------------- |
 | `OCR_CONCURRENCY` | `cpuCount` | Max pages processed in parallel |
 
 Release and stress runs can set `EVB_OCR_MODEL_DOWNLOAD_CONCURRENCY` from 1 to 8; unset or `0` uses the tier default of 1 for low-tier machines and 3 otherwise.
 
-Measure OCR quality with the shipped engine and pinned language corpus:
-
-```bash
-pnpm run build:scan-cleanup
-pnpm run build:pdf-page-ops
-pnpm run test:ocr:quality:required
-```
-
-The benchmark reports faithful Unicode character and word error rates for raw
-recognition, saved-PDF text and degraded pages. It uses the app's WebAssembly
-Tesseract and bundled Poppler and qpdf by default.
+The OCR quality corpus harness (`scripts/test-ocr-quality-corpus.mjs`, invoked by
+`pnpm run test:ocr:quality:required`) measures faithful Unicode character and word
+error rates for raw recognition, saved-PDF text, and degraded pages with external
+Poppler on `PATH` as an independent text-extraction oracle. Note: its production
+PDF stage is currently blocked in plain Node because `runOcrJob` rasterizes via
+Electron's `pdfRasterHost` (`BrowserWindow`) and requires migration to a hidden
+Electron harness. To compare against the dev-only native `evb-scan-cleanup` CLI
+once migrated, build it with `pnpm run build:scan-cleanup` and pass
+`EVB_SCAN_CLEANUP_PATH`.
 
 Tesseract remains the default OCR backend. Improve wrapper profiles, language
 ordering, rendering, and preprocessing first; treat PaddleOCR or vision models

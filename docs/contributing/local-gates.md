@@ -15,18 +15,20 @@ use the push's actual ranges. It does not run unit tests.
 For a rare deliberate bypass, set `EVB_SKIP_PRE_PUSH_VERIFICATION=1` for that
 push. The attribution check still runs.
 
-| Change | Useful checks |
-| --- | --- |
-| Documentation | Checks for the changed document or executable example |
-| Ordinary test edit | The changed suite and relevant typing |
-| App behavior | Affected lint, types, and behavior tests |
-| Native behavior | Relevant Rust tests and lint, plus the affected boundary or platform proof |
-| Build or packaging | Build and packaged-artifact checks that exercise the changed contract |
+| Change             | Useful checks                                                              |
+| ------------------ | -------------------------------------------------------------------------- |
+| Documentation      | Checks for the changed document or executable example                      |
+| Ordinary test edit | The changed suite and relevant typing                                      |
+| App behavior       | Affected lint, types, and behavior tests                                   |
+| Native behavior    | Relevant Rust tests and lint, plus the affected boundary or platform proof |
+| Build or packaging | Build and packaged-artifact checks that exercise the changed contract      |
 
-The native PDF integration tests run `qpdf`, `pdftotext` and `pdftoppm` from
-`PATH` (CI installs `qpdf` and `poppler-utils`) and otherwise use the app's
-bundled copies under `resources/`. On Windows, run
-`pnpm.cmd fetch:runtime-binaries` once before
+The native PDF integration and oracle tests resolve external `pdftotext`,
+`pdftoppm`, `pdfimages`, and `pdfinfo` strictly from `EVB_*_PATH` environment
+variables or `PATH` (CI installs `poppler-utils` on Linux and Homebrew Poppler
+on macOS nightly); product code never invokes Poppler and uses the shipped
+WebAssembly engines (`public/wasm/`, `resources/wasm/`) and the isolated PDF.js
+raster host. On Windows, run `pnpm.cmd fetch:runtime-binaries` once before
 `cargo test --manifest-path native/Cargo.toml --workspace`.
 
 Unknown impact uses the planner's broader fallback. Shared test helpers,

@@ -3,6 +3,7 @@ import {join} from 'path';
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import type {IPdfJobDecryptScope} from '@electron/pdf/sourceDpiDetection';
 import {resolveRasterHandoff} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
@@ -106,8 +107,8 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
     const pendingDocumentCleanups = new Set<IRetainedDocument>();
     const readLifecycle = createScanCleanupReadLifecycle();
     let disposed = false;
-    const documentKey = (sourcePdfPath: string, documentRevision: string, sourceStatIdentity: string) =>
-        JSON.stringify([sourcePdfPath, documentRevision, sourceStatIdentity]);
+    const documentKey = (sourcePdfPath: string, documentRevision: string, sourceStatIdentity: string, rasterRecipeDigest?: string) =>
+        JSON.stringify([sourcePdfPath, documentRevision, sourceStatIdentity, rasterRecipeDigest ?? null]);
     const finishRead = (key: string, operation: IScanCleanupRetainedReadOperation) => {
         if (inFlightReads.get(key)?.token === operation.token) {
             inFlightReads.delete(key);
@@ -152,7 +153,12 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         return budget;
     };
     const removeDocumentWhenIdle = (document: IRetainedDocument) => {
-        const key = documentKey(document.sourcePdfPath, document.documentRevision, document.sourceStatIdentity);
+        const key = documentKey(
+            document.sourcePdfPath,
+            document.documentRevision,
+            document.sourceStatIdentity,
+            document.rasterRecipeDigest,
+        );
         if (documents.get(key) === document) {
             documents.delete(key);
         }
@@ -240,10 +246,12 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             throw new DOMException('Scan cleanup raster retention is disposed', 'AbortError');
         }
         const sourceStatIdentity = await getSourceStatIdentity(request.sourcePdfPath);
+        const rasterRecipeDigest =
+            dependencies.getRasterRecipeDigest === undefined ? undefined : await dependencies.getRasterRecipeDigest();
         if (disposed) {
             throw new DOMException('Scan cleanup raster retention is disposed', 'AbortError');
         }
-        const key = documentKey(request.sourcePdfPath, request.documentRevision, sourceStatIdentity);
+        const key = documentKey(request.sourcePdfPath, request.documentRevision, sourceStatIdentity, rasterRecipeDigest);
         const current = documents.get(key);
         const retireSupersededDocuments = () => {
             for (const [existingKey, existing] of documents) {
@@ -259,6 +267,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             current &&
             current.documentRevision === request.documentRevision &&
             current.sourceStatIdentity === sourceStatIdentity &&
+            current.rasterRecipeDigest === rasterRecipeDigest &&
             !current.removeWhenIdle
         ) {
             retireSupersededDocuments();
@@ -302,6 +311,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             documentRevision: request.documentRevision,
             lifetime: new AbortController(),
             sourceStatIdentity,
+            ...(rasterRecipeDigest === undefined ? {} : {rasterRecipeDigest}),
             pageCount: null,
             pageSizeStore: null,
             sourceDpiByPage: new Map(),
@@ -330,6 +340,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
     interface ISharedProbeCaller {
         brokerRun?: IJobBrokerRunContext;
         signal: AbortSignal;
+        decryptScope?: IPdfJobDecryptScope;
     }
     class OwnerAbandonedProbeError extends Error {
         constructor(readonly originalError: unknown) {
@@ -393,6 +404,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         document: IRetainedDocument,
         signal: AbortSignal,
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ): Promise<IScanCleanupPageRasterSource> => {
         const baseSource = await resolveScanCleanupDocumentMeasurement(
             {
@@ -460,6 +472,11 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                     const ownerCaller = entries
                         .flatMap(([, entry]) => entry.callers)
                         .find((caller) => !caller.signal.aborted && getActiveJobBrokerLease(caller.brokerRun) !== undefined);
+                    const ownerDecryptScope =
+                        ownerCaller?.decryptScope ??
+                        entries
+                            .flatMap(([, entry]) => entry.callers)
+                            .find((caller) => !caller.signal.aborted && caller.decryptScope !== undefined)?.decryptScope;
                     const batchLifecycle = createOwnerBoundProbeLifecycle(document.lifetime.signal, ownerCaller, () => {
                         for (const [pageNumber, {waiter}] of entries) {
                             if (pageRasterCache.get(pageNumber) === waiter.promise) {
@@ -501,7 +518,8 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                               document.sourcePdfPath,
                                               batchLifecycle.probeSignal,
                                               pageNumbers,
-                                              ...(batchLifecycle.probeBrokerRun === undefined ? [] : [batchLifecycle.probeBrokerRun]),
+                                              batchLifecycle.probeBrokerRun,
+                                              ...(ownerDecryptScope === undefined ? [] : [ownerDecryptScope]),
                                           )
                                           .catch((error: unknown) => {
                                               if (batchLifecycle.abandonedByOwner()) {
@@ -511,6 +529,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                                   document.lifetime.signal.aborted ||
                                                   batchLifecycle.probeSignal.aborted ||
                                                   getUnprovenNativeTerminationDetail(error) !== undefined ||
+                                                  (error as {code?: unknown})?.code === 'SOURCE_REPLACED' ||
                                                   rasters.every((raster) => raster === undefined)
                                               ) {
                                                   throw error;
@@ -663,7 +682,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                 return source;
             },
         );
-        if (brokerRun === undefined) {
+        if (brokerRun === undefined && decryptScope === undefined) {
             return baseSource;
         }
         return {
@@ -674,8 +693,9 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             getPageRaster: (pageNumber) =>
                 document.rasterPageSourceReader !== undefined && document.rasterPageSourceReader !== null
                     ? document.rasterPageSourceReader(pageNumber, {
-                          brokerRun,
+                          ...(brokerRun === undefined ? {} : {brokerRun}),
                           signal,
+                          ...(decryptScope === undefined ? {} : {decryptScope}),
                       })
                     : baseSource.getPageRaster(pageNumber),
         };
@@ -685,6 +705,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
         pageNumber: number,
         signal: AbortSignal,
         brokerRun?: IJobBrokerRunContext,
+        decryptScope?: IPdfJobDecryptScope,
     ): Promise<number | null> => {
         for (;;) {
             try {
@@ -698,6 +719,7 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                         {
                             ...(brokerRun === undefined ? {} : {brokerRun}),
                             signal,
+                            ...(decryptScope === undefined ? {} : {decryptScope}),
                         },
                         () => {
                             if (startedPromise !== null && document.sourceDpiByPage.get(pageNumber) === startedPromise) {
@@ -711,7 +733,8 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
                                 document.sourcePdfPath,
                                 pageNumber,
                                 probeLifecycle.probeSignal,
-                                ...(probeLifecycle.probeBrokerRun === undefined ? [] : [probeLifecycle.probeBrokerRun]),
+                                probeLifecycle.probeBrokerRun,
+                                ...(decryptScope === undefined ? [] : [decryptScope]),
                             );
                         } catch (error) {
                             if (probeLifecycle.abandonedByOwner()) {
@@ -790,7 +813,14 @@ export function scanCleanupRasterRetention(dependencies: IScanCleanupRasterDepen
             }
             if (
                 claimId === undefined &&
-                documents.get(documentKey(document.sourcePdfPath, document.documentRevision, document.sourceStatIdentity)) === document &&
+                documents.get(
+                    documentKey(
+                        document.sourcePdfPath,
+                        document.documentRevision,
+                        document.sourceStatIdentity,
+                        document.rasterRecipeDigest,
+                    ),
+                ) === document &&
                 !document.removeWhenIdle
             ) {
                 const path = stableScanCleanupRasterPath(await document.dir, pageNumber, dpi, view);

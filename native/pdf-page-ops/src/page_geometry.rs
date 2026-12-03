@@ -305,7 +305,15 @@ pub(crate) fn resolve_page_rotation(
     document: &impl PdfObjectSource,
     page_id: ObjectId,
 ) -> Result<i64> {
-    let Some(owner) = inherited_owner(document, page_id, b"Rotate", None)? else {
+    resolve_page_rotation_with_ancestors(document, page_id, None)
+}
+
+pub(crate) fn resolve_page_rotation_with_ancestors(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+    ancestors: Option<&[ObjectId]>,
+) -> Result<i64> {
+    let Some(owner) = inherited_owner(document, page_id, b"Rotate", ancestors)? else {
         return Ok(0);
     };
     let rotate = document.dictionary(owner)?.get(b"Rotate")?;
@@ -320,6 +328,158 @@ pub(crate) fn resolve_page_rotation(
             .unwrap_or(0),
         _ => 0,
     })
+}
+
+/// Finds the unique root-to-parent `/Kids` chain for `target_page_id`. Returns
+/// `None` if the page is unreachable, appears under more than one branch
+/// (ambiguous ancestry), or exceeds the depth limit.
+fn find_unique_page_ancestors_in_tree(
+    document: &impl PdfObjectSource,
+    root_id: ObjectId,
+    target_page_id: ObjectId,
+) -> Option<Vec<ObjectId>> {
+    enum LookupOutcome {
+        NotFound,
+        Found(Vec<ObjectId>),
+        Ambiguous,
+    }
+
+    fn visit(
+        document: &impl PdfObjectSource,
+        node_id: ObjectId,
+        target_page_id: ObjectId,
+        in_path: &mut HashSet<ObjectId>,
+        ancestors: &mut Vec<ObjectId>,
+        depth: usize,
+        found: &mut LookupOutcome,
+    ) {
+        if matches!(found, LookupOutcome::Ambiguous) || depth >= INHERITANCE_TREE_DEPTH_LIMIT {
+            *found = LookupOutcome::Ambiguous;
+            return;
+        }
+        if !in_path.insert(node_id) {
+            *found = LookupOutcome::Ambiguous;
+            return;
+        }
+        let Ok(Some(dict)) = optional_dictionary(document, node_id) else {
+            in_path.remove(&node_id);
+            return;
+        };
+        let Ok(kids_obj) = dict.get(b"Kids") else {
+            in_path.remove(&node_id);
+            return;
+        };
+        let Ok(Object::Array(kids)) = document.resolved(kids_obj) else {
+            in_path.remove(&node_id);
+            return;
+        };
+        ancestors.push(node_id);
+        for kid in kids {
+            if matches!(found, LookupOutcome::Ambiguous) {
+                break;
+            }
+            let Ok(kid_id) = kid.as_reference() else {
+                continue;
+            };
+            if kid_id == target_page_id {
+                *found = match found {
+                    LookupOutcome::NotFound => LookupOutcome::Found(ancestors.clone()),
+                    LookupOutcome::Found(_) | LookupOutcome::Ambiguous => LookupOutcome::Ambiguous,
+                };
+                continue;
+            }
+            if let Ok(Some(kid_dict)) = optional_dictionary(document, kid_id) {
+                if kid_dict.has(b"Kids") {
+                    visit(
+                        document,
+                        kid_id,
+                        target_page_id,
+                        in_path,
+                        ancestors,
+                        depth + 1,
+                        found,
+                    );
+                }
+            }
+        }
+        ancestors.pop();
+        in_path.remove(&node_id);
+    }
+
+    let mut in_path = HashSet::new();
+    let mut ancestors = Vec::new();
+    let mut outcome = LookupOutcome::NotFound;
+    visit(
+        document,
+        root_id,
+        target_page_id,
+        &mut in_path,
+        &mut ancestors,
+        0,
+        &mut outcome,
+    );
+    match outcome {
+        LookupOutcome::Found(chain) => Some(chain),
+        LookupOutcome::NotFound | LookupOutcome::Ambiguous => None,
+    }
+}
+
+/// Resolves the effective quarter-turn `/Rotate` value that Poppler 26.02.0
+/// (`poppler/Page.cc:112-181`, `PageAttrs::PageAttrs`) computes for `page_id`,
+/// or `None` when Poppler's interpretation cannot be determined statically
+/// (dangling indirect `/Rotate`, dereference limit overflow, unreadable node,
+/// or ambiguous page ancestry).
+///
+/// Poppler walks the `/Kids` tree top-down from root `/Pages` to the leaf
+/// `/Page`, inheriting the parent's integer rotation and overriding it ONLY
+/// when the dereferenced `/Rotate` entry is a 32-bit signed PDF Integer
+/// (`Object::isInt()`). Real numbers (e.g. `90.0`, `0.0`), 64-bit integers
+/// outside `i32`, non-numeric types, and `null` do NOT override the inherited
+/// value. Finally, Poppler wraps into `[0, 360)` and treats any value other
+/// than 90, 180, or 270 as upright (`0`).
+pub(crate) fn resolve_poppler_page_rotation(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+    ancestors: Option<&[ObjectId]>,
+) -> Option<i64> {
+    let owned_ancestors;
+    let chain: &[ObjectId] = match ancestors {
+        Some(chain) => chain,
+        None => {
+            let root_id = catalog_root_pages_id(document)?;
+            owned_ancestors = find_unique_page_ancestors_in_tree(document, root_id, page_id)?;
+            &owned_ancestors
+        }
+    };
+
+    let mut effective_rotate: i32 = 0;
+    for node_id in chain.iter().copied().chain(std::iter::once(page_id)) {
+        let dict = document.dictionary(node_id).ok()?;
+        let Ok(mut object) = dict.get(b"Rotate") else {
+            continue;
+        };
+        let mut resolved = None;
+        for _ in 0..PDF_REFERENCE_LIMIT {
+            match object {
+                Object::Reference(next_id) => {
+                    // A dangling indirect reference triggers Poppler xref
+                    // reconstruction, so the effective rotation is unknown.
+                    object = document.stored_object(*next_id)?;
+                }
+                other => {
+                    resolved = Some(other);
+                    break;
+                }
+            }
+        }
+        let resolved = resolved?;
+        if let Object::Integer(value) = resolved {
+            if let Ok(poppler_int) = i32::try_from(*value) {
+                effective_rotate = poppler_int;
+            }
+        }
+    }
+    Some(normalize_page_rotation(i64::from(effective_rotate)))
 }
 
 /// Finds a page by number: among the pages a page-local load located (that

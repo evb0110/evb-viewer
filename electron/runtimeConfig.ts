@@ -86,17 +86,9 @@ export const runtimeConfig = {
         const raw = process.env.EVB_OCR_MODEL_DOWNLOAD_CONCURRENCY;
         return raw === undefined ? 0 : integer(raw, 0, 1, 8);
     },
-    get pdfImageCombinePath() {
-        // unset; let native tool discovery choose the image combiner
-        return process.env.EVB_PDF_IMAGE_COMBINE_PATH?.trim();
-    },
     get pdfPageOpsPath() {
         // unset; let native tool discovery choose the page operations tool
         return process.env.EVB_PDF_PAGE_OPS_PATH?.trim();
-    },
-    get scanCleanupPath() {
-        // unset; let native tool discovery choose scan cleanup
-        return process.env.EVB_SCAN_CLEANUP_PATH?.trim();
     },
     get serverPath() {
         // /electron; route the development renderer request

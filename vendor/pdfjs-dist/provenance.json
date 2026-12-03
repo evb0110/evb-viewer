@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "artifact": {
-    "path": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.317-0b4dd364.tgz",
-    "filename": "pdfjs-dist-6.3.317-0b4dd364.tgz",
+    "path": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz",
+    "filename": "pdfjs-dist-6.3.321-5a5d644d.tgz",
     "published": false
   },
   "source": {
     "repository": "https://github.com/evb0110/pdf.js.git",
-    "branch": "evb-1734-wide-xref-offsets",
-    "commit": "0b4dd364e07b4370cf5e53b6e57a3b0816afb0cb",
-    "tree": "5a047db1e92a13b5f7cb7dad13e69c2d076eba76",
+    "branch": "evb-p2-03-extraction-string-cache",
+    "commit": "5a5d644d5e54ed1f87e7596dd5abe268e0e8976a",
+    "tree": "4aeb0d15e8637acb1886413156a3ccee4d7c735d",
     "upstreamTag": "v6.3.289",
     "upstreamCommit": "1c8020a7d4e43668ac287a3ecf9a8dbea17e4c56",
     "upstreamTree": "df7e37b2ed4ab43bf3cee8c96348993459e2c457",
@@ -35,34 +35,34 @@
     "npm": "11.20.0",
     "environment": "PUPPETEER_SKIP_DOWNLOAD=1",
     "packageLockSha256": "cd9b0ce997a442b17335976706b2fa64707bfb6b8b7d83cfe332acdc5498b6a2",
-    "reproduciblePackSha256": "f74b6fb0e71da3e558e3612c6bb0162215044657bbec572139e13a02634cea5a"
+    "reproduciblePackSha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330"
   },
   "package": {
     "name": "pdfjs-dist",
-    "version": "6.3.317",
+    "version": "6.3.321",
     "entryCount": 559,
-    "unpackedByteSize": 35028501,
-    "manifest": "pdfjs-dist-6.3.317-0b4dd364.files.sha256",
-    "manifestSha256": "d0300caa444fe32b5d327cedda65be9bd114f2d67cc5d7bf4b23bd55aafaa626",
+    "unpackedByteSize": 35161981,
+    "manifest": "pdfjs-dist-6.3.321-5a5d644d.files.sha256",
+    "manifestSha256": "493fec5f6abb2ab8f224f094900a2842772dc7d795e26ec73612bddaaa81fb27",
     "manifestFormat": "file<TAB>size<TAB>sha256<TAB>path",
     "sourceMapPolicy": "source maps retained; local absolute paths forbidden",
     "sourceMapCount": 10
   },
   "archive": {
-    "byteSize": 8559365,
-    "sha256": "f74b6fb0e71da3e558e3612c6bb0162215044657bbec572139e13a02634cea5a",
-    "sha512": "f2ddfa05e03d065a847029a5f35f9d30b662560717d5a98426a200a26b05fd86631c1c9b337763167a845af8858378be88bdbca4e3d5f54a1d248cd4cb7778a1",
-    "sri": "sha512-8t36BeA9BlqEcCml81+dMLZiVgcX1amEJqIAomsF/YZjHBybM3djFnqEWviFg3i+iL28pOPV9UodJIzUy3d4oQ==",
+    "byteSize": 8584498,
+    "sha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330",
+    "sha512": "f28b6432434971bd519e7a373fd14c7d04583ca6d6631f7b996a17d8bcfd5d85b24d74f8b7a59a7eddda6e47e418b191be2e5b28d0dc4e085a0db639f4e50dbc",
+    "sri": "sha512-8otkMkNJcb1Rnno3P9FMfQRYPKbWYx97mWoX2Lz9XYWyTXT4t6Waft3abkfkGLGRvi5bKNDcTghaDbY59OUNvA==",
     "entryCount": 559,
-    "unpackedByteSize": 35028501,
-    "pack1Sha256": "f74b6fb0e71da3e558e3612c6bb0162215044657bbec572139e13a02634cea5a",
-    "pack2Sha256": "f74b6fb0e71da3e558e3612c6bb0162215044657bbec572139e13a02634cea5a",
+    "unpackedByteSize": 35161981,
+    "pack1Sha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330",
+    "pack2Sha256": "80a13fbf9571f1063ffba752799f409946243f15287dca3246e81ee2df8da330",
     "reproducible": true
   },
   "evb": {
-    "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.317-0b4dd364.tgz",
+    "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.321-5a5d644d.tgz",
     "pnpm": "10.34.5",
-    "lockfilePdfjsIntegrity": "sha512-8t36BeA9BlqEcCml81+dMLZiVgcX1amEJqIAomsF/YZjHBybM3djFnqEWviFg3i+iL28pOPV9UodJIzUy3d4oQ==",
+    "lockfilePdfjsIntegrity": "sha512-8otkMkNJcb1Rnno3P9FMfQRYPKbWYx97mWoX2Lz9XYWyTXT4t6Waft3abkfkGLGRvi5bKNDcTghaDbY59OUNvA==",
     "publicVersionStamp": "public/pdf/.pdfjs-version",
     "previewDependency": "npm:pdfjs-dist@5.4.296",
     "noNpmPublication": true,
@@ -71,10 +71,10 @@
   "verifier": {
     "path": "scripts/verify-pdfjs-provenance.mjs",
     "version": "1",
-    "sourceSha256": "67cd4d411574f2aa7cdfeb4027c685e8e3f629d1e5a9e59fe76562445a4c39f5"
+    "sourceSha256": "21e7edf167cfae5d3a683f8f65c123488f0d70bfc30d9383d4258f61ceb7a9b7"
   },
   "verification": {
-    "requiredForkMarkers": 20,
+    "requiredForkMarkers": 21,
     "forkMarkerFiles": [
       "NOTICE",
       "gulpfile.mjs",
@@ -83,6 +83,7 @@
       "src/core/chunked_stream.js",
       "src/core/document.js",
       "src/core/evaluator.js",
+      "src/core/fonts.js",
       "src/core/worker.js",
       "src/core/xref.js",
       "src/display/api.js",
@@ -109,6 +110,7 @@
       "webpack://pdf.js/./src/core/chunked_stream.js",
       "webpack://pdf.js/./src/core/document.js",
       "webpack://pdf.js/./src/core/evaluator.js",
+      "webpack://pdf.js/./src/core/fonts.js",
       "webpack://pdf.js/./src/core/xref.js",
       "webpack://pdf.js/./src/core/worker.js"
     ],

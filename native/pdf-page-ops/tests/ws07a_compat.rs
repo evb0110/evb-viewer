@@ -1,3 +1,6 @@
+#[path = "../../test-support/external_tool.rs"]
+mod external_tool;
+
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::fs::{remove_file, write};
 use std::path::{Path, PathBuf};
@@ -52,10 +55,7 @@ fn run_print_layout(input: &Path, output: &Path, view_mode: &str, orientation: &
 }
 
 fn pdftoppm_path() -> PathBuf {
-    if let Ok(path) = std::env::var("PDFTOPPM_PATH") {
-        return PathBuf::from(path);
-    }
-    PathBuf::from("pdftoppm")
+    external_tool::tool_path("PDFTOPPM_PATH", "poppler", "pdftoppm")
 }
 
 struct PpmImage {

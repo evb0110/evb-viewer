@@ -1315,6 +1315,121 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
         );
 
         it(
+            'writes direct-write PPM/PGM/PBM outputs for present and absent layers and reports pre-disposal heapBytes',
+            async () => {
+                const photoPath = resolve('tests/fixtures/djvu/sources/photo-art.djvu');
+                const layeredPath = resolve('tests/fixtures/djvu/sources/layered.djvu');
+
+                const worker = new Worker(workerPath, {
+                    workerData: {engineDir: resolve('public/wasm')},
+                });
+                let nextId = 1;
+                const sendRaw = (req: TDjvuWorkerRequestPayload) =>
+                    new Promise<TDjvuEngineWorkerReply>((resolveReply, rejectReply) => {
+                        const id = nextId++;
+                        const onMessage = (reply: TDjvuEngineWorkerReply) => {
+                            if (reply.id !== id) {
+                                return;
+                            }
+                            worker.off('message', onMessage);
+                            worker.off('error', onError);
+                            resolveReply(reply);
+                        };
+                        const onError = (error: Error) => {
+                            worker.off('message', onMessage);
+                            rejectReply(error);
+                        };
+                        worker.on('message', onMessage);
+                        worker.once('error', onError);
+                        worker.postMessage({...req, id});
+                    });
+
+                try {
+                    // Present layer in PPM, PGM, PBM on layered.djvu at subsample 2.
+                    const ppmOut = join(tempDir, 'direct-layered.ppm');
+                    const pgmOut = join(tempDir, 'direct-layered.pgm');
+                    const pbmOut = join(tempDir, 'direct-layered.pbm');
+                    const ppmReply = await sendRaw({
+                        type: 'renderPageToFile',
+                        djvuPath: layeredPath,
+                        pageNumber: 1,
+                        outputPath: ppmOut,
+                        options: {format: 'ppm', mode: 'color', subsample: 2},
+                    });
+                    expect(ppmReply.ok).toBe(true);
+                    expect(ppmReply.heapBytes).toBeGreaterThanOrEqual(16 * 1024 * 1024);
+
+                    const pgmReply = await sendRaw({
+                        type: 'renderPageToFile',
+                        djvuPath: layeredPath,
+                        pageNumber: 1,
+                        outputPath: pgmOut,
+                        options: {format: 'pgm', mode: 'color', subsample: 2},
+                    });
+                    expect(pgmReply.ok).toBe(true);
+
+                    const pbmReply = await sendRaw({
+                        type: 'renderPageToFile',
+                        djvuPath: layeredPath,
+                        pageNumber: 1,
+                        outputPath: pbmOut,
+                        options: {format: 'pbm', mode: 'mask', subsample: 2},
+                    });
+                    expect(pbmReply.ok).toBe(true);
+
+                    // Verify PGM bytes match (5r + 9g + 2b) >> 4 applied to the PPM payload.
+                    const ppmBytes = await readFile(ppmOut);
+                    const pgmBytes = await readFile(pgmOut);
+                    const ppmHeaderEnd = ppmBytes.indexOf(0x0a, ppmBytes.indexOf(0x0a, ppmBytes.indexOf(0x0a) + 1) + 1) + 1;
+                    const pgmHeaderEnd = pgmBytes.indexOf(0x0a, pgmBytes.indexOf(0x0a, pgmBytes.indexOf(0x0a) + 1) + 1) + 1;
+                    const pixelCount = pgmBytes.byteLength - pgmHeaderEnd;
+                    expect(ppmBytes.byteLength - ppmHeaderEnd).toBe(pixelCount * 3);
+                    for (let i = 0; i < pixelCount; i += 1) {
+                        const r = ppmBytes[ppmHeaderEnd + i * 3]!;
+                        const g = ppmBytes[ppmHeaderEnd + i * 3 + 1]!;
+                        const b = ppmBytes[ppmHeaderEnd + i * 3 + 2]!;
+                        expect(pgmBytes[pgmHeaderEnd + i]).toBe((5 * r + 9 * g + 2 * b) >> 4);
+                    }
+
+                    // Absent mask layer on photo-art.djvu (photo-only page): fill bytes must be 255 for PPM/PGM, 0 for PBM.
+                    const absentPpm = join(tempDir, 'absent-mask.ppm');
+                    const absentPgm = join(tempDir, 'absent-mask.pgm');
+                    const absentPbm = join(tempDir, 'absent-mask.pbm');
+                    for (const [format, outPath, expectedFill] of [
+                        ['ppm', absentPpm, 255],
+                        ['pgm', absentPgm, 255],
+                        ['pbm', absentPbm, 0],
+                    ] as const) {
+                        const reply = await sendRaw({
+                            type: 'renderPageToFile',
+                            djvuPath: photoPath,
+                            pageNumber: 1,
+                            outputPath: outPath,
+                            options: {format, mode: 'mask', targetWidthPx: 16, targetHeightPx: 12},
+                        });
+                        expect(reply.ok).toBe(true);
+                        if (reply.ok) {
+                            expect(reply.result).toEqual({width: 16, height: 12, present: false});
+                        }
+                        const data = await readFile(outPath);
+                        const headerLines = format === 'pbm' ? 2 : 3;
+                        let offset = 0;
+                        for (let line = 0; line < headerLines; line += 1) {
+                            offset = data.indexOf(0x0a, offset) + 1;
+                        }
+                        const expectedPayloadLen = format === 'ppm' ? 16 * 12 * 3 : format === 'pgm' ? 16 * 12 : Math.ceil(16 / 8) * 12;
+                        const payload = data.subarray(offset);
+                        expect(payload.byteLength).toBe(expectedPayloadLen);
+                        expect(payload.every((byte) => byte === expectedFill)).toBe(true);
+                    }
+                } finally {
+                    await worker.terminate();
+                }
+            },
+            DJVU_TEST_TIMEOUT_MS,
+        );
+
+        it(
             'writes byte-identical P4, P5, and P6 Netpbm files for odd widths and missing-layer white fills',
             async () => {
                 const oddWidth = 13;

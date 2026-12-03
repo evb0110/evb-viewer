@@ -137,6 +137,10 @@ const workerRequestPayloadSchemas = {
         source: v.instance(Blob),
         pageNumber: positiveIntegerSchema,
     }),
+    readPageCropStatuses: v.object({
+        source: v.instance(Blob),
+        pages: v.pipe(v.array(positiveIntegerSchema), v.minLength(1)),
+    }),
     /** Reads and incremental passes take their document as a Blob the engine reads by range. */
     readPageSizes: blobSourceSchema,
     appendAdmission: blobSourceSchema,
@@ -160,10 +164,22 @@ const workerRequestPayloadSchemas = {
         pages: v.pipe(v.array(positiveIntegerSchema), v.minLength(1)),
         withEvbOcrText: v.boolean(),
     }),
-    /** No pages lists every page. */
+    /** No pages lists every page. When `source` is provided, inspects by bounded Blob ranges (`inspectScanCleanupPdfFile`). */
     inspectScanCleanupPdf: v.object({
+        source: v.optional(v.instance(Blob)),
         data: pdfBytesSchema,
         pages: v.array(positiveIntegerSchema),
+        pageRange: v.optional(
+            v.pipe(
+                v.object({
+                    firstPage: positiveIntegerSchema,
+                    lastPage: positiveIntegerSchema,
+                }),
+                v.check((value) => value.lastPage >= value.firstPage),
+            ),
+        ),
+        sessionId: v.optional(positiveIntegerSchema),
+        closeSession: v.optional(positiveIntegerSchema),
     }),
     renderScanCleanupRaster: v.pipe(
         v.object({
@@ -313,6 +329,17 @@ const workerResultSchemas = {
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     getPageGeometry: PAGE_GEOMETRY_SCHEMA,
+    readPageCropStatuses: v.union([
+        v.object({
+            pages: v.array(
+                v.object({
+                    pageNumber: positiveIntegerSchema,
+                    cropStatus: v.picklist(['uncropped', 'cropped', 'unknown']),
+                }),
+            ),
+        }),
+        BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+    ]),
     readPageSizes: v.union([pageSizesTableSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     appendAdmission: v.union([PDF_APPEND_ADMISSION_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     repairPageTree: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),

@@ -4,38 +4,12 @@ import releaseTargetManifest from './generated-release-targets.cjs';
 
 export const RELEASE_TARGET_MANIFEST = releaseTargetManifest.manifest;
 
-// One exit-code and output-signature policy for every host that can execute the
-// packaged tools it verifies: macOS arm64, linux-x64, linux-arm64, win-x64, and
-// the native win-arm64 release lane. The verifier retains a named fallback gap
-// for callers that inspect a Windows ARM64 bundle from a non-ARM host.
+// Exit-code and output-signature policy for packaged native tools that expose a
+// version smoke command (currently the macOS print helper).
 const PACKAGED_TOOL_SMOKE_POLICY = {
     'pdf-print-dialog': {
         allowedExitCodes: new Set([0]),
         expectedOutputTokens: ['evb-pdf-print-dialog'],
-    },
-    'evb-pdf-image-combine': {
-        allowedExitCodes: new Set([0]),
-        expectedOutputTokens: ['evb-pdf-image-combine'],
-    },
-    'evb-pdf-image-combine-compact-manifest': {
-        allowedExitCodes: new Set([1]),
-        expectedOutputTokens: ['missing --compact-manifest value'],
-    },
-    'evb-scan-cleanup': {
-        allowedExitCodes: new Set([0]),
-        expectedOutputTokens: ['evb-scan-cleanup'],
-    },
-    pdfinfo: {
-        allowedExitCodes: new Set([0]),
-        expectedOutputTokens: ['pdfinfo', 'poppler'],
-    },
-    pdftoppm: {
-        allowedExitCodes: new Set([0]),
-        expectedOutputTokens: ['pdftoppm', 'poppler'],
-    },
-    pdftotext: {
-        allowedExitCodes: new Set([0]),
-        expectedOutputTokens: ['pdftotext', 'poppler'],
     },
 };
 

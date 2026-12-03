@@ -19,8 +19,10 @@ import {
 } from '@app/platform/browser-api/browserScanCleanupWasm';
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
+import {registerReadyBrowserRasterIoWasmModule, tryEncodeRgbPngFastWithReadyWasm} from '@app/platform/browser-api/browserRasterIoWasm';
 import {SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
+import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
 import {getErrorMessage} from '@app/utils/error';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -61,8 +63,14 @@ async function handle(
             return {ppm: toTransferableUint8Array(assembleBrowserPdfRasterPpm(request.payload.image))};
         case 'encode-png': {
             const {width, height, data} = readPpm(request.payload.ppm);
-            // The fastest level, as desktop encodes its original page: the
-            // copy is for display, and its pixels are the PPM's.
+            // Use the fast Rust/Wasm RGB PNG encoder synchronously only when it
+            // is already compiled and ready; on cache miss, slow network, or
+            // load failure, fall back immediately to level-1 JS so cold first
+            // draw never waits on Wasm delivery.
+            const wasmPng = tryEncodeRgbPngFastWithReadyWasm(width, height, data);
+            if (wasmPng !== null) {
+                return {png: wasmPng};
+            }
             return {
                 png: toTransferableUint8Array(
                     encodePng(
@@ -108,6 +116,12 @@ function transferablesOf(value: unknown, found = new Set<ArrayBuffer>()): Set<Ar
 }
 
 self.addEventListener('message', (event: MessageEvent<unknown>) => {
+    const precompiled = parsePrecompiledWasmModuleMessage(event.data);
+    if (precompiled !== null) {
+        handlePrecompiledWasmModuleMessage(event.data);
+        registerReadyBrowserRasterIoWasmModule(precompiled.path, precompiled.module);
+        return;
+    }
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }

@@ -1,0 +1,36 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /SigFlags 3 /Fields [5 0 R] >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 96 80] /CropBox [16 10 80 70] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>
+endobj
+4 0 obj
+<<  /Length 49 >>
+stream
+1 0 0 rg 0 0 12 80 re f 0 0 1 rg 20 20 55 30 re f
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>
+endobj
+6 0 obj
+<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 100 120 100] /Contents <0011223344556677> >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000102 00000 n 
+0000000204 00000 n 
+0000000300 00000 n 
+0000000400 00000 n 
+0000000510 00000 n 
+trailer
+<< /Root 1 0 R /Size 7 >>
+startxref
+653
+%%EOF

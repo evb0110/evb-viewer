@@ -179,8 +179,9 @@ describe('browser OCR job recovery', () => {
         let opened = 0;
         mockBrowserOcrJobPorts((pageNumber) => {
             opened += 1;
-            // The probe opens page 1 first; the render's open of it never answers until after the cancel.
-            if (opened === 2) {
+            // Open 1 is strict text probing, open 2 is tolerant DPI inspection,
+            // and open 3 is the render open that never answers until after cancel.
+            if (opened === 3) {
                 renderOpened.resolve();
                 return late.promise;
             }
@@ -226,6 +227,131 @@ describe('browser OCR job recovery', () => {
         // The capability ends the run with the last counts it saw.
         expect(totals.at(-1)).toBe(0);
         expect(ensureModel).not.toHaveBeenCalled();
+    });
+
+    it('probes browser OCR pages in MediaBox + ActualText mode so cropped-only authored text keeps pages out of OCR across all policies', async () => {
+        const requestedOptions: Array<Record<string, unknown> | undefined> = [];
+        for (const supersessionPolicy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            const {ensureModel} = mockBrowserOcrJobPorts(async (pageNumber) =>
+                fakePage(pageNumber, {
+                    getTextContent: async (options?: Record<string, unknown>) => {
+                        requestedOptions.push(options);
+                        // Simulate a cropped-only authored page: visible view is empty, MediaBox has native text.
+                        return {
+                            items:
+                                options?.textBox === 'media'
+                                    ? ([{str: 'HIDDEN NATIVE', dir: 'ltr', hasEOL: false}] as never[])
+                                    : ([] as never[]),
+                        };
+                    },
+                }),
+            );
+            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+            const outcome = await runBrowserOcrJob({
+                sourceRef: requireDocumentRef(`browser://documents/recovery/cropped-${supersessionPolicy}.pdf`),
+                selection: jobPages(1),
+                options: {
+                    supersessionPolicy,
+                    ...(supersessionPolicy === 'replace-all' ? {replaceAllAcknowledged: true} : {}),
+                },
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            });
+            expect(outcome.kind).toBe('nothing-written');
+            expect(ensureModel).not.toHaveBeenCalled();
+        }
+        expect(requestedOptions).toHaveLength(3);
+        expect(
+            requestedOptions.every(
+                (options) =>
+                    options?.textBox === 'media' &&
+                    options?.applyActualText === true &&
+                    options?.includeAnnotationText === true &&
+                    options?.disableNormalization === true,
+            ),
+        ).toBe(true);
+    });
+
+    it('scopes stopAtErrors to text probing, uses tolerant loading for DPI inspection and rendering, and preserves literal [text-probe-unavailable] hidden-only text (S5 + S6 + S7)', async () => {
+        const loadCalls: Array<unknown[]> = [];
+        const destroyedDocRoles: string[] = [];
+        const operatorListDocRoles: string[] = [];
+        for (const supersessionPolicy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            vi.resetModules();
+            const {appended, rendered} = mockBrowserOcrJobPorts(async (pageNumber) =>
+                fakePage(pageNumber, {
+                    getTextContent: async () => ({
+                        items: [{str: '[text-probe-unavailable]', dir: 'ltr', hasEOL: false}] as never[],
+                    }),
+                }),
+            );
+            const {loadBrowserPdfjsDocument} = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
+            vi.mocked(loadBrowserPdfjsDocument).mockImplementation(async (...args: unknown[]) => {
+                loadCalls.push(args);
+                const isStrict = (args[1] as {stopAtErrors?: boolean} | undefined)?.stopAtErrors === true;
+                return {
+                    numPages: 1,
+                    getPage: async (pageNumber: number) =>
+                        fakePage(pageNumber, {
+                            getTextContent: async () => ({
+                                items: [{str: '[text-probe-unavailable]', dir: 'ltr', hasEOL: false}] as never[],
+                            }),
+                            getOperatorList: async () => {
+                                operatorListDocRoles.push(isStrict ? 'probe' : 'render');
+                                if (isStrict) {
+                                    throw new Error('Missing shading resource under stopAtErrors');
+                                }
+                                return {fnArray: [], argsArray: [], sourceDpi: 600};
+                            },
+                        }),
+                    loadingTask: {
+                        destroy: vi.fn(async () => {
+                            destroyedDocRoles.push(isStrict ? 'probe' : 'render');
+                        }),
+                    },
+                } as never;
+            });
+            const {runBrowserPageOpsWorkerRequest} = await import('@app/platform/browser-api/browserPageOpsWorkerClient');
+            vi.mocked(runBrowserPageOpsWorkerRequest).mockResolvedValue({
+                format: 'evb-pdf-ocr-text-visibility',
+                schemaVersion: 3,
+                pages: [
+                    {
+                        pageNumber: 1,
+                        evbOcrLayer: false,
+                        paintedText: false,
+                        hiddenText: true,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: null,
+                    },
+                ],
+            } as never);
+            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+            const outcome = await runBrowserOcrJob({
+                sourceRef: requireDocumentRef(`browser://documents/recovery/literal-sentinel-${supersessionPolicy}.pdf`),
+                selection: jobPages(1),
+                options: {
+                    supersessionPolicy,
+                    ...(supersessionPolicy === 'replace-all' ? {replaceAllAcknowledged: true} : {}),
+                },
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            });
+            expect(outcome.kind, supersessionPolicy).toBe('written');
+            expect(appended, supersessionPolicy).toEqual([[1]]);
+            // Tolerant DPI inspection preserved the 600 DPI scan instead of falling back to 300 DPI.
+            expect(rendered[0]?.dpi, supersessionPolicy).toBe(600);
+        }
+        // For each policy: 1st load is strict probing (`stopAtErrors: true`), 2nd load is tolerant DPI + rendering (default `stopAtErrors: false`).
+        expect(loadCalls).toHaveLength(6);
+        for (let i = 0; i < 3; i += 1) {
+            expect((loadCalls[i * 2]![1] as {stopAtErrors?: boolean} | undefined)?.stopAtErrors).toBe(true);
+            expect((loadCalls[i * 2 + 1]![1] as {stopAtErrors?: boolean} | undefined)?.stopAtErrors).toBeUndefined();
+        }
+        // Operator-list DPI inspection never touches the strict probe doc, and probe doc destroys before render doc finishes.
+        expect(operatorListDocRoles).toEqual(['render', 'render', 'render']);
+        expect(destroyedDocRoles).toEqual(['probe', 'render', 'probe', 'render', 'probe', 'render']);
     });
 
     it('downloads only the models of the pages left to recognize, after selection', async () => {
@@ -1084,12 +1210,10 @@ describe('browser document text catalog requests', () => {
         pdfjs: {getTextContent?: () => Promise<unknown>; cleanup?: () => void; destroy?: () => Promise<void>} = {},
     ) {
         const opened: number[] = [];
-        let revisionChecks = 0;
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 assertDocumentRevisionCurrent: async () => {
-                    revisionChecks += 1;
-                    if (revisionChecks > 1 && finalRevisionCheck) {
+                    if (opened.length === pageCount && finalRevisionCheck) {
                         finalRevisionCheck.started();
                         await finalRevisionCheck.gate;
                     }
@@ -1219,8 +1343,92 @@ describe('browser document text catalog requests', () => {
         const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
 
         await expect(browserOcrCapability.resolveDocumentTextCatalog(ref, revision)).rejects.toThrow(RangeError);
-        // The read stops with the 64-page window that passed the bound.
-        expect(opened.length).toBe(Math.ceil(overPage / 64) * 64);
+        // The read stops on the exact page that crosses the bound (accounting for
+        // both page text and structured layout text), well before the end of the document.
+        expect(opened.length).toBeGreaterThan(0);
+        expect(opened.length).toBeLessThanOrEqual(overPage);
         expect(opened.length).toBeLessThan(1_000);
+    });
+
+    it('reads cropped-only authored text via whole-page catalog mode and preserves pure EVB OCR text when PDF.js has no glyphs', async () => {
+        const textOptionsSeen: Array<Record<string, unknown> | undefined> = [];
+        const opened: number[] = [];
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                assertDocumentRevisionCurrent: async () => undefined,
+                readableBlob: async () => new Blob([new Uint8Array(10)]),
+            },
+        }));
+        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+            runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
+                format: 'evb-pdf-ocr-text-visibility',
+                schemaVersion: 3,
+                pages: [
+                    {
+                        pageNumber: 1,
+                        evbOcrLayer: false,
+                        paintedText: true,
+                        hiddenText: false,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: null,
+                    },
+                    {
+                        pageNumber: 2,
+                        evbOcrLayer: true,
+                        paintedText: false,
+                        hiddenText: false,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: [{block: 0, text: 'Pure EVB OCR survives', left: 10, right: 200, baseline: 100, size: 12}],
+                    },
+                ],
+            })),
+        }));
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
+            loadBrowserPdfjsDocument: vi.fn(async () => ({
+                numPages: 2,
+                getPage: async (pageNumber: number) => {
+                    opened.push(pageNumber);
+                    return {
+                        getTextContent: async (options?: Record<string, unknown>) => {
+                            textOptionsSeen.push(options);
+                            return {
+                                items:
+                                    pageNumber === 1 && options?.textBox === 'media'
+                                        ? [{str: 'CROPPED AUTHORED TEXT', dir: 'ltr', hasEOL: false}]
+                                        : [],
+                            };
+                        },
+                        cleanup: () => undefined,
+                    };
+                },
+                loadingTask: {destroy: async () => undefined},
+            })),
+        }));
+
+        const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
+        const snapshot = await browserOcrCapability.resolveDocumentTextCatalog(ref, revision);
+
+        expect(snapshot.pageCount).toBe(2);
+        expect(snapshot.pages).toEqual([
+            expect.objectContaining({pageNumber: 1, text: 'CROPPED AUTHORED TEXT', source: 'pdf-native'}),
+            expect.objectContaining({
+                pageNumber: 2,
+                text: 'Pure EVB OCR survives',
+                source: 'pdf-native',
+                layout: {regions: [{columns: [['Pure EVB OCR survives']], direction: 'ltr'}]},
+            }),
+        ]);
+        // Page 2 bypassed PDF.js entirely via pure EVB visibility lines.
+        expect(opened).toEqual([1]);
+        expect(textOptionsSeen).toEqual([
+            {
+                textBox: 'media',
+                applyActualText: true,
+                includeAnnotationText: true,
+                disableNormalization: true,
+            },
+        ]);
     });
 });

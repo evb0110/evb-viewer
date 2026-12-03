@@ -4,6 +4,7 @@ import type {TFeatureMainBindings} from '@contracts/platformFeature';
 import type {SEARCH_PLATFORM_FEATURE} from '@contracts/searchPlatformFeature';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {INormalizedPdfSearchRequest, INormalizedPdfSearchWarmIndexRequest} from '@contracts/search';
+import {SEARCH_INDEX_TEXT_BUDGET} from '@contracts/searchIndexWire';
 import {validateSearchQuery} from '@pdf-core';
 import {
     ensureWorkingCopyMaterialized,
@@ -105,7 +106,9 @@ export function pdfSearchDocument(pdfPath: string, documentRevision: TDocumentRe
                 pdfPath,
                 {
                     signal,
+                    purpose: 'visible-search',
                     visiblePageOnly: true,
+                    maxPageBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
                     ...(pageCount === undefined ? {} : {lastPage: pageCount}),
                 },
                 onProgress,

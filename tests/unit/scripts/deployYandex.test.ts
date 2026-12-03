@@ -26,7 +26,8 @@ describe('Yandex mirror public verification', () => {
         );
     });
 
-    it('leaves the mutable OCR engine keys that tabs opened before the deploy read', () => {
+    it('leaves the mutable OCR engine keys and desktop-only host WASM out of the mirror', () => {
+        expect(isPublishedToMirror('wasm/evb-pdf-image-combine-host.wasm')).toBe(false);
         expect(isPublishedToMirror('wasm/evb-tesseract.mjs')).toBe(false);
         expect(isPublishedToMirror('wasm/evb-tesseract.wasm')).toBe(false);
         expect(isPublishedToMirror(ENGINE_MODULE)).toBe(true);

@@ -300,6 +300,7 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                     pageNumbers?: TPageNumber[],
                     requestId?: TRequestId,
                     sourceKind?: TDocumentImageExportSourceKind,
+                    _signal?: AbortSignal,
                 ): TImageExportArgs => [workingCopyPath, pageNumbers, requestId, sourceKind],
             },
             main: {

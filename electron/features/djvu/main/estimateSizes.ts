@@ -247,9 +247,8 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
                         if (!result.success) {
                             return 0;
                         }
-                        return Math.round(
-                            (await estimatePdfSizeBytes(imagePath, effectiveDpi, signal)) * pageCount * renderPlan.pixelExpansion,
-                        );
+                        const sampleBytes = await estimatePdfSizeBytes(imagePath, effectiveDpi, signal);
+                        return sampleBytes > 0 ? Math.max(1, Math.round(sampleBytes * pageCount * renderPlan.pixelExpansion)) : 0;
                     } finally {
                         activeEstimateJobIds.delete(estimateJobId);
                     }

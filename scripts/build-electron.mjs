@@ -207,7 +207,7 @@ const runtimeManifest = await esbuild.build({
     write: false,
     tsconfig: 'tsconfig.base.json',
 });
-const {RUNTIME_BINARY_MANIFEST_ENTRIES} = await import(
+const {RUNTIME_BINARY_MANIFEST} = await import(
     `data:text/javascript;base64,${Buffer.from(runtimeManifest.outputFiles[0].text).toString('base64')}`
 );
 const buildMetadataDefine = {
@@ -215,7 +215,7 @@ const buildMetadataDefine = {
     __EVB_APP_VERSION__: JSON.stringify(rootAppVersion),
     __EVB_RUNTIME_ARCHIVE_IDS__: JSON.stringify(
         Object.fromEntries(
-            RUNTIME_BINARY_MANIFEST_ENTRIES.map((entry) => [`${entry.familyId}-${entry.target.platformArch}`, entry.archiveSha256]),
+            RUNTIME_BINARY_MANIFEST.entries.map((entry) => [`${entry.familyId}-${entry.target.platformArch}`, entry.archiveSha256]),
         ),
     ),
     __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
@@ -305,3 +305,106 @@ await Promise.all(
 // worker_threads resolves module type from the nearest package.json; the
 // asar-unpacked copy of this directory has no other package.json above it.
 await writeFile('dist-electron/package.json', `${JSON.stringify({type: 'module'}, null, 4)}\n`);
+
+// Build the isolated hidden-renderer assets for the bounded PDF raster host.
+// Avoid loading the workspace, Vue/Nuxt, or the general Electron preload.
+const pdfRasterOutDir = 'dist-electron/pdf-raster';
+await mkdir(pdfRasterOutDir, {recursive: true});
+
+const pdfRasterBrowserPlugins = [
+    {
+        name: 'pdf-raster-narrow-browser-api-barrel',
+        setup(build) {
+            build.onResolve({filter: /^@app\/platform\/browser-api\/public$/}, () => ({
+                path: resolve(REPO_ROOT, 'app/platform/browser-api/browserPdfRaster.ts'),
+            }));
+        },
+    },
+    ...sharedBuildPlugins,
+];
+
+await Promise.all([
+    esbuild.build({
+        entryPoints: ['app/platform/pdf-raster/entry.ts'],
+        bundle: true,
+        minify: true,
+        keepNames: true,
+        platform: 'browser',
+        format: 'esm',
+        target: 'es2022',
+        outfile: `${pdfRasterOutDir}/entry.js`,
+        tsconfig: 'tsconfig.base.json',
+        legalComments: 'none',
+        define: {
+            'import.meta.server': 'false',
+            'import.meta.client': 'true',
+        },
+        plugins: pdfRasterBrowserPlugins,
+    }),
+    esbuild.build({
+        entryPoints: ['app/platform/pdf-raster/sink.worker.ts'],
+        bundle: true,
+        minify: true,
+        keepNames: true,
+        platform: 'browser',
+        format: 'esm',
+        target: 'es2022',
+        outfile: `${pdfRasterOutDir}/sink.worker.js`,
+        tsconfig: 'tsconfig.base.json',
+        legalComments: 'none',
+        plugins: sharedBuildPlugins,
+    }),
+    writeFile(
+        `${pdfRasterOutDir}/index.html`,
+        [
+            '<!doctype html>',
+            '<html lang="en">',
+            '<head>',
+            '<meta charset="utf-8">',
+            '<title>EVB PDF Raster Host</title>',
+            '</head>',
+            '<body>',
+            '<script type="module" src="/entry.js"></script>',
+            '</body>',
+            '</html>',
+            '',
+        ].join('\n'),
+    ),
+    writeFile(
+        `${pdfRasterOutDir}/preload.cjs`,
+        [
+            "'use strict';",
+            "const {ipcRenderer} = require('electron');",
+            "const PORT_CHANNEL = 'evb-pdf-raster:port';",
+            "const READY_TYPE = 'evb-pdf-raster:ready';",
+            'let pageReady = false;',
+            'let delivered = false;',
+            'let pending = null;',
+            'function deliver(payload, ports) {',
+            '    if (delivered || !ports || ports.length !== 1) return;',
+            '    delivered = true;',
+            '    window.postMessage(payload, window.location.origin, ports);',
+            '}',
+            "window.addEventListener('message', (event) => {",
+            '    if (event.source !== window || event.origin !== window.location.origin) return;',
+            '    if (event.data && event.data.type === READY_TYPE) {',
+            '        pageReady = true;',
+            '        if (pending) {',
+            '            const next = pending;',
+            '            pending = null;',
+            '            deliver(next.payload, next.ports);',
+            '        }',
+            '    }',
+            '});',
+            'ipcRenderer.on(PORT_CHANNEL, (event, payload) => {',
+            '    if (delivered || !event.ports || event.ports.length !== 1) return;',
+            '    if (pageReady) {',
+            '        deliver(payload, event.ports);',
+            '    } else {',
+            '        pending = {payload, ports: event.ports};',
+            '    }',
+            '});',
+            '',
+        ].join('\n'),
+    ),
+]);
