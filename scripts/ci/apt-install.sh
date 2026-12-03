@@ -161,9 +161,21 @@ for package in "$@"; do
 done
 
 ubuntu_source_parts=$(mktemp -d)
-trap 'rm -rf "$ubuntu_source_parts"' EXIT
+archive_dir=
+trap 'rm -rf "$ubuntu_source_parts"; if [ -n "$archive_dir" ]; then as_root rm -rf -- "$archive_dir"; fi' EXIT
 
 shopt -s nullglob
+verify_cached_archives() (
+    cd -- "$cache_dir" || exit
+    export LC_ALL=C
+    local -a filenames=(*.deb)
+    # Check the exact member list as well as the bytes. Extra archives must
+    # never become explicit apt install arguments.
+    [ -f checksums.sha256 ] &&
+        [ "$(cut -c 67- checksums.sha256)" = "$(printf '%s\n' "${filenames[@]}")" ] &&
+        sha256sum -c checksums.sha256 >/dev/null
+)
+
 if [ -n "$cache_dir" ]; then
     mkdir -p -- "$cache_dir"
     cache_dir=$(cd -- "$cache_dir" && pwd -P)
@@ -171,24 +183,31 @@ if [ -n "$cache_dir" ]; then
     archives=("$cache_dir"/*.deb)
     if [ "${#archives[@]}" -gt 0 ] && [ -f "$cache_dir/packages.txt" ] \
         && [ "$(cat "$cache_dir/packages.txt")" = "$manifest" ]; then
-        # Explicit local archives let apt resolve and order dependencies even
-        # with empty lists. Disable every mirror source for this transaction.
-        offline_sources="$ubuntu_source_parts/empty.list"
-        : > "$offline_sources"
-        if as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get \
-            -o "Dir::Etc::sourcelist=$offline_sources" -o "Dir::Etc::sourceparts=$ubuntu_source_parts" \
-            install -y --no-remove --no-install-recommends "$@" "${archives[@]}"; then
-            exit 0
+        if verify_cached_archives; then
+            # Explicit local archives let apt resolve and order dependencies even
+            # with empty lists. Disable every mirror source for this transaction.
+            offline_sources="$ubuntu_source_parts/empty.list"
+            : > "$offline_sources"
+            if as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get \
+                -o "Dir::Etc::sourcelist=$offline_sources" -o "Dir::Etc::sourceparts=$ubuntu_source_parts" \
+                install -y --no-remove --no-install-recommends "$@" "${archives[@]}"; then
+                exit 0
+            fi
+            rm -f -- "$offline_sources"
+            echo 'Cached apt install failed; refreshing package archives from Ubuntu mirrors' >&2
+        else
+            echo 'Cached apt archives failed verification; refreshing from Ubuntu mirrors' >&2
         fi
-        rm -f -- "$offline_sources"
-        echo 'Cached apt install failed; refreshing package archives from Ubuntu mirrors' >&2
     fi
-    rm -f -- "$cache_dir/packages.txt" "${archives[@]}"
+    rm -f -- "$cache_dir/packages.txt" "$cache_dir/checksums.sha256" "${archives[@]}"
 fi
 
 configure_apt_mirrors
 
-apt_opts=()
+archive_dir=$(mktemp -d)
+# Allow apt's unprivileged download user to traverse the archive directory.
+chmod 755 "$archive_dir"
+apt_opts=(-o "Dir::Cache::archives=$archive_dir" -o "Dir::Cache::archives::partial=$archive_dir/partial")
 
 # Only the Ubuntu archive serves the packages this script installs. The runner
 # image also lists dl.google.com and packages.microsoft.com, whose indexes fail
@@ -212,13 +231,14 @@ install_packages() {
         return
     fi
 
-    as_root rm -f /var/cache/apt/archives/*.deb &&
+    rm -f -- "$archive_dir"/*.deb &&
         as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
             install -y --download-only --no-install-recommends "$@" || return
-    downloaded=(/var/cache/apt/archives/*.deb)
+    downloaded=("$archive_dir"/*.deb)
     rm -f -- "$cache_dir"/*.deb || return
     if [ "${#downloaded[@]}" -gt 0 ]; then
         cp -- "${downloaded[@]}" "$cache_dir/" || return
+        (cd -- "$cache_dir" && export LC_ALL=C && sha256sum -- *.deb > checksums.sha256) || return
     fi
     as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
         install -y --no-download --no-install-recommends "$@" || return

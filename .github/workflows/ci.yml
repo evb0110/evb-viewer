@@ -243,6 +243,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: pdf-imagemagick
 
       - name: Download browser WASM builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -260,16 +261,6 @@ jobs:
         with:
           path: .devkit/cache/typecheck
           key: typecheck-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}
-
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-pdf-imagemagick-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      # The interop fixture validates and renders real PDFs with these tools.
-      - name: Install PDF test tools
-        run: scripts/ci/apt-install.sh --cache-dir .cache/apt-debs imagemagick poppler-utils qpdf
 
       - name: Cache Pillow wheel
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -310,16 +301,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-pdf-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      - name: Install PDF test tools
-        timeout-minutes: 15
-        run: scripts/ci/apt-install.sh --cache-dir .cache/apt-debs poppler-utils qpdf
+          ubuntu-package-group: pdf
 
       - name: Install Rust lint components
         run: rustup component add rustfmt clippy
@@ -455,6 +437,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: pdf-poppler
           electron: 'true'
 
       - name: Download build
@@ -464,16 +447,6 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      # Native integration tests read external Poppler oracles (pdftotext/pdftoppm/pdfinfo/pdfimages).
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-pdf-poppler-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      - name: Install PDF test tools
-        run: scripts/ci/apt-install.sh --cache-dir .cache/apt-debs poppler-utils
 
       - name: Run native PDF integration gate
         run: pnpm exec vitest run --project native-integration
@@ -562,31 +535,13 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: chromium-poppler
+          chromium: 'true'
 
       - name: Download browser WASM builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
-
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-chromium-poppler-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      - name: Install Chromium system dependencies and Poppler
-        run: scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --playwright-chromium poppler-utils
-
-      - name: Cache Playwright Chromium
-        id: chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install Playwright Chromium
-        if: steps.chromium-cache.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install chromium
 
       - name: Browser integration tests
         timeout-minutes: 9
@@ -613,6 +568,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: scan-cleanup-oracles
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -621,16 +577,6 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-scan-cleanup-oracles-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      - name: Install PDF audit tools
-        timeout-minutes: 15
-        run: scripts/ci/apt-install.sh --cache-dir .cache/apt-debs img2pdf poppler-utils python3-numpy python3-opencv python3-pil qpdf
 
       - name: Build pdf-image-combine oracle
         run: pnpm run build:pdf-image-combine
@@ -665,32 +611,14 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: chromium
+          chromium: 'true'
 
       - name: Landing typecheck
         run: pnpm --dir landing run typecheck
 
       - name: Landing build
         run: pnpm --dir landing run build
-
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-chromium-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      - name: Install Chromium system dependencies
-        run: scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --playwright-chromium
-
-      - name: Cache Playwright Chromium
-        id: chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install Playwright Chromium
-        if: steps.chromium-cache.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install chromium
 
       - name: Landing browser entry test
         env:
@@ -717,10 +645,26 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Select system dependency cache group
+        id: apt-group
+        env:
+          E2E_LANE: ${{ matrix.lane }}
+        run: |
+          case "$E2E_LANE" in
+            e2e-annotations) group=pdf-imagemagick ;;
+            e2e-drawing) group=chromium-pdf-ffmpeg ;;
+            e2e-save) group=pdf-ffmpeg ;;
+            e2e-recovery) group=pdf-xdotool ;;
+            *) group=pdf ;;
+          esac
+          echo "group=$group" >> "$GITHUB_OUTPUT"
+
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: ${{ steps.apt-group.outputs.group }}
+          chromium: ${{ matrix.lane == 'e2e-drawing' }}
           electron: 'true'
 
       - name: Download build
@@ -730,46 +674,6 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      - name: Select system dependency cache group
-        id: apt-group
-        env:
-          E2E_LANE: ${{ matrix.lane }}
-        run: |
-          case "$E2E_LANE" in
-            e2e-annotations) group=pdf-imagemagick; extras=imagemagick ;;
-            e2e-drawing) group=chromium-pdf-ffmpeg; extras="--playwright-chromium ffmpeg" ;;
-            e2e-save) group=pdf-ffmpeg; extras=ffmpeg ;;
-            e2e-recovery) group=pdf-xdotool; extras=xdotool ;;
-            *) group=pdf; extras= ;;
-          esac
-          printf "group=%s\nextras=%s\n" "$group" "$extras" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Ubuntu package archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-debs
-          key: apt-debs-v1-ubuntu-26.04-${{ steps.apt-group.outputs.group }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-      - name: Install PDF test tools and lane dependencies
-        env:
-          APT_EXTRAS: ${{ steps.apt-group.outputs.extras }}
-        run: |
-          read -r -a extras <<< "$APT_EXTRAS"
-          scripts/ci/apt-install.sh --cache-dir .cache/apt-debs "${extras[@]}" poppler-utils qpdf
-
-      - name: Cache Playwright Chromium
-        # annotationStrokeParity compares Electron with standalone Chromium.
-        if: matrix.lane == 'e2e-drawing'
-        id: chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-
-      - name: Install Playwright Chromium
-        if: matrix.lane == 'e2e-drawing' && steps.chromium-cache.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install chromium
 
       - name: Electron E2E ${{ matrix.lane }}
         run: bash scripts/test-electron-e2e-headless.sh --no-build "${{ matrix.lane }}" --reporter verbose
