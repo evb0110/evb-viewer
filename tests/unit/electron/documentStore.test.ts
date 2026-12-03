@@ -1,14 +1,29 @@
 import {EventEmitter} from 'node:events';
 import {existsSync, renameSync, utimesSync, writeFileSync} from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import {appendFile, chmod, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
+import {
+    appendFile,
+    chmod,
+    copyFile,
+    link,
+    mkdir,
+    mkdtemp,
+    readFile,
+    readdir,
+    rename,
+    rm,
+    stat,
+    symlink,
+    utimes,
+    writeFile,
+} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {requirePaneId} from '@contracts/editorPanes';
 import {requireEpochMs} from '@contracts/timestamps';
 import {requireTabId} from '@contracts/windowTabs';
 import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 
 const diagnosticLog = vi.hoisted(() => ({warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn()}));
 vi.mock('@electron/utils/createLogger', () => ({createLogger: () => diagnosticLog}));
@@ -122,6 +137,21 @@ const EDITED = new TextEncoder().encode('%PDF-1.7\nedited bytes\n%%EOF\n');
 /** Other bytes of `ORIGINAL`'s length, such as another program's edit. */
 const SAME_SIZE_OTHER = new TextEncoder().encode('%PDF-1.7\nORIGINAL BYTES\n%%EOF\n');
 
+let pdfFixtures = '';
+let editedFixture = '';
+
+beforeAll(async () => {
+    pdfFixtures = await mkdtemp(join(tmpdir(), 'evb-document-store-fixtures-'));
+    editedFixture = join(pdfFixtures, 'edited.pdf');
+    await Promise.all([writeFile(join(pdfFixtures, 'report.pdf'), ORIGINAL), writeFile(editedFixture, EDITED)]);
+});
+
+afterAll(async () => {
+    if (pdfFixtures) {
+        await rm(pdfFixtures, {recursive: true, force: true});
+    }
+});
+
 async function writeTemp(name: string, bytes: Uint8Array) {
     const path = join(tempRoot, name);
     await writeFile(path, bytes);
@@ -129,7 +159,8 @@ async function writeTemp(name: string, bytes: Uint8Array) {
 }
 
 async function openPdf(owner = 7) {
-    const pdf = await writeTemp('report.pdf', ORIGINAL);
+    const pdf = join(tempRoot, 'report.pdf');
+    await copyFile(join(pdfFixtures, 'report.pdf'), pdf);
     const entry = await store.openDocumentFromFile(pdf, {ownerWebContentsId: owner});
     return {pdf, entry};
 }
@@ -197,11 +228,10 @@ afterEach(async () => {
 describe('desktop document store', () => {
     it('removes the copy a crashed Save staged beside the PDF, which its record names, and nothing else there', async () => {
         const {pdf, entry} = await openPdf();
-        await store.commitDocumentMutation(entry, '1' as never, {kind: 'rewrite', source: await writeTemp('edited.pdf', EDITED)}, 'write');
+        await store.commitDocumentMutation(entry, '1' as never, {kind: 'rewrite', source: editedFixture}, 'write');
         const staged = join(dirname(pdf), '.0123456789abcdef.tmp');
         const unnamed = join(dirname(pdf), '.fedcba9876543210.tmp');
-        await writeFile(staged, EDITED);
-        await writeFile(unnamed, EDITED);
+        await Promise.all([copyFile(editedFixture, staged), copyFile(editedFixture, unnamed)]);
         const {doc} = entry;
         await doc.run(() => doc.commit({...doc.snapshot(), pendingPublish: {destination: pdf, temp: staged}}));
         const id = doc.id;
@@ -228,9 +258,8 @@ describe('desktop document store', () => {
 
     it('keeps an edit in the working copy and leaves the PDF alone until Save', async () => {
         const {pdf, entry} = await openPdf();
-        const edited = await writeTemp('edited.pdf', EDITED);
 
-        const event = await store.commitDocumentMutation(entry, '1' as never, {kind: 'rewrite', source: edited}, 'write');
+        const event = await store.commitDocumentMutation(entry, '1' as never, {kind: 'rewrite', source: editedFixture}, 'write');
 
         expect(event.token).not.toBe(event.previousToken);
         expect(await readAll(entry)).toEqual(EDITED);
@@ -2658,9 +2687,9 @@ describe('workspace checkpoint owner lifecycle', () => {
         expect(resolvedTargets.filter((target) => target === pinnedDir.toLowerCase())).toHaveLength(10);
         realpathSpy.mockRestore();
 
-        // On case-sensitive POSIX filesystems, a differently-cased pin filename must NOT release the lowercase pin.
-        if (process.platform !== 'win32') {
-            const upperPinName = join(dirname(pinRef), basename(pinRef).toUpperCase());
+        // On a case-sensitive volume, a differently-cased pin filename cannot release the lowercase pin.
+        const upperPinName = join(dirname(pinRef), basename(pinRef).toUpperCase());
+        if (process.platform !== 'win32' && !existsSync(upperPinName)) {
             expect(await store.releasePinnedDocumentRevision(upperPinName, 7)).toBe(false);
             expect(store.getPinnedRevisionStateForTests(pinRef)).toBe('materialized');
         }
