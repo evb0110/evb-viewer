@@ -1,4 +1,4 @@
-import {DOCUMENTS_DIR} from '@document-store/documentDirectory';
+import {decodeManifest, DOCUMENTS_DIR, isDirty, MANIFEST_NAME} from '@document-store/manifest';
 import {
     type IWorkspaceCheckpoint as ICoreWorkspaceCheckpoint,
     readWorkspaceCheckpoints,
@@ -18,6 +18,7 @@ import {
 import {
     browserRecoveryDirectoryOf as directoryOf,
     buildOrphanBrowserRecoveryTab,
+    isAbsent,
     restoreUnsavedBrowserRecoveryTab,
 } from '@app/platform/browser/browserWorkspaceRecoveryTab';
 import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
@@ -47,11 +48,8 @@ let claimed: {windowId: string; release: () => void} | null = null;
 let restoredSourceIds = new Set<string>();
 
 /**
- * Once per window, before it restores anything: removes the directories nothing needs that no window holds
- * and no retention root names (see `collectDocuments`), each decided while this window holds its lock, and the
- * stored file handles and DjVu component groups nothing names any more. Returns the unsaved directories no
- * window holds, and those whose manifest it could not read, for the recovery offer, and the ones a window held,
- * which may be unsaved too. `null` when nothing is known: without Web Locks, or when it failed.
+ * Once per window, before it restores anything, removes what nothing needs (see `collectOrInspectBrowserDocuments`)
+ * and returns the unsaved or unreadable directories and those a window held. `null` without Web Locks or on failure.
  */
 function collectOnce() {
     collection ??= (async () => {
@@ -109,12 +107,8 @@ async function completeCheckpoint(checkpoint: IWorkspaceCheckpoint | null, orpha
     }
     const panes = checkpoint?.panes.length ? [...checkpoint.panes] : [{paneId, tabIds: [], activeTabId: null}];
     const added = tabs.filter((tab) => !checkpoint?.tabs.some((existing) => existing.tabId === tab.tabId));
-    const paneIndex = Math.max(
-        0,
-        panes.findIndex((pane) => pane.paneId === paneId),
-    );
-    const pane = panes[paneIndex]!;
-    panes[paneIndex] = {
+    const pane = panes.find((entry) => entry.paneId === paneId) ?? panes[0]!;
+    panes[panes.indexOf(pane)] = {
         ...pane,
         tabIds: [...pane.tabIds, ...added.map((tab) => tab.tabId)],
         activeTabId: pane.activeTabId ?? added[0]?.tabId ?? null,
@@ -137,15 +131,13 @@ const namesOf = (checkpoint: ICoreWorkspaceCheckpoint | null | undefined) =>
 /**
  * The workspace this window restores at startup: its own checkpoint after a reload, else the one of the page
  * this page replaced in its tab, else the newest one whose window is gone, taken by holding that window's lock
- * so no other window takes it too. Only a checkpoint that names unsaved work is restored; one of a window that
- * is gone and left none is removed, so its clean directories can be collected. A directory the collection did not
- * inspect may be unsaved, so a checkpoint that names one stays. Unsaved directories no
- * checkpoint names come back as tabs of the restored workspace, or of one of their own.
+ * so no other window takes it too. Under it, what the collection found held is read again. Only one that names
+ * unsaved work is restored; one that names none is kept while a directory it names is held, else removed.
+ * Unsaved directories no checkpoint names join it or form their own.
  */
 export async function claimBrowserWorkspaceCheckpoint(windowId: string, inheritedWindowId: string | null = null) {
     const collected = await collectOnce();
     const unsaved = new Set(collected?.unsaved);
-    const uninspected = (id: string) => !collected || collected.held.includes(id);
     const durable = await durableStore();
     if (!durable) {
         return null;
@@ -165,13 +157,23 @@ export async function claimBrowserWorkspaceCheckpoint(windowId: string, inherite
         );
     let restored: IWorkspaceCheckpoint | null = null;
     let removedDeadCheckpoint = false;
-    for (const candidate of candidates) {
+    for (const candidate of collected ? candidates : []) {
         const release = candidate.id === windowId ? () => undefined : await holdBrowserLock(browserWindowLockName(candidate.id));
         if (!release) {
             continue;
         }
+        let live = false;
+        for (const id of candidate.names.filter((id) => collected?.held.includes(id))) {
+            const lease = await holdBrowserLock(browserDocumentLockName(id));
+            const manifest = lease && durable.port.read(`${DOCUMENTS_DIR}/${id}/${MANIFEST_NAME}`).then(decodeManifest);
+            if (await manifest?.then(isDirty, (error) => !isAbsent(error))) {
+                unsaved.add(id);
+            }
+            lease?.();
+            live ||= !lease;
+        }
         if (!candidate.names.some((id) => unsaved.has(id))) {
-            if (candidate.id !== windowId && !candidate.names.some(uninspected)) {
+            if (!live && candidate.id !== windowId) {
                 await removeWorkspaceCheckpoint(durable.port, candidate.id).catch(() => undefined);
                 removedDeadCheckpoint = true;
             }
@@ -187,14 +189,10 @@ export async function claimBrowserWorkspaceCheckpoint(windowId: string, inherite
         );
         break;
     }
-    if (restored === null && unnamed.length > 0) {
-        restored = await completeCheckpoint(null, unnamed, unsaved);
-    }
+    restored ??= await completeCheckpoint(null, unnamed, unsaved);
     restoredSourceIds = extractWorkspaceLayoutSourceIds(restored);
     await pinRestoredBrowserDjvuSources(restored);
-    if (restored) {
-        layout = toStoredWorkspaceCheckpoint(restored);
-    }
+    layout = restored ? toStoredWorkspaceCheckpoint(restored) : layout;
     // What this window's checkpoint named before is restored and held now, or was clean.
     startCheckpoint = Promise.resolve(null);
     await writeWindowCheckpoint(windowId);

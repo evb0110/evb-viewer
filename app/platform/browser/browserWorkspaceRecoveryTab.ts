@@ -20,7 +20,7 @@ import {isRecord} from '@contracts/runtimeGuards';
 import {BrowserLogger} from '@app/utils/browserLogger';
 
 const LOG_SECTION = 'workspace-recovery';
-const isAbsent = (error: unknown) => isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError');
+export const isAbsent = (error: unknown) => isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError');
 
 export function browserRecoveryDirectoryOf(ref: string | null) {
     try {

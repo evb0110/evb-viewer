@@ -231,6 +231,14 @@ describe('browser document lifecycle UI', () => {
                 pending: [],
             });
             await resumeOriginal();
+            // The document leases a window holds, by directory lock name.
+            const readDocumentLeases = () =>
+                original.evaluate(async () =>
+                    ((await navigator.locks.query()).held ?? [])
+                        .flatMap(({name}) => (name?.startsWith('evb-document:') ? [name] : []))
+                        .sort(),
+                );
+            const originalLeases = await readDocumentLeases();
             await openPdf(copy, 'copy.pdf');
             await addNote(copy, 'Copy note', {
                 x: 200,
@@ -255,13 +263,18 @@ describe('browser document lifecycle UI', () => {
                 'Original note, Second original note',
             ]);
 
-            // Closing the copy releases its lock and only its lock, and its
-            // record is recoverable at once.
+            // Closing the copy releases its locks and only its locks: its
+            // window lock and its document lease. Its record is recoverable.
             await copy.close();
             await expect
                 .poll(async () => (await readWindowLocks(original)).held, {timeout: 15_000})
                 .toEqual([ownerOf('Second original note')]);
+            await expect.poll(readDocumentLeases, {timeout: 15_000}).toEqual(originalLeases);
+            // Each window has settled its startup claim once it opens: exactly
+            // one of the two, starting together, restored the copy's tab.
             const [first, second] = await Promise.all([openWindow(), openWindow()]);
+            const copyTabs = (page: Page) => page.locator('[data-tab-list] [role="tab"]', {hasText: 'copy.pdf'}).count();
+            expect(await Promise.all([first, second].map(copyTabs))).toEqual(expect.arrayContaining([1, 0]));
             await expect
                 .poll(async () => Promise.all([first, second].map((page) => page.locator('.page_container--rendered canvas').count())), {
                     timeout: 30_000,
