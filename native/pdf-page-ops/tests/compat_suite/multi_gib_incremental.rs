@@ -1,7 +1,5 @@
-#[path = "../../test-support/external_tool.rs"]
-mod external_tool;
-#[path = "../../test-support/sparse_file.rs"]
-mod sparse_file;
+use super::external_tool;
+use super::sparse_file;
 
 use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::Value;
@@ -3084,8 +3082,9 @@ fn lazy_catalog_admission_allows_tags_and_layers() {
     for key in ["StructTreeRoot", "OCProperties"] {
         let input = temp_path("catalog-preservation", "pdf");
         let _cleanup = TempFiles::new(vec![input.clone()]);
-        let fixture =
-            include_bytes!("../../../tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf");
+        let fixture = include_bytes!(
+            "../../../../tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf"
+        );
         let mut document = Document::load_mem(fixture).unwrap();
         let catalog = document.catalog_mut().unwrap();
         catalog.remove(if key == "StructTreeRoot" {

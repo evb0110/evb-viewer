@@ -1,5 +1,4 @@
-#[path = "../../test-support/external_tool.rs"]
-mod external_tool;
+use super::external_tool;
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde_json::{json, Map, Value};
@@ -2125,7 +2124,7 @@ fn print_freetext_keeps_supported_runs_and_replaces_unknown_glyphs() {
     let mut document = Document::load(&temp.pdf).unwrap();
     let program = document.add_object(lopdf::Stream::new(
         lopdf::dictionary! {},
-        include_bytes!("../../../scripts/fixtures/ocr-language-fonts/NotoSansSyriac-Black.ttf")
+        include_bytes!("../../../../scripts/fixtures/ocr-language-fonts/NotoSansSyriac-Black.ttf")
             .to_vec(),
     ));
     let descriptor = document.add_object(lopdf::dictionary! {"Type"=>"FontDescriptor", "FontName"=>"NotoSansSyriacBlack", "FontFile2"=>program, "Flags"=>32, "FontBBox"=>vec![0.into(),(-300).into(),1500.into(),1500.into()], "ItalicAngle"=>0, "Ascent"=>1000, "Descent"=>-300, "CapHeight"=>1000, "StemV"=>80});
@@ -2213,9 +2212,9 @@ fn partial_print_font(program: &[u8], character: char) -> Vec<u8> {
 fn print_freetext_partial_fonts_preserve_joining_and_pointed_words() {
     let temp = TempPaths::new("print-partial-font-joining");
     let printed = temp.root.join("printed.pdf");
-    let dejavu = include_bytes!("../../../public/fonts/annotation/DejaVuSans.ttf").as_slice();
+    let dejavu = include_bytes!("../../../../public/fonts/annotation/DejaVuSans.ttf").as_slice();
     let syriac =
-        include_bytes!("../../../public/fonts/annotation/NotoSansSyriac-Regular.ttf").as_slice();
+        include_bytes!("../../../../public/fonts/annotation/NotoSansSyriac-Regular.ttf").as_slice();
     for (text, character, program) in [
         ("بسم", 'ب', dejavu),
         ("ܒܫܒ", 'ܒ', syriac),
@@ -2579,7 +2578,7 @@ fn print_freetext_courier_wraps_all_sixty_glyphs_in_six_lines() {
     // Render an independent, ordinary page-content Courier reference with
     // this run's reader. Host font substitutions must not change the verdict.
     use skrifa::MetadataProvider;
-    let dejavu = include_bytes!("../../../public/fonts/annotation/DejaVuSans.ttf");
+    let dejavu = include_bytes!("../../../../public/fonts/annotation/DejaVuSans.ttf");
     let metrics = skrifa::FontRef::new(dejavu).unwrap().metrics(
         skrifa::instance::Size::unscaled(),
         skrifa::instance::LocationRef::default(),

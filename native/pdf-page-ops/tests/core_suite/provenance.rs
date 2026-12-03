@@ -18,7 +18,7 @@ fn unstamped_split_output_is_pinned_to_the_legacy_writer_bytes() {
     run_split_pages(&paths);
 
     let output = fs::read(&paths.output).unwrap();
-    let expected = decode_hex(include_str!("fixtures/provenance-small-legacy.pdf.hex"));
+    let expected = decode_hex(include_str!("../fixtures/provenance-small-legacy.pdf.hex"));
     let (stripped, id_hex) = strip_equal_trailer_id(&output);
     assert_eq!(id_hex.len(), 32);
     assert_eq!(stripped, expected);

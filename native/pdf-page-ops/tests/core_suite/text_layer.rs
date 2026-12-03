@@ -1,7 +1,5 @@
-#[path = "../../test-support/external_tool.rs"]
-mod external_tool;
-#[path = "../../test-support/sparse_file.rs"]
-mod sparse_file;
+use super::external_tool;
+use super::sparse_file;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::{

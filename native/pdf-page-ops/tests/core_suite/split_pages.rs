@@ -1,7 +1,5 @@
-#[path = "../../test-support/external_tool.rs"]
-mod external_tool;
-#[path = "../../test-support/sparse_file.rs"]
-mod sparse_file;
+use super::external_tool;
+use super::sparse_file;
 
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 use std::{
@@ -2523,7 +2521,7 @@ fn split_pages_assembly_keeps_page_dependencies_and_stamp_only_info() {
 /// The public synthetic three-page catalog_probe.py source from review-b6h.
 /// It includes labels, destinations, forms, tags, Info and two disjoint OCGs.
 fn review_catalog_source() -> Document {
-    let hex = include_str!("fixtures/scan-cleanup-catalog.pdf.hex");
+    let hex = include_str!("../fixtures/scan-cleanup-catalog.pdf.hex");
     let bytes = hex.split_whitespace().collect::<String>();
     let bytes = bytes
         .as_bytes()
@@ -4226,7 +4224,7 @@ fn page_structure(command: &str, input: &Path, pages: &str, output: &Path) -> Ou
 fn tagged_subset_preserves_selected_structure_for_saved_and_printed_outputs() {
     let input = path("tagged-print-subset", "pdf");
     let saved = path("tagged-saved-subset", "pdf");
-    let fixture = include_bytes!("../../../tests/fixtures/electron/pdf-preservation/tagged.pdf");
+    let fixture = include_bytes!("../../../../tests/fixtures/electron/pdf-preservation/tagged.pdf");
     let first_page_content = {
         let source = Document::load_mem(fixture).unwrap();
         source.get_page_content(source.get_pages()[&1])
