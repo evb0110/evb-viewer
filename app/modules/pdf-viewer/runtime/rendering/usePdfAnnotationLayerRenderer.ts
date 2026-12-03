@@ -332,6 +332,7 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
     anchor.addEventListener('contextmenu', (event) => {
         event.preventDefault();
     });
+    anchor.draggable = false;
     anchor.addEventListener('dragstart', (event) => {
         event.preventDefault();
     });
