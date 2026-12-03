@@ -301,8 +301,12 @@ describe('browser document lifecycle UI', () => {
                         interceptedWorkers.push(pathname);
                         const response = await route.fetch();
                         const workerSource = await response.text();
+                        const headers = {...response.headers()};
+                        delete headers['content-length'];
+                        delete headers['content-encoding'];
                         await route.fulfill({
                             status: response.status(),
+                            headers,
                             contentType: 'text/javascript; charset=utf-8',
                             body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF.js worker to run in a DedicatedWorkerGlobalScope'); }\n${chrome128MissingApisScript}\n${workerSource}`,
                         });
@@ -859,6 +863,7 @@ describe('browser document lifecycle UI', () => {
             const urlBefore = page.url();
 
             const tabToPage1Links = async (activateName?: string) => {
+                await expect.poll(() => page1.getByRole('link').count()).toBe(2);
                 await page.locator('.page-controls-display').first().focus();
                 const visited: string[] = [];
                 let seenFirstLink = false;
@@ -940,10 +945,17 @@ describe('browser document lifecycle UI', () => {
 
             // Dragging across linked text in Select mode selects text without navigating,
             // and dragging >5px then returning near start also suppresses navigation.
+            await page1
+                .locator('.text-layer span, .textLayer span')
+                .filter({hasText: 'Read Chapter Two'})
+                .first()
+                .waitFor({state: 'visible'});
             const linkedSpanRect = await page.evaluate(() => {
-                const span = Array.from(document.querySelectorAll<HTMLElement>('.page_container[data-page="1"] .text-layer span')).find(
-                    (candidate) => candidate.textContent?.includes('Read Chapter Two'),
-                );
+                const span = Array.from(
+                    document.querySelectorAll<HTMLElement>(
+                        '.page_container[data-page="1"] .text-layer span, .page_container[data-page="1"] .textLayer span',
+                    ),
+                ).find((candidate) => candidate.textContent?.includes('Read Chapter Two'));
                 const rect = span?.getBoundingClientRect();
                 if (!rect) {
                     throw new Error('Missing text span under Read Chapter Two link');
