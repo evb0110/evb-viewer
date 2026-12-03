@@ -53,7 +53,7 @@ upstream for `unit`, `strict_build`, and `browser_integration`. `strict_build`
 is the sole Linux native builder; `electron_e2e`, `native_pdf_integration`, and
 `scan_cleanup_oracles` unpack its `electron-e2e-build` artifact.
 
-Browser integration uses eight shards with one worker each. Vitest 5.0.5 assigns
+Browser integration uses four shards with two workers each. Vitest 5.0.5 assigns
 equal file counts after sorting the SHA-1 hashes of root-relative file paths;
 cached durations only order files inside a shard. Keep UI suites cohesive and
 small enough to distribute their measured cost, sharing the lifecycle harness
