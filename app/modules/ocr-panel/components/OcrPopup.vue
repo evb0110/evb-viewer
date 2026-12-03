@@ -1137,7 +1137,7 @@ function getLanguageModelStateIcon(state: string) {
     padding: var(--app-space-3xs) var(--app-space-lg);
     border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-primary) 30%, transparent);
     border-radius: var(--app-radius-full);
-    background: var(--app-scan-accent-soft-bg);
+    background: var(--app-accent-soft-bg);
     color: var(--ui-primary);
     font-size: var(--app-text-size-tiny);
     font-weight: var(--app-font-weight-semibold);
@@ -1174,7 +1174,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .chip-promote-button:hover {
-    background: var(--app-scan-accent-soft-bg);
+    background: var(--app-accent-soft-bg);
     color: var(--ui-primary);
 }
 

@@ -751,7 +751,6 @@ function handleKeydown(event: KeyboardEvent) {
    sidebar: the page keeps most of the card, and a landscape spread still gets
    a landscape card. */
 .scan-thumbnail-list {
-    --document-thumbnail-disabled-action-opacity: var(--app-scan-disabled-opacity);
     --app-sidebar-row-padding-block: var(--app-space-sm);
     --app-thumbnail-row-gap: var(--app-space-3xs);
     --scan-thumbnail-label-line-height: calc(var(--app-text-size-kicker) * var(--app-line-height-snug));

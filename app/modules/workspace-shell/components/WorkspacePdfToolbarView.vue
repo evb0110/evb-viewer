@@ -57,33 +57,21 @@
         <!-- Every slot is passed unconditionally: a conditional slot makes PdfToolbar
              re-render slotted components on each of its own updates. -->
         <template #scan-cleanup>
-            <AppTooltip
-                :text="scanCleanupTrigger.label"
-                :delay-duration="1200"
-            >
-                <span class="scan-cleanup-trigger-wrap">
-                    <UButton
-                        class="scan-cleanup-trigger"
-                        :class="{'is-active': scanCleanupTrigger.running}"
-                        color="neutral"
-                        variant="ghost"
-                        size="md"
-                        square
-                        type="button"
-                        :aria-label="scanCleanupTrigger.label"
-                        :aria-pressed="scanCleanupTrigger.running"
-                        :disabled="snapshot.scanCleanupDisabled"
-                        @click="handleOpenScanCleanup"
-                    >
-                        <ScanCleanupScissorsIcon class="size-5" />
-                    </UButton>
-                    <span
-                        v-if="scanCleanupTrigger.running"
-                        class="scan-cleanup-running-dot"
-                        aria-hidden="true"
-                    />
-                </span>
-            </AppTooltip>
+            <span class="scan-cleanup-trigger-wrap">
+                <ToolbarButton
+                    :tooltip="scanCleanupTrigger.label"
+                    :active="scanCleanupTrigger.running"
+                    :disabled="snapshot.scanCleanupDisabled"
+                    @click="handleOpenScanCleanup"
+                >
+                    <ScanCleanupScissorsIcon class="size-full" />
+                </ToolbarButton>
+                <span
+                    v-if="scanCleanupTrigger.running"
+                    class="scan-cleanup-running-dot"
+                    aria-hidden="true"
+                />
+            </span>
         </template>
         <template #ocr>
             <ToolbarButton
@@ -417,15 +405,6 @@ function handleOpenOcr() {
 .scan-cleanup-trigger-wrap {
     position: relative;
     display: inline-flex;
-}
-
-.scan-cleanup-trigger.is-active {
-    background: var(--ui-bg-elevated);
-}
-
-.scan-cleanup-trigger:disabled {
-    color: var(--app-toolbar-control-disabled-fg);
-    opacity: var(--app-toolbar-control-disabled-opacity);
 }
 
 .scan-cleanup-running-dot {

@@ -1,7 +1,7 @@
 <template>
     <div
         ref="pageControlsRef"
-        class="page-controls"
+        class="page-controls app-toolbar-group"
     >
         <div class="page-controls-item page-controls-item--edge">
             <ToolbarButton
@@ -286,29 +286,6 @@ onClickOutside(
 </script>
 
 <style lang="scss" scoped>
-.page-controls {
-    display: flex;
-    align-items: center;
-    gap: 0;
-    padding: 0;
-    border: 1px solid var(--app-toolbar-group-border);
-    border-radius: var(--app-toolbar-segmented-radius);
-    background: var(--app-toolbar-group-bg);
-    overflow: hidden;
-}
-
-.page-controls-item {
-    display: flex;
-}
-
-.page-controls-item:first-child {
-    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
-}
-
-.page-controls-item:last-child {
-    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
-}
-
 @container (max-width: 520px) {
     .page-controls-item--edge {
         display: none;

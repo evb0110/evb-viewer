@@ -232,9 +232,10 @@ defineExpose<IDocumentSearchBarExpose>({focus});
     color: var(--ui-text);
 }
 
+/* Grouped toggles press in like other grouped choices (`.app-choice`). */
 .search-toggle.is-active {
-    background: var(--app-search-toggle-active-bg);
-    color: var(--ui-primary);
+    background: var(--app-choice-selected-bg);
+    color: var(--ui-text-highlighted);
 }
 
 .search-run-button {

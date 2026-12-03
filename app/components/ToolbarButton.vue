@@ -55,7 +55,8 @@ const {
     variant = 'default',
     iconClass = undefined,
 } = defineProps<{
-    icon: string;
+    /** Unused when the default slot draws the icon. */
+    icon?: string;
     tooltip: string;
     shortcut?: string;
     active?: boolean;

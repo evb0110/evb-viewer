@@ -21,8 +21,8 @@
                     <UButton
                         class="preview-zone-editor-toggle"
                         type="button"
-                        :color="zoneEditing ? 'primary' : 'neutral'"
-                        :variant="zoneEditing ? 'soft' : 'ghost'"
+                        color="neutral"
+                        variant="ghost"
                         size="sm"
                         square
                         icon="i-ph-bounding-box"
@@ -33,7 +33,7 @@
                     />
                 </AppTooltip>
                 <div
-                    class="preview-zoom-controls"
+                    class="preview-zoom-controls app-toolbar-group"
                     role="group"
                     :aria-label="t('scanCleanup.preview.zoomControls')"
                 >

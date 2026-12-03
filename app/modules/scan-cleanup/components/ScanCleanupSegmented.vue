@@ -93,8 +93,8 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 
 <style scoped>
 /* Options share one row while they fit and wrap rather than clip, so every
-   choice stays visible in a narrow rail or a longer language. The track is the
-   same height as the zoom group beside it in the preview header. */
+   choice stays visible in a narrow rail or a longer language. The track has the
+   height and fill of the zoom group beside it in the preview header. */
 .scan-cleanup-segmented {
     display: flex;
     box-sizing: border-box;
@@ -103,7 +103,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
     gap: var(--app-space-3xs);
     border: var(--app-hairline-height) solid var(--app-toolbar-group-border);
     border-radius: var(--app-toolbar-segmented-radius);
-    background: var(--app-scan-segmented-track-bg);
+    background: var(--app-toolbar-group-bg);
     padding: var(--app-space-3xs);
 }
 
@@ -132,14 +132,12 @@ function handleKeydown(event: KeyboardEvent, index: number) {
     color: var(--ui-text);
 }
 
-/* The selected option is a raised thumb on the track: the app's active
-   control surface and border, lifted by a hairline shadow. */
+/* The selected option is pressed in, as every grouped choice is (`.app-choice`);
+   an inset ring keeps the option's size. */
 .scan-cleanup-segmented-option.is-selected {
-    background: var(--app-control-active-bg);
-    box-shadow:
-        0 0 0 var(--app-hairline-height) var(--app-control-active-border),
-        var(--app-scan-segmented-thumb-shadow);
-    color: var(--ui-text);
+    background: var(--app-choice-selected-bg);
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-choice-selected-border);
+    color: var(--ui-text-highlighted);
 }
 
 .scan-cleanup-segmented-option:focus-visible {
@@ -149,6 +147,6 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 
 .scan-cleanup-segmented-option:disabled {
     cursor: not-allowed;
-    opacity: var(--app-scan-disabled-opacity);
+    opacity: var(--app-opacity-disabled);
 }
 </style>

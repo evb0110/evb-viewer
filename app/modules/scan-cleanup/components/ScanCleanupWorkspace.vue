@@ -1108,7 +1108,7 @@ whenever(isRunning, () => {
 }
 
 .scan-cleanup-options-rail:disabled {
-    opacity: var(--app-scan-disabled-opacity);
+    opacity: var(--app-opacity-disabled);
 }
 
 .scan-cleanup-preview-hero {

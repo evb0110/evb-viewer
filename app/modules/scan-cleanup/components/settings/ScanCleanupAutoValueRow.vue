@@ -87,7 +87,7 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     align-items: center;
     gap: var(--app-space-xs);
     border-radius: var(--app-radius-full);
-    background: var(--app-scan-accent-soft-bg);
+    background: var(--app-accent-soft-bg);
     padding-inline: var(--app-space-3xl);
     color: var(--ui-primary);
     font-size: var(--app-text-size-caption);
