@@ -160,6 +160,8 @@ describe('Electron E2E - assistant model discovery', () => {
             const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
             await navigator.clipboard.write([new ClipboardItem({'image/png': new Blob([bytes], {type: 'image/png'})})]);
         }, png.toString('base64'));
+        await clickAsUser(page, '.composer-input');
+        await page.waitForFunction(() => document.activeElement?.matches('.composer-input') === true);
         await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+V'});
         await page.waitForSelector('.composer-image img');
         await page.keyboard.type('Explain this image.');
@@ -451,6 +453,8 @@ describe('Electron E2E - assistant model discovery', () => {
             await page.waitForSelector('.composer-send:not(:disabled)', {visible: true});
             await page.keyboard.press('Enter');
             await page.waitForFunction(() => document.querySelector('.assistant-timeline')?.textContent?.includes('Image received.'));
+            await page.waitForSelector('.composer-send:disabled', {visible: true});
+            await waitForAnimationFrames(page, 2);
             const turn2Samples = await sampleTimeline(12);
             assertStable('turn-2', turn2Samples, false);
             expect(Number.parseFloat(turn2Samples.at(-1)!.anchorHeight)).toBeGreaterThan(0);
