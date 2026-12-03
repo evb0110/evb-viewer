@@ -16,7 +16,7 @@ const STAMP_JSON: &str = r#"{"schemaVersion":1,"sourceSha256":"00000000000000000
 #[test]
 fn unstamped_output_is_pinned_to_the_legacy_writer_bytes() {
     let output = write_fixture(None);
-    let expected = decode_hex(include_str!("fixtures/provenance-small-legacy.pdf.hex"));
+    let expected = decode_hex(include_str!("../fixtures/provenance-small-legacy.pdf.hex"));
     assert_eq!(output, expected);
 }
 

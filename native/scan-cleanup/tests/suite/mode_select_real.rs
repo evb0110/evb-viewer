@@ -452,7 +452,7 @@ fn auto_keeps_faint_connected_pencil_beside_dark_print_but_removes_verso_text() 
     }
     // The original 1915 title leaf has a looping word and a separate digit 5.
     let real = decode_image(
-        include_bytes!("fixtures/pencil/prym-title-p00005-150dpi.png"),
+        include_bytes!("../fixtures/pencil/prym-title-p00005-150dpi.png"),
         10_000_000,
         3_000,
     )

@@ -1,4 +1,4 @@
-#[path = "../../test-support/external_tool.rs"]
+#[path = "../../../test-support/external_tool.rs"]
 mod external_tool;
 
 use std::{

@@ -1,0 +1,15 @@
+[test-groups]
+multi-gib-pdf-fixtures = { max-threads = 1 }
+
+[[profile.default.overrides]]
+# Nextest runs each test in its own process, so the fixture mutex cannot
+# prevent large PDF copies from being materialized concurrently.
+filter = 'package(evb-pdf-page-ops) & binary(compat_suite) & test(/^multi_gib_incremental::/)'
+test-group = 'multi-gib-pdf-fixtures'
+
+[[profile.default.overrides]]
+# The CLI batch uses the available CPUs while this test measures SIGTERM latency.
+filter = 'package(evb-scan-cleanup) & binary(suite) & test(=page_cli::sigterm_terminates_parallel_batch_promptly)'
+threads-required = 'num-test-threads'
+# Start it before other tests so the runner need not wait for them to finish.
+priority = 1

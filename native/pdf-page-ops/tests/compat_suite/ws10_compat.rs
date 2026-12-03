@@ -1,5 +1,4 @@
-#[path = "../../test-support/external_tool.rs"]
-mod external_tool;
+use super::external_tool;
 
 use lopdf::{Dictionary, Stream};
 use serde_json::Value;

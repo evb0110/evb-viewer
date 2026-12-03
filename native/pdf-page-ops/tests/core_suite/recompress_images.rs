@@ -1,5 +1,4 @@
-#[path = "../../test-support/external_tool.rs"]
-mod external_tool;
+use super::external_tool;
 
 use jpeg_encoder::{ColorType, Encoder};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
@@ -729,7 +728,8 @@ fn gray_icc_photo_keeps_its_color_space() {
     Encoder::new(&mut jpeg, 96)
         .encode(&pixels, 1200, 900, ColorType::Luma)
         .unwrap();
-    let profile_bytes = include_bytes!("../../pdf-image-combine/tests/fixtures/gray-gamma18.icc");
+    let profile_bytes =
+        include_bytes!("../../../pdf-image-combine/tests/fixtures/gray-gamma18.icc");
     let profile = pdf.document.add_object(Stream::new(
         dictionary! { "N" => 1, "Alternate" => "DeviceGray" },
         profile_bytes.to_vec(),
