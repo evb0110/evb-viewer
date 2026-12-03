@@ -1,6 +1,8 @@
 import {globSync, readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {basename, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import stylelint from 'stylelint';
 import ts from 'typescript';
 import {beforeAll, describe, expect, it} from 'vitest';
 import {parse} from 'vue/compiler-sfc';
@@ -11,6 +13,106 @@ const ICON_TOKEN = /(?<![\w:$/-])(?:i-(?:ph|circle-flags)-|(?:ph|circle-flags|ev
 // Startup events and performance marks share the evb: namespace with icons.
 const STARTUP_LABEL =
     /\b(?:new Event|markStartupMetricOnce|traceRendererStartup)\(\s*['"]evb:[^'"\n]*['"]|\bconst \w+_EVENT_NAME\s*=\s*['"]evb:[^'"\n]*['"]|\btype TStartupMetric\s*=[^;]+/gu;
+const ACCENT_BACKGROUND = /\bvar\(\s*(?:--ui-primary|--app-accent)\s*[,)]/u;
+const CSS_STRING = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gsu;
+const NOTE_MARKER_NAME = /(?:marker|point_?note|free_?text)/iu;
+const SIZE_THRESHOLD_NAME = /(?:threshold|limit|max|size|ratio)/iu;
+const SIZE_COMPARISONS = new Set<ts.SyntaxKind>([
+    ts.SyntaxKind.LessThanToken,
+    ts.SyntaxKind.LessThanEqualsToken,
+    ts.SyntaxKind.GreaterThanToken,
+    ts.SyntaxKind.GreaterThanEqualsToken,
+]);
+
+interface ISelectorNode {
+    parent?: ISelectorNode;
+    type: string;
+    value: string;
+}
+
+interface IAttributeSelector extends ISelectorNode {
+    attribute: string;
+    operator?: string;
+}
+
+// Reuse Stylelint's selector parser, including escaped names and functional pseudos.
+const requireStylelintDependency = createRequire(import.meta.resolve('stylelint'));
+const selectorParser: () => {astSync: (selector: string) => {walkAttributes: (visit: (node: IAttributeSelector) => void) => void}} =
+    requireStylelintDependency('postcss-selector-parser');
+
+function targetsPressedState(selector: string) {
+    let pressed = false;
+    selectorParser()
+        .astSync(selector)
+        .walkAttributes((node) => {
+            if (node.attribute !== 'aria-pressed' || node.operator !== '=' || node.value !== 'true') {
+                return;
+            }
+            for (let parent = node.parent; parent; parent = parent.parent) {
+                if (parent.type === 'pseudo' && [':not', ':has'].includes(parent.value.toLowerCase())) {
+                    return;
+                }
+            }
+            pressed = true;
+        });
+    return pressed;
+}
+
+const neutralPressedBackground: stylelint.Rule = Object.assign(
+    (): ReturnType<stylelint.Rule> => (root, result) => {
+        root.walkDecls(/^background(?:-color|-image)?$/iu, (declaration) => {
+            if (!ACCENT_BACKGROUND.test(declaration.value.replace(CSS_STRING, ''))) {
+                return;
+            }
+            let rule = declaration.parent;
+            while (rule?.type === 'atrule') {
+                rule = rule.parent;
+            }
+            if (rule?.type === 'rule' && targetsPressedState(rule.selector)) {
+                stylelint.utils.report({
+                    message: `Use a neutral pressed-state background in ${rule.selector}`,
+                    node: declaration,
+                    result,
+                    ruleName: neutralPressedBackground.ruleName,
+                });
+            }
+        });
+    },
+    {
+        ruleName: 'evb/neutral-pressed-background',
+        messages: {},
+    },
+);
+
+function findLegacyMarkerThresholds(file: string, source: string) {
+    const script = file.endsWith('.vue') ? parse(source, {filename: file, sourceMap: false}).descriptor : null;
+    const blocks = script ? [script.script, script.scriptSetup].filter((block) => block !== null) : [{content: source}];
+    const matches: string[] = [];
+    for (const block of blocks) {
+        const ast = ts.createSourceFile(`${file}.ts`, block.content, ts.ScriptTarget.Latest, true);
+        function visit(node: ts.Node) {
+            if (ts.isNumericLiteral(node) && Number(node.text) === 0.02) {
+                const declaration = ts.findAncestor(node, ts.isVariableDeclaration);
+                const name = declaration?.name.getText(ast) ?? '';
+                const comparison = ts.findAncestor(
+                    node,
+                    (parent) => ts.isBinaryExpression(parent) && SIZE_COMPARISONS.has(parent.operatorToken.kind),
+                );
+                const geometry = comparison?.getText(ast) ?? '';
+                const predicate = ts.findAncestor(node, ts.isFunctionDeclaration)?.name?.text ?? name;
+                const namedThreshold = NOTE_MARKER_NAME.test(name) && SIZE_THRESHOLD_NAME.test(name);
+                const markerGeometry = NOTE_MARKER_NAME.test(geometry) || NOTE_MARKER_NAME.test(predicate);
+                const sizeComparison = /(?:width|height|area|ratio|size)/iu.test(geometry);
+                if (namedThreshold || (markerGeometry && sizeComparison)) {
+                    matches.push(`${file}: ${namedThreshold ? declaration?.getText(ast) : geometry}`);
+                }
+            }
+            ts.forEachChild(node, visit);
+        }
+        visit(ast);
+    }
+    return matches;
+}
 
 function readRegisteredIcons() {
     const source = ts.createSourceFile('nuxt.config.ts', readFileSync(join(repoRoot, 'nuxt.config.ts'), 'utf8'), ts.ScriptTarget.Latest);
@@ -108,5 +210,44 @@ describe('App UI policy', () => {
         }
 
         expect(outOfOrder).toEqual([]);
+    });
+
+    it('keeps pressed-state backgrounds neutral in app styles', async () => {
+        const files = globSync('app/**/*.{vue,scss,css}', {
+            cwd: repoRoot,
+            exclude: ['**/main.css', '**/vendor/**'],
+        }).sort();
+        const [vueConfig, scssConfig] = await Promise.all([
+            stylelint.resolveConfig(join(repoRoot, 'app/fixture.vue')),
+            stylelint.resolveConfig(join(repoRoot, 'app/fixture.scss')),
+        ]);
+        if (!vueConfig?.customSyntax || !scssConfig?.customSyntax) {
+            throw new Error('Expected Stylelint parser configurations for Vue and SCSS');
+        }
+        const {ruleName} = neutralPressedBackground;
+        const result = await stylelint.lint({
+            cwd: repoRoot,
+            files,
+            ignoreDisables: true,
+            config: {
+                customSyntax: scssConfig.customSyntax,
+                overrides: [{files: ['**/*.vue'], customSyntax: vueConfig.customSyntax}],
+                plugins: [stylelint.createPlugin(ruleName, neutralPressedBackground)],
+                rules: {[ruleName]: true},
+            },
+        });
+
+        expect(result.results.flatMap(({source, warnings}) => warnings.map(({line, text}) => `${source}:${line} ${text}`))).toEqual([]);
+    });
+
+    it('keeps the legacy note-marker size threshold in the Rust parser', () => {
+        const rustParser = readFileSync(join(repoRoot, 'native/pdf-page-ops/src/annotation_parse.rs'), 'utf8');
+        expect(rustParser).toMatch(/^const MARKER_RECT_THRESHOLD: f64 = 0\.02;$/mu);
+
+        const duplicates = appSources
+            .filter(([file]) => file.startsWith('app/modules/pdf-viewer/'))
+            .flatMap(([file, source]) => findLegacyMarkerThresholds(file, source));
+
+        expect(duplicates).toEqual([]);
     });
 });

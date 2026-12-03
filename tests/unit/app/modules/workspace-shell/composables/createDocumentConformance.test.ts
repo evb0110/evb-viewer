@@ -7,6 +7,7 @@ import {
 import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import type {TPdfSaveMode} from '@contracts/pdfConformance';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
@@ -23,6 +24,13 @@ const unsignedProfile = {
     hasXfa: false,
     canIncrementalSave: true,
     saveRestrictions: [] as string[],
+};
+
+const signedProfile = {
+    ...unsignedProfile,
+    isSigned: true,
+    canIncrementalSave: false,
+    saveRestrictions: ['signed'],
 };
 
 function deferred<T>() {
@@ -183,14 +191,26 @@ describe('createDocumentConformance', () => {
         expect(state.pdfConformanceAnalysisState.value).toBe('on-demand-only');
     });
 
+    it.each<[string, TPdfSaveMode, boolean, typeof unsignedProfile | null]>([
+        ['signed', 'incremental', false, signedProfile],
+        ['signed', 'rewrite', true, signedProfile],
+        ['inconclusive', 'incremental', true, null],
+        ['inconclusive', 'rewrite', true, null],
+        ['unsigned', 'incremental', false, unsignedProfile],
+        ['unsigned', 'rewrite', false, unsignedProfile],
+    ])('requires Save As for %s analysis in %s mode = %s', async (_analysis, mode, forceSaveAs, profile) => {
+        const {conformance, path} = createHarness();
+        if (profile) {
+            mockReadPdfConformanceProfile.mockResolvedValue(profile);
+        } else {
+            mockReadPdfConformanceProfile.mockRejectedValue(new Error('analysis inconclusive'));
+        }
+
+        await expect(conformance.shouldForceSaveAsForWorkingCopy(mode, path)).resolves.toBe(forceSaveAs);
+    });
+
     it('uses current-content restrictions over an unsigned full profile', async () => {
         const {conformance, path, state} = createHarness();
-        const signedProfile = {
-            ...unsignedProfile,
-            isSigned: true,
-            canIncrementalSave: false,
-            saveRestrictions: ['signed'],
-        };
         conformance.deferPdfConformanceProfile(path, {fileSize: 64 * 1024 * 1024 + 1});
         state.pdfConformanceProfile.value = unsignedProfile;
         state.documentRevisionToken.value = requireDocumentRevisionToken('drt1:7:2:changed');

@@ -5,6 +5,6 @@
   Prefer deleting redundant paths over adding wrappers or guards.
 - Verify user-visible changes in a hidden real-app session with real input.
   Test observable behavior over private call sequences.
-- Run `pnpm run lint`, `pnpm run typecheck`, and `pnpm run test:unit`.
+- Run `pnpm run lint`, `pnpm run typecheck`, and affected Vitest projects (`pnpm exec vitest run --project unit-*`).
   Automated checks enforce architecture boundaries, tokens, icon registration, locale parity, and publication policy.
 - Prioritize OCR quality and robustness.
