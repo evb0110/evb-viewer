@@ -43,7 +43,7 @@ import {
 } from '@scripts/electron-run/electronRunNuxtServer';
 import {E2E_RUN_ID_ENV, createE2ERunScopedSessionName} from '@scripts/electron-run/electronRunRunId';
 import {isReusableNuxtResponse} from '@scripts/electron-run/isReusableNuxtResponse';
-import {allocateAutomationPorts, buildElectronRuntimeEnv} from '@scripts/electron-run/electronLaunch';
+import {buildElectronRuntimeEnv} from '@scripts/electron-run/electronLaunch';
 import {electronFileLogDir, getCurrentSessionName, setCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
 import {
     classifyRendererBindingReadiness,
@@ -968,16 +968,11 @@ describe('sessionManager automation launch args', () => {
         );
     });
 
-    it('uses isolated Nuxt and distinct automation ports for non-default sessions', async () => {
+    it('uses isolated Nuxt for non-default sessions', () => {
         expect(resolveNuxtPortStrategy('default')).toBe('fixed-default');
         expect(resolveNuxtPortStrategy('e2e-coexistence-viewer-smoke')).toBe('isolated-free');
         expect(shouldCleanupOrphanedProjectNuxtRoots('default')).toBe(true);
         expect(shouldCleanupOrphanedProjectNuxtRoots('e2e-coexistence-shared-renderer')).toBe(false);
-
-        const ports = await allocateAutomationPorts(() => {});
-        expect(ports.serverPort).toBeGreaterThan(0);
-        expect(ports.cdpPort).toBeGreaterThan(0);
-        expect(ports.cdpPort).not.toBe(ports.serverPort);
     });
 
     it('cleans only stale session-owned Nuxt port owners', () => {

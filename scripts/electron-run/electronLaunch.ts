@@ -1,6 +1,6 @@
 import {getErrorMessage} from '@contracts/getErrorMessage';
 import {spawn, type ChildProcess} from 'node:child_process';
-import {existsSync, mkdirSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import type {Browser, Page} from 'puppeteer-core';
 import {delay} from 'es-toolkit/promise';
@@ -44,6 +44,10 @@ const ELECTRON_LAUNCH_ATTEMPTS = 3;
 const ELECTRON_LAUNCH_RETRY_DELAY_MS = 5_000;
 const ELECTRON_STARTUP_LOG_MAX_LINES = 300;
 const ELECTRON_STARTUP_LOG_TAIL_LINES = 60;
+// Chromium writes this file into the profile once its DevTools server is
+// bound, and logs the error line when the port is already taken.
+const DEVTOOLS_ACTIVE_PORT_FILE = 'DevToolsActivePort';
+const DEVTOOLS_BIND_FAILURE = 'Cannot start http server for devtools';
 export const INITIAL_OPEN_PATHS_ENV = 'EVB_AUTOMATION_INITIAL_OPEN_PATHS';
 
 export async function killElectronProcessesByCdpPort(cdpPort: number | null | undefined) {
@@ -77,6 +81,9 @@ function createElectronStartupLog() {
             if (startupLogLines.length > ELECTRON_STARTUP_LOG_MAX_LINES) {
                 startupLogLines.splice(0, startupLogLines.length - ELECTRON_STARTUP_LOG_MAX_LINES);
             }
+        },
+        includes(text: string) {
+            return startupLogLines.some((line) => line.includes(text));
         },
         formatFailure(
             reason: string,
@@ -217,6 +224,19 @@ function hasElectronExited(
     return exitDetails.code !== null || exitDetails.signal !== null || (hasKnownPid && !isProcessAlive(electronPid));
 }
 
+function readOwnDevToolsBrowserPath(cdpPort: number) {
+    try {
+        const [port, browserPath] = readFileSync(join(electronUserDataPath(), DEVTOOLS_ACTIVE_PORT_FILE), 'utf8').split('\n');
+        return port?.trim() === String(cdpPort) ? browserPath?.trim() || null : null;
+    } catch {
+        return null;
+    }
+}
+
+// The CDP port comes from a bind-and-close probe, so a concurrent launcher can
+// be handed the same port and only one Electron wins the bind. Readiness
+// therefore requires this Electron's own profile to report the port, and the
+// endpoint answering on it to be the browser that profile names.
 async function waitForElectronCdp(
     electron: ChildProcess,
     cdpPort: number,
@@ -232,13 +252,21 @@ async function waitForElectronCdp(
             throw new Error(startupLog.formatFailure('Electron exited before CDP became ready', exitDetails));
         }
 
-        try {
-            const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`);
-            if (res.ok) {
-                logLauncher('debug', 'electron', 'App started');
-                return electron;
-            }
-        } catch {}
+        if (startupLog.includes(DEVTOOLS_BIND_FAILURE)) {
+            throw new Error(startupLog.formatFailure(`Electron could not bind CDP port ${cdpPort}`, exitDetails));
+        }
+
+        const browserPath = readOwnDevToolsBrowserPath(cdpPort);
+        if (browserPath) {
+            try {
+                const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`);
+                const version = res.ok ? ((await res.json()) as {webSocketDebuggerUrl?: unknown}) : null;
+                if (version?.webSocketDebuggerUrl === `ws://127.0.0.1:${cdpPort}${browserPath}`) {
+                    logLauncher('debug', 'electron', 'App started');
+                    return electron;
+                }
+            } catch {}
+        }
         await delay(500);
     }
 
@@ -253,6 +281,7 @@ async function startElectron(cdpPort: number, initialOpenPaths: string[] = []): 
 
     logLauncher('info', 'electron', 'Starting Electron', {cdpPort});
     mkdirSync(sessionDir(), {recursive: true});
+    rmSync(join(electronUserDataPath(), DEVTOOLS_ACTIVE_PORT_FILE), {force: true});
 
     const startupLog = createElectronStartupLog();
     const electron = spawnElectronProcess(cdpPort, mainJs, startupLog, initialOpenPaths);
@@ -277,24 +306,6 @@ async function startElectron(cdpPort: number, initialOpenPaths: string[] = []): 
         }
         throw error;
     }
-}
-
-export async function allocateAutomationPorts(logTiming: (message: string) => void) {
-    const serverPort = await findFreePort();
-    let cdpPort = await findFreePort();
-    while (cdpPort === serverPort) {
-        cdpPort = await findFreePort();
-    }
-    const ports = {
-        serverPort,
-        cdpPort,
-    };
-    logLauncher('debug', 'ports', 'Automation ports allocated', {
-        cdpPort: ports.cdpPort,
-        commandPort: ports.serverPort,
-    });
-    logTiming('Automation ports allocated');
-    return ports;
 }
 
 async function stopElectronLaunchAttempt(electronProcess: ChildProcess, cdpPort: number) {
@@ -332,19 +343,18 @@ export function readInitialOpenPathsFromEnv(env: NodeJS.ProcessEnv = process.env
 }
 
 export async function launchAutomationSessionWithRecovery(options: {
-    cdpPort: number;
     initialOpenPaths: string[];
     nuxtProcess: ChildProcess | null;
     otherRunning: string[];
     logTiming: (message: string) => void;
 }): Promise<IAutomationLaunchResult> {
-    let cdpPort = options.cdpPort;
+    let cdpPort = 0;
     let nuxtProcess = options.nuxtProcess;
     let launchError: unknown = null;
 
     for (let attempt = 0; attempt < ELECTRON_LAUNCH_ATTEMPTS; attempt += 1) {
+        cdpPort = await findFreePort();
         if (attempt > 0) {
-            cdpPort = await findFreePort();
             logLauncher(
                 'warn',
                 'recovery',

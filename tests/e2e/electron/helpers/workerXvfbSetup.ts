@@ -13,6 +13,9 @@ const WORKER_XVFB = Symbol.for('evb.e2e.workerXvfb');
 // parallel workers cannot race for a display number. The shell stays as a
 // watchdog on its stdin, a pipe from this worker: when the worker exits for
 // any reason, including SIGKILL, the pipe closes and the watchdog stops Xvfb.
+// The watchdog leads its own process group, which Xvfb joins (a
+// non-interactive shell starts background jobs in its own group), so a failed
+// start kills both through the group instead of orphaning Xvfb.
 const WATCHDOG_SCRIPT = [
     'Xvfb "$@" -displayfd 3 </dev/null >/dev/null &',
     'xvfb=$!',
@@ -50,6 +53,7 @@ async function startWorkerXvfb(): Promise<IWorkerXvfb> {
     const screen = process.env.EVB_XVFB_SCREEN || '1920x1440x24';
     const watchdog = spawn('sh', ['-c', WATCHDOG_SCRIPT, 'sh', '-screen', '0', screen, '-nolisten', 'tcp'], {
         stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+        detached: true,
     });
     const {stdin, stdout, stderr} = watchdog;
     const displayFd = watchdog.stdio[3] as Readable;
@@ -94,7 +98,13 @@ async function startWorkerXvfb(): Promise<IWorkerXvfb> {
         });
         return {display: `:${displayLine}`, pid};
     } catch (error) {
-        watchdog.kill('SIGKILL');
+        try {
+            if (watchdog.pid) {
+                process.kill(-watchdog.pid, 'SIGKILL');
+            }
+        } catch {
+            // The group is already gone.
+        }
         const detail = stderrTail.trim() ? `\n${stderrTail.trim()}` : '';
         throw new Error(`Could not start a private Xvfb for this Vitest worker: ${(error as Error).message}${detail}`, {
             cause: error,

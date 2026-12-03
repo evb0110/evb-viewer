@@ -24,7 +24,6 @@ import {findSessionOwnedElectronPids, killVerifiedSessionProcess} from '@scripts
 import {projectRoot} from '@scripts/electron-run/projectRoot';
 import {parseElectronRunCommandRequest} from '@scripts/electron-run/electronRunProtocol';
 import {
-    allocateAutomationPorts,
     killElectronProcessesByCdpPort,
     launchAutomationSessionWithRecovery,
     normalizeInitialOpenPaths,
@@ -416,19 +415,22 @@ function createSessionCommandServer(onShutdownRequest: () => void) {
 
 function listenForSessionCommands(options: {
     server: ReturnType<typeof createServer>;
-    serverPort: number;
     cdpPort: number;
     electronProcess: ChildProcess;
     nuxtProcess: ChildProcess | null;
     outputTee: IDevServerOutputTee | null;
     logTiming: (message: string) => void;
 }) {
-    options.server.listen(options.serverPort, '127.0.0.1', () => {
+    // Port 0 lets the kernel pick a port no other session can be handed;
+    // clients read it from the session file.
+    options.server.listen(0, '127.0.0.1', () => {
+        const address = options.server.address();
+        const serverPort = typeof address === 'object' && address ? address.port : 0;
         mkdirSync(sessionDir(), {recursive: true});
         writeFileSync(
             sessionFilePath(),
             JSON.stringify({
-                port: options.serverPort,
+                port: serverPort,
                 pid: process.pid,
                 cdpPort: options.cdpPort,
                 electronPid: options.electronProcess.pid ?? null,
@@ -451,7 +453,7 @@ function listenForSessionCommands(options: {
         );
         clearSessionStarting();
 
-        console.log(`\n\u2713 Session '${getCurrentSessionName()}' ready on port ${options.serverPort}`);
+        console.log(`\n\u2713 Session '${getCurrentSessionName()}' ready on port ${serverPort}`);
         options.logTiming('Session command server ready');
         console.log('  Press Ctrl+C to stop\n');
     });
@@ -513,16 +515,11 @@ export async function startControlledSession(forceClean = false, options: IStart
         if (await stopIfStartupInterrupted()) {
             return;
         }
-        const ports = await allocateAutomationPorts(logTiming);
-        if (await stopIfStartupInterrupted()) {
-            return;
-        }
         const initialOpenPaths = normalizeInitialOpenPaths([...readInitialOpenPathsFromEnv(), ...(options.initialOpenPaths ?? [])]);
         if (initialOpenPaths.length > 0) {
             logLauncher('info', 'electron', `Initial open path(s): ${initialOpenPaths.length}`);
         }
         const launch = await launchAutomationSessionWithRecovery({
-            cdpPort: ports.cdpPort,
             initialOpenPaths,
             nuxtProcess,
             otherRunning: startupOptions.otherRunning,
@@ -588,7 +585,6 @@ export async function startControlledSession(forceClean = false, options: IStart
         httpServer = server;
         listenForSessionCommands({
             server,
-            serverPort: ports.serverPort,
             cdpPort: launch.cdpPort,
             electronProcess: launch.electronProcess,
             nuxtProcess: launch.nuxtProcess,
