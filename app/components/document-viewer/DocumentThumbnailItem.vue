@@ -93,8 +93,8 @@ const {
 }
 
 .document-thumbnail-item.is-disabled:hover {
-    --document-thumbnail-action-opacity: var(--document-thumbnail-disabled-action-opacity, var(--app-opacity-disabled));
-    --document-thumbnail-action-active-opacity: var(--document-thumbnail-disabled-action-opacity, var(--app-opacity-disabled));
+    --document-thumbnail-action-opacity: var(--app-opacity-disabled);
+    --document-thumbnail-action-active-opacity: var(--app-opacity-disabled);
 }
 
 .document-thumbnail-item__frame {

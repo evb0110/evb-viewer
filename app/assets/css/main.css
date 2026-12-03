@@ -300,9 +300,6 @@
     --app-scan-preview-skeleton-height: 18rem;
     --app-scan-header-height: 3.5rem;
     --app-scan-settings-affordance-height: var(--app-control-height-xs);
-    --app-scan-segmented-track-bg: color-mix(in oklab, var(--ui-bg-elevated) 78%, var(--ui-border) 22%);
-    --app-scan-segmented-thumb-shadow: 0 1px 2px color-mix(in srgb, var(--ui-bg-inverted) 12%, transparent);
-    --app-scan-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 12%, var(--ui-bg));
     --app-scan-page-list-width: 12rem;
     --app-scan-page-list-collapsed-width: 3rem;
     --app-scan-reset-confirmation-width: 17rem;
@@ -315,7 +312,6 @@
     --app-scan-activity-time-width: 3rem;
     --app-scan-toolbar-meter-width: 42rem;
     --app-scan-toolbar-primary-width: 9rem;
-    --app-scan-disabled-opacity: 0.58;
     --app-scan-preview-stale-opacity: var(--app-opacity-muted);
     --app-scan-preview-crossfade-duration: var(--app-transition-standard);
     --app-scan-cutter-handle-width: var(--app-space-16xl);
@@ -347,6 +343,7 @@
     --app-progress-edge-accent: var(--color-brand-500);
     --app-choice-selected-bg: color-mix(in oklab, var(--ui-bg-elevated) 70%, var(--ui-bg-accented) 30%);
     --app-choice-selected-border: color-mix(in oklab, var(--ui-border) 55%, var(--ui-text-dimmed) 45%);
+    --app-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 12%, var(--ui-bg));
     --app-progress-chip-offset-low: 3rem;
     --app-progress-chip-offset-high: 7rem;
     --app-space-3xs: 0.125rem;
@@ -576,7 +573,6 @@
     --app-control-active-hover-bg: var(--app-toolbar-control-active-hover-bg);
     --app-control-active-border: var(--app-toolbar-control-active-border);
     --app-control-active-hover-border: var(--app-toolbar-control-active-hover-border);
-    --app-search-toggle-active-bg: color-mix(in oklab, var(--ui-primary) 12%, transparent);
     --app-sidebar-bg: color-mix(in oklab, var(--ui-bg) 92%, var(--ui-bg-muted) 8%);
     --app-sidebar-scrim-bg: rgb(0 0 0 / 0.24);
     --app-sidebar-border: color-mix(in oklab, var(--ui-border) 72%, transparent);
@@ -989,9 +985,6 @@
 }
 
 .dark {
-    --app-scan-segmented-track-bg: color-mix(in oklab, var(--ui-bg) 50%, var(--ui-bg-elevated) 50%);
-    --app-scan-segmented-thumb-shadow: 0 1px 2px rgb(0 0 0 / 45%);
-    --app-scan-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 16%, var(--ui-bg));
     --ui-primary: var(--color-brand-200);
     --ui-primary-hover: var(--color-brand-100);
     --ui-primary-fg: var(--ui-bg);
@@ -1002,6 +995,7 @@
     --app-progress-edge-accent: var(--color-brand-300);
     --app-choice-selected-bg: color-mix(in oklab, var(--ui-bg) 84%, var(--ui-text) 16%);
     --app-choice-selected-border: color-mix(in oklab, var(--ui-border) 70%, var(--ui-text) 30%);
+    --app-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 16%, var(--ui-bg));
     --app-scrollbar-thumb: color-mix(in oklab, var(--ui-border) 35%, var(--ui-text-muted) 65%);
     --app-scrollbar-thumb-hover: color-mix(in oklab, var(--ui-border) 20%, var(--ui-text-muted) 80%);
     --app-chrome: color-mix(in oklab, var(--ui-bg) 82%, var(--ui-bg-elevated) 18%);
@@ -1201,10 +1195,11 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* Choices on a dialog or card surface select the way the Start rail does:
-   options are plain, and the selected one is pressed in, with the active
-   border and default ink. The accent stays for primary actions, focus and
-   progress. */
+/* Selection has two neutral looks and no accent tint. An option inside a
+   group (segmented, table or chip choices, grouped toggles) is pressed in with
+   the choice fill and border below. A standalone toggle is raised with the
+   control-active fill and border, as the toolbar's toggles are. The accent
+   stays for primary actions, focus, progress and small accent tags. */
 .app-choice {
     background-color: var(--ui-bg);
 }
@@ -1226,6 +1221,31 @@
 .app-choice:has([data-state='checked']) [data-slot='label'] {
     color: var(--ui-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
+}
+
+/* A row of toolbar controls joined in one bordered group (page navigation,
+   zoom, history). Each direct child is an item; ToolbarButton reads the
+   radius variables to round only the outer corners. */
+.app-toolbar-group {
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    border: var(--app-hairline-height) solid var(--app-toolbar-group-border);
+    border-radius: var(--app-toolbar-segmented-radius);
+    background: var(--app-toolbar-group-bg);
+}
+
+.app-toolbar-group > * {
+    display: flex;
+    align-items: stretch;
+}
+
+.app-toolbar-group > :first-child {
+    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
+}
+
+.app-toolbar-group > :last-child {
+    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
 }
 
 .app-panel-scroll {
@@ -1262,6 +1282,15 @@
 html {
     font-size: calc(16px * var(--app-ui-scale, 1));
     font-family: var(--app-font-ui);
+}
+
+/* Icons are masks painted with `background-color: currentColor`. A contrast
+   theme forces backgrounds to the canvas colour, which erased every icon; the
+   icon keeps its own background and takes its parent's forced text colour. */
+@media (forced-colors: active) {
+    .iconify {
+        forced-color-adjust: preserve-parent-color;
+    }
 }
 
 /* Touch screens: fingers need larger targets than a mouse pointer, and iOS

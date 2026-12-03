@@ -110,7 +110,7 @@
         <div class="toolbar-section toolbar-center">
             <div
                 v-if="showNavigationHistoryCluster"
-                class="toolbar-nav-history"
+                class="toolbar-nav-history app-toolbar-group"
             >
                 <div
                     v-if="isCommandInline('navigate-back')"
@@ -653,28 +653,8 @@ function handleToolbarCommand(command: TToolbarCommand) {
 }
 
 .toolbar-nav-history {
-    display: flex;
-    align-items: center;
-    gap: 0;
-    padding: 0;
-    border: 1px solid var(--app-toolbar-group-border);
-    border-radius: var(--app-toolbar-segmented-radius);
-    background: var(--app-toolbar-group-bg);
-    overflow: hidden;
     flex-shrink: 0;
     min-width: max-content;
-}
-
-.toolbar-nav-history-item {
-    display: flex;
-}
-
-.toolbar-nav-history-item:first-child {
-    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
-}
-
-.toolbar-nav-history-item:last-child {
-    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
 }
 
 /*

@@ -1,5 +1,5 @@
 <template>
-    <div class="zoom-controls">
+    <div class="zoom-controls app-toolbar-group">
         <div class="zoom-controls-item zoom-controls-item--step">
             <ToolbarButton
                 icon="ph:minus"
@@ -329,28 +329,6 @@ function selectCustomZoomInput(event: FocusEvent) {
     --zoom-control-side-width: var(--toolbar-control-height, var(--app-toolbar-control-size));
     --toolbar-segmented-button-width: var(--zoom-control-side-width);
     --zoom-control-display-width: var(--pdf-toolbar-zoom-display-width, 6.5rem);
-
-    display: flex;
-    align-items: center;
-    gap: 0;
-    padding: 0;
-    border: 1px solid var(--app-toolbar-group-border);
-    border-radius: var(--app-toolbar-segmented-radius);
-    background: var(--app-toolbar-group-bg);
-    overflow: hidden;
-}
-
-.zoom-controls-item {
-    display: flex;
-    align-items: stretch;
-}
-
-.zoom-controls-item:first-child {
-    --toolbar-segmented-radius-start: var(--app-toolbar-segmented-inner-radius);
-}
-
-.zoom-controls-item:last-child {
-    --toolbar-segmented-radius-end: var(--app-toolbar-segmented-inner-radius);
 }
 
 .zoom-controls-item--step {

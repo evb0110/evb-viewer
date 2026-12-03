@@ -55,7 +55,8 @@ const {
     variant = 'default',
     iconClass = undefined,
 } = defineProps<{
-    icon: string;
+    /** Unused when the default slot draws the icon. */
+    icon?: string;
     tooltip: string;
     shortcut?: string;
     active?: boolean;
@@ -141,6 +142,13 @@ function handleClick() {
     box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
     position: relative;
     z-index: var(--app-z-local-raised);
+}
+
+@media (forced-colors: active) {
+    .toolbar-btn:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .toolbar-btn:disabled {

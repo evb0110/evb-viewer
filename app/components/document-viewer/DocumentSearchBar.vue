@@ -232,9 +232,15 @@ defineExpose<IDocumentSearchBarExpose>({focus});
     color: var(--ui-text);
 }
 
+/* Grouped toggles press in like other grouped choices (`.app-choice`); the
+   focus ring replaces the selected ring while it shows. */
 .search-toggle.is-active {
-    background: var(--app-search-toggle-active-bg);
-    color: var(--ui-primary);
+    background: var(--app-choice-selected-bg);
+    color: var(--ui-text-highlighted);
+}
+
+.search-toggle.is-active:not(:focus-visible) {
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-choice-selected-border);
 }
 
 .search-run-button {

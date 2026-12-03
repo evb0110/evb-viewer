@@ -53,6 +53,11 @@ review instructions here.
 
 - Use design tokens from `app/assets/css/main.css`; raw CSS values do not belong in
   components.
+- Selected and pressed states are neutral. An option in a group (segmented,
+  table or chip choices, grouped toggles) is pressed in with the `.app-choice`
+  fill and border; a standalone toggle uses the control-active tokens, as
+  `ToolbarButton` does. The accent is for primary actions, focus, progress and
+  small accent tags. Joined toolbar controls use `.app-toolbar-group`.
 - Localize UI-facing text with `t()` and update all nine locale message files in
   the same change.
 - Register every icon in `clientBundle.icons` in `nuxt.config.ts`.

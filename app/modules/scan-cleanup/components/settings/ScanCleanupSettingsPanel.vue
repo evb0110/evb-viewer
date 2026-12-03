@@ -264,7 +264,7 @@
                                 class="scan-cleanup-margins-link"
                                 :class="{'is-linked': marginsLinked}"
                                 data-margins-link
-                                :color="marginsLinked ? 'primary' : 'neutral'"
+                                color="neutral"
                                 variant="ghost"
                                 size="xs"
                                 square
@@ -1253,7 +1253,7 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 }
 
 .scan-cleanup-value-readout.is-changed {
-    background: var(--app-scan-accent-soft-bg);
+    background: var(--app-accent-soft-bg);
     color: var(--ui-primary);
 }
 
@@ -1308,8 +1308,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     pointer-events: none;
 }
 
+/* A standalone toggle, raised like the toolbar's toggles. */
 .scan-cleanup-margins-link.is-linked {
-    background: var(--app-scan-accent-soft-bg);
+    background: var(--app-control-active-bg);
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-border);
+    color: var(--ui-text);
 }
 
 .scan-cleanup-margins-grid {
@@ -1406,7 +1409,7 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     gap: var(--app-space-3xs);
     border: var(--app-hairline-height) solid var(--ui-border);
     border-radius: var(--app-radius-lg);
-    background: var(--app-scan-segmented-track-bg);
+    background: var(--app-toolbar-group-bg);
     padding: var(--app-space-3xs);
 }
 
