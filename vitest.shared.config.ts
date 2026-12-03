@@ -127,15 +127,24 @@ function createBundleIntegrityTestProject() {
 }
 
 function createElectronE2ETestProject({name, directory}: {name: string; directory: string}) {
+    // A required lane runs two files at once on Linux CI, where every worker
+    // owns a private X server (workerXvfbSetup.ts); on macOS concurrent apps
+    // would share one clipboard and focus. Nightly lanes hold wall-clock
+    // budgets on very large documents, so they always run one file at a time.
+    const maxWorkers = directory.includes('/nightly/')
+        ? 1
+        : Math.max(1, Math.trunc(Number(process.env.EVB_E2E_MAX_WORKERS || (process.env.CI && process.platform === 'linux' ? 2 : 1))) || 1);
     return {
         resolve: vitestResolveConfig,
         test: {
             name,
             include: [`${directory}/*.e2e.test.ts`],
             globalSetup: ['tests/e2e/electron/globalSetup.ts'],
+            setupFiles: ['tests/e2e/electron/helpers/workerXvfbSetup.ts'],
             globals: false,
-            fileParallelism: false,
-            maxWorkers: 1,
+            pool: 'forks',
+            fileParallelism: maxWorkers > 1,
+            maxWorkers,
             // Retry only session/fixture infrastructure failures, never an
             // assertion or user-flow failure.
             retry: process.env.CI

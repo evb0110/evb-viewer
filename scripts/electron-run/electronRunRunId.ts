@@ -32,10 +32,17 @@ export function getE2ERunId(env: NodeJS.ProcessEnv = process.env) {
     return created;
 }
 
+// A lane runs its files in parallel Vitest workers that share one run id, so
+// the worker slot is part of every session name: two files that pick the same
+// name still get separate session directories, profiles and control sockets.
+function getE2EWorkerId(env: NodeJS.ProcessEnv) {
+    return (env.VITEST_POOL_ID ?? String(process.pid)).replace(RUN_ID_SAFE_CHARS, '-');
+}
+
 export function createE2ERunScopedSessionName(name: string, env: NodeJS.ProcessEnv = process.env) {
     const runId = getE2ERunId(env);
     const normalizedName = name.startsWith('e2e-') ? name.slice(4) : name;
-    const prefix = `e2e-${runId}-`;
+    const prefix = `e2e-${runId}-w${getE2EWorkerId(env)}-`;
     return name.startsWith(prefix) ? name : `${prefix}${normalizedName}`;
 }
 

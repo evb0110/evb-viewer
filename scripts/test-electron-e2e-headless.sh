@@ -37,16 +37,27 @@ case "$node_platform:$(locale charmap 2>/dev/null || true)" in
   linux:*) export LANG=C.UTF-8 LC_ALL=C.UTF-8 ;;
 esac
 
+# Parallel files per lane. CI runs two on Linux, where each Vitest worker
+# starts a private X server; elsewhere concurrent apps share one desktop.
+default_max_workers=1
+if [ -n "${CI:-}" ] && [ "$node_platform" = "linux" ]; then
+  default_max_workers=2
+fi
+max_workers="${EVB_E2E_MAX_WORKERS:-$default_max_workers}"
+case "$max_workers" in
+  ''|*[!0-9]*|0)
+    echo "EVB_E2E_MAX_WORKERS must be a positive integer, got '$max_workers'." >&2
+    exit 1
+    ;;
+esac
+export EVB_E2E_MAX_WORKERS="$max_workers"
+
 export EVB_AUTOMATION_DISABLE_SANDBOX=1
 export EVB_AUTOMATION_NO_FOCUS="$no_focus"
 export EVB_AUTOMATION_HIDE_WINDOW="$hide_window"
 export EVB_AUTOMATION_USE_HIDDEN_APP_BUNDLE="$hidden_app_bundle"
 
 if [ "$host_display_isolation" = "xvfb" ]; then
-  if ! command -v xvfb-run >/dev/null 2>&1; then
-    echo "xvfb-run is required for headless Linux Electron E2E. Run bash scripts/setup-linux-dev-host.sh." >&2
-    exit 1
-  fi
   # xvfb-run sets DISPLAY only. A shell from a Wayland desktop also exports
   # WAYLAND_DISPLAY, and Chromium's Ozone layer then picks the desktop
   # compositor over the private X server.
@@ -54,7 +65,22 @@ if [ "$host_display_isolation" = "xvfb" ]; then
   export XDG_SESSION_TYPE=x11
   # Fit the canonical 900x672 content window at native scale 2, including
   # its frame. A 1200-pixel screen clips its height at that scale.
-  exec xvfb-run -a -s "-screen 0 ${EVB_XVFB_SCREEN:-1920x1440x24}" "${test_command[@]}"
+  export EVB_XVFB_SCREEN="${EVB_XVFB_SCREEN:-1920x1440x24}"
+  if [ "$max_workers" -gt 1 ]; then
+    if ! command -v Xvfb >/dev/null 2>&1; then
+      echo "Xvfb is required for headless Linux Electron E2E. Run bash scripts/setup-linux-dev-host.sh." >&2
+      exit 1
+    fi
+    # One X server per Vitest worker (tests/e2e/electron/helpers/workerXvfbSetup.ts),
+    # so parallel files never share a clipboard, focus or xdotool window search.
+    export EVB_E2E_PER_WORKER_XVFB=1
+    exec "${test_command[@]}"
+  fi
+  if ! command -v xvfb-run >/dev/null 2>&1; then
+    echo "xvfb-run is required for headless Linux Electron E2E. Run bash scripts/setup-linux-dev-host.sh." >&2
+    exit 1
+  fi
+  exec xvfb-run -a -s "-screen 0 $EVB_XVFB_SCREEN" "${test_command[@]}"
 fi
 
 exec "${test_command[@]}"

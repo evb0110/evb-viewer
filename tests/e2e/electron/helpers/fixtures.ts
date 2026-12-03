@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
@@ -454,6 +454,20 @@ function resolveLargePdfFixturePath() {
     return candidatePath;
 }
 
+// Concurrent Vitest workers can build the same cached fixture at once. Each
+// writes a private file beside the cache entry and renames it into place, so
+// a reader sees either no entry or a complete one.
+function publishFixtureCacheEntry(cachePath: string, write: (temporaryPath: string) => void) {
+    mkdirSync(dirname(cachePath), {recursive: true});
+    const temporaryPath = `${cachePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        write(temporaryPath);
+        renameSync(temporaryPath, cachePath);
+    } finally {
+        rmSync(temporaryPath, {force: true});
+    }
+}
+
 function formatFixtureSize(value: number) {
     return value < 1024 * 1024 ? `${value} bytes` : `${Math.round((value / 1024 / 1024) * 10) / 10} MiB`;
 }
@@ -469,17 +483,18 @@ function provisionLargePdfFixture(label: string, targetBytes: number, pageCount?
 
     try {
         if (!existsSync(fixturePath) || statSync(fixturePath).size !== targetBytes) {
-            mkdirSync(FIXTURE_CACHE_DIR, {recursive: true});
-            execFileSync(
-                process.execPath,
-                [
-                    resolve(process.cwd(), 'scripts', 'generate-large-pdf-e2e-fixture.mjs'),
-                    `--output=${fixturePath}`,
-                    `--bytes=${targetBytes}`,
-                    ...(pageCount === undefined ? [] : [`--pages=${pageCount}`]),
-                ],
-                {stdio: 'pipe'},
-            );
+            publishFixtureCacheEntry(fixturePath, (temporaryPath) => {
+                execFileSync(
+                    process.execPath,
+                    [
+                        resolve(process.cwd(), 'scripts', 'generate-large-pdf-e2e-fixture.mjs'),
+                        `--output=${temporaryPath}`,
+                        `--bytes=${targetBytes}`,
+                        ...(pageCount === undefined ? [] : [`--pages=${pageCount}`]),
+                    ],
+                    {stdio: 'pipe'},
+                );
+            });
         }
 
         const size = statSync(fixturePath).size;
@@ -1501,8 +1516,7 @@ export async function createLargeScannedFixturePdf(
     });
 
     const bytes = await doc.save();
-    mkdirSync(FIXTURE_CACHE_DIR, {recursive: true});
-    writeFileSync(cachePath, bytes);
+    publishFixtureCacheEntry(cachePath, (temporaryPath) => writeFileSync(temporaryPath, bytes));
     copyFileSync(cachePath, filePath);
     return filePath;
 }

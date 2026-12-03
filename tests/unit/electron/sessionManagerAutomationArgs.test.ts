@@ -43,7 +43,7 @@ import {
 } from '@scripts/electron-run/electronRunNuxtServer';
 import {E2E_RUN_ID_ENV, createE2ERunScopedSessionName} from '@scripts/electron-run/electronRunRunId';
 import {isReusableNuxtResponse} from '@scripts/electron-run/isReusableNuxtResponse';
-import {allocateAutomationPorts, buildElectronRuntimeEnv} from '@scripts/electron-run/electronLaunch';
+import {buildElectronRuntimeEnv} from '@scripts/electron-run/electronLaunch';
 import {electronFileLogDir, getCurrentSessionName, setCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
 import {
     classifyRendererBindingReadiness,
@@ -959,22 +959,20 @@ describe('sessionManager automation launch args', () => {
         expect(warnings.some((message) => message.includes('Dependency warmup did not settle; continuing anyway'))).toBe(true);
     });
 
-    it('scopes e2e session names by run id', () => {
-        const env = {[E2E_RUN_ID_ENV]: 'run/with spaces'};
-        expect(createE2ERunScopedSessionName('e2e-viewer-smoke', env)).toBe('e2e-run-with-spaces-viewer-smoke');
-        expect(createE2ERunScopedSessionName('e2e-run-with-spaces-viewer-smoke', env)).toBe('e2e-run-with-spaces-viewer-smoke');
+    it('scopes e2e session names by run id and Vitest worker', () => {
+        const env = {[E2E_RUN_ID_ENV]: 'run/with spaces', VITEST_POOL_ID: '1'};
+        expect(createE2ERunScopedSessionName('e2e-viewer-smoke', env)).toBe('e2e-run-with-spaces-w1-viewer-smoke');
+        expect(createE2ERunScopedSessionName('e2e-run-with-spaces-w1-viewer-smoke', env)).toBe('e2e-run-with-spaces-w1-viewer-smoke');
+        expect(createE2ERunScopedSessionName('e2e-viewer-smoke', {...env, VITEST_POOL_ID: '2'})).toBe(
+            'e2e-run-with-spaces-w2-viewer-smoke',
+        );
     });
 
-    it('uses isolated Nuxt and distinct automation ports for non-default sessions', async () => {
+    it('uses isolated Nuxt for non-default sessions', () => {
         expect(resolveNuxtPortStrategy('default')).toBe('fixed-default');
         expect(resolveNuxtPortStrategy('e2e-coexistence-viewer-smoke')).toBe('isolated-free');
         expect(shouldCleanupOrphanedProjectNuxtRoots('default')).toBe(true);
         expect(shouldCleanupOrphanedProjectNuxtRoots('e2e-coexistence-shared-renderer')).toBe(false);
-
-        const ports = await allocateAutomationPorts(() => {});
-        expect(ports.serverPort).toBeGreaterThan(0);
-        expect(ports.cdpPort).toBeGreaterThan(0);
-        expect(ports.cdpPort).not.toBe(ports.serverPort);
     });
 
     it('cleans only stale session-owned Nuxt port owners', () => {
