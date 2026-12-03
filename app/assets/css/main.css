@@ -1284,6 +1284,15 @@ html {
     font-family: var(--app-font-ui);
 }
 
+/* Icons are masks painted with `background-color: currentColor`. A contrast
+   theme forces backgrounds to the canvas colour, which erased every icon; the
+   icon keeps its own background and takes its parent's forced text colour. */
+@media (forced-colors: active) {
+    .iconify {
+        forced-color-adjust: preserve-parent-color;
+    }
+}
+
 /* Touch screens: fingers need larger targets than a mouse pointer, and iOS
    Safari zooms the whole page into a focused field whose text is under 16px. */
 @media (pointer: coarse) {

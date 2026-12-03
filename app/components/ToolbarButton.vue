@@ -144,6 +144,13 @@ function handleClick() {
     z-index: var(--app-z-local-raised);
 }
 
+@media (forced-colors: active) {
+    .toolbar-btn:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+
 .toolbar-btn:disabled {
     opacity: var(--app-toolbar-control-disabled-opacity);
     color: var(--app-toolbar-control-disabled-fg);
