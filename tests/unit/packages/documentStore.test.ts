@@ -2,6 +2,8 @@ import {execFileSync} from 'node:child_process';
 import {promises} from 'node:fs';
 import {
     chmod,
+    copyFile,
+    cp,
     link,
     mkdir,
     mkdtemp,
@@ -17,7 +19,7 @@ import {
 } from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import {collectDocuments} from '@document-store/collectDocuments';
 import {contentWitness} from '@document-store/contentWitness';
 import {
@@ -195,10 +197,35 @@ describe('Node revision files', () => {
 });
 
 describe('document directory', () => {
+    let fixtureRoot = '';
+    let destination = '';
+    let toolOutput = '';
+    let documentId = '';
+
+    beforeAll(async () => {
+        fixtureRoot = await mkdtemp(path.join(tmpdir(), 'document-store-fixture-'));
+        destination = path.join(fixtureRoot, 'paper.pdf');
+        toolOutput = path.join(fixtureRoot, 'tool-output.pdf');
+        await Promise.all([writeFile(destination, 'v1'), writeFile(toolOutput, 'v2 from a tool')]);
+        const doc = await createDocument(store(createNodeStorePort(fixtureRoot)), {ext: 'pdf', destination});
+        documentId = doc.id;
+        await doc.close();
+    });
+
+    afterAll(async () => {
+        if (fixtureRoot) {
+            await rm(fixtureRoot, {recursive: true, force: true});
+        }
+    });
+
+    async function openDestinationFixture() {
+        // The manifest points at the shared read-only input. Each test gets its own writable store.
+        await cp(path.join(fixtureRoot, 'documents', documentId), path.join(root, 'documents', documentId), {recursive: true});
+        return open(store(), documentId);
+    }
+
     it('reads the destination until the first edit copies it in, and reopens what was committed', async () => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
+        const doc = await openDestinationFixture();
         expect(doc.state()).toMatchObject({current: null, baseline: await witnessOf(encode('v1')), dirty: false});
         expect(await readdir(docDir(doc))).toEqual(['manifest.json']);
 
@@ -213,11 +240,9 @@ describe('document directory', () => {
     });
 
     it('takes a file the caller wrote in as the next revision without copying it', async () => {
-        const destination = path.join(workDir, 'paper.pdf');
-        await writeFile(destination, 'v1');
-        const doc = await create(store(), {ext: 'pdf', destination});
+        const doc = await openDestinationFixture();
         const output = path.join(docDir(doc), '.tool-output.pdf');
-        await writeFile(output, 'v2 from a tool');
+        await copyFile(toolOutput, output);
         const {ino} = await stat(output);
 
         expect(await doc.mutate(null, {kind: 'move', file: output, drafts: 'clear'})).toMatchObject({status: 'committed'});
@@ -1202,7 +1227,7 @@ it.each(['size', 'truncate'])('#1609 closes a fork copy when its %s fails', asyn
     }
 });
 
-it('accepts drafts expecting null after an unchanged baseline materialization (including post-undo), and rejects mutations or queued foreign saveAs', async () => {
+it('accepts drafts expecting null after unchanged baseline materialization and rejects them after a mutation or undo', async () => {
     const unchangedPath = path.join(workDir, 'unchanged.pdf');
     await writeFile(unchangedPath, 'v1');
     const unchanged = await create(store(), {ext: 'pdf', destination: unchangedPath});
@@ -1225,9 +1250,9 @@ it('accepts drafts expecting null after an unchanged baseline materialization (i
         status: 'stale-revision',
         current: {id: 1},
     });
-    await unchanged.close();
+});
 
-    // Post-undo valid draft captured at current === null must still succeed when unchanged baseline later materializes.
+it('accepts drafts captured after undo when the unchanged baseline materializes', async () => {
     const postUndoPath = path.join(workDir, 'post-undo.pdf');
     await writeFile(postUndoPath, 'v1');
     const postUndo = await create(store(), {ext: 'pdf', destination: postUndoPath});
@@ -1260,9 +1285,9 @@ it('accepts drafts expecting null after an unchanged baseline materialization (i
         revision: {id: 1},
     });
     expect(postUndo.state().drafts).toEqual({note: 'valid post-undo draft'});
-    await postUndo.close();
+});
 
-    // Queued saveAs over externally modified bytes ahead of a 2-arg setDrafts(null, drafts) must reject old-bytes drafts.
+it('rejects drafts queued behind a Save As that adopted externally modified bytes', async () => {
     const replacedPath = path.join(workDir, 'replaced.pdf');
     const copyPath = path.join(workDir, 'replaced-copy.pdf');
     await writeFile(replacedPath, 'v1');
@@ -1285,7 +1310,6 @@ it('accepts drafts expecting null after an unchanged baseline materialization (i
         status: 'stale-revision',
         current: {id: 1, foreign: 'committed'},
     });
-    await replaced.close();
 });
 
 it('keeps byteRevision stable across ownCurrentFile backing-file moves so queued drafts store cleanly', async () => {
@@ -1311,14 +1335,13 @@ it('keeps byteRevision stable across ownCurrentFile backing-file moves so queued
     await doc.close();
 });
 
-it('persists foreign staged/committed revision state across reopen, resolvePending adoption, and undo after append rescue without affecting untitled undo-to-r1', async () => {
-    // 1. Foreign Save As: rejected during ensureCurrent(true), during staged pendingPublish, and after failed/conflicted publish; accepted once published and persisted across reopen.
+it('rejects drafts while a foreign revision is staged and accepts them after Save As commits it, across reopen', async () => {
     const foreignPath = path.join(workDir, 'foreign-saveas.pdf');
     const failCopy = path.join(workDir, 'foreign-fail-copy.pdf');
     const okCopy = path.join(workDir, 'foreign-ok-copy.pdf');
     await writeFile(foreignPath, 'v1');
 
-    let failMode: 'none' | 'conflict' | 'throw' | 'crash-after-stage-unadopted' | 'crash-after-stage-adopted' = 'none';
+    let failMode: 'none' | 'conflict' | 'throw' = 'none';
     let pauseAfterStage: {started: PromiseWithResolvers<void>; release: PromiseWithResolvers<void>} | null = null;
     const baseStore = store();
     const customStore: IDocumentStore = {
@@ -1333,18 +1356,6 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
                 }
                 if (failMode === 'throw') {
                     throw new Error('publish failed before stage');
-                }
-                if (failMode === 'crash-after-stage-unadopted') {
-                    await stage('unmatched-staged-witness');
-                    throw new Error('simulated crash before write');
-                }
-                if (failMode === 'crash-after-stage-adopted') {
-                    const published = await baseStore.publication.publish(dest, source, expected, stage, reserve);
-                    if (published.status !== 'published') {
-                        return published;
-                    }
-                    // Simulate crash after destination holds the published witness, before saveDocument acknowledges.
-                    throw new Error('simulated crash after publish');
                 }
                 if (pauseAfterStage) {
                     const paused = pauseAfterStage;
@@ -1380,7 +1391,7 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
     await doc.close();
 
     // S5(a): Reopen with no pendingPublish preserves foreign: 'staged' and keeps rejecting drafts.
-    const reopenedStaged = await openDocument(customStore, docId);
+    const reopenedStaged = await open(customStore, docId);
     expect(reopenedStaged.state().current).toMatchObject({id: 1, foreign: 'staged'});
     expect(reopenedStaged.state().current?.witness).toBeUndefined();
     expect(await reopenedStaged.setDrafts(1, {note: 'rejected after reopen while staged'})).toMatchObject({
@@ -1424,25 +1435,40 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
         revision: {id: 1, foreign: 'committed'},
     });
     await reopenedStaged.close();
-    const reopenedCommitted = await openDocument(customStore, docId);
+    const reopenedCommitted = await open(customStore, docId);
     expect(reopenedCommitted.state().current).toMatchObject({id: 1, foreign: 'committed'});
     expect(reopenedCommitted.state().drafts).toEqual({note: 'valid post-publication draft'});
-    await reopenedCommitted.close();
+});
 
-    // S5(b) & S5(c): Un-adopted vs adopted pendingPublish on reopen through resolvePending().
+it('accepts drafts after reopen only when the pending publish left its bytes at the Save As destination', async () => {
     const pendingPath = path.join(workDir, 'foreign-pending.pdf');
     const pendingCopy = path.join(workDir, 'foreign-pending-copy.pdf');
     await writeFile(pendingPath, 'v1');
+    let writeBeforeCrash = false;
+    const basePublication = filePublication();
+    const customStore = store(undefined, {
+        ...basePublication,
+        async publish(dest, source, expected, stage, reserve) {
+            if (!writeBeforeCrash) {
+                await stage('unmatched-staged-witness');
+                throw new Error('simulated crash before write');
+            }
+            const published = await basePublication.publish(dest, source, expected, stage, reserve);
+            if (published.status !== 'published') {
+                return published;
+            }
+            throw new Error('simulated crash after publish');
+        },
+    });
     const pendingDoc = await create(customStore, {ext: 'pdf', destination: pendingPath});
     await writeFile(path.join(workDir, 'foreign-pending-src.pdf'), 'foreign v2');
     await rename(path.join(workDir, 'foreign-pending-src.pdf'), pendingPath);
     expect(await pendingDoc.materialize(true)).toMatchObject({id: 1, witness: undefined, foreign: 'staged'});
 
-    failMode = 'crash-after-stage-unadopted';
     await expect(saveDocument(pendingDoc, {expected: 1, saveAs: pendingCopy})).rejects.toThrow('simulated crash before write');
     const pendingDocId = pendingDoc.id;
     await pendingDoc.close();
-    const reopenedUnadopted = await openDocument(customStore, pendingDocId);
+    const reopenedUnadopted = await open(customStore, pendingDocId);
     expect(reopenedUnadopted.snapshot().pendingPublish).toBeUndefined();
     expect(reopenedUnadopted.state().current?.foreign).toBe('staged');
     expect(await reopenedUnadopted.setDrafts(1, {note: 'rejected after unadopted pendingPublish'})).toMatchObject({
@@ -1450,10 +1476,10 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
         current: {id: 1, foreign: 'staged'},
     });
 
-    failMode = 'crash-after-stage-adopted';
+    writeBeforeCrash = true;
     await expect(saveDocument(reopenedUnadopted, {expected: 1, saveAs: pendingCopy})).rejects.toThrow('simulated crash after publish');
     await reopenedUnadopted.close();
-    const reopenedAdopted = await openDocument(customStore, pendingDocId);
+    const reopenedAdopted = await open(customStore, pendingDocId);
     expect(reopenedAdopted.snapshot().pendingPublish).toBeUndefined();
     expect(reopenedAdopted.state().destination).toBe(pendingCopy);
     expect(reopenedAdopted.state().current?.foreign).toBe('committed');
@@ -1461,9 +1487,9 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
         status: 'stored',
         revision: {id: 1, foreign: 'committed'},
     });
-    await reopenedAdopted.close();
+});
 
-    // S6: Mutating r2 on top of staged foreign r1 archives r1 with foreign: 'committed' so undo restores foreign: 'committed' across reopen.
+it('keeps the restored foreign revision committed across reopen when undoing an append rescued with Save As', async () => {
     const rescuePath = path.join(workDir, 'foreign-rescue.pdf');
     const rescueCopy = path.join(workDir, 'foreign-rescue-copy.pdf');
     await writeFile(rescuePath, 'v1');
@@ -1478,15 +1504,15 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
     expect(rescueDoc.state().current?.foreign).toBe('committed');
     const rescueDocId = rescueDoc.id;
     await rescueDoc.close();
-    const reopenedRescue = await openDocument(store(), rescueDocId);
+    const reopenedRescue = await open(store(), rescueDocId);
     expect(reopenedRescue.state().current).toMatchObject({id: 1, foreign: 'committed'});
     expect(await reopenedRescue.setDrafts(1, {note: 'valid draft on restored foreign r1'})).toMatchObject({
         status: 'stored',
         revision: {id: 1, foreign: 'committed'},
     });
-    await reopenedRescue.close();
+});
 
-    // 2. Untitled doc -> mutate to r2 -> Save As -> undo back to r1 must NOT set foreign and must still accept drafts.
+it('accepts drafts when undoing to the first revision of an untitled document after Save As', async () => {
     const untitledCopy = path.join(workDir, 'untitled-saved.pdf');
     const untitled = await create(store(), {ext: 'pdf', source: new Blob(['untitled r1'])});
     expect(await untitled.mutate(1, append('+r2'))).toMatchObject({status: 'committed', revision: {id: 2}});
@@ -1497,7 +1523,6 @@ it('persists foreign staged/committed revision state across reopen, resolvePendi
     expect(untitled.state().current?.foreign).toBeUndefined();
     expect(await untitled.setDrafts(1, {note: 'valid draft on undone untitled r1'})).toMatchObject({status: 'stored', revision: {id: 1}});
     expect(untitled.state().drafts).toEqual({note: 'valid draft on undone untitled r1'});
-    await untitled.close();
 });
 
 it('refuses queued and later operations on a closed DocumentDirectory without touching the manifest', async () => {

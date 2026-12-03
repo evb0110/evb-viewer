@@ -103,7 +103,7 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
+          PR_FAST_GATE_ONLY: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'true' || 'false' }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
@@ -120,7 +120,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --draft="$PR_DRAFT" --base="$base_sha" --head="$head_sha"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --fast-gate-only="$PR_FAST_GATE_ONLY" --base="$base_sha" --head="$head_sha"
 
   build_wasm:
     name: Build Browser WASM
@@ -699,7 +699,7 @@ jobs:
           artifact-name: electron-${{ matrix.lane }}-${{ github.run_attempt }}
 
   gates_ok:
-    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'draft_gates' || 'gates_ok' }}
+    name: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok' }}
     if: ${{ always() }}
     needs:
       - publication_policy
