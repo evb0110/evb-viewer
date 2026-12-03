@@ -38,6 +38,10 @@ export function verifyElectronInstall({loadElectron = () => require('electron'),
 }
 
 function main() {
+    if (process.env.ELECTRON_SKIP_BINARY_DOWNLOAD === '1') {
+        process.stdout.write('Skipping Electron binary verification (ELECTRON_SKIP_BINARY_DOWNLOAD=1).\n');
+        return;
+    }
     const electronBinaryPath = verifyElectronInstall();
     process.stdout.write(`Electron install verified: ${electronBinaryPath}\n`);
 }
