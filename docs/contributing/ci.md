@@ -115,6 +115,20 @@ step `continue-on-error`.
 and p90 minutes from a push to its verdict, the red share and the longest red
 streak.
 
+### Standing landing targets
+
+Run `node scripts/ci/ci-health.mjs --landing --days 7` for the rolling
+seven-day report.
+
+| Metric | Target |
+| --- | --- |
+| Matrix runs per merged PR | ≤ 1.2 |
+| PR open to merge wall-clock | Median ≤ 25 min, p90 ≤ 35 min |
+| Single matrix run verdict | Median ≤ 12 min, p90 ≤ 16 min |
+| Same-SHA pass/fail flips | 0 |
+| Queued-time share of run wall-clock, measured across jobs | < 5% |
+| `main` push proof reuse rate | ≥ 75% |
+
 ### Placing a check
 
 A check belongs in `ci.yml` when its failure means the commit is wrong and it
@@ -190,8 +204,10 @@ Electron E2E lanes).
 
 `ci-nightly.yml` runs daily at 02:30 UTC and on dispatch. It reports and never
 gates a commit or a release. A scheduled run keeps one open
-`ci-nightly-failure` issue listing its failed jobs and closes it on the first
-fully green run; dispatched runs do not touch the issue.
+`ci-nightly-failure` issue listing failures from the jobs it tracks and closes
+it when those jobs recover. The landing watchdog runs on both triggers and
+updates a separate `ci-regression` issue while any standing target is breached.
+It closes the issue once all targets have samples and meet their thresholds.
 
 | Job | What it checks |
 | --- | --- |
@@ -199,6 +215,7 @@ fully green run; dispatched runs do not touch the issue.
 | Rust Tests (Linux arm64) | The Rust workspace on the second architecture |
 | Native Parser Fuzz Canaries | Image, xref and JBIG2 fuzz targets, with cached cargo-fuzz and target builds |
 | Public release mirror health | Current GitHub latest release, updater channel, mirror manifest and served asset |
+| Landing health watchdog | Seven-day landing targets and the rolling `ci-regression` issue |
 | Electron E2E macOS Build and lanes | One macOS production build shared with the selected lanes, large-PDF and visible-window tests; ordinary lane timing budgets are enforced |
 | Electron E2E Search Match Scroll | High-zoom native search over a generated large document |
 | Electron E2E Large PDF | Large-PDF lane against generated fixtures |
