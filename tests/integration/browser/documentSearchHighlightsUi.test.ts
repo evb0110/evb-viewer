@@ -89,14 +89,14 @@ describe('browser document lifecycle UI', () => {
             }
             await regexToggle.first().click();
             const searchInput = page.locator('.document-search-bar input:visible').first();
-            await searchInput.fill('Fir\\w+');
+            await searchInput.fill('Ara\\w+');
             await searchInput.press('Enter');
 
             await expect
                 .poll(() => page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
                 .toMatch(/1 result|Search unavailable/u);
             expect(await page.locator('.document-search-result:visible .document-search-result-highlight').allTextContents()).toEqual([
-                'First',
+                'Arabic',
             ]);
             expect(consoleProblems).toEqual([]);
         } finally {
@@ -124,8 +124,8 @@ describe('browser document lifecycle UI', () => {
                 for (const name of ['first.pdf', 'other.pdf']) refs.push(await browserDocumentStore.createStoredDocument(name, Uint8Array.from(${JSON.stringify(bytes)}), {
                     mimeType: 'application/pdf', kind: 'source', retention: 'transient', saveKind: 'pdf',
                 }));
-                const control = await capability.run(refs[1], 'First');
-                if (!control.results.some(hit => hit.excerpt.match === 'First')) throw new Error('PDF text control did not contain First');
+                const control = await capability.run(refs[1], 'Arabic');
+                if (!control.results.some(hit => hit.excerpt.match === 'Arabic')) throw new Error('PDF text control did not contain Arabic');
                 window.__searchPosted = 0;
                 const post = Worker.prototype.postMessage;
                 Worker.prototype.postMessage = function(message, options) {
@@ -145,7 +145,7 @@ describe('browser document lifecycle UI', () => {
                     controls.querySelector('#search-' + name).addEventListener('click', event => {
                         if (!event.isTrusted) throw new Error('Search requires trusted input');
                         output.textContent = 'Searching';
-                        void capability.run(ref, 'Fir(st)', {requestId, useRegex: true}).then(result => {
+                        void capability.run(ref, 'Ara(bic)', {requestId, useRegex: true}).then(result => {
                             output.textContent = result.results.map(hit => hit.excerpt.match).join(' | ') || 'No results';
                         }, error => { output.textContent = error.message; });
                     });
@@ -167,7 +167,7 @@ describe('browser document lifecycle UI', () => {
             await page.waitForFunction(() => Reflect.get(window, '__searchPosted') === 2);
             await page.locator('#search-cancel-first').click();
             releaseWorker.resolve(undefined);
-            await expect.poll(() => page.locator('#search-other-result').textContent(), {timeout: 30_000}).toContain('First');
+            await expect.poll(() => page.locator('#search-other-result').textContent(), {timeout: 30_000}).toContain('Arabic');
         } finally {
             releaseWorker.resolve(undefined);
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
