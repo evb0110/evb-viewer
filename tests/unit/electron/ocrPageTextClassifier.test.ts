@@ -18,6 +18,9 @@ function visibility(overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcr
         uncertain: null,
         unsupported: null,
         evbOcrLines: null,
+        imageCoverage: 0,
+        bitonalImageCoverage: 0,
+        rotation: 0,
         ...overrides,
     };
 }
@@ -118,6 +121,146 @@ describe('OCR page text classification and supersession', () => {
         ).toBe('native-text');
         // Text the inspection could not attribute stays the document's own.
         expect(classifyOcrPageText({extractedText: 'Unknown origin'})).toBe('native-text');
+    });
+
+    it('classifies hybrid scanned pages with only a painted folio or sparse vector overlay for OCR', () => {
+        // Scanned body + painted page number (including tightly cropped 1-bit chapter-ending scans).
+        expect(
+            classifyOcrPageText({
+                extractedText: '8',
+                visibility: visibility({paintedText: true, imageCoverage: 0.6372, bitonalImageCoverage: 0.6372}),
+                languages: ['rus'],
+            }),
+        ).toBe('no-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: '170',
+                visibility: visibility({paintedText: true, imageCoverage: 0.176, bitonalImageCoverage: 0.176}),
+                languages: ['rus'],
+            }),
+        ).toBe('no-text');
+        // Dominant scanned page + painted page number and short patched footnote.
+        expect(
+            classifyOcrPageText({
+                extractedText: '22\n1) В зад. 131-133 предполагается, что суммы или произведения имеют смысл.',
+                visibility: visibility({paintedText: true, imageCoverage: 0.628, bitonalImageCoverage: 0.628}),
+                languages: ['rus'],
+            }),
+        ).toBe('no-text');
+
+        // Born-digital pages stay native-text: no scan, tiny logo, captioned photo, or dense native body beside a diagram.
+        expect(
+            classifyOcrPageText({
+                extractedText: 'Figure 1',
+                visibility: visibility({paintedText: true, imageCoverage: 0.2, bitonalImageCoverage: 0}),
+            }),
+        ).toBe('native-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: '8',
+                visibility: visibility({paintedText: true, imageCoverage: 0}),
+            }),
+        ).toBe('native-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: 'Title page with tiny logo',
+                visibility: visibility({paintedText: true, imageCoverage: 0.008}),
+            }),
+        ).toBe('native-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: 'A'.repeat(120),
+                visibility: visibility({paintedText: true, imageCoverage: 0.35, bitonalImageCoverage: 0.35}),
+            }),
+        ).toBe('native-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: 'A'.repeat(400),
+                visibility: visibility({paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0.6}),
+            }),
+        ).toBe('native-text');
+        // Fail closed when hidden text mixes with painted text or inspection is uncertain.
+        expect(
+            classifyOcrPageText({
+                extractedText: '8',
+                visibility: visibility({paintedText: true, hiddenText: true, imageCoverage: 0.64, bitonalImageCoverage: 0.64}),
+            }),
+        ).toBe('native-text');
+        expect(
+            classifyOcrPageText({
+                extractedText: '8',
+                visibility: visibility({
+                    paintedText: true,
+                    imageCoverage: 0.64,
+                    bitonalImageCoverage: 0.64,
+                    uncertain: 'form unreadable',
+                }),
+            }),
+        ).toBe('native-text');
+    });
+
+    it('requires usable painted geometry before scheduling a hybrid page, including legacy EVB layers', () => {
+        const pages: Array<{
+            pageNumber: number;
+            languages: string[];
+            paintedTextBoxes?: readonly [number, number, number, number][];
+        }> = [
+            {pageNumber: 1, languages: ['eng']},
+            {pageNumber: 2, languages: ['eng']},
+            {pageNumber: 3, languages: ['eng']},
+            {pageNumber: 4, languages: ['eng']},
+        ];
+        const selection = selectOcrPagesByExistingText({
+            pages,
+            supersessionPolicy: 'missing-only',
+            visibility: new Map([
+                // Page 1: legacy EVB hybrid page with painted boxes probed from EVB-stripped view -> scheduled.
+                [
+                    1,
+                    visibility({
+                        pageNumber: 1,
+                        evbOcrLayer: true,
+                        paintedText: true,
+                        hiddenText: true,
+                        imageCoverage: 0.64,
+                    }),
+                ],
+                // Page 2: legacy EVB hybrid page whose EVB-stripped geometry probe failed -> skipped with warning.
+                [
+                    2,
+                    visibility({
+                        pageNumber: 2,
+                        evbOcrLayer: true,
+                        paintedText: true,
+                        hiddenText: true,
+                        imageCoverage: 0.64,
+                    }),
+                ],
+                // Page 3: fresh hybrid page whose painted-text box probe returned undefined -> skipped with warning.
+                [3, visibility({pageNumber: 3, paintedText: true, imageCoverage: 0.64})],
+                // Page 4: fresh hybrid page with usable painted boxes -> scheduled.
+                [4, visibility({pageNumber: 4, paintedText: true, imageCoverage: 0.64})],
+            ]),
+            texts: new Map([
+                [1, '8\nLegacy body'],
+                [2, '9\nLegacy body'],
+                [3, '10'],
+                [4, '11'],
+            ]),
+            textBoxes: new Map<number, readonly [number, number, number, number][] | undefined>([
+                [1, [[0.1, 0.05, 0.2, 0.1]]],
+                [2, undefined],
+                [3, undefined],
+                [4, [[0.1, 0.05, 0.2, 0.1]]],
+            ]),
+        });
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([1, 4]);
+        expect(selection.pages[0]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
+        expect(selection.pages[1]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
+        expect(selection.diagnostics).toEqual([
+            expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+            expect.objectContaining({pageNumber: 3, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+        ]);
     });
 
     it('does not treat unusable current-generation OCR as complete', () => {

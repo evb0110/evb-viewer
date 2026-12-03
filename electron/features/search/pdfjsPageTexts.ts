@@ -2,13 +2,17 @@
 // extraction never runs, so the stub must load before PDF.js.
 import '@electron/features/search/domPolyfill';
 import {existsSync} from 'fs';
+import {open, type FileHandle} from 'node:fs/promises';
 import {join, sep} from 'path';
-import {getDocument, VerbosityLevel} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import {getDocument, PDFDataRangeTransport, VerbosityLevel} from 'pdfjs-dist/legacy/build/pdf.mjs';
 // PDF.js in Node runs its worker code in the calling thread. Handing it the
 // bundled module keeps it from importing a separate pdf.worker.mjs file.
 import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import type {DocumentInitParameters, PDFDocumentLoadingTask} from 'pdfjs-dist/types/src/display/api';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal} from '@electron/utils/abort';
+import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
+import {OCR_TEXT_PROBE_UNAVAILABLE} from '@ocr-core/selectOcrPagesByExistingText';
 import {assembleSearchablePageTextItems} from '@pdf-core/pdfSearchCore';
 import {mergePositionedPdfjsGlyphItems, type IPdfjsTextItem} from '@pdf-core/pdfjsTextItems';
 import type {IPageText} from '@electron/features/search/pageText';
@@ -139,4 +143,116 @@ export async function extractTextWithPdfjs(pdfPath: string, range: IPdfPageRange
     const pages: IPageText[] = [];
     await extractPdfjsPageTexts(pdfPath, range, (page) => pages.push(page));
     return pages;
+}
+
+const APPENDED_PDF_INITIAL_RANGE_BYTES = 64 * 1024;
+
+async function readAppendedPdfRange(
+    handle: FileHandle,
+    fileSize: number,
+    increment: Uint8Array,
+    begin: number,
+    end: number,
+): Promise<Uint8Array> {
+    const clampedEnd = Math.min(end, fileSize + increment.byteLength);
+    const length = Math.max(0, clampedEnd - begin);
+    const out = new Uint8Array(length);
+    let offset = 0;
+    if (begin < fileSize) {
+        const fileBytes = Math.min(fileSize, clampedEnd) - begin;
+        let readSoFar = 0;
+        while (readSoFar < fileBytes) {
+            const {bytesRead} = await handle.read(out, readSoFar, fileBytes - readSoFar, begin + readSoFar);
+            if (bytesRead <= 0) {
+                break;
+            }
+            readSoFar += bytesRead;
+        }
+        offset = readSoFar;
+    }
+    if (clampedEnd > fileSize) {
+        const incStart = Math.max(0, begin - fileSize);
+        const incEnd = clampedEnd - fileSize;
+        out.set(increment.subarray(incStart, incEnd), offset);
+    }
+    return out;
+}
+
+/**
+ * Extracts normalized displayed-page text boxes for `pageNumbers` from a
+ * zero-copy PDF view formed by appending `increment` to `pdfPath`.
+ */
+export async function extractPdfjsAppendedPageTextBoxes(input: {
+    pdfPath: string;
+    increment: Uint8Array;
+    pageNumbers: readonly number[];
+    signal?: AbortSignal;
+}): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
+    const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
+    if (input.pageNumbers.length === 0) {
+        return boxesByPage;
+    }
+    let handle: FileHandle | null = null;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
+    try {
+        handle = await open(input.pdfPath, 'r');
+        const {size: fileSize} = await handle.stat();
+        const totalLength = fileSize + input.increment.byteLength;
+        if (totalLength <= APPENDED_PDF_INITIAL_RANGE_BYTES) {
+            const combined = await readAppendedPdfRange(handle, fileSize, input.increment, 0, totalLength);
+            loadingTask = getDocument({data: combined, ...createPdfjsNodeDocumentOptions()});
+        } else {
+            const initialData = await readAppendedPdfRange(handle, fileSize, input.increment, 0, APPENDED_PDF_INITIAL_RANGE_BYTES);
+            const activeHandle = handle;
+            const activeIncrement = input.increment;
+            class AppendedPdfRangeTransport extends PDFDataRangeTransport {
+                private aborted = false;
+                private queue = Promise.resolve();
+
+                public constructor() {
+                    super(totalLength, initialData, false);
+                }
+
+                public override requestDataRange = (begin: number, end: number) => {
+                    if (this.aborted || end <= begin) {
+                        return;
+                    }
+                    this.queue = this.queue.then(async () => {
+                        if (this.aborted) {
+                            return;
+                        }
+                        const chunk = await readAppendedPdfRange(activeHandle, fileSize, activeIncrement, begin, end);
+                        if (!this.aborted) {
+                            this.onDataRange(begin, chunk);
+                        }
+                    });
+                };
+
+                public override abort() {
+                    this.aborted = true;
+                }
+            }
+            loadingTask = getDocument({
+                range: new AppendedPdfRangeTransport(),
+                ...createPdfjsNodeDocumentOptions(),
+            });
+        }
+        const pdf = await loadingTask.promise;
+        for (const pageNumber of new Set(input.pageNumbers)) {
+            throwIfAborted(input.signal);
+            const page = await pdf.getPage(pageNumber);
+            try {
+                const probe = await probePdfjsPageTextAndBoxes(page, OCR_TEXT_PROBE_UNAVAILABLE);
+                if (probe.boxes !== undefined) {
+                    boxesByPage.set(pageNumber, probe.boxes);
+                }
+            } finally {
+                page.cleanup();
+            }
+        }
+    } finally {
+        await loadingTask?.destroy().catch(() => undefined);
+        await handle?.close().catch(() => undefined);
+    }
+    return boxesByPage;
 }

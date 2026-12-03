@@ -315,36 +315,17 @@ fn read_source(
             )
         }
         _ => {
-            let with_evb_ocr_text = match tail {
-                b"" => false,
-                b"with-evb-ocr-text" => true,
-                _ => return Err("OCR text visibility takes no option but with-evb-ocr-text".into()),
-            };
-            let report = if after_page == 0 {
-                ocr_text_visibility_from_source(HostSource(0), len, pages, with_evb_ocr_text)?
-            } else {
-                let cached = VISIBILITY_SESSIONS.with(|sessions| {
-                    let mut sessions = sessions.borrow_mut();
-                    sessions
-                        .iter()
-                        .position(|(id, _)| *id == after_page)
-                        .map(|index| sessions.remove(index).1)
-                });
-                let mut session = match cached {
-                    Some(session) if session.source_len() == len => session,
-                    _ => OcrTextVisibilitySession::open(HostSource(0), len)?,
-                };
-                let report = session.inspect_pages_json(pages, with_evb_ocr_text)?;
-                VISIBILITY_SESSIONS.with(|sessions| {
-                    let mut sessions = sessions.borrow_mut();
-                    sessions.retain(|(id, _)| *id != after_page);
-                    if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                        sessions.remove(0);
-                    }
-                    sessions.push((after_page, session));
-                });
-                report
-            };
+            let report = VISIBILITY_SESSIONS.with(|sessions| {
+                crate::ocr_layer::visibility::dispatch_ocr_text_visibility_with_cache(
+                    HostSource(0),
+                    len,
+                    after_page,
+                    pages,
+                    tail,
+                    sessions,
+                    MAX_CACHED_VISIBILITY_SESSIONS,
+                )
+            })?;
             encode_bytes(RESPONSE_JSON, report)
         }
     }

@@ -1,5 +1,6 @@
 import type {IOcrErrorEnvelope, IOcrDiagnostic, TOcrSearchablePdfPages, TOcrCompletionOutcome} from '@contracts/electronApiOcr';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 
 export interface IOcrPipelinePaths {
     tessdataPath: string;
@@ -21,6 +22,7 @@ export type TWorkerLog = (level: TOcrLogLevel, message: string, data?: Record<st
 export interface IOcrPdfPageRequest {
     pageNumber: number;
     languages: string[];
+    paintedTextBoxes?: readonly TPdfOcrNormalizedBox[];
 }
 
 export type TOcrPdfPageSelection = TOcrSearchablePdfPages;

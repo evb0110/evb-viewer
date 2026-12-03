@@ -1,12 +1,13 @@
 import {BROWSER_OCR_ENGINE_OUTPUT_BASE, type IOcrPassPlan} from '@contracts/browserOcrEngine';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
 import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
-import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
+import type {IOcrStructuredPageLayer, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
 import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
 import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
-import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
+import {buildValidatedOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {resolveOcrPageDpi, resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
@@ -46,6 +47,7 @@ export interface IOcrRecognizedPage {
 interface IOcrPageRequest {
     pageNumber: number;
     languages: readonly string[];
+    paintedTextBoxes?: readonly TPdfOcrNormalizedBox[];
 }
 
 export interface IRecognizeOcrPagesInput<TImage> {
@@ -520,17 +522,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             if (raster.diagnostic) {
                 pageDiagnostics.push(raster.diagnostic);
             }
-            const layer = buildOcrPageLayer(
-                pages,
-                {
-                    width: raster.width,
-                    height: raster.height,
-                    ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
-                },
-                edits,
-            );
-            // Enforce the writer's serialized byte ceiling per page before handing the page to checkpointing.
-            encodeOcrStructuredPageLayer(layer);
+            const layer = buildValidatedOcrPageLayer(pages, raster, edits, request.paintedTextBoxes);
             return {pageNumber, layer, diagnostics: pageDiagnostics};
         } catch (error) {
             diagnostics.push(...pageDiagnostics);

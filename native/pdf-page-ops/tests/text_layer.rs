@@ -2237,6 +2237,9 @@ fn visibility(
         "uncertain": uncertain,
         "unsupported": unsupported,
         "evbOcrLines": null,
+        "imageCoverage": 0.0,
+        "bitonalImageCoverage": 0.0,
+        "rotation": 0,
     })
 }
 

@@ -4,17 +4,19 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {promisify} from 'node:util';
-import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef} from 'pdf-lib';
+import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, StandardFonts, degrees} from 'pdf-lib';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {afterAll, afterEach, describe, expect, it} from 'vitest';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {decodePdfOcrTextVisibilityReport} from '@contracts/pdfOcrTextVisibility';
+import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {createPdfjsNodeDocumentOptions, extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
 import {getPdfNativeToolPaths} from '@electron/pdf/nativeToolPaths';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
+import {filterOcrLayerPaintedWords} from '@ocr-core/paintedTextBoxes';
 
 const execFileAsync = promisify(execFile);
 
@@ -543,5 +545,270 @@ describe('OCR text layers the page tool writes', () => {
         const report = decodePdfOcrTextVisibilityReport(JSON.parse(stdout));
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expectedRun3);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText && !page.hiddenText)).toBe(true);
+    });
+
+    it('suppresses painted folios on non-square cropped 90-degree and 270-degree hybrid pages using bundled Poppler', async () => {
+        const pageOps = resolveNativePageOpsPath();
+        const {pdftotext} = getPdfNativeToolPaths();
+        expect(pageOps).toBeTruthy();
+        expect(pdftotext).toBeTruthy();
+
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-rotated-hybrid-ocr-'));
+        const pdfPath = join(tempRoot, 'cropped-rotated-hybrid.pdf');
+
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        // 1-bit monochrome scan XObject (120x200 pixels) drawn over ~70% of the 200x350 CropBox.
+        const scanStream = doc.context.flateStream(new Uint8Array(Math.ceil(120 / 8) * 200), {
+            Type: 'XObject',
+            Subtype: 'Image',
+            Width: 120,
+            Height: 200,
+            BitsPerComponent: 1,
+            ColorSpace: 'DeviceGray',
+        });
+        const scanRef = doc.context.register(scanStream);
+
+        for (const rotation of [90, 270] as const) {
+            const page = doc.addPage([300, 500]);
+            page.setCropBox(20, 30, 200, 350);
+            page.setRotation(degrees(rotation));
+            page.node.setFontDictionary(PDFName.of('F1'), font.ref);
+            page.node.setXObject(PDFName.of('Im0'), scanRef);
+            page.node.set(
+                PDFName.of('Contents'),
+                doc.context.register(doc.context.stream('q 160 0 0 280 40 50 cm /Im0 Do Q\nBT /F1 12 Tf 40 350 Td (88) Tj ET')),
+            );
+        }
+        await writeFile(pdfPath, await doc.save());
+
+        const selection = await selectOcrPagesForSupersession({
+            sourcePdfPath: pdfPath,
+            pages: [
+                {pageNumber: 1, languages: ['eng']},
+                {pageNumber: 2, languages: ['eng']},
+            ],
+            supersessionPolicy: 'missing-only',
+            pdftotextBinary: pdftotext!,
+            pdfPageOpsBinary: pageOps!,
+            tempDir: tempRoot,
+            log: () => undefined,
+            signal: new AbortController().signal,
+        });
+
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([1, 2]);
+        // Displayed 350x200 at 72 DPI:
+        // - 90 deg: folio "88" renders at [317..329, 20..33]
+        // - 270 deg: folio "88" renders at [21..33, 166..180]
+        const filterPage = (pageIndex: number, folioBox: [number, number, number, number]) => {
+            const layer: IOcrStructuredPageLayer = {
+                rasterWidthPx: 350,
+                rasterHeightPx: 200,
+                blocks: [
+                    {
+                        lines: [
+                            {
+                                bbox: folioBox,
+                                direction: 'ltr',
+                                words: [{text: '88', bbox: folioBox, direction: 'ltr', spaceAfter: true}],
+                            },
+                            {
+                                bbox: [120, 80, 220, 110],
+                                direction: 'ltr',
+                                words: [{text: 'Body', bbox: [120, 80, 220, 110], direction: 'ltr', spaceAfter: false}],
+                            },
+                        ],
+                    },
+                ],
+            };
+            return ocrPageLayerText(filterOcrLayerPaintedWords(layer, selection.pages[pageIndex]?.paintedTextBoxes));
+        };
+
+        expect(filterPage(0, [318, 20, 329, 33])).toBe('Body');
+        expect(filterPage(1, [21, 167, 32, 180])).toBe('Body');
+    });
+
+    it('preserves painted folio suppression on repeat OCR even when the prior EVB layer directly overlaps the painted folio', async () => {
+        const pageOps = resolveNativePageOpsPath();
+        const {pdftotext} = getPdfNativeToolPaths();
+        expect(pageOps).toBeTruthy();
+        expect(pdftotext).toBeTruthy();
+
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-repeat-overlap-hybrid-'));
+        const basePdfPath = join(tempRoot, 'base-hybrid.pdf');
+        const withPriorEvbPath = join(tempRoot, 'with-prior-evb.pdf');
+        const repeatWrittenPath = join(tempRoot, 'repeat-written.pdf');
+
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const scanStream = doc.context.flateStream(new Uint8Array(Math.ceil(120 / 8) * 200), {
+            Type: 'XObject',
+            Subtype: 'Image',
+            Width: 120,
+            Height: 200,
+            BitsPerComponent: 1,
+            ColorSpace: 'DeviceGray',
+        });
+        const scanRef = doc.context.register(scanStream);
+        const page = doc.addPage([200, 400]);
+        page.node.setFontDictionary(PDFName.of('F1'), font.ref);
+        page.node.setXObject(PDFName.of('Im0'), scanRef);
+        // Painted folio "88" at top-left (x=20..34, y_up=360..372 -> top-down y=28..40 on 200x400).
+        page.node.set(
+            PDFName.of('Contents'),
+            doc.context.register(doc.context.stream('q 160 0 0 300 20 40 cm /Im0 Do Q\nBT /F1 12 Tf 20 360 Td (88) Tj ET')),
+        );
+        await writeFile(basePdfPath, await doc.save());
+
+        // Write a prior EVB layer that ALSO contains "88" directly overlapping the painted "88".
+        const overlappingLayer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 200,
+            rasterHeightPx: 400,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [20, 28, 34, 40],
+                            direction: 'ltr',
+                            words: [{text: '88', bbox: [20, 28, 34, 40], direction: 'ltr', spaceAfter: true}],
+                        },
+                        {
+                            bbox: [40, 180, 140, 210],
+                            direction: 'ltr',
+                            words: [{text: 'Body', bbox: [40, 180, 140, 210], direction: 'ltr', spaceAfter: false}],
+                        },
+                    ],
+                },
+            ],
+        };
+        await applyOcrLayers(pageOps!, tempRoot, 'prior', basePdfPath, withPriorEvbPath, [{pageNumber: 1, layer: overlappingLayer}]);
+
+        // Repeat OCR selection probes the EVB-stripped view so painted "88" survives despite overlapping prior EVB "88".
+        const selection = await selectOcrPagesForSupersession({
+            sourcePdfPath: withPriorEvbPath,
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            supersessionPolicy: 'replace-all',
+            pdftotextBinary: pdftotext!,
+            pdfPageOpsBinary: pageOps!,
+            tempDir: tempRoot,
+            log: () => undefined,
+            signal: new AbortController().signal,
+        });
+        expect(selection.pages).toHaveLength(1);
+        const filteredLayer = filterOcrLayerPaintedWords(overlappingLayer, selection.pages[0]?.paintedTextBoxes);
+        expect(ocrPageLayerText(filteredLayer)).toBe('Body');
+
+        await applyOcrLayers(pageOps!, tempRoot, 'repeat', withPriorEvbPath, repeatWrittenPath, [{pageNumber: 1, layer: filteredLayer}]);
+        const pdfjsText = (await extractTextWithPdfjs(repeatWrittenPath))[0]?.text ?? '';
+        expect(pdfjsText.match(/\b88\b/gu)).toHaveLength(1);
+        expect(pdfjsText).toContain('Body');
+        const popplerText = (await runPdftotextPage(pdftotext!, repeatWrittenPath, 1)).stdout;
+        expect(popplerText.match(/\b88\b/gu)).toHaveLength(1);
+        expect(popplerText).toContain('Body');
+    });
+
+    it('keeps recognized body text on repeat OCR when painted folio, prior EVB OCR, and foreign hidden OCR coexist', async () => {
+        const pageOps = resolveNativePageOpsPath();
+        const {pdftotext} = getPdfNativeToolPaths();
+        expect(pageOps).toBeTruthy();
+        expect(pdftotext).toBeTruthy();
+
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-repeat-three-layer-hybrid-'));
+        const basePdfPath = join(tempRoot, 'three-layer-base.pdf');
+        const withPriorEvbPath = join(tempRoot, 'three-layer-with-evb.pdf');
+        const repeatWrittenPath = join(tempRoot, 'three-layer-repeat.pdf');
+
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const scanStream = doc.context.flateStream(new Uint8Array(Math.ceil(120 / 8) * 200), {
+            Type: 'XObject',
+            Subtype: 'Image',
+            Width: 120,
+            Height: 200,
+            BitsPerComponent: 1,
+            ColorSpace: 'DeviceGray',
+        });
+        const scanRef = doc.context.register(scanStream);
+        const page = doc.addPage([200, 400]);
+        page.node.setFontDictionary(PDFName.of('F1'), font.ref);
+        page.node.setXObject(PDFName.of('Im0'), scanRef);
+        // Painted folio "88" PLUS a foreign hidden 3 Tr "Recognized body" in the scan body area.
+        page.node.set(
+            PDFName.of('Contents'),
+            doc.context.register(
+                doc.context.stream(
+                    'q 160 0 0 300 20 40 cm /Im0 Do Q\nBT /F1 12 Tf 20 360 Td (88) Tj ET\nBT /F1 14 Tf 3 Tr 40 200 Td (Recognized body) Tj ET',
+                ),
+            ),
+        );
+        await writeFile(basePdfPath, await doc.save());
+
+        // Append a prior EVB OCR stream directly (preserving the foreign hidden stream to mirror pre-existing 3-layer files).
+        const priorEvbBytes = new Uint8Array(await readFile(basePdfPath));
+        const priorDoc = await PDFDocument.load(priorEvbBytes);
+        const priorPage = priorDoc.getPage(0);
+        const evbStreamRef = priorDoc.context.register(
+            priorDoc.context.stream(
+                '% EVB_VIEWER_OCR_LAYER_BEGIN\nq\n1 0 0 1 0 0 cm\nBT\n3 Tr\n/F1 12 Tf\n1 0 0 1 20 360 Tm\n(88) Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER_END\n',
+            ),
+        );
+        const existingContents = priorPage.node.get(PDFName.of('Contents'));
+        priorPage.node.set(PDFName.of('Contents'), priorDoc.context.obj([existingContents!, evbStreamRef]));
+        await writeFile(withPriorEvbPath, await priorDoc.save());
+
+        const selection = await selectOcrPagesForSupersession({
+            sourcePdfPath: withPriorEvbPath,
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            supersessionPolicy: 'replace-all',
+            pdftotextBinary: pdftotext!,
+            pdfPageOpsBinary: pageOps!,
+            tempDir: tempRoot,
+            log: () => undefined,
+            signal: new AbortController().signal,
+        });
+        expect(selection.pages).toHaveLength(1);
+
+        const newLayer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 200,
+            rasterHeightPx: 400,
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [20, 28, 34, 40],
+                            direction: 'ltr',
+                            words: [{text: '88', bbox: [20, 28, 34, 40], direction: 'ltr', spaceAfter: true}],
+                        },
+                        {
+                            bbox: [40, 186, 150, 204],
+                            direction: 'ltr',
+                            words: [
+                                {text: 'Recognized', bbox: [40, 186, 110, 204], direction: 'ltr', spaceAfter: true},
+                                {text: 'body', bbox: [115, 186, 150, 204], direction: 'ltr', spaceAfter: true},
+                            ],
+                        },
+                        {
+                            bbox: [40, 240, 100, 258],
+                            direction: 'ltr',
+                            words: [{text: 'Other', bbox: [40, 240, 100, 258], direction: 'ltr', spaceAfter: false}],
+                        },
+                    ],
+                },
+            ],
+        };
+        const filtered = filterOcrLayerPaintedWords(newLayer, selection.pages[0]?.paintedTextBoxes);
+        expect(ocrPageLayerText(filtered)).toBe('Recognized body\nOther');
+
+        await applyOcrLayers(pageOps!, tempRoot, 'three-layer-repeat', withPriorEvbPath, repeatWrittenPath, [
+            {pageNumber: 1, layer: filtered},
+        ]);
+        const popplerText = (await runPdftotextPage(pdftotext!, repeatWrittenPath, 1)).stdout;
+        expect(popplerText.match(/\b88\b/gu)).toHaveLength(1);
+        expect(popplerText).toContain('Recognized body');
+        expect(popplerText).toContain('Other');
+        const pdfjsText = (await extractTextWithPdfjs(repeatWrittenPath))[0]?.text ?? '';
+        expect(pdfjsText.match(/\b88\b/gu)).toHaveLength(1);
+        expect(pdfjsText).toContain('Recognized body');
+        expect(pdfjsText).toContain('Other');
     });
 });

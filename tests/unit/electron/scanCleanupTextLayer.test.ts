@@ -532,7 +532,7 @@ describe('scan-cleanup source text omission evidence', () => {
                 stderr: '',
                 stdout: JSON.stringify({
                     format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 3,
+                    schemaVersion: 4,
                     pages: pages.map((page) => ({
                         evbOcrLayer: false,
                         paintedText: false,
@@ -540,6 +540,9 @@ describe('scan-cleanup source text omission evidence', () => {
                         uncertain: null,
                         unsupported: null,
                         evbOcrLines: null,
+                        imageCoverage: 0,
+                        bitonalImageCoverage: 0,
+                        rotation: 0,
                         ...page,
                     })),
                 }),

@@ -14,7 +14,7 @@ import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatur
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange} from '@contracts/browserPdfCatalog';
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
-import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
+import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA} from '@contracts/pdfOcrTextVisibility';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     OVERLAY_TEXT_INSTRUCTIONS_SCHEMA,
@@ -155,11 +155,7 @@ const workerRequestPayloadSchemas = {
         viewMode: v.picklist(['single', 'facing', 'facing-first-single']),
         orientation: v.picklist(['auto', 'portrait', 'landscape']),
     }),
-    ocrTextVisibility: v.object({
-        source: v.instance(Blob),
-        pages: v.pipe(v.array(positiveIntegerSchema), v.minLength(1)),
-        withEvbOcrText: v.boolean(),
-    }),
+    ocrTextVisibility: PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA,
     /** No pages lists every page. */
     inspectScanCleanupPdf: v.object({
         data: pdfBytesSchema,

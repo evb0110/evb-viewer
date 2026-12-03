@@ -9,49 +9,93 @@ import type {IOcrPdfPageRequest} from '@electron/features/ocr/pipeline/types';
 const probe = vi.hoisted(() => {
     const state = {
         invocations: [] as string[][],
+        visibilityInvocations: [] as string[][],
+        visibilityMaxStdoutBytes: 0,
         invocationOptions: [] as Array<Record<string, unknown> | undefined>,
         textByPage: new Map<number, string>(),
+        bboxXmlByPage: new Map<number, string>(),
         visibilityByPage: new Map<number, Record<string, unknown>>(),
+        stripIncrementBase64: null as string | null,
         visibilityFailure: null as string | null,
         fail: false,
+        failBbox: false,
     };
     const runPdftotext = async (_command: string, args: string[], options?: Record<string, unknown>) => {
         if (args[0] === 'ocr-text-visibility') {
+            state.visibilityInvocations.push(args);
+            if (args.includes('--close-session')) {
+                return {stdout: '', stderr: '', exitCode: 0};
+            }
             if (state.visibilityFailure !== null) {
                 throw new Error(state.visibilityFailure);
             }
+            if (args.includes('--strip-evb-ocr-increment')) {
+                if (state.stripIncrementBase64 === null) {
+                    throw new Error('strip increment unavailable');
+                }
+                return {
+                    stdout: JSON.stringify({
+                        format: 'evb-pdf-ocr-text-visibility',
+                        schemaVersion: 4,
+                        pages: [],
+                        stripIncrementBase64: state.stripIncrementBase64,
+                    }),
+                    stderr: '',
+                    exitCode: 0,
+                };
+            }
             const {readFile} = await import('node:fs/promises');
             const pagesFile = await readFile(args[args.indexOf('--pages-file') + 1]!, 'utf8');
+            const stdout = JSON.stringify({
+                format: 'evb-pdf-ocr-text-visibility',
+                schemaVersion: 4,
+                pages: pagesFile
+                    .trim()
+                    .split('\n')
+                    .map(Number)
+                    .map((pageNumber) => ({
+                        pageNumber,
+                        evbOcrLayer: false,
+                        paintedText: false,
+                        hiddenText: false,
+                        uncertain: null,
+                        unsupported: null,
+                        evbOcrLines: null,
+                        imageCoverage: 0,
+                        bitonalImageCoverage: 0,
+                        rotation: 0,
+                        ...state.visibilityByPage.get(pageNumber),
+                    })),
+            });
+            state.visibilityMaxStdoutBytes = Math.max(state.visibilityMaxStdoutBytes, Buffer.byteLength(stdout));
+            const limit = typeof options?.maxStdoutBytes === 'number' ? options.maxStdoutBytes : Infinity;
+            if (Buffer.byteLength(stdout) > limit) {
+                throw new Error(`stdout exceeded ${limit} bytes`);
+            }
             return {
-                stdout: JSON.stringify({
-                    format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 3,
-                    pages: pagesFile
-                        .trim()
-                        .split('\n')
-                        .map(Number)
-                        .map((pageNumber) => ({
-                            pageNumber,
-                            evbOcrLayer: false,
-                            paintedText: false,
-                            hiddenText: false,
-                            uncertain: null,
-                            unsupported: null,
-                            evbOcrLines: null,
-                            ...state.visibilityByPage.get(pageNumber),
-                        })),
-                }),
+                stdout,
                 stderr: '',
                 exitCode: 0,
             };
         }
         state.invocations.push(args);
         state.invocationOptions.push(options);
-        if (state.fail) {
+        if (state.fail || (state.failBbox && args.includes('-bbox'))) {
             return Promise.reject(new Error('pdftotext exploded'));
         }
         const firstPage = Number(args[args.indexOf('-f') + 1]);
         const lastPage = Number(args[args.indexOf('-l') + 1]);
+        if (args.includes('-bbox')) {
+            const pages: string[] = [];
+            for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
+                pages.push(state.bboxXmlByPage.get(pageNumber) ?? '<page width="100" height="100"/>');
+            }
+            return Promise.resolve({
+                stdout: `<html><body><doc>${pages.join('')}</doc></body></html>`,
+                stderr: '',
+                exitCode: 0,
+            });
+        }
         const pages: string[] = [];
         for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
             pages.push(state.textByPage.get(pageNumber) ?? '');
@@ -116,11 +160,16 @@ function runSelection(
 
 afterEach(async () => {
     probe.state.invocations = [];
+    probe.state.visibilityInvocations = [];
+    probe.state.visibilityMaxStdoutBytes = 0;
     probe.state.invocationOptions = [];
     probe.state.textByPage = new Map();
+    probe.state.bboxXmlByPage = new Map();
     probe.state.visibilityByPage = new Map();
+    probe.state.stripIncrementBase64 = null;
     probe.state.visibilityFailure = null;
     probe.state.fail = false;
+    probe.state.failBbox = false;
     if (tempDir) {
         await rm(tempDir, {
             recursive: true,
@@ -415,5 +464,107 @@ describe('OCR supersession page selection', () => {
                 message: expect.stringContaining('clipping'),
             }),
         ]);
+    });
+
+    it('probes painted word boxes only for fresh hybrid pages and skips repeat hybrid pages when EVB strip fails', async () => {
+        const sourcePdfPath = await createSourcePdf(3);
+        probe.state.textByPage = new Map([
+            [1, 'Native title page text'],
+            [2, '8'],
+            [3, '22\nRecognized scan body'],
+        ]);
+        probe.state.visibilityByPage = new Map([
+            [1, {paintedText: true, imageCoverage: 0}],
+            [2, {paintedText: true, imageCoverage: 0.64}],
+            [
+                3,
+                {
+                    evbOcrLayer: true,
+                    paintedText: true,
+                    imageCoverage: 0.62,
+                },
+            ],
+        ]);
+        probe.state.bboxXmlByPage = new Map([
+            [2, '<page width="100" height="200"><word xMin="10" yMin="10" xMax="20" yMax="20">8</word></page>'],
+        ]);
+
+        const selection = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-all');
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([2]);
+        expect(selection.pages[0]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
+        // Page 3 (repeat hybrid) fails closed with a warning because stripIncrementBase64 was unavailable.
+        expect(selection.diagnostics).toContainEqual(
+            expect.objectContaining({pageNumber: 3, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+        );
+        expect(probe.state.invocations.filter((args) => args.includes('-bbox'))).toEqual([
+            ['-cropbox', '-bbox', '-f', '2', '-l', '2', sourcePdfPath, '-'],
+        ]);
+        expect(probe.state.visibilityInvocations.some((args) => args.includes('--strip-evb-ocr-increment'))).toBe(true);
+    });
+
+    it('skips hybrid pages when the desktop bbox probe fails', async () => {
+        const sourcePdfPath = await createSourcePdf(2);
+        probe.state.textByPage = new Map([
+            [1, '8'],
+            [2, '22\nLegacy EVB body'],
+        ]);
+        probe.state.visibilityByPage = new Map([
+            [1, {paintedText: true, imageCoverage: 0.64}],
+            [
+                2,
+                {
+                    evbOcrLayer: true,
+                    paintedText: true,
+                    hiddenText: true,
+                    imageCoverage: 0.64,
+                },
+            ],
+        ]);
+        probe.state.failBbox = true;
+
+        const failedSelection = await runSelection(sourcePdfPath, [1, 2], [], 'missing-only');
+        expect(failedSelection.pages).toEqual([]);
+        expect(failedSelection.diagnostics).toEqual([
+            expect.objectContaining({pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+            expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+        ]);
+    });
+
+    it('reads whole-book visibility in bounded 256-page WASM session windows under the 4 MiB ceiling', async () => {
+        const pageCount = 624;
+        const sourcePdfPath = await createSourcePdf(1);
+        const allPages = Array.from({length: pageCount}, (_, index) => index + 1);
+        for (const pageNumber of allPages) {
+            probe.state.textByPage.set(pageNumber, `${pageNumber}`);
+            probe.state.visibilityByPage.set(pageNumber, {
+                paintedText: true,
+                imageCoverage: 0.64,
+                bitonalImageCoverage: 0.64,
+            });
+            probe.state.bboxXmlByPage.set(
+                pageNumber,
+                `<page width="100" height="200"><word xMin="10" yMin="10" xMax="20" yMax="20">${pageNumber}</word></page>`,
+            );
+        }
+
+        const selection = await selectOcrPagesForSupersession({
+            sourcePdfPath,
+            pages: pageRequests(allPages),
+            supersessionPolicy: 'replace-all',
+            pdftotextBinary: '/usr/bin/pdftotext',
+            pdfPageOpsBinary: '/app/public/wasm/evb-pdf-page-ops.wasm',
+            tempDir: tempDir!,
+            log: () => undefined,
+            signal: new AbortController().signal,
+        });
+
+        expect(selection.pages).toHaveLength(pageCount);
+        expect(selection.warnings).toEqual([]);
+        // 624 pages / 256 per batch = 3 inspect calls + 1 --close-session call.
+        const inspectCalls = probe.state.visibilityInvocations.filter((args) => args.includes('--pages-file'));
+        const closeCalls = probe.state.visibilityInvocations.filter((args) => args.includes('--close-session'));
+        expect(inspectCalls).toHaveLength(3);
+        expect(closeCalls).toHaveLength(1);
+        expect(probe.state.visibilityMaxStdoutBytes).toBeLessThan(4 * 1024 * 1024);
     });
 });
