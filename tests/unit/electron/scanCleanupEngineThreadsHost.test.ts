@@ -5,7 +5,7 @@ import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
 import {
     resolveScanCleanupEngineLayeredRenderResources,
@@ -299,8 +299,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         const dir = await makeTempDir();
         const singleInput = join(dir, 'page.ppm');
         const spreadInput = join(dir, 'spread.ppm');
-        await writeFile(singleInput, createSyntheticTextPpm(420, 560, false));
-        await writeFile(spreadInput, createSyntheticTextPpm(800, 500, true));
+        await writeFile(singleInput, createSyntheticTextPpm(280, 360, false));
+        await writeFile(spreadInput, createSyntheticTextPpm(520, 320, true));
 
         const broker = createTestBroker();
         await broker.run(
@@ -836,53 +836,67 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         expect(broker.getSnapshot().active).toBe(0);
     });
 
-    it('applies D05 >256 MiB high-water recycling to Host B shared linear memory', async () => {
-        const dir = await makeTempDir();
-        const broker = createTestBroker();
-        // Verify > 256 MiB shared linear memory recycles all 5 workers immediately inside a session.
-        const largeInput = join(dir, 'large.ppm');
-        // Polarity-only render on a large raster crosses > 256 MiB shared linear memory without heavy clean-pass morphology.
-        await writeFile(largeInput, createSyntheticTextPpm(4_600, 5_600));
-        resetScanCleanupEngineStatsForTests();
-        await broker.run(
-            {
-                ownerId: 'test:d05-recycle',
-                kind: 'ocr-preprocess',
-                priority: 'user',
-                resources: {cpuTokens: 4, estimatedResidentBytes: 2 * GIB, nativeProcesses: 0, ioWeight: 1},
-            },
-            async (brokerRun) => {
-                await withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
-                    const outLarge = join(dir, 'large-out.pnm');
-                    const resLarge = await runScanCleanupEngineCall(
-                        {
-                            operation: 'render-page',
-                            planesMode: 'raw',
-                            requestJson: JSON.stringify({
-                                options: createOcrScanCleanupOptions('polarity-only', 150),
-                                sourcePageIndex: 0,
-                                canvasScope: 'page',
-                                renderMode: 'preview',
-                            }),
-                            attachments: [{role: 'input', path: largeInput}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: outLarge, encoding: 'pnm'}],
-                        },
-                        {
-                            brokerRun: sessionRun,
-                            cpuTokens: 4,
-                            exclusivePage: true,
-                            signal: new AbortController().signal,
-                        },
-                    );
-                    expect(resLarge.variant).toBe('threads');
-                    expect(resLarge.linearMemoryBytes).toBeGreaterThan(SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES);
-                    expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(1);
-                    expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
-                    expect(existsSync(outLarge)).toBe(true);
-                });
-            },
-        );
-        expect(broker.getSnapshot().active).toBe(0);
+    describe('D05 >256 MiB high-water recycling', () => {
+        let recycleDir = '';
+        let largeInput = '';
+
+        beforeAll(async () => {
+            recycleDir = await mkdtemp(join(tmpdir(), 'evb-sc-d05-recycle-'));
+            largeInput = join(recycleDir, 'large.ppm');
+            // Polarity-only render on a large raster crosses > 256 MiB shared linear memory without heavy clean-pass morphology.
+            await writeFile(largeInput, createSyntheticTextPpm(4_600, 5_600));
+        });
+
+        afterAll(async () => {
+            if (recycleDir) {
+                await rm(recycleDir, {recursive: true, force: true});
+            }
+        });
+
+        it('applies D05 >256 MiB high-water recycling to Host B shared linear memory', async () => {
+            const broker = createTestBroker();
+            // Verify > 256 MiB shared linear memory recycles all 5 workers immediately inside a session.
+            resetScanCleanupEngineStatsForTests();
+            await broker.run(
+                {
+                    ownerId: 'test:d05-recycle',
+                    kind: 'ocr-preprocess',
+                    priority: 'user',
+                    resources: {cpuTokens: 4, estimatedResidentBytes: 2 * GIB, nativeProcesses: 0, ioWeight: 1},
+                },
+                async (brokerRun) => {
+                    await withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
+                        const outLarge = join(recycleDir, 'large-out.pnm');
+                        const resLarge = await runScanCleanupEngineCall(
+                            {
+                                operation: 'render-page',
+                                planesMode: 'raw',
+                                requestJson: JSON.stringify({
+                                    options: createOcrScanCleanupOptions('polarity-only', 150),
+                                    sourcePageIndex: 0,
+                                    canvasScope: 'page',
+                                    renderMode: 'preview',
+                                }),
+                                attachments: [{role: 'input', path: largeInput}],
+                                outputs: [{outputIndex: 0, role: 'composite', path: outLarge, encoding: 'pnm'}],
+                            },
+                            {
+                                brokerRun: sessionRun,
+                                cpuTokens: 4,
+                                exclusivePage: true,
+                                signal: new AbortController().signal,
+                            },
+                        );
+                        expect(resLarge.variant).toBe('threads');
+                        expect(resLarge.linearMemoryBytes).toBeGreaterThan(SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES);
+                        expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(1);
+                        expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
+                        expect(existsSync(outLarge)).toBe(true);
+                    });
+                },
+            );
+            expect(broker.getSnapshot().active).toBe(0);
+        });
     });
 
     it('preserves S12 partial rollback on Host B multi-output commit failure without deleting pre-existing destinations', async () => {

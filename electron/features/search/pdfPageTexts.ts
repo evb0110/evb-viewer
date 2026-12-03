@@ -1090,7 +1090,7 @@ export async function probePdfjsOcrPageBatches(input: {
         return probeResults;
     }
 
-    const workerPath = input.workerPath ?? resolveUnpackedWorkerPath(dirname(fileURLToPath(import.meta.url)), PDF_TEXT_WORKER_FILENAME);
+    const workerPath = input.workerPath ?? resolvePdfTextWorkerPath();
     const failClosed = (firstPage: number, lastPage: number, reason: string) => {
         for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
             probeResults.set(pageNumber, {

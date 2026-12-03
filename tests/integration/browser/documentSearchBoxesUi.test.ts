@@ -244,31 +244,34 @@ describe('optional search-cache mutation completion proof', () => {
         },
         90000,
     );
-    it('keeps rotated search boxes on their words without coordinate warnings', async () => {
-        const pdf = await PDFDocument.create();
-        pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
-        pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
-        const pdfPage = pdf.addPage([612, 792]);
-        const font = await pdf.embedFont(StandardFonts.Helvetica);
-        pdfPage.drawText('Optional cache rotation proof', {
-            x: 72,
-            y: 700,
-            size: 18,
-            font,
-        });
-        const bytes = Buffer.from(await pdf.save());
-        const evidenceDir = resolve(process.cwd(), `.devkit/lane-a-1094/browser-${process.pid}`);
-        mkdirSync(evidenceDir, {recursive: true});
-        writeFileSync(resolve(evidenceDir, 'source.pdf'), bytes);
+    describe('rotated search box alignment', () => {
+        let evidenceDir = '';
         let page: Page | undefined;
-        try {
+        let problems: string[] = [];
+
+        beforeAll(async () => {
+            const pdf = await PDFDocument.create();
+            pdf.setCreationDate(new Date('2026-01-01T00:00:00Z'));
+            pdf.setModificationDate(new Date('2026-01-01T00:00:00Z'));
+            const pdfPage = pdf.addPage([612, 792]);
+            const font = await pdf.embedFont(StandardFonts.Helvetica);
+            pdfPage.drawText('Optional cache rotation proof', {
+                x: 72,
+                y: 700,
+                size: 18,
+                font,
+            });
+            const bytes = Buffer.from(await pdf.save());
+            evidenceDir = resolve(process.cwd(), `.devkit/lane-a-1094/browser-${process.pid}`);
+            mkdirSync(evidenceDir, {recursive: true});
+            writeFileSync(resolve(evidenceDir, 'source.pdf'), bytes);
             page = await lifecycle.browser.newPage({
                 viewport: {
                     width: 1280,
                     height: 900,
                 },
             });
-            const problems = collectConsoleProblems(page);
+            problems = collectConsoleProblems(page);
             await page.addInitScript(() => {
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 Reflect.set(window, 'showSaveFilePicker', undefined);
@@ -299,6 +302,22 @@ describe('optional search-cache mutation completion proof', () => {
                     throw new Error('PDF did not settle');
                 }
             });
+        });
+
+        afterAll(async () => {
+            if (!page) {
+                return;
+            }
+            const context = page.context();
+            await page.screenshot({path: resolve(evidenceDir, 'final.png')}).catch(() => {});
+            await context.close().catch(() => {});
+            page = undefined;
+        });
+
+        it('keeps rotated search boxes on their words without coordinate warnings', async () => {
+            if (!page) {
+                throw new Error('Browser page failed to initialize');
+            }
             if (!(await page.locator('[data-thumbnail-page="1"]').first().isVisible())) {
                 await page
                     .getByRole('button', {
@@ -463,16 +482,7 @@ describe('optional search-cache mutation completion proof', () => {
             expect(alignment.wordCenterInsideBox).toBe(true);
             expect(alignment.boxCenterInsideWord).toBe(true);
             expect(problems).toEqual([]);
-        } finally {
-            try {
-                if (page) {
-                    await page.screenshot({path: resolve(evidenceDir, 'final.png')}).catch(() => {});
-                    await page.close();
-                }
-            } finally {
-                await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
-            }
-        }
+        });
     });
 });
 
@@ -996,8 +1006,11 @@ end
 // OCR layers, EVB's own among them, place every glyph with its own text
 // matrix in invisible text. Search must read such a layer as words, as the
 // desktop's Poppler does, or no word of a recognized scan can be found.
-it('finds words in an invisible text layer placed glyph by glyph', async () => {
-    try {
+describe('invisible glyph-placed OCR text layer search', () => {
+    let page: Page | undefined;
+    let consoleProblems: string[] = [];
+
+    beforeAll(async () => {
         const fixture = await PDFDocument.create();
         const font = await fixture.embedFont(StandardFonts.Helvetica);
         const pdfPage = fixture.addPage([612, 792]);
@@ -1020,13 +1033,13 @@ it('finds words in an invisible text layer placed glyph by glyph', async () => {
         operators.push(endText());
         pdfPage.pushOperators(...operators);
 
-        const page = await lifecycle.browser.newPage({
+        page = await lifecycle.browser.newPage({
             viewport: {
                 width: 1_280,
                 height: 900,
             },
         });
-        const consoleProblems = collectConsoleProblems(page);
+        consoleProblems = collectConsoleProblems(page);
         await openPdfFromChooser(page, {
             name: 'glyph-placed-ocr-layer.pdf',
             mimeType: 'application/pdf',
@@ -1036,6 +1049,23 @@ it('finds words in an invisible text layer placed glyph by glyph', async () => {
             state: 'visible',
             timeout: 30_000,
         });
+    });
+
+    afterAll(async () => {
+        if (!page) {
+            return;
+        }
+        await page
+            .context()
+            .close()
+            .catch(() => {});
+        page = undefined;
+    });
+
+    it('finds words in an invisible text layer placed glyph by glyph', async () => {
+        if (!page) {
+            throw new Error('Browser page failed to initialize');
+        }
         const searchInput = page.locator('.document-search-bar input:visible');
         if ((await searchInput.count()) === 0) {
             if ((await page.locator('[data-testid="document-sidebar"]:visible').count()) === 0) {
@@ -1046,7 +1076,7 @@ it('finds words in an invisible text layer placed glyph by glyph', async () => {
         await searchInput.first().fill('Recognized scan');
         await searchInput.first().press('Enter');
         await expect
-            .poll(() => page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
+            .poll(() => page!.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
             .toMatch(/1 result/u);
         expect(await page.locator('.document-search-result:visible .document-search-result-highlight').allTextContents()).toEqual([
             'Recognized scan',
@@ -1054,12 +1084,10 @@ it('finds words in an invisible text layer placed glyph by glyph', async () => {
         await searchInput.first().fill('Recognizedscan');
         await searchInput.first().press('Enter');
         await expect
-            .poll(() => page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
+            .poll(() => page!.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
             .toMatch(/No results found/u);
         expect(consoleProblems).toEqual([]);
-    } finally {
-        await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
-    }
+    });
 });
 
 it.each([
